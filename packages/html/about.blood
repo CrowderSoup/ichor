@@ -1,0 +1,107 @@
+/// What a page says about itself, for showing a like or a reply.
+namespace html
+
+pub struct About {
+    original_url: str
+    title: str
+    /// All of its text, and the start of it.
+    text: str
+    excerpt: str
+    truncated: bool
+    author_name: str
+    author_url: str
+    author_photo: str
+}
+
+const EXCERPT: i64 = 240
+
+priv fn squeeze(s: str) -> str { std.text.join(dtl.words_of(s), " ") }
+
+priv fn clean(s: str) -> str { if s.len() == 0 { "" } else { squeeze(dtl.strip_tags(s)) } }
+
+priv fn web_or_nothing(s: str) -> str {
+    let t: str = s.trim()
+    if is_web(t) { t } else { "" }
+}
+
+priv fn about(text: str, title: str, original: str) -> About {
+    let shown = clean(text)
+    About {
+        original_url: original.clone(), title: title.clone(), text: text.clone(), excerpt: dtl.truncate_with(shown, EXCERPT, "..."), truncated: dtl.chars(shown).len().to_i64() > EXCERPT
+        author_name: "", author_url: "", author_photo: ""
+    }
+}
+
+/// `no_photo` is the picture of an author who has none.
+pub fn about_page(source: str, url: str, no_photo: str) -> Option<About> {
+    let doc = parse(source)
+    let m = microformats(doc, url)
+    let entry: Option<u64> = .None
+    for t in m.top { if entry.is_none() && (m.items[t].is_a("h-entry") || m.items[t].is_a("h-cite") || m.items[t].is_a("h-event")) { entry = .Some(t) } }
+    for t in m.top { if entry.is_none() && m.items[t].is_a("h-card") { entry = .Some(t) } }
+    let .Some(id) = entry else { return about_head(doc, url) }
+    let e = m.items[id].clone()
+    let content = e.text("content")
+    let said: str = if content.len() > 0 { content.clone() } else { e.text("name") }
+    said = said.trim()
+    let name = clean(e.text("name"))
+    let same = squeeze(if content.len() > 0 { content } else { said.clone() })
+    if dtl.chars(name).len() > 120 || (same.len() > 0 && name == same) { name = "" }
+    let own = web_or_nothing(e.text("url"))
+    let a = about(said, name, if own.len() > 0 { own } else { url.clone() })
+    if e.first("author") is .Some(v) {
+        if v.item is .Some(who) {
+            let card = m.items[who].clone()
+            let called = clean(card.text("name"))
+            let home = web_or_nothing(card.text("url"))
+            if called.len() > 0 || home.len() > 0 {
+                let photo = web_or_nothing(card.text("photo"))
+                a.author_name = called
+                a.author_url = home
+                a.author_photo = if photo.len() > 0 { photo } else { no_photo.clone() }
+            }
+        }
+    }
+    .Some(a)
+}
+
+/// The same from a page's title and its tags for link previews.
+priv fn about_head(doc: Doc, url: str) -> Option<About> {
+    let meta: Vec<(str, str)> = []
+    let titles: Vec<str> = []
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].tag == "title" {
+            let t: str = doc.raw_text(i).trim()
+            if t.len() > 0 { titles.push(t) }
+        }
+        if doc.nodes[i].tag != "meta" { continue }
+        let content: str = (doc.attr(i, "content") ?? "").trim()
+        if content.len() == 0 { continue }
+        for key in ["property", "name", "itemprop"] {
+            let k: str = (doc.attr(i, key) ?? "").trim().lower()
+            if k.len() > 0 && find_meta(meta, [k.clone()]).len() == 0 { meta.push((k, content.clone())) }
+        }
+    }
+    let title = find_meta(meta, ["og:title", "twitter:title"])
+    title = clean(if title.len() > 0 { title } else { std.text.join(titles, " ") })
+    let text = clean(find_meta(meta, ["og:description", "twitter:description", "description"]))
+    if title.len() == 0 && text.len() == 0 { return .None }
+    let original: str = url.clone()
+    for key in ["twitter:url", "og:url"] {
+        let u = web_or_nothing(find_meta(meta, [key.clone()]))
+        if u.len() > 0 { original = u }
+    }
+    let a = about(text, title, original)
+    let at = split_url(original)
+    let host: str = at.netloc.lower()
+    if host.starts_with("www.") { host = dtl.sub(host, 4, host.len()) }
+    let site = find_meta(meta, ["og:site_name", "application-name"])
+    a.author_name = clean(if site.len() > 0 { site } else { host })
+    a.author_url = "${at.scheme}://${at.netloc}"
+    .Some(a)
+}
+
+priv fn find_meta(meta: Vec<(str, str)>, names: Vec<str>) -> str {
+    for n in names { for m in meta { if m.0 == n { return m.1.clone() } } }
+    ""
+}

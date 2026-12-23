@@ -5,7 +5,7 @@
 	"scripts": {
 		"dev": "artery dev",
 		"build": "artery build",
-		"test": "blood test app && blood test packages/dtl",
+		"test": "blood test app && blood test packages/dtl && node --test dev/*.test.mjs",
 		"embed": "python3 tools/embed.py",
 		"dev:db": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local && cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local --dir dev/seed --table dev_seeds"
 	},

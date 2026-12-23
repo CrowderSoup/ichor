@@ -13,14 +13,18 @@ pub service ichor.App {
     @artery.post("/mcp")
     fn mcp_post(req: artery.Request) -> artery.Response
 
+    @artery.post("/{*path}")
+    fn post(req: artery.Request, path: str) -> artery.Response
+
     @artery.put("/mcp/uploads/{signed}")
     fn mcp_upload(req: artery.Request, signed: str) -> artery.Response
 }
 
-pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData } {
+pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, artery.Fetch } {
     fn home(req: artery.Request) -> artery.Response { answer(req) }
     fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else { answer(req) } }
     fn mcp_post(req: artery.Request) -> artery.Response { mcp(req) }
+    fn post(req: artery.Request, path: str) -> artery.Response { answer_post(req) }
     fn mcp_upload(req: artery.Request, signed: str) -> artery.Response { upload(req, signed) }
 }
 
@@ -30,6 +34,28 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
         artery.BindingError { binding, reason } => broken("$binding: $reason"),
     }
+}
+
+/// Answers a POST, except those to /mcp.
+priv fn answer_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } {
+    try { route_post(req)? } catch {
+        dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
+        artery.BindingError { binding, reason } => broken("$binding: $reason"),
+    }
+}
+
+priv fn route_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+    match req.path() {
+        "/_ichor/work" => work(req)?,
+        "/webmention" => receive_webmention(req)?,
+        _ => artery.Response.not_found(),
+    }
+}
+
+/// Asks worker.js to do background work once the response is out.
+pub fn with_work(move res: artery.Response) -> artery.Response {
+    res.headers.set("x-ichor-work", "1")
+    res
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.

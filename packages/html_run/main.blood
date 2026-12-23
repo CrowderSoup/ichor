@@ -1,0 +1,40 @@
+namespace html_run
+
+@derive(std.Json)
+struct Answer {
+    found: bool
+    original_url: str
+    title: str
+    text: str
+    excerpt: str
+    truncated: bool
+    author_name: str
+    author_url: str
+    author_photo: str
+}
+
+fn read(c: std.json.Value) -> Answer fails { NotFound } {
+    match html.about_page(c.get("html")?.as_str() ?? "", c.get("url")?.as_str() ?? "", "NONE") {
+        .Some(a) => Answer {
+            found: true, original_url: a.original_url, title: a.title, text: a.text, excerpt: a.excerpt, truncated: a.truncated,
+            author_name: a.author_name, author_url: a.author_url, author_photo: a.author_photo
+        },
+        .None => Answer { found: false, original_url: "", title: "", text: "", excerpt: "", truncated: false, author_name: "", author_url: "", author_photo: "" },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let cases = std.json.Value.parse(std.sys.Fs.read_text(args[0])?)?
+        let out: Vec<Answer> = []
+        for i in 0..cases.len() { out.push(read(cases.at(i)?)?) }
+        std.sys.write_text(args[1], std.json.encode(out))?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("can't read or write the files")
+            1
+        }
+    }
+}

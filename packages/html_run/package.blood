@@ -1,0 +1,6 @@
+/// Reads pages from a file and writes what they say about themselves, for tools/compare_pages_elsewhere.py.
+Package {
+    name: "html_run"
+    entry: "html_run.main"
+    deps: [Dep { name: "dtl" }, Dep { name: "html" }]
+}

@@ -1,5 +1,5 @@
 /// ichor: the site. `npm test` runs its tests natively; `npm run build` makes the Worker.
 Package {
     name: "ichor"
-    deps: [Dep { name: "artery" }, Dep { name: "dtl" }, Dep { name: "md", source: .Blood }]
+    deps: [Dep { name: "artery" }, Dep { name: "dtl" }, Dep { name: "html" }, Dep { name: "md", source: .Blood }]
 }

@@ -1,0 +1,243 @@
+/// A page as a tree. It is not a full HTML5 parser: it closes what authors leave open in lists,
+/// paragraphs and tables, and never moves anything elsewhere.
+namespace html
+
+pub struct Node {
+    /// In lower case. Text has "".
+    tag: str
+    attrs: Vec<(str, str)>
+    text: str
+    kids: Vec<u64>
+    parent: u64
+    /// Class names, which older microformats get new ones added to.
+    classes: Vec<str>
+}
+
+pub struct Doc { nodes: Vec<Node> }
+
+const VOID: [str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]
+const BLOCKS: [str; 29] = ["address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+    "h4", "h5", "h6", "header", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "table", "ul"]
+
+const NAMED: [(str, u32); 183] = [("quot", 34), ("amp", 38), ("lt", 60), ("gt", 62), ("apos", 39), ("nbsp", 160), ("iexcl", 161), ("cent", 162), ("pound", 163), ("curren", 164), ("yen", 165), ("brvbar", 166), ("sect", 167), ("uml", 168), ("copy", 169), ("ordf", 170), ("laquo", 171), ("not", 172), ("shy", 173), ("reg", 174), ("macr", 175), ("deg", 176), ("plusmn", 177), ("sup2", 178), ("sup3", 179), ("acute", 180), ("micro", 181), ("para", 182), ("middot", 183), ("cedil", 184), ("sup1", 185), ("ordm", 186), ("raquo", 187), ("frac14", 188), ("frac12", 189), ("frac34", 190), ("iquest", 191), ("Agrave", 192), ("Aacute", 193), ("Acirc", 194), ("Atilde", 195), ("Auml", 196), ("Aring", 197), ("AElig", 198), ("Ccedil", 199), ("Egrave", 200), ("Eacute", 201), ("Ecirc", 202), ("Euml", 203), ("Igrave", 204), ("Iacute", 205), ("Icirc", 206), ("Iuml", 207), ("ETH", 208), ("Ntilde", 209), ("Ograve", 210), ("Oacute", 211), ("Ocirc", 212), ("Otilde", 213), ("Ouml", 214), ("times", 215), ("Oslash", 216), ("Ugrave", 217), ("Uacute", 218), ("Ucirc", 219), ("Uuml", 220), ("Yacute", 221), ("THORN", 222), ("szlig", 223), ("agrave", 224), ("aacute", 225), ("acirc", 226), ("atilde", 227), ("auml", 228), ("aring", 229), ("aelig", 230), ("ccedil", 231), ("egrave", 232), ("eacute", 233), ("ecirc", 234), ("euml", 235), ("igrave", 236), ("iacute", 237), ("icirc", 238), ("iuml", 239), ("eth", 240), ("ntilde", 241), ("ograve", 242), ("oacute", 243), ("ocirc", 244), ("otilde", 245), ("ouml", 246), ("divide", 247), ("oslash", 248), ("ugrave", 249), ("uacute", 250), ("ucirc", 251), ("uuml", 252), ("yacute", 253), ("thorn", 254), ("yuml", 255), ("OElig", 338), ("oelig", 339), ("Scaron", 352), ("scaron", 353), ("Yuml", 376), ("fnof", 402), ("circ", 710), ("tilde", 732), ("ensp", 8194), ("emsp", 8195), ("thinsp", 8201), ("zwnj", 8204), ("zwj", 8205), ("lrm", 8206), ("rlm", 8207), ("ndash", 8211), ("mdash", 8212), ("lsquo", 8216), ("rsquo", 8217), ("sbquo", 8218), ("ldquo", 8220), ("rdquo", 8221), ("bdquo", 8222), ("dagger", 8224), ("Dagger", 8225), ("bull", 8226), ("hellip", 8230), ("permil", 8240), ("prime", 8242), ("Prime", 8243), ("lsaquo", 8249), ("rsaquo", 8250), ("oline", 8254), ("frasl", 8260), ("euro", 8364), ("trade", 8482), ("larr", 8592), ("uarr", 8593), ("rarr", 8594), ("darr", 8595), ("harr", 8596), ("hearts", 9829), ("spades", 9824), ("clubs", 9827), ("diams", 9830), ("infin", 8734), ("ne", 8800), ("le", 8804), ("ge", 8805), ("minus", 8722), ("radic", 8730), ("asymp", 8776), ("star", 9734), ("check", 10003), ("cross", 10007), ("lbrace", 123), ("rbrace", 125), ("lbrack", 91), ("rbrack", 93), ("lpar", 40), ("rpar", 41), ("comma", 44), ("period", 46), ("colon", 58), ("semi", 59), ("excl", 33), ("quest", 63), ("num", 35), ("dollar", 36), ("percnt", 37), ("ast", 42), ("plus", 43), ("equals", 61), ("sol", 47), ("bsol", 92), ("lowbar", 95), ("grave", 96), ("verbar", 124), ("commat", 64), ("NewLine", 10), ("Tab", 9), ("mldr", 8230)]
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' || b == 12 }
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn has(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+/// Text with its character references read.
+pub fn decode(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out: str = std.text.with_capacity(s.len())
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '&' {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        let code: Option<u32> = .None
+        if end < s.len() && s.byte(end) == '#' {
+            end += 1
+            let hex = end < s.len() && (s.byte(end) == 'x' || s.byte(end) == 'X')
+            if hex { end += 1 }
+            let first = end
+            let n: u32 = 0
+            while end < s.len() {
+                let b = s.byte(end)
+                let digit: u32 = if is_digit(b) { (b - '0').to_u32() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { 99 }
+                if digit == 99 { break }
+                if n < 0x200000 { n = n * (if hex { 16 } else { 10 }) + digit }
+                end += 1
+            }
+            if end > first {
+                let bad = n == 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF)
+                code = .Some(if bad { 0xFFFD } else if n >= 128 && n < 160 { std.text.windows_1252_char(n.to_u8()) } else { n })
+            }
+        } else {
+            while end < s.len() && (is_letter(s.byte(end)) || is_digit(s.byte(end))) { end += 1 }
+            let name = dtl.sub(s, i + 1, end)
+            for x in NAMED { if x.0 == name { code = .Some(x.1) } }
+            if !(end < s.len() && s.byte(end) == ';') && !(name == "amp" || name == "lt" || name == "gt" || name == "quot" || name == "nbsp" || name == "copy" || name == "reg") { code = .None }
+        }
+        if code is .Some(c) {
+            out.push(s[start..i])
+            out.push_scalar(c)
+            if end < s.len() && s.byte(end) == ';' { end += 1 }
+            start = end
+        }
+        i = std.num.max(end, i + 1)
+    }
+    out.push(s[start..s.len()])
+    out
+}
+
+priv fn Doc.add(mut d: Doc, parent: u64, move n: Node) -> u64 {
+    let id = d.nodes.len()
+    n.parent = parent
+    d.nodes.push(n)
+    d.nodes[parent].kids.push(id)
+    id
+}
+
+/// The nearest open element with one of these names, no further up than one of `walls`.
+priv fn Doc.open_one(d: Doc, at: u64, names: [str], walls: [str]) -> Option<u64> {
+    let i = at
+    while i > 0 {
+        if has(names, d.nodes[i].tag) { return .Some(i) }
+        if has(walls, d.nodes[i].tag) { return .None }
+        i = d.nodes[i].parent
+    }
+    .None
+}
+
+pub fn parse(s: str) -> Doc {
+    let d = Doc { nodes: [Node { tag: "#", attrs: [], text: "", kids: [], parent: 0, classes: [] }] }
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let open = (try s.find_from("<", i)).ok() ?? s.len()
+        // A < that starts no tag is text.
+        let end = open
+        while end + 1 < s.len() && !(is_letter(s.byte(end + 1)) || s.byte(end + 1) == '/' || s.byte(end + 1) == '!' || s.byte(end + 1) == '?') { end = (try s.find_from("<", end + 1)).ok() ?? s.len() }
+        if end + 1 >= s.len() { end = s.len() }
+        if end > i { let _ = d.add(at, Node { tag: "", attrs: [], text: decode(dtl.sub(s, i, end)), kids: [], parent: 0, classes: [] }) }
+        if end >= s.len() { break }
+        i = end + 1
+        let c = s.byte(i)
+        if c == '!' || c == '?' {
+            let comment = std.text.matches_at(s, i, "!--")
+            let close = (try s.find_from(if comment { "-->" } else { ">" }, i + (if comment { 3 } else { 0 }))).ok() ?? s.len()
+            i = std.num.min(close + (if comment { 3 } else { 1 }), s.len())
+            continue
+        }
+        let closing = c == '/'
+        if closing { i += 1 }
+        let from = i
+        while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' { i += 1 }
+        let tag: str = dtl.sub(s, from, i).lower()
+        let attrs = read_attrs(s, mut i)
+        if closing {
+            let up = at
+            while up > 0 && d.nodes[up].tag != tag { up = d.nodes[up].parent }
+            if up > 0 { at = d.nodes[up].parent }
+            continue
+        }
+        if tag.len() == 0 { continue }
+        if has(BLOCKS, tag) { if d.open_one(at, ["p"], ["button", "table", "td", "th", "li", "object"]) is .Some(p) { at = d.nodes[p].parent } }
+        let ends: Option<u64> = match tag {
+            "li" => d.open_one(at, ["li"], ["ul", "ol", "menu"]),
+            "dt" | "dd" => d.open_one(at, ["dt", "dd"], ["dl"]),
+            "option" => d.open_one(at, ["option"], ["select"]),
+            "tr" => d.open_one(at, ["tr"], ["table"]),
+            "td" | "th" => d.open_one(at, ["td", "th"], ["tr", "table"]),
+            "tbody" | "tfoot" => d.open_one(at, ["thead", "tbody"], ["table"]),
+            "a" => d.open_one(at, ["a"], ["td", "th", "table"]),
+            "body" => d.open_one(at, ["head"], ["html"]),
+            _ => .None,
+        }
+        if ends is .Some(e) { at = d.nodes[e].parent }
+        let classes: Vec<str> = []
+        for a in attrs { if a.0 == "class" { classes = dtl.words_of(a.1) } }
+        let id = d.add(at, Node { tag: tag.clone(), attrs, text: "", kids: [], parent: 0, classes })
+        if has(VOID, tag) { continue }
+        if tag == "script" || tag == "style" || tag == "title" || tag == "textarea" {
+            let stop = i
+            while stop < s.len() {
+                stop = (try s.find_from("</", stop)).ok() ?? s.len()
+                if stop + 2 + tag.len() <= s.len() { if s[stop + 2..stop + 2 + tag.len()].lower() == tag { break } }
+                stop = std.num.min(stop + 2, s.len())
+            }
+            let inside = dtl.sub(s, i, stop)
+            let _ = d.add(id, Node { tag: "", attrs: [], text: if tag == "title" || tag == "textarea" { decode(inside) } else { inside }, kids: [], parent: 0, classes: [] })
+            let close = (try s.find_from(">", stop)).ok() ?? s.len()
+            i = std.num.min(close + 1, s.len())
+            continue
+        }
+        at = id
+    }
+    d
+}
+
+/// The attributes of a tag, up to and past its `>`.
+priv fn read_attrs(s: str, mut i: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '>' {
+            i += 1
+            return out
+        }
+        if is_space(b) || b == '/' {
+            i += 1
+            continue
+        }
+        let from = i
+        i += 1
+        while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' && s.byte(i) != '=' { i += 1 }
+        let name: str = dtl.sub(s, from, i).lower()
+        let after = i
+        while after < s.len() && is_space(s.byte(after)) { after += 1 }
+        let value: str = ""
+        if after < s.len() && s.byte(after) == '=' {
+            i = after + 1
+            while i < s.len() && is_space(s.byte(i)) { i += 1 }
+            if i < s.len() && (s.byte(i) == '"' || s.byte(i) == '\'') {
+                let quote: str = if s.byte(i) == '"' { "\"" } else { "'" }
+                let end = (try s.find_from(quote, i + 1)).ok() ?? s.len()
+                value = decode(dtl.sub(s, i + 1, end))
+                i = std.num.min(end + 1, s.len())
+            } else {
+                let begin = i
+                while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' { i += 1 }
+                value = decode(dtl.sub(s, begin, i))
+            }
+        }
+        let known = false
+        for a in out { if a.0 == name { known = true } }
+        if !known { out.push((name, value)) }
+    }
+    out
+}
+
+pub fn Doc.attr(d: Doc, id: u64, name: str) -> Option<str> {
+    for a in d.nodes[id].attrs { if a.0 == name { return .Some(a.1.clone()) } }
+    .None
+}
+
+/// The elements right below one, without templates.
+pub fn Doc.children(d: Doc, id: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in d.nodes[id].kids { if d.nodes[k].tag.len() > 0 && d.nodes[k].tag != "template" { out.push(k) } }
+    out
+}
+
+/// All text below an element, as it is written.
+pub fn Doc.raw_text(d: Doc, id: u64) -> str {
+    let out: str = d.nodes[id].text.clone()
+    for k in d.nodes[id].kids { out.push(d.raw_text(k)) }
+    out
+}
+
+/// Whether an element's `rel` has this word.
+pub fn Doc.has_rel(d: Doc, id: u64, rel: str) -> bool {
+    if d.attr(id, "rel") is .Some(r) { return dtl.words_of(r.lower()).contains(rel) }
+    false
+}
+
+/// The addresses of the links with a `rel`, in order.
+pub fn Doc.links(d: Doc, rel: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..d.nodes.len() {
+        let t = d.nodes[i].tag.clone()
+        if t != "a" && t != "link" && t != "area" { continue }
+        if d.has_rel(i, rel) { if d.attr(i, "href") is .Some(h) { out.push(h) } }
+    }
+    out
+}

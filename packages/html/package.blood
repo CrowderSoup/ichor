@@ -1,0 +1,5 @@
+/// html: reads pages of other sites, tag by tag, and the microformats in them.
+Package {
+    name: "html"
+    deps: [Dep { name: "dtl" }]
+}

@@ -1,0 +1,173 @@
+/// Work that doesn't belong in a page: asking other sites, and telling them. worker.js calls this
+/// after a response that asked for it, and every minute.
+///
+/// Whatever waits is a row with a `next_try_at`. Taking one moves that on five minutes, so that
+/// nobody else takes it meanwhile and it comes back if this never finishes.
+namespace ichor
+
+const MOST_TRIES: i64 = 4
+const AGENT: str = "Mozilla/5.0 (compatible; Ichor)"
+
+/// Does one piece. Says "more" if there may be others.
+pub fn work(req: artery.Request) -> artery.Response needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || ask_one(req.query("spare") == .Some("1"))?
+    artery.Response.text(200, if did { "more" } else { "done" })
+}
+
+/// A time some minutes from now, in SQL.
+pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+$n minutes')" }
+
+/// Takes the row of a table that has waited longest.
+pub fn take(table: str, key: str, also: str) -> Option<artery.Row> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("UPDATE $table SET tries = tries + 1, next_try_at = ${in_minutes(5)} WHERE $key = (SELECT $key FROM $table WHERE next_try_at <= $NOW AND $also ORDER BY next_try_at LIMIT 1) RETURNING *", [])?
+    if rows.len() == 0 { return .None }
+    .Some(artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() })
+}
+
+/// An answer from another site, or why there is none.
+pub struct Reply {
+    status: i64
+    body: str
+    bytes: Vec<u8>
+    content_type: str
+    link: str
+    url: str
+    /// Why there is no answer. `refused` is one that asking again won't change.
+    problem: str
+    refused: bool
+}
+
+pub fn ask(req: artery.Request) -> Reply needs { artery.Fetch } {
+    let given = artery.Request { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
+    given.headers.set("user-agent", AGENT)
+    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", url: req.url.clone(), problem: "", refused: false }
+    try {
+        let res = artery.Fetch.send(given)?
+        let url = res.headers.get("x-ichor-url") ?? req.url.clone()
+        let kind = res.headers.get("content-type") ?? ""
+        Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", url, problem: "", refused: false }
+    } catch {
+        artery.BindingError { reason, .. } => {
+            none.problem = reason.clone()
+            none.refused = reason.contains("refused")
+            none
+        }
+    }
+}
+
+pub fn get_page(url: str) -> Reply needs { artery.Fetch } {
+    let req = artery.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", "text/html, */*;q=0.5")
+    ask(req)
+}
+
+/// A form, sent.
+pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { artery.Fetch } {
+    let out: Vec<str> = []
+    for f in fields { out.push("${dtl.quote(f.0, "")}=${dtl.quote(f.1, "")}") }
+    let body: str = std.text.join(out, "&")
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(body)
+    let req = artery.Request { method: "POST", url: url.clone(), body: bytes.view_of().to_vec() }
+    req.headers.set("content-type", "application/x-www-form-urlencoded")
+    req.headers.set("accept", "application/json, */*;q=0.5")
+    ask(req)
+}
+
+// --- What pages elsewhere say --------------------------------------------------------------
+
+/// Asks a page about itself. With time to `spare`, pages nobody has looked at yet are asked for too.
+priv fn ask_one(spare: bool) -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    if spare {
+        let _ = Db.run("""
+            INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT url, $NOW FROM (
+              SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url
+              FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp') ORDER BY p.published_on DESC)
+            WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1
+            """, [])?
+    }
+    let .Some(row) = take("link_targets", "url", "1")? else { return false }
+    let url = row.text("url")
+    let page = get_page(url)
+    if page.status == 200 {
+        remember(url, page)?
+        return true
+    }
+    let why: str = if page.problem.len() > 0 { page.problem } else { "status ${page.status}" }
+    let stop = page.refused || page.status == 404 || page.status == 410 || row.int("tries") >= MOST_TRIES
+    let _ = Db.run("UPDATE link_targets SET error = ?, next_try_at = ${if stop { "NULL" } else { in_minutes(60) }} WHERE url = ?", [text(why), text(url)])?
+    true
+}
+
+/// Keeps what a page says about itself.
+pub fn remember(url: str, page: Reply) needs { Db } fails { artery.BindingError } {
+    let data = artery.Value.Null
+    let found = if page.content_type.contains("html") { html.about_page(page.body, url, NO_PICTURE) } else { Option<html.About>.None }
+    if found is .Some(a) {
+        let o = Obj.new()
+        o.text("original_url", a.original_url)
+        o.text("summary_excerpt", a.excerpt)
+        o.bool("summary_truncated", a.truncated)
+        o.text("summary_text", dtl.truncate_with(a.text, 2000, "..."))
+        o.raw("summary_html", "null")
+        if a.title.len() > 0 { o.text("title", a.title) } else { o.raw("title", "null") }
+        if a.author_name.len() > 0 { o.text("author_name", a.author_name) }
+        if a.author_url.len() > 0 { o.text("author_url", a.author_url) }
+        if a.author_photo.len() > 0 { o.text("author_photo", a.author_photo) }
+        data = text(o.done())
+    }
+    let _ = Db.run("INSERT INTO link_targets (url, data, fetched_at) VALUES (?, ?, $NOW) ON CONFLICT (url) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at, error = '', next_try_at = NULL", [text(url), data])?
+}
+
+/// Has pages asked about themselves, if they weren't yet.
+pub fn wonder_about(urls: Vec<str>) -> bool needs { Db } fails { artery.BindingError } {
+    let new: Vec<str> = []
+    for u in urls { if html.is_web(u) && !new.contains(quoted(u)) { new.push(quoted(u)) } }
+    if new.len() == 0 { return false }
+    Db.run("INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT value, $NOW FROM json_each(?)", [text(array(new))])?.changes > 0
+}
+
+// --- Photos ---------------------------------------------------------------------------------
+
+/// Copies a photo of a post here. One that can't be had stays in the text as a link.
+priv fn photo_one() -> bool needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let .Some(row) = take("photo_downloads", "id", "1")? else { return false }
+    let id = row.int("id")
+    let post_id = row.int("post_id")
+    let alt = row.text("alt_text")
+    let url = row.text("url")
+    let got = ask(artery.Request { method: "GET", url: url.clone() })
+    let extension = image_extension(got.bytes)
+    if got.status == 200 && extension.len() > 0 && got.bytes.len() < 2000000 {
+        let file = store_image(got.bytes, extension, alt)?
+        let _ = Db.run("INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'post', ?1, ?2, 'photo', COUNT(*) FROM attachments WHERE owner_type = 'post' AND owner_id = ?1", [int(post_id), int(file)])?
+        let _ = Db.run("DELETE FROM photo_downloads WHERE id = ?", [int(id)])?
+        return true
+    }
+    if row.int("tries") < MOST_TRIES && !got.refused {
+        let _ = Db.run("UPDATE photo_downloads SET next_try_at = ${in_minutes(1)} WHERE id = ?", [int(id)])?
+        return true
+    }
+    let _ = Db.run("UPDATE posts SET content = content || char(10) || ? || char(10) WHERE id = ?", [text("![${if alt.len() > 0 { alt } else { "Photo" }}]($url)"), int(post_id)])?
+    let _ = Db.run("DELETE FROM photo_downloads WHERE id = ?", [int(id)])?
+    true
+}
+
+/// The kind of picture some bytes are, by how they begin, or "".
+pub fn image_extension(b: Vec<u8>) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
+    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' && b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
+    ""
+}
+
+/// Puts a picture with the uploads. Its row's id.
+pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { Db, Files } fails { artery.BindingError } {
+    let named = Db.query("SELECT 'uploads/image/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
+    let key: str = "${named[0].text("name")}.$extension"
+    let _ = Files.put("media/$key", bytes, if extension == "avif" { "image/avif" } else { content_type(".$extension") })?
+    Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES ('image', ?, ?, $NOW)", [text(key), text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
+}

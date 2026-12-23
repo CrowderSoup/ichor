@@ -1,0 +1,454 @@
+/// Microformats: what a page says about itself, for machines. This follows mf2py, so that a like
+/// shows the same title here as in webstead.
+namespace html
+
+/// A property's value. `item` is where a thing with properties of its own is in `Mf2.items`.
+pub struct Mf2Value {
+    value: str
+    item: Option<u64>
+}
+
+pub struct Mf2Item {
+    types: Vec<str>
+    props: Vec<(str, Vec<Mf2Value>)>
+}
+
+pub struct Mf2 {
+    items: Vec<Mf2Item>
+    /// The items that aren't inside others.
+    top: Vec<u64>
+    priv doc: Doc
+    priv base: str
+}
+
+pub fn Mf2Item.is_a(m: Mf2Item, type_: str) -> bool { m.types.contains(type_) }
+
+pub fn Mf2Item.first(m: Mf2Item, name: str) -> Option<Mf2Value> {
+    for p in m.props { if p.0 == name && p.1.len() > 0 { return .Some(p.1[0].clone()) } }
+    .None
+}
+
+/// The first value of a property as text, or "".
+pub fn Mf2Item.text(m: Mf2Item, name: str) -> str { if m.first(name) is .Some(v) { v.value } else { "" } }
+
+priv fn put(mut all: Vec<(str, Vec<Mf2Value>)>, name: str, move values: Vec<Mf2Value>) {
+    for i in 0..all.len() {
+        if all[i].0 == name {
+            for v in values { all[i].1.push(v.clone()) }
+            return
+        }
+    }
+    all.push((name.clone(), values))
+}
+
+/// `u-like-of` is ("u", "like-of"). Only lower case letters count, with digits allowed in a first part.
+priv fn split_class(c: str) -> Option<(str, str)> {
+    let dash = (try c.find("-")).ok() ?? c.len()
+    if dash == c.len() { return .None }
+    let kind = dtl.sub(c, 0, dash)
+    if !(kind == "h" || kind == "p" || kind == "u" || kind == "e" || kind == "dt") { return .None }
+    let name = dtl.sub(c, dash + 1, c.len())
+    let parts = name.split("-")
+    for i in 0..parts.len() {
+        if parts[i].len() == 0 { return .None }
+        for k in 0..parts[i].len() {
+            let b = parts[i].byte(k)
+            if !((b >= 'a' && b <= 'z') || (is_digit(b) && i == 0 && parts.len() > 1)) { return .None }
+        }
+    }
+    .Some((kind, name))
+}
+
+priv fn roots(classes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in classes { if split_class(c) is .Some(p) { if p.0 == "h" && !out.contains(c) { out.push(c.clone()) } } }
+    out
+}
+
+/// What the class names of the first microformats became.
+priv fn old_root(c: str) -> Option<str> {
+    let found: str = match c {
+        "hentry" => "h-entry",
+        "vcard" => "h-card",
+        "hfeed" => "h-feed",
+        "vevent" => "h-event",
+        "hreview" => "h-review",
+        "hrecipe" => "h-recipe",
+        "hproduct" => "h-product",
+        "hresume" => "h-resume",
+        "hreview-aggregate" => "h-review-aggregate",
+        "adr" => "h-adr",
+        "geo" => "h-geo",
+        _ => return .None,
+    }
+    .Some(found)
+}
+
+priv fn old_property(root: str, c: str) -> Vec<str> {
+    match root {
+        "hentry" => match c {
+            "category" => ["p-category"],
+            "entry-title" => ["p-name"],
+            "published" => ["dt-published"],
+            "entry-content" => ["e-content"],
+            "entry-summary" => ["p-summary"],
+            "author" => ["p-author", "h-card"],
+            "geo" => ["p-geo", "h-geo"],
+            "updated" => ["dt-updated"],
+            _ => [],
+        },
+        "vcard" => match c {
+            "fn" => ["p-name"],
+            "url" => ["u-url"],
+            "photo" => ["u-photo"],
+            "logo" => ["u-logo"],
+            "uid" => ["u-uid"],
+            "email" => ["u-email"],
+            "note" => ["p-note"],
+            "nickname" => ["p-nickname"],
+            "org" => ["p-org"],
+            "adr" => ["p-adr", "h-adr"],
+            "geo" => ["p-geo", "h-geo"],
+            "title" => ["p-job-title"],
+            "role" => ["p-role"],
+            "category" => ["p-category"],
+            "given-name" | "family-name" | "additional-name" | "tel" | "label" | "locality" | "region" => ["p-$c"],
+            _ => [],
+        },
+        "hfeed" => match c {
+            "category" => ["p-category"],
+            "site-description" | "description" => ["p-summary"],
+            "site-title" | "title" => ["p-name"],
+            _ => [],
+        },
+        "vevent" => match c {
+            "summary" => ["p-name"],
+            "dtstart" => ["dt-start"],
+            "dtend" => ["dt-end"],
+            "duration" => ["dt-duration"],
+            "description" => ["p-description"],
+            "url" => ["u-url"],
+            "category" => ["p-category"],
+            "location" => ["p-location"],
+            _ => [],
+        },
+        _ => [],
+    }
+}
+
+priv fn has_old_root(classes: Vec<str>) -> bool {
+    for c in classes { if old_root(c).is_some() { return true } }
+    false
+}
+
+/// Gives the elements inside an old microformat the class names of today.
+priv fn renew(mut d: Doc, id: u64, olds: Vec<str>) {
+    for k in d.children(id) {
+        let before = d.nodes[k].classes.clone()
+        let after: Vec<str> = []
+        for c in before {
+            let is_property = if split_class(c) is .Some(p) { p.0 != "h" } else { false }
+            if !is_property { after.push(c.clone()) }
+        }
+        for root in olds {
+            for c in before { for n in old_property(root, c) { if !after.contains(n) { after.push(n.clone()) } } }
+            if root == "hentry" && d.has_rel(k, "bookmark") && !after.contains("u-url") { after.push("u-url") }
+        }
+        d.nodes[k].classes = after
+        if roots(before).len() == 0 && !has_old_root(before) { renew(mut d, k, olds) }
+    }
+}
+
+// --- Text -----------------------------------------------------------------------------------
+
+/// A piece of an element's text: words, or a break that counts as `lines` newlines.
+priv enum Piece {
+    Words(str)
+    Break(u64)
+    Pre
+    PreEnd
+}
+
+priv fn is_words(p: Piece, s: str) -> bool { if p is .Words(w) { w == s } else { false } }
+
+priv fn one_space(s: str) -> str {
+    let out: str = ""
+    let spaces = false
+    for c in s.chars() {
+        let space = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if space { if !spaces { out.push(" ") } } else { out.push_scalar(c) }
+        spaces = space
+    }
+    out
+}
+
+priv fn pieces(d: Doc, id: u64, base: str, images: bool, sources: bool, mut out: Vec<Piece>) {
+    let tag = d.nodes[id].tag.clone()
+    match tag {
+        "" => out.push(Piece.Words(one_space(d.nodes[id].text))),
+        "script" | "style" | "template" => {}
+        "pre" => {
+            out.push(Piece.Pre)
+            out.push(Piece.Words(d.raw_text(id)))
+            out.push(Piece.PreEnd)
+        }
+        "br" => out.push(Piece.Words("\n")),
+        _ => {
+            if tag == "img" && images {
+                let value = d.attr(id, "alt")
+                if value.is_none() && sources { if d.attr(id, "src") is .Some(src) { value = .Some(absolute(base, src)) } }
+                if value is .Some(v) {
+                    out.push(Piece.Words(" "))
+                    out.push(Piece.Words(v))
+                    out.push(Piece.Words(" "))
+                }
+                return
+            }
+            if tag == "p" { out.push(Piece.Break(1)) }
+            for k in d.nodes[id].kids { pieces(d, k, base, images, sources, mut out) }
+            if tag == "p" {
+                out.push(Piece.Break(0))
+                out.push(Piece.Words("\n"))
+            }
+        }
+    }
+}
+
+/// The text of an element as someone would read it, with pictures as their descriptions.
+pub fn Doc.text_of(d: Doc, id: u64, base: str, images: bool, sources: bool) -> str {
+    let found: Vec<Piece> = []
+    pieces(d, id, base, images, sources, mut found)
+    let all: Vec<Piece> = []
+    for p in found { if !is_words(p, "") { all.push(p.clone()) } }
+    let n = all.len()
+    for i in 0..n {
+        if !is_words(all[i], " ") { continue }
+        let drop = i == 0 || i + 1 == n
+        if !drop { drop = is_words(all[i - 1], " ") || all[i - 1] is .Break(_) || is_words(all[i + 1], " ") || all[i + 1] is .Break(_) }
+        if drop { all[i] = Piece.Words("") }
+    }
+    let from: u64 = 0
+    let to = n
+    while from < to && is_blank(all[from]) { from += 1 }
+    while to > from && is_blank(all[to - 1]) { to -= 1 }
+    let text: str = ""
+    let count: u64 = 0
+    let after_line = false
+    for i in from..to {
+        match all[i] {
+            .Break(lines) => {
+                count = std.num.max(lines, count)
+                after_line = false
+            }
+            .Pre => {
+                while text.ends_with(" ") { text = dtl.sub(text, 0, text.len() - 1) }
+                after_line = false
+            }
+            .PreEnd => after_line = false,
+            .Words(w) => {
+                let word = w.clone()
+                if i == from { word = word.trim_start() }
+                if i + 1 == to { word = word.trim_end() }
+                if count > 0 || after_line { while word.starts_with(" ") { word = dtl.sub(word, 1, word.len()) } }
+                for _ in 0..count { text.push("\n") }
+                text.push(word)
+                count = 0
+                after_line = word == "\n"
+            }
+        }
+    }
+    text
+}
+
+priv fn is_blank(p: Piece) -> bool {
+    match p {
+        .Words(w) => w.trim().len() == 0,
+        .Break(_) => true,
+        _ => false,
+    }
+}
+
+priv fn absolute(base: str, url: str) -> str { if url.starts_with("https://") || url.starts_with("http://") { url.clone() } else { join_url(base, url) } }
+
+// --- Values ---------------------------------------------------------------------------------
+
+/// The value-class pattern: parts marked `value` make up the whole.
+priv fn value_parts(d: Doc, id: u64) -> Option<str> {
+    let out: Option<str> = .None
+    for k in d.children(id) {
+        let titled = d.nodes[k].classes.contains("value-title")
+        if !titled && !d.nodes[k].classes.contains("value") { continue }
+        let part: str = if titled { d.attr(k, "title") ?? "" } else { d.raw_text(k) }
+        out = .Some("${out ?? ""}$part")
+    }
+    out
+}
+
+/// The first of some attributes that an element of this kind has.
+priv fn attr_for(d: Doc, id: u64, wanted: Vec<(str, str)>) -> Option<str> {
+    for w in wanted { if d.nodes[id].tag == w.0 { if d.attr(id, w.1) is .Some(v) { return .Some(v) } } }
+    .None
+}
+
+priv fn p_value(d: Doc, id: u64, base: str) -> str {
+    if value_parts(d, id) is .Some(v) { return v }
+    if attr_for(d, id, [("abbr", "title"), ("link", "title"), ("data", "value"), ("input", "value"), ("img", "alt"), ("area", "alt")]) is .Some(v) { return v }
+    d.text_of(id, base, true, true)
+}
+
+priv fn u_value(d: Doc, id: u64, base: str) -> str {
+    let links = attr_for(d, id, [("a", "href"), ("area", "href"), ("link", "href"), ("img", "src"), ("audio", "src"), ("video", "src"), ("source", "src"), ("iframe", "src"), ("video", "poster"), ("object", "data")])
+    if links is .Some(v) { return absolute(base, v) }
+    if value_parts(d, id) is .Some(v) { return absolute(base, v) }
+    if attr_for(d, id, [("abbr", "title"), ("data", "value"), ("input", "value")]) is .Some(v) { return absolute(base, v) }
+    absolute(base, d.text_of(id, base, false, true))
+}
+
+priv fn dt_value(d: Doc, id: u64) -> str {
+    if attr_for(d, id, [("time", "datetime"), ("ins", "datetime"), ("del", "datetime"), ("abbr", "title"), ("data", "value"), ("input", "value")]) is .Some(v) { return v }
+    if value_parts(d, id) is .Some(v) { return v }
+    d.text_of(id, "", false, true)
+}
+
+// --- What isn't marked but clear --------------------------------------------------------------
+
+priv fn implied_name(d: Doc, id: u64, base: str) -> str {
+    let wanted: Vec<(str, str)> = [("img", "alt"), ("area", "alt"), ("abbr", "title")]
+    if attr_for(d, id, wanted) is .Some(v) { if v.len() > 0 { return v } }
+    let child: Option<u64> = .None
+    let kids = d.children(id)
+    if kids.len() == 1 {
+        if roots(d.nodes[kids[0]].classes).len() == 0 {
+            child = .Some(kids[0])
+            let t = d.nodes[kids[0]].tag.clone()
+            let grand = d.children(kids[0])
+            if t != "img" && t != "area" && t != "abbr" && grand.len() == 1 {
+                child = if roots(d.nodes[grand[0]].classes).len() == 0 { .Some(grand[0]) } else { .None }
+            }
+        }
+    }
+    if child is .Some(k) { if attr_for(d, k, wanted) is .Some(v) { if v.len() > 0 { return v } } }
+    d.text_of(id, base, true, false)
+}
+
+/// The only child with a tag, or the only child's only child with it.
+priv fn only_child(d: Doc, id: u64, tags: Vec<str>) -> Option<u64> {
+    let kids = d.children(id)
+    if single(d, kids, tags) is .Some(k) { return .Some(k) }
+    if kids.len() == 1 && roots(d.nodes[kids[0]].classes).len() == 0 { return single(d, d.children(kids[0]), tags) }
+    .None
+}
+
+priv fn single(d: Doc, kids: Vec<u64>, tags: Vec<str>) -> Option<u64> {
+    for t in tags {
+        let found: Vec<u64> = []
+        for k in kids { if d.nodes[k].tag == t { found.push(k) } }
+        if found.len() == 1 && roots(d.nodes[found[0]].classes).len() == 0 { return .Some(found[0]) }
+    }
+    .None
+}
+
+priv fn implied_photo(d: Doc, id: u64, base: str) -> Option<str> {
+    let wanted: Vec<(str, str)> = [("img", "src"), ("object", "data")]
+    if attr_for(d, id, wanted) is .Some(v) { return .Some(absolute(base, v)) }
+    if only_child(d, id, ["img", "object"]) is .Some(k) { if attr_for(d, k, wanted) is .Some(v) { return .Some(absolute(base, v)) } }
+    .None
+}
+
+priv fn implied_url(d: Doc, id: u64, base: str) -> Option<str> {
+    let wanted: Vec<(str, str)> = [("a", "href"), ("area", "href")]
+    if attr_for(d, id, wanted) is .Some(v) { return .Some(absolute(base, v)) }
+    if only_child(d, id, ["a", "area"]) is .Some(k) { if attr_for(d, k, wanted) is .Some(v) { return .Some(absolute(base, v)) } }
+    .None
+}
+
+// --- Items ----------------------------------------------------------------------------------
+
+/// What was marked inside an item, which decides what is left to imply.
+priv struct Seen {
+    text: bool
+    url: bool
+    item: bool
+}
+
+priv fn read_item(mut m: Mf2, id: u64) -> u64 {
+    let types = roots(m.doc.nodes[id].classes)
+    let old = types.len() == 0
+    if old {
+        let olds: Vec<str> = []
+        for c in m.doc.nodes[id].classes { if old_root(c) is .Some(n) { olds.push(c.clone()); types.push(n) } }
+        let d = std.mem.replace(mut m.doc, Doc { nodes: [] })
+        renew(mut d, id, olds)
+        m.doc = d
+    }
+    types.sort()
+    let props: Vec<(str, Vec<Mf2Value>)> = []
+    let seen = Seen { text: false, url: false, item: false }
+    for k in m.doc.children(id) { read_props(mut m, k, mut props, mut seen) }
+    if !old {
+        let have: Vec<str> = []
+        for p in props { have.push(p.0.clone()) }
+        if !have.contains("name") && !seen.text && !seen.item { put(mut props, "name", [Mf2Value { value: implied_name(m.doc, id, m.base), item: .None }]) }
+        if !seen.url && !seen.item {
+            if !have.contains("photo") { if implied_photo(m.doc, id, m.base) is .Some(v) { put(mut props, "photo", [Mf2Value { value: v, item: .None }]) } }
+            if !have.contains("url") { if implied_url(m.doc, id, m.base) is .Some(v) { put(mut props, "url", [Mf2Value { value: v, item: .None }]) } }
+        }
+    }
+    m.items.push(Mf2Item { types, props })
+    m.items.len() - 1
+}
+
+priv fn read_props(mut m: Mf2, id: u64, mut props: Vec<(str, Vec<Mf2Value>)>, mut seen: Seen) {
+    let classes = m.doc.nodes[id].classes.clone()
+    let is_item = roots(classes).len() > 0 || has_old_root(classes)
+    if is_item { seen.item = true }
+    let done: Vec<str> = []
+    for kind in ["p", "u", "dt", "e"] {
+        for c in classes {
+            let .Some(p) = split_class(c) else { continue }
+            if p.0 != kind || done.contains(c) { continue }
+            done.push(c.clone())
+            if kind == "u" { seen.url = true } else if kind != "dt" { seen.text = true }
+            let value: str = match kind {
+                "u" => u_value(m.doc, id, m.base),
+                "dt" => dt_value(m.doc, id),
+                "e" => m.doc.text_of(id, m.base, true, true),
+                _ => p_value(m.doc, id, m.base),
+            }
+            let item: Option<u64> = .None
+            if is_item {
+                let made = read_item(mut m, id)
+                item = .Some(made)
+                // An item stands for its own name or address where it has one.
+                let own: Option<Mf2Value> = if kind == "p" { m.items[made].first("name") } else if kind == "u" { m.items[made].first("url") } else { .None }
+                if own is .Some(v) { value = v.value }
+            }
+            put(mut props, p.1, [Mf2Value { value, item }])
+        }
+    }
+    // An item that is no property is a child. Nothing here needs those.
+    if !is_item { for k in m.doc.children(id) { read_props(mut m, k, mut props, mut seen) } }
+}
+
+priv fn read_top(mut m: Mf2, id: u64) {
+    let classes = m.doc.nodes[id].classes.clone()
+    if roots(classes).len() > 0 || has_old_root(classes) {
+        let made = read_item(mut m, id)
+        m.top.push(made)
+        return
+    }
+    for k in m.doc.children(id) { read_top(mut m, k) }
+}
+
+/// Reads a page's microformats. `url` is where the page is.
+pub fn microformats(doc: Doc, url: str) -> Mf2 {
+    let base = url.clone()
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].tag != "base" { continue }
+        if doc.attr(i, "href") is .Some(h) { if h.len() > 0 { base = join_url(url, h) } }
+        break
+    }
+    let m = Mf2 { items: [], top: [], doc: doc.clone(), base }
+    read_top(mut m, 0)
+    m
+}

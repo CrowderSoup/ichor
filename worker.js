@@ -1,0 +1,90 @@
+// The Worker: Artery's, plus what it has no way to do yet. That is work after a response and once
+// a minute, and care with requests to addresses that strangers give us.
+import app from "./build/worker.js";
+import { isPublic } from "./public_address.js";
+
+const MAX_BYTES = 2_000_000;
+const TIMEOUT = 10_000;
+const HOPS = 5;
+const send = globalThis.fetch;
+let allowLocal = false;
+
+async function start(response) {
+	const chunks = [];
+	let size = 0;
+	if (response.body) {
+		const reader = response.body.getReader();
+		while (size < MAX_BYTES) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			chunks.push(value.subarray(0, MAX_BYTES - size));
+			size += value.length;
+		}
+		if (size >= MAX_BYTES) reader.cancel().catch(() => {});
+	}
+	return new Uint8Array(await new Blob(chunks).arrayBuffer());
+}
+
+// Every request the app makes goes through here: public addresses only, at each redirect too, ten
+// seconds at most, and the first 2 MB. x-ichor-url says where it ended up.
+globalThis.fetch = async (input, init = {}) => {
+	let url = new URL(input);
+	let { method = "GET", body } = init;
+	const headers = new Headers(init.headers);
+	const signal = AbortSignal.timeout(TIMEOUT);
+	for (let hop = 0; hop <= HOPS; hop++) {
+		if (!allowLocal && !isPublic(url)) throw new Error("refused: not a public address");
+		const response = await send(url, { method, headers, body, redirect: "manual", signal });
+		const to = response.headers.get("location");
+		if ([301, 302, 303, 307, 308].includes(response.status) && to) {
+			await response.body?.cancel();
+			const next = new URL(to, url);
+			if (next.origin !== url.origin) headers.delete("authorization");
+			if (response.status < 307 && method !== "GET") {
+				method = "GET";
+				body = undefined;
+				headers.delete("content-type");
+			}
+			url = next;
+			continue;
+		}
+		let bytes = await start(response);
+		const out = new Headers(response.headers);
+		for (const name of ["content-encoding", "content-length", "set-cookie"]) out.delete(name);
+		const charset = /charset="?([\w-]+)/i.exec(out.get("content-type") ?? "")?.[1];
+		if (charset && !/^utf-?8$/i.test(charset)) {
+			try {
+				bytes = new TextEncoder().encode(new TextDecoder(charset).decode(bytes));
+			} catch {}
+		}
+		out.set("x-ichor-url", url.href);
+		return new Response([204, 205, 304].includes(response.status) ? null : bytes, { status: response.status, headers: out });
+	}
+	throw new Error("too many redirects");
+};
+
+/** Does waiting work, one piece per call, so that each gets a fresh start. */
+async function work(env, ctx, { most, spare = false }) {
+	for (let i = 0; i < most; i++) {
+		const request = new Request(`https://ichor.internal/_ichor/work${spare ? "?spare=1" : ""}`, { method: "POST" });
+		const response = await app.fetch(request, env, ctx);
+		if (response.status !== 200 || (await response.text()) !== "more") return;
+	}
+}
+
+export default {
+	async fetch(request, env, ctx) {
+		allowLocal = env.ALLOW_LOCAL === "1";
+		if (new URL(request.url).pathname.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
+		const response = await app.fetch(request, env, ctx);
+		if (!response.headers.has("x-ichor-work")) return response;
+		ctx.waitUntil(work(env, ctx, { most: 10 }));
+		const out = new Response(response.body, response);
+		out.headers.delete("x-ichor-work");
+		return out;
+	},
+	async scheduled(_event, env, ctx) {
+		allowLocal = env.ALLOW_LOCAL === "1";
+		await work(env, ctx, { most: 20, spare: true });
+	},
+};
