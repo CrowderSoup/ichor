@@ -188,7 +188,7 @@ get(THEMES)
 live = one("SELECT active_theme AS a FROM site")["a"]
 META = json.dumps({"slug": "broth", "label": "Broth", "version": "1"})
 HOME = "<!doctype html><title>x</title><p>Broth says {{ settings.title }}</p>"
-FILES = {"theme.json": META, "templates/base.html": HOME, "templates/core/index.html": HOME, "static/a.css": "p{}", "README.md": "no", "templates/.hidden": "no"}
+FILES = {"theme.json": META, "templates/base.html": HOME, "templates/core/index.html": HOME, "static/a.css": "p{}", "static/img/favicon.svg": "<svg>broth</svg>", "README.md": "no", "templates/.hidden": "no"}
 upload(pack(FILES, "broth-main/"))
 check("a zip becomes a draft", theme() and theme()["draft_id"] and not theme()["published_id"] and one("SELECT active_theme AS a FROM site")["a"] == live, theme())
 body = get(THEMES)
@@ -200,6 +200,7 @@ act(200, "publish", revision=theme()["draft_id"])
 check("publishing isn't activating", theme()["published_id"] and not theme()["draft_id"] and "Broth says" not in http_("/")[1], theme())
 send(THEMES, 400, {"action": "activate", "slug": "broth", "active": "something-else", "revision": theme()["published_id"]})
 act(200, "activate", revision=theme()["published_id"])
+check("apps that only ask for /favicon.ico get the theme's icon", "<svg>broth</svg>" in http_(http_("/favicon.ico")[2]["Location"])[1], http_("/favicon.ico")[2])
 check("activating is", "Broth says Soup" in http_("/")[1])
 first = theme()["published_id"]
 got = download(f"{THEMES}broth/{first}.zip")
