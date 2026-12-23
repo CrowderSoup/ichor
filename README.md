@@ -17,15 +17,16 @@ Django templates, edited over MCP while the site is up.
   revision; drafts have preview links, publishing is one pointer change, and any revision can come
   back. The built-in theme takes over when a stored one can't be read.
 - MCP at `/mcp`: webstead's eleven theme tools, with the same schemas and messages.
-- Pages: home, posts and their listing, pages, `/writing/`, `/now/`, `/about/`, tags, redirects,
-  RSS, sitemap, robots, favicon and uploads.
+- Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
+  `/about/`, tags, redirects, RSS, sitemap, robots, favicon and uploads. Commits, versions,
+  activities and goals are shown when they are in the database.
 
 ## What doesn't yet
 
-- `/stream/`, `/projects/` and what they feed the homepage. They count as pages the theme doesn't have.
 - Signing in, the admin, IndieAuth, Micropub, webmentions, comments. Nothing but themes can be
   edited except in the database. MCP takes tokens from the `tokens` table, by their sha256.
-- Mastodon, Strava, Forgejo, analytics, goals, the other MCP tools and an importer from webstead.
+- Collecting from Mastodon, Strava, GitHub and Forgejo, analytics, the other MCP tools and an
+  importer from webstead.
 - MCP rate limits and the request log.
 - Time zones other than UTC. `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't.
 - Theme files that no revision uses any more are never deleted from storage.
@@ -49,8 +50,8 @@ The last two need a Python with webstead's dependencies.
 
 ## Where things are
 
-- `app/`: the site. `site.blood` is what every page gets, `pages.blood` the pages, `store.blood`
-  and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server.
+- `app/`: the site. `site.blood` is what every page gets, `pages.blood`, `stream.blood` and
+  `projects.blood` the pages, `store.blood` and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `migrations/`: the D1 database. `dev/seed/` is only for local use.

@@ -63,7 +63,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     let c = open_site(req)?
     let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path = ? LIMIT 1", [text(path)])?
     let theme_has = false
-    for name in ["writing", "now", "about"] { if path == "/$name/" && c.is_on(name) { theme_has = true } }
+    for name in THEME_PAGES { if path == "/$name/" && c.is_on(name) { theme_has = true } }
     if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }
 
     match path {
@@ -80,16 +80,22 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         "/writing/" => { if c.is_on("writing") { return writing(mut c)? } }
         "/now/" => { if c.is_on("now") { return theme_page(mut c, "now")? } }
         "/about/" => { if c.is_on("about") { return theme_page(mut c, "about")? } }
-        "/stream/" => return moved(302, c.posts_index()),
+        "/projects/" => { if c.is_on("projects") { return projects(mut c)? } }
+        "/stream/" => { if c.is_on("stream") { return stream(mut c)? } }
         _ => {}
     }
-    for name in ["writing", "now", "about"] { if path == "/$name" && c.is_on(name) { return moved(302, "/$name/") } }
+    if path == "/stream/" || path == "/stream" && !c.is_on("stream") { return c.redirect_keeping(c.posts_index(), ["kind", "tag"]) }
+    for name in THEME_PAGES { if path == "/$name" && c.is_on(name) { return moved(302, "$path/${c.query}") } }
+    if c.is_on("project") {
+        if one_part(path, "/projects/", "/") is .Some(slug) { return project(mut c, slug)? }
+        if one_part(path, "/projects/", "").is_some() { return moved(302, "$path/${c.query}") }
+    }
     if one_part(path, "/page/", "/") is .Some(slug) { return page(mut c, slug)? }
     if one_part(path, "/blog/post/", "/") is .Some(slug) { return post(mut c, slug)? }
     if one_part(path, "/blog/post/", "") is .Some(slug) { return post(mut c, slug)? }
     if one_part(path, "/blog/tag/", "") is .Some(tag) {
         let rows = Db.query("SELECT 1 AS n FROM tags WHERE tag = ?", [text(tag)])?
-        if rows.len() > 0 { return moved(301, "${c.posts_index()}?tag=$tag") }
+        if rows.len() > 0 { return moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") }
     }
     // Django adds a missing last slash when that address exists.
     if path == "/blog" || one_part(path, "/page/", "").is_some() { return moved(301, "$path/") }

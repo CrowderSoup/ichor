@@ -1,0 +1,98 @@
+/// Days, weeks and numbers as text. A day is its number since 1970 in UTC, and weeks start on Monday.
+namespace ichor
+
+pub fn day_of(at: dtl.DateTime) -> i64 { std.i64.div_floor(at.seconds(), 86400) }
+
+/// The day of a date or a time as the database writes it.
+pub fn day_in(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { day_of(at) } else { 0 } }
+
+/// 1970 began on a Thursday.
+pub fn monday(day: i64) -> i64 { day - std.i64.rem_floor(day + 3, 7) }
+
+/// A date without a time.
+pub fn date_of(day: i64) -> dtl.DateTime {
+    let d = std.time.civil_from_days(day)
+    dtl.DateTime { year: d.year, month: d.month, day: d.day }
+}
+
+/// `2026-12-22`, which sorts before every time on that day.
+pub fn day_text(day: i64) -> str { dtl.iso(date_of(day), "T") }
+
+/// `1234.5` as `1,234.5`, rounded as Python does it.
+pub fn grouped(x: f64, places: u64) -> str {
+    let s: str = std.text.fmt_f64_fixed_ties_even(x, places)
+    dtl.float_format(s, places.to_i64(), true) ?? s
+}
+
+/// Hours and minutes: `1:05`.
+pub fn hours_minutes(seconds: i64) -> str {
+    let minutes = dtl.round_even(seconds.to_f64() / 60.0)
+    "${minutes / 60}:${dtl.pad(minutes % 60, 2)}"
+}
+
+const METERS_PER_MILE: f64 = 1609.34
+const FEET_PER_METER: f64 = 3.28084
+
+/// Meters in the site's units, and the unit.
+pub fn distance_value(meters: f64, units: str) -> (f64, str) { if units == "metric" { (meters / 1000.0, "km") } else { (meters / METERS_PER_MILE, "mi") } }
+
+pub fn elevation_value(meters: f64, units: str) -> (f64, str) { if units == "metric" { (meters, "m") } else { (meters * FEET_PER_METER, "ft") } }
+
+/// Like `10.6 mi`.
+pub fn distance_text(meters: f64, units: str) -> str {
+    let v = distance_value(meters, units)
+    "${grouped(v.0, 1)} ${v.1}"
+}
+
+/// Like `312 ft`.
+pub fn elevation_text(meters: f64, units: str) -> str {
+    let v = elevation_value(meters, units)
+    "${grouped(v.0, 0)} ${v.1}"
+}
+
+/// Commit subjects that say nothing to a reader: merges, fixups, dependency updates.
+pub fn is_noise(subject: str) -> bool {
+    let s: str = subject.lower()
+    if s.len() == 0 || s == "\n" { return true }
+    if s.starts_with("merge ") {
+        let rest = dtl.sub(s, 6, s.len())
+        for what in ["pull request", "branches", "branch", "tag", "commit", "remote-tracking branch"] {
+            if rest.starts_with(what) && !word_at(rest, what.len()) { return true }
+        }
+        // merge main into feature
+        let words = rest.split(" ")
+        if words.len() >= 3 && is_word(words[0]) && words[1] == "into" && words[2].len() > 0 { return true }
+    }
+    for what in ["fixup!", "squash!", "amend!"] { if s.starts_with(what) { return true } }
+    if s.starts_with("wip") && s.trim_bytes({ b => b == '.' || b == '!' || b == '\n' }) == "wip" { return true }
+    for kind in ["chore", "build", "fix"] {
+        for what in ["(deps)", "(deps-dev)"] {
+            for end in [":", "!:"] { if s.starts_with("$kind$what$end") { return true } }
+        }
+    }
+    // bump x from 1 to 2, perhaps after "chore(x): "
+    let from: u64 = 0
+    if (try s.find(": bump ")).ok() is .Some(at) { if is_prefix(dtl.sub(s, 0, at)) { from = at + 2 } }
+    let words = dtl.sub(s, from, s.len()).split(" ")
+    words.len() >= 6 && words[0] == "bump" && is_word(words[1]) && words[2] == "from" && is_word(words[3]) && words[4] == "to" && words[5].len() > 0
+}
+
+priv fn is_word(s: str) -> bool { s.len() > 0 && !s.contains("\t") && !s.contains("\n") }
+
+priv fn word_byte(b: u8) -> bool { b == '_' || b >= 128 || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+
+priv fn word_at(s: str, at: u64) -> bool { at < s.len() && word_byte(s.byte(at)) }
+
+/// `feat`, `feat(api)` or `feat(api)!`.
+priv fn is_prefix(s: str) -> bool {
+    let end = s.len()
+    if s.ends_with("!") { end -= 1 }
+    let name = end
+    if end > 0 && s.byte(end - 1) == ')' {
+        name = (try s.find("(")).ok() ?? 0
+        if (try s.find(")")).ok() != .Some(end - 1) { return false }
+    }
+    if name == 0 { return false }
+    for i in 0..name { if !word_byte(s.byte(i)) { return false } }
+    true
+}

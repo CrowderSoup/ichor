@@ -133,10 +133,15 @@ pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files } fails { artery.
     c
 }
 
-/// Whether the theme switches on one of the pages that need a template of its own. The stream and
-/// the project pages aren't here yet, so they are off whatever the theme has.
+/// The pages a theme switches on by having a template for them. A project's own page is one more,
+/// "project", whose address takes a slug.
+pub const THEME_PAGES: [str; 5] = ["projects", "stream", "writing", "now", "about"]
+
 pub fn Ctx.is_on(c: Ctx, page: str) -> bool {
     match page {
+        "projects" => c.theme.has("projects/index.html"),
+        "project" => c.theme.has("projects/detail.html"),
+        "stream" => c.theme.has("blog/stream.html"),
         "writing" => c.theme.has("blog/archive.html"),
         "now" => c.theme.has("core/now.html"),
         "about" => c.theme.has("core/about.html"),
@@ -144,11 +149,31 @@ pub fn Ctx.is_on(c: Ctx, page: str) -> bool {
     }
 }
 
+/// Whether the page with this slug is shown at /<slug>/ and not at /page/<slug>/.
+pub fn Ctx.has_moved(c: Ctx, slug: str) -> bool { (slug == "projects" || slug == "now" || slug == "about") && c.is_on(slug) }
+
 pub fn Ctx.setting(c: Ctx, name: str) -> str { text_at(c.r.heap, c.settings, name) }
 
-pub fn Ctx.home_feed(c: Ctx) -> bool { c.setting("home_feed_mode") == "home" }
+/// Whether the homepage has the full listing. With a stream, that is the only one.
+pub fn Ctx.home_feed(c: Ctx) -> bool { !c.is_on("stream") && c.setting("home_feed_mode") == "home" }
 
-pub fn Ctx.posts_index(c: Ctx) -> str { if c.home_feed() { "/" } else { "/blog/" } }
+pub fn Ctx.posts_index(c: Ctx) -> str { if c.is_on("stream") { "/stream/" } else if c.home_feed() { "/" } else { "/blog/" } }
+
+/// A 302 that takes some of the query along, and a theme preview.
+pub fn Ctx.redirect_keeping(c: Ctx, url: str, names: Vec<str>) -> artery.Response {
+    let kept: Vec<(str, str)> = []
+    let all: Vec<str> = names.clone()
+    all.push("theme_preview")
+    for n in all { for p in c.params { if p.0 == n { kept.push((n.clone(), p.1.clone())) } } }
+    moved(302, if kept.len() > 0 { "$url?${query_of(kept)}" } else { url.clone() })
+}
+
+/// `a=1&b=x,y`, encoded.
+pub fn query_of(pairs: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for p in pairs { out.push("${p.0}=${dtl.quote(p.1, ", ").replace(" ", "+")}") }
+    std.text.join(out, "&")
+}
 
 pub fn Ctx.set_text(mut c: Ctx, name: str, move s: str) {
     let v = c.r.heap.text(move s)
@@ -232,7 +257,7 @@ priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     h.set(theme, "settings", values)
 
     let pages = h.dict()
-    for name in ["writing", "now", "about"] { if c.is_on(name) { set_text(mut h, pages, name, "/$name/") } }
+    for name in THEME_PAGES { if c.is_on(name) { set_text(mut h, pages, name, "/$name/") } }
     let user = h.dict()
     h.set(user, "is_authenticated", dtl.Value.Bool(c.staff))
     h.set(user, "is_staff", dtl.Value.Bool(c.staff))
@@ -263,6 +288,10 @@ priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     c.r.set("user", user)
     c.r.set("request", request)
     c.set_none(["live_commit", "messages"])
+    if c.loaded.uses("live_commit") {
+        let newest = commits_where(mut c, "pr.is_public = 1 AND k.authored_at <= $NOW ORDER BY k.authored_at DESC, k.id DESC LIMIT 1", [])?
+        if newest.len() > 0 { c.r.set("live_commit", newest[0]) }
+    }
 }
 
 /// Renders a page that is prepared and has its variables.

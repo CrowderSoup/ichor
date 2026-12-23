@@ -1,0 +1,201 @@
+/// Runs, rides and the like: their numbers, and totals of them, as text in the site's units.
+namespace ichor
+
+/// One activity. A post written by hand has no numbers, only a type.
+pub struct Activity {
+    post: dtl.Value
+    kind: str
+    at: dtl.DateTime
+    /// Meters; none when unknown.
+    distance: Option<f64>
+    seconds: i64
+    climb: f64
+}
+
+/// How many activities of a type, and how far.
+pub struct TypeTotal {
+    kind: str
+    count: i64
+    distance: f64
+}
+
+/// What happened from one day to another, both included.
+pub struct Totals {
+    start: i64
+    end: i64
+    count: i64
+    distance: f64
+    seconds: i64
+    climb: f64
+    /// Most frequent first.
+    types: Vec<TypeTotal>
+    /// Where the longest one is in the list, if any has a distance.
+    longest: Option<u64>
+}
+
+/// Reads the activity of a post, from its `stored` numbers.
+pub fn activity_in(h: dtl.Heap, post: dtl.Value) -> Activity {
+    let s = h.get(post, "stored") ?? dtl.Value.None
+    let at = dtl.DateTime.parse(text_at(h, s, "started_at"))
+    if at.is_none() { if h.get(post, "published_on") is .Some(.Date(d)) { at = .Some(d) } }
+    let kind = text_at(h, s, "type")
+    if s is .None { kind = text_at(h, h.get(post, "activity") ?? dtl.Value.None, "activity_type") }
+    Activity {
+        post, kind
+        at: at ?? dtl.DateTime { year: 1970, month: 1, day: 1 }
+        distance: dtl.number(h, h.get(s, "distance") ?? dtl.Value.None)
+        seconds: if h.get(s, "seconds") is .Some(.Int(n)) { n } else { 0 }
+        climb: dtl.number(h, h.get(s, "climb") ?? dtl.Value.None) ?? 0.0
+    }
+}
+
+/// Totals of the activities that began between two days.
+pub fn total(all: Vec<Activity>, start: i64, end: i64) -> Totals {
+    let t = Totals { start, end, count: 0, distance: 0.0, seconds: 0, climb: 0.0, types: [], longest: .None }
+    let most: f64 = 0.0
+    for i in 0..all.len() {
+        let day = day_of(all[i].at)
+        if day < start || day > end { continue }
+        let far = all[i].distance ?? 0.0
+        t.count += 1
+        t.distance += far
+        t.seconds += all[i].seconds
+        t.climb += all[i].climb
+        if far > most {
+            most = far
+            t.longest = .Some(i)
+        }
+        let known = false
+        for k in 0..t.types.len() {
+            if t.types[k].kind == all[i].kind {
+                known = true
+                t.types[k].count += 1
+                t.types[k].distance += far
+            }
+        }
+        if !known { t.types.push(TypeTotal { kind: all[i].kind.clone(), count: 1, distance: far }) }
+    }
+    t.types.sort_by({ a, b => if a.count == b.count { std.text.cmp(a.kind, b.kind) } else { b.count.cmp(a.count) } })
+    t
+}
+
+/// "TrailRun" as "trail run", or "trail runs". Not everything can be counted: "2 yoga".
+pub fn type_label(kind: str, count: i64) -> str {
+    if kind.len() == 0 { return if count == 1 { "activity" } else { "activities" } }
+    let out: str = ""
+    let small = false
+    for x in kind.chars() {
+        if small && x >= 'A' && x <= 'Z' { out.push(" ") }
+        small = x >= 'a' && x <= 'z'
+        out.push_scalar(x)
+    }
+    let label: str = out.lower()
+    let words = label.split(" ")
+    let countable: Vec<str> = ["run", "ride", "walk", "hike", "swim", "row", "sail", "workout"]
+    if count != 1 && countable.contains(words[words.len() - 1]) { "${label}s" } else { label }
+}
+
+/// Like "10:33/mi". Empty without a distance or a time.
+priv fn pace(a: Activity, units: str) -> str {
+    let far = a.distance ?? 0.0
+    if far <= 0.0 || a.seconds == 0 { return "" }
+    let v = distance_value(far, units)
+    let each = dtl.round_even(a.seconds.to_f64() / v.0)
+    "${each / 60}:${dtl.pad(each % 60, 2)}/${v.1}"
+}
+
+/// An activity as templates see it. What is unknown is empty.
+pub fn activity_row(mut h: dtl.Heap, a: Activity, units: str) -> dtl.Value {
+    let d = h.dict()
+    h.set(d, "post", a.post)
+    set_text(mut h, d, "type", type_label(a.kind, 1))
+    h.set(d, "date", dtl.Value.Date(a.at))
+    let far = a.distance ?? 0.0
+    set_text(mut h, d, "distance", if far > 0.0 { distance_text(far, units) } else { "" })
+    set_text(mut h, d, "moving_time", if a.seconds > 0 { hours_minutes(a.seconds) } else { "" })
+    set_text(mut h, d, "pace", pace(a, units))
+    set_text(mut h, d, "elevation", if a.climb > 0.0 { elevation_text(a.climb, units) } else { "" })
+    d
+}
+
+/// A post's stored numbers, or None without any.
+pub fn stored_metrics(mut c: Ctx, post: dtl.Value) -> dtl.Value {
+    let a = activity_in(c.r.heap, post)
+    if (a.distance ?? 0.0) == 0.0 && a.seconds == 0 && a.climb == 0.0 { return dtl.Value.None }
+    activity_row(mut c.r.heap, a, c.setting("activity_units"))
+}
+
+/// Totals as templates see them, with a bar for each of the shorter `parts`.
+pub fn summary(mut h: dtl.Heap, all: Vec<Activity>, t: Totals, parts: Vec<Totals>, units: str) -> dtl.Value {
+    let d = h.dict()
+    let far = distance_value(t.distance, units)
+    h.set(d, "start", dtl.Value.Date(date_of(t.start)))
+    h.set(d, "end", dtl.Value.Date(date_of(t.end)))
+    h.set(d, "count", dtl.Value.Int(t.count))
+    set_text(mut h, d, "distance", grouped(far.0, 1))
+    set_text(mut h, d, "unit", far.1.clone())
+    set_text(mut h, d, "moving_time", hours_minutes(t.seconds))
+    set_text(mut h, d, "elevation", elevation_text(t.climb, units))
+    let types: Vec<dtl.Value> = []
+    for k in t.types {
+        let x = h.dict()
+        set_text(mut h, x, "label", type_label(k.kind, k.count))
+        h.set(x, "count", dtl.Value.Int(k.count))
+        set_text(mut h, x, "distance", if k.distance > 0.0 { distance_text(k.distance, units) } else { "" })
+        types.push(x)
+    }
+    let type_list = h.list(move types)
+    h.set(d, "types", type_list)
+    let longest = dtl.Value.None
+    if t.longest is .Some(i) {
+        longest = h.dict()
+        set_text(mut h, longest, "title", text_at(h, all[i].post, "title"))
+        set_text(mut h, longest, "url", text_at(h, all[i].post, "get_absolute_url"))
+        set_text(mut h, longest, "distance", distance_text(all[i].distance ?? 0.0, units))
+        h.set(longest, "date", dtl.Value.Date(date_of(day_of(all[i].at))))
+    }
+    h.set(d, "longest", longest)
+    let most: f64 = 0.0
+    for p in parts { if p.distance > most { most = p.distance } }
+    let bars: Vec<dtl.Value> = []
+    for p in parts {
+        let x = h.dict()
+        h.set(x, "start", dtl.Value.Date(date_of(p.start)))
+        h.set(x, "end", dtl.Value.Date(date_of(p.end)))
+        set_text(mut h, x, "distance", distance_text(p.distance, units))
+        h.set(x, "percent", dtl.Value.Int(if most > 0.0 { (p.distance * 100.0 / most).to_i64() } else { 0 }))
+        bars.push(x)
+    }
+    let bar_list = h.list(move bars)
+    h.set(d, "bars", bar_list)
+    d
+}
+
+/// This month's runs, walks and hikes, with a bar for each week. None if there are none.
+pub fn on_foot(mut c: Ctx) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let today = date_of(day_in(c.now))
+    let start = day_in("${dtl.sub(c.now, 0, 7)}-01")
+    let next = if today.month == 12 { "${today.year + 1}-01-01" } else { "${today.year}-${dtl.pad(today.month.to_i64() + 1, 2)}-01" }
+    let end = day_in(next) - 1
+    let rows = Db.query("""
+        SELECT p.title, '/blog/post/' || p.slug || '/' AS get_absolute_url, $STORED
+        FROM activities w JOIN posts p ON p.id = w.post_id LEFT JOIN projects pr ON pr.id = p.project_id
+        WHERE $LIVE AND w.started_at >= ? AND w.started_at < ? AND w.activity_type IN ('Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike', 'Snowshoe')
+        ORDER BY w.started_at DESC, w.id DESC
+        """, [text(day_text(start)), text(next)])?
+    if rows.len() == 0 { return dtl.Value.None }
+    let all: Vec<Activity> = []
+    for row in rows {
+        let post = from_row(mut c.r.heap, row)
+        all.push(activity_in(c.r.heap, post))
+    }
+    // The weeks are cut off at the month's edges, so they add up to the month.
+    let weeks: Vec<Totals> = []
+    let from = start
+    while from <= end {
+        let until = std.num.min(monday(from) + 6, end)
+        weeks.push(total(all, from, until))
+        from = until + 1
+    }
+    summary(mut c.r.heap, all, total(all, start, end), weeks, c.setting("activity_units"))
+}

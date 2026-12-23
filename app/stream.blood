@@ -1,0 +1,181 @@
+/// /stream/: every kind of post in one list by date.
+///
+/// Without parameters it is the main feed, `?all=1` adds the kinds that are only here, and `?kind=`
+/// and `?tag=` narrow it. The activities of a week are one entry. To page through that, a light
+/// query gets the id and date of everything, and only one page's posts are loaded in full.
+namespace ichor
+
+const PER_PAGE: i64 = 20
+
+/// A post, or the activities of one week.
+priv struct Entry {
+    kind: str
+    at: str
+    ids: Vec<i64>
+}
+
+pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+    c.prepare("blog/stream.html")?
+    let visible = visible_kinds(c)
+    let main = main_kinds(c)
+    let tags = c.filter_values("tag")
+    let by_name = false
+    let picked: Vec<str> = []
+    for k in c.filter_values("kind") {
+        for x in KINDS { if x.0 == k { by_name = true } }
+        if visible.contains(k) { picked.push(k.clone()) }
+    }
+    let everything = c.param("all") == "1" || (tags.len() > 0 && !by_name)
+    let listed: Vec<str> = if by_name { picked.clone() } else if everything { visible.clone() } else { main.clone() }
+    for k in picked { if !main.contains(k) { everything = true } }
+
+    let entries = entries_of(listed, tags)?
+    let count = entries.len().to_i64()
+    let last = std.num.max((count + PER_PAGE - 1) / PER_PAGE, 1)
+    let number = page_number(c, last)
+    let from = ((number - 1) * PER_PAGE).to_u64()
+    let until = std.num.min(from + PER_PAGE.to_u64(), entries.len())
+
+    // Every post of the page, in one query.
+    let ids: Vec<str> = []
+    for i in from..until { for id in entries[i].ids { ids.push("$id") } }
+    let found: Vec<dtl.Value> = if ids.len() > 0 { posts_where(mut c, "p.id IN (SELECT value FROM json_each(?))", [text(array(ids))])? } else { [] }
+    attach_interactions(mut c, found)?
+    let by_id: Map<i64, dtl.Value> = Map.new()
+    for p in found { if c.r.heap.get(p, "id") is .Some(.Int(id)) { by_id.insert(id, p) } }
+
+    let shown: Vec<dtl.Value> = []
+    let groups: Vec<dtl.Value> = []
+    let group: Vec<dtl.Value> = []
+    let label: str = ""
+    for i in from..until {
+        let e = c.r.heap.dict()
+        set_text(mut c.r.heap, e, "kind", entries[i].kind.clone())
+        if dtl.DateTime.parse(entries[i].at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(at)) }
+        let post = dtl.Value.None
+        let week = dtl.Value.None
+        if entries[i].kind == "activity" {
+            let runs: Vec<dtl.Value> = []
+            for id in entries[i].ids { if by_id.lookup(id) is .Some(p) { runs.push(p) } }
+            week = week_of(mut c, runs)
+        } else {
+            post = by_id.lookup(entries[i].ids[0]) ?? dtl.Value.None
+        }
+        // Deleted since the first query.
+        if post is .None && week is .None { continue }
+        c.r.heap.set(e, "post", post)
+        c.r.heap.set(e, "week", week)
+        let its = group_label(day_in(entries[i].at), day_in(c.now))
+        if its != label && group.len() > 0 { groups.push(group_of(mut c.r.heap, label, std.mem.take(mut group))) }
+        label = its
+        group.push(e)
+        shown.push(e)
+    }
+    if group.len() > 0 { groups.push(group_of(mut c.r.heap, label, move group)) }
+    set_list(mut c, "groups", move groups)
+    let page = page_of(mut c, move shown, number, last, count, PER_PAGE)
+    c.r.set("entries", page)
+
+    let counts: Map<str, i64> = Map.new()
+    for row in Db.query("SELECT p.kind, COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
+    let filters: Vec<dtl.Value> = []
+    for k in visible {
+        let .Some(n) = counts.lookup(k) else { continue }
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "value", k.clone())
+        set_text(mut c.r.heap, d, "label", kind_label(k))
+        c.r.heap.set(d, "count", dtl.Value.Int(n))
+        c.r.heap.set(d, "selected", dtl.Value.Bool(picked.contains(k)))
+        c.r.heap.set(d, "in_main_feed", dtl.Value.Bool(main.contains(k)))
+        filters.push(d)
+    }
+    set_list(mut c, "kind_filters", move filters)
+    set_texts(mut c, "selected_kinds", picked)
+    set_texts(mut c, "selected_tags", tags)
+    c.set_text("feed", if everything { "all" } else { "main" })
+
+    let query: Vec<(str, str)> = []
+    if picked.len() > 0 { query.push(("kind", std.text.join(picked, ","))) }
+    if tags.len() > 0 { query.push(("tag", std.text.join(tags, ","))) }
+    // The feed only needs all=1 without kinds.
+    if everything && picked.len() == 0 { query.push(("all", "1")) }
+    c.set_text("feed_filter_query", query_of(query))
+    if everything && picked.len() > 0 { query.push(("all", "1")) }
+    c.set_text("filter_query", query_of(query))
+    let title = c.setting("title")
+    c.set_text("og_title", if title.len() > 0 { "$title stream" } else { "Stream" })
+    c.set_text("og_description", c.setting("tagline"))
+    c.set_text("og_url", "${c.origin}/stream/")
+    finish(mut c, "blog/stream.html", 200)?
+}
+
+/// Everything listed, newest first, with one entry for each week of activities.
+priv fn entries_of(kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { artery.BindingError } {
+    let out: Vec<Entry> = []
+    if kinds.len() == 0 { return out }
+    let l = listing(kinds, tags)
+    let weeks: Map<i64, u64> = Map.new()
+    let rows = Db.query("""
+        SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
+        FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
+        """, l.1)?
+    for row in rows {
+        let kind = row.text("kind")
+        let id = row.int("id")
+        let at = row.text("published_on")
+        if kind == "activity" {
+            if !row.is_null("started_at") { at = row.text("started_at") }
+            let week = monday(day_in(at))
+            if weeks.lookup(week) is .Some(i) {
+                out[i].ids.push(id)
+                if std.text.cmp(at, out[i].at) == Ordering.Greater { out[i].at = at }
+                continue
+            }
+            weeks.insert(week, out.len())
+        }
+        out.push(Entry { kind, at, ids: [id] })
+    }
+    out.sort_by({ a, b => if a.at == b.at { b.ids[0].cmp(a.ids[0]) } else { std.text.cmp(b.at, a.at) } })
+    out
+}
+
+/// The activities of one week, with a bar for each day.
+priv fn week_of(mut c: Ctx, posts: Vec<dtl.Value>) -> dtl.Value {
+    if posts.len() == 0 { return dtl.Value.None }
+    let units = c.setting("activity_units")
+    let all: Vec<Activity> = []
+    for p in posts { all.push(activity_in(c.r.heap, p)) }
+    all.sort_by({ a, b => if a.at.seconds() == b.at.seconds() { b.at.micro.cmp(a.at.micro) } else { b.at.seconds().cmp(a.at.seconds()) } })
+    let start = monday(day_of(all[0].at))
+    let days: Vec<Totals> = []
+    for n in 0..7i64 { days.push(total(all, start + n, start + n)) }
+    let rows: Vec<dtl.Value> = []
+    let photos: Vec<dtl.Value> = []
+    for a in all {
+        rows.push(activity_row(mut c.r.heap, a, units))
+        let its = c.r.heap.get(a.post, "photos") ?? dtl.Value.None
+        for i in 0..c.r.heap.list_len(its) { photos.push(c.r.heap.at(its, i)) }
+    }
+    let week = c.r.heap.dict()
+    let totals = summary(mut c.r.heap, all, total(all, start, start + 6), days, units)
+    c.r.heap.set(week, "summary", totals)
+    let row_list = c.r.heap.list(move rows)
+    c.r.heap.set(week, "activities", row_list)
+    let photo_list = c.r.heap.list(move photos)
+    c.r.heap.set(week, "photos", photo_list)
+    week
+}
+
+priv fn group_label(day: i64, today: i64) -> str {
+    if day >= monday(today) { return "This week" }
+    if day >= monday(today) - 7 { return "Last week" }
+    dtl.format_date(date_of(day), "F Y") ?? ""
+}
+
+priv fn group_of(mut h: dtl.Heap, label: str, move entries: Vec<dtl.Value>) -> dtl.Value {
+    let d = h.dict()
+    set_text(mut h, d, "label", label.clone())
+    let list = h.list(move entries)
+    h.set(d, "entries", list)
+    d
+}

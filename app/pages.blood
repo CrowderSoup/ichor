@@ -48,22 +48,11 @@ priv fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
     c.r.set(name, v)
 }
 
-/// What the home page and others can show that isn't here yet. Each is empty, as on a site that
-/// has none.
-priv fn nothing_yet(mut c: Ctx) {
-    c.set_empty(["project_cards", "goals"])
-    c.set_none(["on_foot"])
-    let totals = c.r.heap.dict()
-    for k in ["projects", "commits", "pushed_this_month", "write_ups"] { c.r.heap.set(totals, k, dtl.Value.Int(0)) }
-    c.r.set("project_totals", totals)
-}
-
 pub fn home(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("core/index.html")?
     let visible = visible_kinds(c)
-    nothing_yet(mut c)
-    c.set_empty(["recent_posts", "lately", "release_radar"])
-    c.set_none(["home_page"])
+    c.set_empty(["recent_posts", "lately", "release_radar", "project_cards", "goals"])
+    c.set_none(["home_page", "on_foot", "project_totals"])
     c.r.set("articles_this_year", dtl.Value.Int(0))
     if visible.contains("article") {
         if c.loaded.uses("recent_posts") {
@@ -89,6 +78,17 @@ pub fn home(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingEr
         let found = posts_where(mut c, "$LIVE AND p.kind = 'release' ORDER BY p.published_on DESC, p.id DESC LIMIT 5", [])?
         set_list(mut c, "release_radar", move found)
     }
+    if c.loaded.uses("project_cards") || c.loaded.uses("project_totals") {
+        let cards = public_cards(mut c)?
+        let totals = totals_of(mut c.r.heap, cards, day_in(c.now))
+        c.r.set("project_totals", totals)
+        set_cards(mut c, "project_cards", cards)
+    }
+    if c.loaded.uses("on_foot") && visible.contains("activity") {
+        let month = on_foot(mut c)?
+        c.r.set("on_foot", month)
+    }
+    if c.loaded.uses("goals") { goals(mut c)? }
     if true_at(c.r.heap, c.settings, "home_page_id") && c.loaded.uses("home_page") {
         let found = page_where(mut c, "g.id = (SELECT home_page_id FROM site)", [])?
         c.r.set("home_page", found)
@@ -121,16 +121,15 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     }
     let listed: Vec<str> = if known { picked.clone() } else if tags.len() > 0 { visible.clone() } else { defaults.clone() }
     let shown: Vec<str> = if known { picked.clone() } else if tags.len() > 0 { [] } else { defaults.clone() }
-    let query: Vec<str> = []
-    if shown.len() > 0 { query.push("kind=${std.text.join(shown, ",")}") }
-    if tags.len() > 0 { query.push("tag=${dtl.quote(std.text.join(tags, ","), ",").replace("%20", "+")}") }
-    let filter: str = std.text.join(query, "&")
+    let query: Vec<(str, str)> = []
+    if shown.len() > 0 { query.push(("kind", std.text.join(shown, ","))) }
+    if tags.len() > 0 { query.push(("tag", std.text.join(tags, ","))) }
+    let filter = query_of(query)
 
     let l = listing(listed, tags)
     let total = count_where(l.0, l.1)?
     let last = std.num.max((total + 9) / 10, 1)
-    let number = std.num.parse_i64(c.param("page")) ?? 1
-    if number < 1 || number > last { number = last }
+    let number = page_number(c, last)
     let params: Vec<artery.Value> = l.1.clone()
     params.push(int((number - 1) * 10))
     let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC LIMIT 10 OFFSET ?", params)?
@@ -163,6 +162,12 @@ priv fn set_texts(mut c: Ctx, name: str, items: Vec<str>) {
     set_list(mut c, name, move out)
 }
 
+/// `?page=`. One that isn't there is the last page.
+priv fn page_number(c: Ctx, last: i64) -> i64 {
+    let number = std.num.parse_i64(c.param("page")) ?? 1
+    if number < 1 || number > last { last } else { number }
+}
+
 /// One page of a list, which templates loop over and ask for its neighbours.
 priv fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, total: i64, size: i64) -> dtl.Value {
     let page = c.r.heap.dict()
@@ -187,6 +192,7 @@ priv fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, 
 }
 
 pub fn posts(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+    if c.is_on("stream") { return c.redirect_keeping("/stream/", ["kind", "tag"]) }
     if c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect") {
         return moved(301, "/${c.query}")
     }
@@ -219,7 +225,12 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     for name in ["activity_photos", "checkin_photos"] { c.r.set(name, c.r.heap.get(it, name) ?? none) }
     let project = c.r.heap.get(it, "public_project") ?? dtl.Value.None
     c.r.set("project", project)
-    c.set_none(["activity_metrics", "previous_post", "next_post", "release", "indieauth_me", "comment_form"])
+    c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me", "comment_form"])
+    c.r.set("release", c.r.heap.get(it, "forge_release") ?? dtl.Value.None)
+    if kind == "activity" {
+        let numbers = stored_metrics(mut c, it)
+        c.r.set("activity_metrics", numbers)
+    }
     c.set_empty(["project_write_ups", "webmention_replies", "webmention_likes", "webmention_reposts", "approved_comments"])
     c.r.set("project_write_up_count", dtl.Value.Int(0))
     c.r.set("webmention_total", dtl.Value.Int(0))
@@ -293,10 +304,7 @@ priv fn page_context(mut c: Ctx, it: dtl.Value, title: str, url: str) {
 }
 
 pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
-    if (slug == "now" || slug == "about") && c.is_on(slug) {
-        let token = c.param("theme_preview")
-        return moved(302, if token.len() > 0 { "/$slug/?theme_preview=${dtl.quote(token, "")}" } else { "/$slug/" })
-    }
+    if c.has_moved(slug) { return c.redirect_keeping("/$slug/", []) }
     let it = page_where(mut c, "g.slug = ?", [text(slug)])?
     if it is .None { return not_found(mut c)? }
     c.prepare("core/page.html")?
@@ -309,8 +317,12 @@ pub fn theme_page(mut c: Ctx, name: str) -> artery.Response needs { Db } fails {
     c.prepare(template)?
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
     page_context(mut c, it, if name == "now" { "Now" } else { "About" }, "/$name/")
-    nothing_yet(mut c)
-    c.set_empty(["start_here"])
+    c.set_empty(["start_here", "project_cards", "goals"])
+    if name == "now" && c.loaded.uses("goals") { goals(mut c)? }
+    if name == "about" && c.loaded.uses("project_cards") {
+        let cards = public_cards(mut c)?
+        set_cards(mut c, "project_cards", cards)
+    }
     if c.loaded.uses("start_here") { start_here(mut c)? }
     finish(mut c, template, 200)?
 }
@@ -502,14 +514,14 @@ priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error }
 
 pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
     let urls: Vec<str> = ["${c.origin}/", "${c.origin}/blog/feed/"]
-    for name in ["writing", "now", "about"] { if c.is_on(name) { urls.push("${c.origin}/$name/") } }
-    if !(c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect")) { urls.push("${c.origin}/blog/") }
+    for name in THEME_PAGES { if c.is_on(name) { urls.push("${c.origin}/$name/") } }
+    if !c.is_on("stream") && !(c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect")) { urls.push("${c.origin}/blog/") }
     for row in Db.query("SELECT slug FROM pages", [])? {
         let slug = row.text("slug")
-        let has_own = (slug == "now" || slug == "about") && c.is_on(slug)
-        urls.push(if has_own { "${c.origin}/$slug/" } else { "${c.origin}/page/$slug/" })
+        urls.push(if c.has_moved(slug) { "${c.origin}/$slug/" } else { "${c.origin}/page/$slug/" })
     }
     for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE", [])? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
+    if c.is_on("project") { for row in Db.query("SELECT slug FROM projects WHERE is_public = 1", [])? { urls.push("${c.origin}/projects/${row.text("slug")}/") } }
     urls.sort()
     let out: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
     let last: str = ""

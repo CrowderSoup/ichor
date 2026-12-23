@@ -1,0 +1,128 @@
+/// How far along the owner's goals are.
+///
+/// Posts and activities count while the public can see their post. Items, and posts picked one by
+/// one, count whatever their date: adding them to the goal is what makes them count.
+namespace ichor
+
+/// Sets `goals`: those that have begun, and among goals for a year only the newest year's.
+pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    let today = day_text(day_in(c.now))
+    let year = std.num.parse_i64(dtl.sub(today, 0, 4)) ?? 0
+    let rows = Db.query("""
+        SELECT id, title, title AS __str__, slug, note, mode, target, unit, year, metric, tag_id, kinds, activity_types,
+          CASE WHEN year IS NULL THEN starts_on ELSE printf('%04d-01-01', year) END AS start__at,
+          CASE WHEN year IS NULL THEN ends_on ELSE printf('%04d-12-31', year) END AS end__at
+        FROM goals WHERE is_active = 1 AND (year <= ? OR starts_on <= ?)
+          AND (year IS NULL OR year = (SELECT MAX(year) FROM goals WHERE is_active = 1 AND year <= ?))
+        ORDER BY sort_order, title COLLATE NOCASE, id
+        """, [int(year), text(today), int(year)])?
+    let out: Vec<dtl.Value> = []
+    for row in rows { out.push(progress(mut c, row)?) }
+    set_list(mut c, "goals", move out)
+}
+
+priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let mode = row.text("mode")
+    let id = int(row.int("id"))
+    let start = text(dtl.sub(row.text("start__at"), 0, 10))
+    // The last day counts, and every time on it sorts before the next day.
+    let end = text(day_text(day_in(row.text("end__at")) + 1))
+    let goal = from_row(mut c.r.heap, row)
+    let target = dtl.number(c.r.heap, c.r.heap.get(goal, "target") ?? dtl.Value.None) ?? 1.0
+    c.r.heap.set(goal, "target", number_value(target))
+    let d = c.r.heap.dict()
+    c.r.heap.set(d, "goal", goal)
+    if mode == "strava_best" { return best(mut c, row, d, target, start, end)? }
+
+    let found: Vec<artery.Row> = []
+    if mode == "items" {
+        found = Db.query("SELECT id, title, url, date AS date__at, creator, '' AS detail FROM goal_items WHERE goal_id = ? ORDER BY date DESC NULLS LAST, id DESC", [id])?
+    } else {
+        let in_period: str = "p.published_on >= ? AND p.published_on < ?"
+        let rest: str = if mode == "post_kinds" { "p.kind IN (SELECT value FROM json_each(?)) AND $in_period" }
+            else { "(p.id IN (SELECT post_id FROM goal_posts WHERE goal_id = ? AND declined = 0) OR (p.id IN (SELECT post_id FROM post_tags WHERE tag_id = ?) AND $in_period))" }
+        let params: Vec<artery.Value> = if mode == "post_kinds" { [text(row.text("kinds")), start, end] } else { [id, int(if row.is_null("tag_id") { 0 } else { row.int("tag_id") }), start, end] }
+        found = Db.query("""
+            SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, substr(p.published_on, 1, 10) AS date__at, '' AS creator, '' AS detail
+            FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND $rest ORDER BY p.published_on DESC, p.id DESC
+            """, params)?
+    }
+    let items: Vec<dtl.Value> = []
+    for x in found { items.push(from_row(mut c.r.heap, x)) }
+    let count = items.len().to_f64()
+    finish_goal(mut c.r.heap, d, count, target, row.text("unit"), grouped(count, 0), plain_number(target), count * 100.0 / target, move items)
+    d
+}
+
+/// A number as it is typed: 40, 2.5 or 1,200.
+priv fn plain_number(x: f64) -> str {
+    let s: str = grouped(x, 3)
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && s.byte(end - 1) == '.' { end -= 1 }
+    dtl.sub(s, 0, end)
+}
+
+priv fn number_value(x: f64) -> dtl.Value { if std.f64.floor(x) == x { dtl.Value.Int(x.to_i64()) } else { dtl.Value.Float(x) } }
+
+priv fn finish_goal(mut h: dtl.Heap, d: dtl.Value, current: f64, target: f64, unit: str, current_text: str, target_text: str, percent: f64, move items: Vec<dtl.Value>) {
+    h.set(d, "current", number_value(current))
+    h.set(d, "target", number_value(target))
+    set_text(mut h, d, "unit", unit.clone())
+    set_text(mut h, d, "current_display", current_text.clone())
+    set_text(mut h, d, "target_display", target_text.clone())
+    set_text(mut h, d, "summary", "$current_text / $target_text $unit".trim())
+    h.set(d, "raw_percent", dtl.Value.Float(percent))
+    // Rounded down, so 100 means reached.
+    h.set(d, "percent", dtl.Value.Int(if percent >= 100.0 { 100 } else { percent.to_i64() }))
+    h.set(d, "is_complete", dtl.Value.Bool(percent >= 100.0))
+    let list = h.list(move items)
+    h.set(d, "items", list)
+}
+
+/// The best activity by distance, moving time or elevation.
+priv fn best(mut c: Ctx, row: artery.Row, d: dtl.Value, target: f64, start: artery.Value, end: artery.Value) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let units = c.setting("activity_units")
+    let metric = row.text("metric")
+    let column: str = match metric {
+        "moving_time" => "a.moving_time_s",
+        "elevation" => "a.elevation_m",
+        _ => "a.distance_m",
+    }
+    let types = row.text("activity_types")
+    let found = Db.query("""
+        SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, substr(a.started_at, 1, 10) AS date__at, '' AS creator, CAST($column AS REAL) AS value
+        FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN projects pr ON pr.id = p.project_id
+        WHERE $LIVE AND $column > 0 AND a.started_at >= ? AND a.started_at < ? AND (? = '[]' OR a.activity_type IN (SELECT value FROM json_each(?)))
+        ORDER BY $column DESC, a.started_at DESC, a.id DESC LIMIT 1
+        """, [start.clone(), end.clone(), text(types), text(types)])?
+    let value: f64 = 0.0
+    let items: Vec<dtl.Value> = []
+    if found.len() > 0 {
+        let item = from_row(mut c.r.heap, found[0])
+        value = dtl.number(c.r.heap, c.r.heap.get(item, "value") ?? dtl.Value.None) ?? 0.0
+        let shown = metric_text(value, metric, units)
+        set_text(mut c.r.heap, item, "detail", "${shown.0} ${shown.1}".trim())
+        items.push(item)
+    }
+    let now = metric_text(value, metric, units)
+    let goal = metric_text(target, metric, units)
+    finish_goal(mut c.r.heap, d, in_units(value, metric, units), in_units(target, metric, units), now.1, now.0, goal.0, value * 100.0 / target, move items)
+    d
+}
+
+/// Meters or seconds as text, and the unit. A time says its own: h:mm:ss.
+priv fn metric_text(x: f64, metric: str, units: str) -> (str, str) {
+    if metric == "moving_time" {
+        let s = x.to_i64()
+        return ("${s / 3600}:${dtl.pad(s % 3600 / 60, 2)}:${dtl.pad(s % 60, 2)}", "")
+    }
+    let v = if metric == "elevation" { elevation_value(x, units) } else { distance_value(x, units) }
+    (grouped(v.0, if metric == "elevation" { 0 } else { 1 }), v.1.clone())
+}
+
+/// The same as a number with two places; a time is in minutes.
+priv fn in_units(x: f64, metric: str, units: str) -> f64 {
+    let v = if metric == "moving_time" { x / 60.0 } else if metric == "elevation" { elevation_value(x, units).0 } else { distance_value(x, units).0 }
+    dtl.round_even(v * 100.0).to_f64() / 100.0
+}

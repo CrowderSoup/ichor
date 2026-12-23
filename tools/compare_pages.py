@@ -19,7 +19,8 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -60,8 +61,8 @@ from django.test import Client  # noqa: E402
 call_command("migrate", verbosity=0)
 seed = sqlite3.connect(":memory:")
 seed.row_factory = sqlite3.Row
-for name in ("migrations/0001_init.sql", "dev/seed/0001_seed.sql"):
-    seed.executescript((ROOT / name).read_text())
+for name in sorted((ROOT / "migrations").glob("*.sql")) + sorted((ROOT / "dev/seed").glob("*.sql")):
+    seed.executescript(name.read_text())
 models = {m.__name__: m for m in apps.get_models()}
 
 
@@ -69,8 +70,13 @@ def rows(table):
     return [dict(r) for r in seed.execute(f"SELECT * FROM {table}")]
 
 
-def load(model, table, **convert):
+def moment(text):
+    return text and datetime.fromisoformat(text)
+
+
+def load(model, table, names=None, **convert):
     for row in rows(table):
+        row = {(names or {}).get(k, k): v for k, v in row.items()}
         row = {k: convert[k](v) if k in convert else v for k, v in row.items()}
         fields = {f.attname for f in models[model]._meta.concrete_fields}
         # bulk_create, because saving a post would tell the world about it.
@@ -86,13 +92,28 @@ for r in rows("pages"):  # loading it stamped today's date
     models["Page"].objects.filter(pk=r["id"]).update(updated_at=datetime.fromisoformat(r["updated_at"] or r["published_on"]))
 load("HCard", "hcards")
 load("HCardUrl", "hcard_urls")
+load("File", "files", {"key": "file"}, created_at=moment)
 load("Project", "projects", stack=json.loads)
+for r in rows("related_projects"):
+    models["Project"].related_projects.through.objects.create(from_project_id=r["project_id"], to_project_id=r["other_id"])
 load("Post", "posts", published_on=datetime.fromisoformat, mf2=json.loads)
 load("Tag", "tags")
 for r in rows("redirects"):
     models["Redirect"].objects.create(from_path=r["from_path"], to_path=r["to_path"], redirect_type="permanently" if r["permanent"] else "temporary")
 for r in rows("post_tags"):
     models["Post"].tags.through.objects.create(post_id=r["post_id"], tag_id=r["tag_id"])
+load("ForgeCommit", "commits", authored_at=moment)
+load("ForgeRelease", "releases", released_at=moment, tagged_at=moment)
+load("CollectedPost", "collected_posts", data=json.loads)
+load("StravaActivity", "activities", {"strava_id": "strava_activity_id"}, started_at=moment, imported_at=moment, synced_photo_ids=json.loads)
+day = lambda text: text and date.fromisoformat(text)  # noqa: E731
+load("Goal", "goals", {"sort_order": "order"}, target=lambda x: Decimal(str(x)), starts_on=day, ends_on=day, kinds=json.loads, activity_types=json.loads)
+load("GoalItem", "goal_items", date=day)
+for r in rows("goal_posts"):
+    getattr(models["Goal"], "declined" if r["declined"] else "posts").through.objects.create(goal_id=r["goal_id"], post_id=r["post_id"])
+owners = {name: models["ContentType"].objects.get_for_model(models[name.title()]) for name in ("post", "page")}
+for r in rows("attachments"):
+    models["Attachment"].objects.create(id=r["id"], content_type=owners[r["owner_type"]], object_id=r["owner_id"], asset_id=r["file_id"], role=r["role"], sort_order=r["sort_order"])
 config = models["SiteConfiguration"].get_solo()
 for key in ("title", "tagline", "site_author_id", "main_menu_id", "footer_menu_id", "robots_txt"):
     setattr(config, key, rows("site")[0][key])
@@ -115,7 +136,13 @@ PATHS = """/ /blog/ /blog/?tag=blood /blog/?kind=like,reply /blog/?kind=activity
 /blog/post/hello-from-blood/ /blog/post/an-older-one/ /blog/post/a-note/ /blog/post/a-like/ /blog/post/a-reply/ /blog/post/morning-run/
 /blog/post/ichor-v0-1/ /blog/post/secret-v1/ /blog/post/from-the-future/ /blog/post/deleted-post/ /blog/feed/ /blog/feed/?all=1
 /blog/feed/?kind=like,reply /sitemap.xml /robots.txt /nope /old /blog /writing /page/colophon /blog/tag/blood /blog/tag/none
-/blog/tags/suggest/?q=b /favicon.ico /healthz /microsub /stream/ /projects/""".split()
+/blog/tags/suggest/?q=b /favicon.ico /healthz /microsub
+/stream/ /stream/?all=1 /stream/?all=1&page=2 /stream/?page=99 /stream/?kind=activity /stream/?kind=activity,article&page=1 /stream/?kind=release&all=1
+/stream/?tag=blood /stream/?tag=blood,web&kind=article /stream/?kind=nope /stream/?tag=none /stream /stream?kind=note /blog/?tag=blood&kind=note&page=2
+/projects/ /projects /projects/ichor/ /projects/ichor /projects/ichor/?show=releases /projects/ichor/?show=digests /projects/ichor/?show=posts&page=2
+/projects/ichor/?show=nope /projects/kettle/ /projects/attic/ /projects/notebook/ /projects/secret/ /projects/none/ /page/projects/ /now?x=1
+/blog/post/activity-0/ /blog/post/activity-3/ /blog/post/activity-by-hand/ /blog/post/a-party/ /blog/post/coming/ /blog/post/a-photo/ /blog/post/week-50/
+/blog/post/notes-on-the-kettle/ /blog/post/ichor-diary-3/""".split()
 
 
 class Stay(urllib.request.HTTPRedirectHandler):

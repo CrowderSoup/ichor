@@ -64,3 +64,35 @@ test "tools are listed by scope" {
     assert tool_list(["themes"]).contains("\"publish_theme\"")
     assert tool_list(["media"]) == "[]"
 }
+
+test "weeks start on Monday" {
+    assert day_text(monday(day_in("2026-12-23"))) == "2026-12-21"
+    assert day_text(monday(day_in("2026-12-21T00:00:00.000+00:00"))) == "2026-12-21"
+    assert day_text(monday(day_in("2026-12-20T23:59:59.000+00:00"))) == "2026-12-14"
+    assert day_text(monday(day_in("1969-12-31"))) == "1969-12-29"
+}
+
+test "numbers round as Python rounds them" {
+    assert grouped(1234567.25, 1) == "1,234,567.2"
+    assert grouped(2.5, 0) == "2"
+    assert grouped(0.15, 1) == "0.1"
+    assert grouped(0.0, 1) == "0.0"
+    assert hours_minutes(3930) == "1:06"
+    assert hours_minutes(3870) == "1:04"
+    assert distance_text(5000.0, "imperial") == "3.1 mi"
+    assert elevation_text(500.0, "imperial") == "1,640 ft"
+}
+
+test "noise among commits" {
+    for s in ["", "Merge pull request #1 from x", "Merge branch 'a'", "merge main into feature", "fixup! x", "WIP", "wip...", "Bump a from 1 to 2",
+        "chore(x)!: bump a from 1 to 2 in /b", "chore(deps): x", "build(deps-dev)!: y"] { assert is_noise(s) }
+    for s in ["Merge the two lists", "Merge branching logic", "Wipe the cache", "Bump the version", "feat: bump it", "fix(dep): x", "a b: bump a from 1 to 2"] { assert !is_noise(s) }
+}
+
+test "activity types as words" {
+    assert type_label("TrailRun", 1) == "trail run"
+    assert type_label("TrailRun", 2) == "trail runs"
+    assert type_label("Yoga", 2) == "yoga"
+    assert type_label("", 3) == "activities"
+    assert type_label("Randonnée", 1) == "randonnée"
+}

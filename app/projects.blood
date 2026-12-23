@@ -1,0 +1,336 @@
+/// /projects/, a project's own page, and the cards that other pages show. All of it starts from
+/// public projects; a private one is answered like one that doesn't exist.
+namespace ichor
+
+const SPARKLINE_WEEKS: i64 = 14
+const RECENT_WEEKS: i64 = 26
+const TIMELINE_PAGE: i64 = 20
+
+/// A project's card, and the numbers that totals add up.
+pub struct Card {
+    value: dtl.Value
+    project: dtl.Value
+    id: i64
+    family: str
+    commits: i64
+    /// The day of the newest commit.
+    pushed: Option<i64>
+    write_ups: i64
+}
+
+/// Commits `k` of projects `pr`, as templates see them.
+pub fn commits_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+    let out: Vec<dtl.Value> = []
+    let rows = Db.query("""
+        SELECT k.id, k.sha, k.subject, k.url, k.authored_at AS authored_at__at, substr(k.sha, 1, 7) || ' ' || k.subject AS __str__, $PROJECT AS project__json
+        FROM commits k JOIN projects pr ON pr.id = k.project_id WHERE $rest
+        """, params)?
+    for row in rows {
+        let k = from_row(mut c.r.heap, row)
+        project_details(mut c.r.heap, c.r.heap.get(k, "project") ?? dtl.Value.None)
+        out.push(k)
+    }
+    out
+}
+
+pub fn public_cards(mut c: Ctx) -> Vec<Card> needs { Db } fails { artery.BindingError } { cards_where(mut c, "1", [])? }
+
+/// The cards of public projects, in the owner's order.
+priv fn cards_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Card> needs { Db } fails { artery.BindingError } {
+    let this_week = monday(day_in(c.now))
+    let first = this_week - 7 * (SPARKLINE_WEEKS - 1)
+    let given: Vec<artery.Value> = [text(day_text(this_week - 7 * (RECENT_WEEKS - 1)))]
+    for p in params { given.push(p.clone()) }
+    let rows = Db.query("""
+        SELECT pr.id, pr.family, $PROJECT AS project__json,
+          (SELECT $RELEASE FROM releases r WHERE r.project_id = pr.id ORDER BY r.released_at DESC, r.id DESC LIMIT 1) AS version__json,
+          (SELECT COUNT(*) FROM commits k WHERE k.project_id = pr.id AND k.authored_at >
+            (SELECT COALESCE(r.tagged_at, r.released_at) FROM releases r WHERE r.project_id = pr.id ORDER BY r.released_at DESC, r.id DESC LIMIT 1)) AS commits_since,
+          (SELECT MAX(authored_at) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW) AS last_push__at,
+          (SELECT COUNT(*) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW) AS commit_count,
+          (SELECT COUNT(*) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW AND k.authored_at >= ?) AS recent_commits,
+          (SELECT COUNT(*) FROM posts p WHERE p.project_id = pr.id AND p.kind = 'article' AND p.deleted = 0 AND p.published_on <= $NOW) AS write_ups
+        FROM projects pr WHERE pr.is_public = 1 AND $rest ORDER BY pr.sort_order, pr.name COLLATE NOCASE
+        """, given)?
+    let cards: Vec<Card> = []
+    if rows.len() == 0 { return cards }
+    let weekly: Map<i64, Vec<i64>> = Map.new()
+    let counted = Db.query("SELECT project_id, substr(authored_at, 1, 10) AS day, COUNT(*) AS n FROM commits WHERE authored_at >= ? AND authored_at < ? GROUP BY 1, 2", [text(day_text(first)), text(day_text(day_in(c.now) + 1))])?
+    for row in counted {
+        let id = row.int("project_id")
+        let weeks: Vec<i64> = weekly.lookup(id) ?? zeros(SPARKLINE_WEEKS)
+        let i = ((day_in(row.text("day")) - first) / 7).to_u64()
+        weeks[i] = weeks[i] + row.int("n")
+        weekly.insert(id, move weeks)
+    }
+    for row in rows {
+        let id = row.int("id")
+        let card = from_row(mut c.r.heap, row)
+        let project = c.r.heap.get(card, "project") ?? dtl.Value.None
+        project_details(mut c.r.heap, project)
+        set_text(mut c.r.heap, card, "url", text_at(c.r.heap, project, "get_absolute_url"))
+        let weeks: Vec<i64> = weekly.lookup(id) ?? zeros(SPARKLINE_WEEKS)
+        let most: i64 = 1
+        for n in weeks { most = std.num.max(most, n) }
+        let bars: Vec<dtl.Value> = []
+        for i in 0..weeks.len() {
+            let bar = c.r.heap.dict()
+            c.r.heap.set(bar, "start", dtl.Value.Date(date_of(first + 7 * i.to_i64())))
+            c.r.heap.set(bar, "count", dtl.Value.Int(weeks[i]))
+            c.r.heap.set(bar, "percent", dtl.Value.Int(weeks[i] * 100 / most))
+            bars.push(bar)
+        }
+        let sparkline = c.r.heap.list(move bars)
+        c.r.heap.set(card, "sparkline", sparkline)
+        let pushed: Option<i64> = if c.r.heap.get(card, "last_push") is .Some(.Date(at)) { .Some(day_of(at)) } else { .None }
+        cards.push(Card { value: card, project, id, family: row.text("family"), commits: row.int("recent_commits"), pushed, write_ups: row.int("write_ups") })
+    }
+    cards
+}
+
+priv fn zeros(n: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _ in 0..n { out.push(0) }
+    out
+}
+
+pub fn set_cards(mut c: Ctx, name: str, cards: Vec<Card>) {
+    let out: Vec<dtl.Value> = []
+    for x in cards { out.push(x.value) }
+    set_list(mut c, name, move out)
+}
+
+pub fn totals_of(mut h: dtl.Heap, cards: Vec<Card>, today: i64) -> dtl.Value {
+    let commits: i64 = 0
+    let write_ups: i64 = 0
+    let pushed: i64 = 0
+    let month = dtl.sub(day_text(today), 0, 7)
+    for x in cards {
+        commits += x.commits
+        write_ups += x.write_ups
+        if x.pushed is .Some(day) { if day_text(day).starts_with(month) { pushed += 1 } }
+    }
+    let d = h.dict()
+    h.set(d, "projects", dtl.Value.Int(cards.len().to_i64()))
+    h.set(d, "commits", dtl.Value.Int(commits))
+    h.set(d, "since", dtl.Value.Date(date_of(monday(today) - 7 * (RECENT_WEEKS - 1))))
+    h.set(d, "pushed_this_month", dtl.Value.Int(pushed))
+    h.set(d, "write_ups", dtl.Value.Int(write_ups))
+    d
+}
+
+pub fn projects(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+    c.prepare("projects/index.html")?
+    let cards = public_cards(mut c)?
+    let families: Vec<dtl.Value> = []
+    // Projects without a family come last.
+    for i in 0..6u64 {
+        let slug: str = if i < 5 { FAMILIES[i].0.clone() } else { "" }
+        let its: Vec<dtl.Value> = []
+        for x in cards { if x.family == slug { its.push(x.value) } }
+        if its.len() == 0 { continue }
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "slug", if slug.len() > 0 { slug.clone() } else { "other" })
+        set_text(mut c.r.heap, d, "label", if slug.len() > 0 { family_label(slug) } else { "Other" })
+        let list = c.r.heap.list(move its)
+        c.r.heap.set(d, "cards", list)
+        families.push(d)
+    }
+    set_list(mut c, "families", move families)
+    let featured: Vec<dtl.Value> = []
+    for x in cards { if true_at(c.r.heap, x.project, "featured") { featured.push(x.value) } }
+    set_list(mut c, "featured", move featured)
+    let totals = totals_of(mut c.r.heap, cards, day_in(c.now))
+    c.r.set("project_totals", totals)
+    set_cards(mut c, "project_cards", cards)
+    let hidden = Db.query("SELECT COUNT(*) AS n FROM projects WHERE is_public = 0", [])?
+    c.r.set("private_count", dtl.Value.Int(hidden[0].int("n")))
+    c.set_text("og_title", "Projects")
+    c.set_text("og_description", c.setting("tagline"))
+    c.set_text("og_url", "${c.origin}/projects/")
+    finish(mut c, "projects/index.html", 200)?
+}
+
+pub fn project(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+    let cards = cards_where(mut c, "pr.slug = ?", [text(slug)])?
+    if cards.len() == 0 { return not_found(mut c)? }
+    c.prepare("projects/detail.html")?
+    let id = cards[0].id
+    let it = cards[0].project
+    c.r.set("project", it)
+    c.r.set("card", cards[0].value)
+    // The busy weeks nobody wrote about are for the owner, who can't sign in yet.
+    c.set_none(["last_commit", "unwritten"])
+    let newest = commits_where(mut c, "k.project_id = ? AND k.authored_at <= $NOW ORDER BY k.authored_at DESC, k.id DESC LIMIT 1", [int(id)])?
+    if newest.len() > 0 { c.r.set("last_commit", newest[0]) }
+    let map = heatmap(mut c, id)?
+    c.r.set("heatmap", map)
+    timeline(mut c, id)?
+    changelog(mut c, id)?
+
+    c.set_empty(["write_ups"])
+    if visible_kinds(c).contains("article") {
+        let found = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.project_id = ? ORDER BY p.published_on DESC, p.id DESC LIMIT 5", [int(id)])?
+        set_list(mut c, "write_ups", move found)
+    }
+    let related: Vec<dtl.Value> = []
+    for row in Db.query("SELECT $PROJECT AS project__json FROM related_projects x JOIN projects pr ON pr.id = x.other_id WHERE x.project_id = ? AND pr.is_public = 1 ORDER BY pr.sort_order, pr.name COLLATE NOCASE", [int(id)])? {
+        let holder = from_row(mut c.r.heap, row)
+        let other = c.r.heap.get(holder, "project") ?? dtl.Value.None
+        project_details(mut c.r.heap, other)
+        related.push(other)
+    }
+    set_list(mut c, "related_projects", move related)
+    c.set_text("og_title", text_at(c.r.heap, it, "name"))
+    c.set_text("og_description", text_at(c.r.heap, it, "summary"))
+    c.set_text("og_url", c.absolute(text_at(c.r.heap, it, "get_absolute_url")))
+    finish(mut c, "projects/detail.html", 200)?
+}
+
+/// Commits per day in 26 weeks of 7 days, the last of which can be in the future.
+priv fn heatmap(mut c: Ctx, id: i64) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let today = day_in(c.now)
+    let first = monday(today) - 7 * (RECENT_WEEKS - 1)
+    let counts: Map<i64, i64> = Map.new()
+    let most: i64 = 0
+    let sum: i64 = 0
+    for row in Db.query("SELECT substr(authored_at, 1, 10) AS day, COUNT(*) AS n FROM commits WHERE project_id = ? AND authored_at >= ? AND authored_at < ? GROUP BY 1", [int(id), text(day_text(first)), text(day_text(today + 1))])? {
+        let n = row.int("n")
+        counts.insert(day_in(row.text("day")), n)
+        most = std.num.max(most, n)
+        sum += n
+    }
+    let weeks: Vec<dtl.Value> = []
+    for w in 0..RECENT_WEEKS {
+        let days: Vec<dtl.Value> = []
+        for d in 0..7i64 {
+            let day = first + 7 * w + d
+            let n = counts.lookup(day) ?? 0
+            let x = c.r.heap.dict()
+            c.r.heap.set(x, "date", dtl.Value.Date(date_of(day)))
+            c.r.heap.set(x, "count", dtl.Value.Int(n))
+            // Rounded up, so that a single commit always shows.
+            c.r.heap.set(x, "level", dtl.Value.Int(if most > 0 { (n * 4 + most - 1) / most } else { 0 }))
+            c.r.heap.set(x, "is_future", dtl.Value.Bool(day > today))
+            days.push(x)
+        }
+        weeks.push(c.r.heap.list(move days))
+    }
+    let map = c.r.heap.dict()
+    let list = c.r.heap.list(move weeks)
+    c.r.heap.set(map, "weeks", list)
+    c.r.heap.set(map, "start", dtl.Value.Date(date_of(first)))
+    c.r.heap.set(map, "end", dtl.Value.Date(date_of(today)))
+    c.r.heap.set(map, "total", dtl.Value.Int(sum))
+    map
+}
+
+/// Whether a digest is about a project. Its parameter is the project's id.
+const DIGESTS: str = "SELECT cp.post_id FROM collected_posts cp WHERE cp.source = 'digest' AND EXISTS (SELECT 1 FROM json_each(cp.data, '$$.projects') WHERE value = ?)"
+
+/// Posts about the project and the digests it is in, newest first. `?show=` picks some of them.
+priv fn timeline(mut c: Ctx, id: i64) needs { Db } fails { artery.BindingError } {
+    let show = c.param("show")
+    let kinds: Vec<str> = []
+    for k in visible_kinds(c) {
+        let fits = match show {
+            "releases" => k == "release",
+            "digests" => k == "digest",
+            "posts" => k != "release" && k != "digest",
+            _ => true,
+        }
+        if fits { kinds.push(k.clone()) }
+    }
+    let l = listing(kinds, [])
+    let rest: str = "${l.0} AND (p.project_id = ? OR p.id IN ($DIGESTS))"
+    let params: Vec<artery.Value> = l.1.clone()
+    params.push(int(id))
+    params.push(int(id))
+    let count = count_where(rest, params)?
+    let last = std.num.max((count + TIMELINE_PAGE - 1) / TIMELINE_PAGE, 1)
+    let number = page_number(c, last)
+    params.push(int((number - 1) * TIMELINE_PAGE))
+    let found = posts_where(mut c, "$rest ORDER BY p.published_on DESC, p.id DESC LIMIT $TIMELINE_PAGE OFFSET ?", params)?
+
+    // A family's digest is about more than this project, so its entry has this project's own
+    // commits of that week.
+    let ids: Vec<str> = []
+    for p in found { if text_at(c.r.heap, p, "kind") == "digest" { ids.push(c.r.heap.show(c.r.heap.get(p, "id") ?? dtl.Value.None)) } }
+    let weeks: Map<str, i64> = Map.new()
+    let commits: Map<i64, Vec<dtl.Value>> = Map.new()
+    if ids.len() > 0 {
+        let spans: Vec<str> = []
+        let given: Vec<artery.Value> = [int(id)]
+        for row in Db.query("SELECT post_id, substr(source_id, 1, 10) AS week FROM collected_posts WHERE post_id IN (SELECT value FROM json_each(?)) AND post_id IN ($DIGESTS)", [text(array(ids)), int(id)])? {
+            let week = day_in(row.text("week"))
+            weeks.insert("${row.int("post_id")}", week)
+            commits.insert(week, [])
+            spans.push("k.authored_at >= ? AND k.authored_at < ?")
+            given.push(text(day_text(week)))
+            given.push(text(day_text(week + 7)))
+        }
+        if spans.len() > 0 {
+            for k in commits_where(mut c, "k.project_id = ? AND (${std.text.join(spans, " OR ")}) ORDER BY k.authored_at, k.id", given)? {
+                if is_noise(text_at(c.r.heap, k, "subject")) { continue }
+                if c.r.heap.get(k, "authored_at") is .Some(.Date(at)) {
+                    let week = monday(day_of(at))
+                    let own: Vec<dtl.Value> = commits.lookup(week) ?? []
+                    own.push(k)
+                    commits.insert(week, move own)
+                }
+            }
+        }
+    }
+
+    let entries: Vec<dtl.Value> = []
+    for p in found {
+        let kind = text_at(c.r.heap, p, "kind")
+        let e = c.r.heap.dict()
+        set_text(mut c.r.heap, e, "type", if kind == "release" || kind == "digest" { kind } else { "post" })
+        c.r.heap.set(e, "post", p)
+        c.r.heap.set(e, "date", c.r.heap.get(p, "published_on") ?? dtl.Value.None)
+        c.r.heap.set(e, "week", dtl.Value.None)
+        let own: Vec<dtl.Value> = []
+        if weeks.lookup(c.r.heap.show(c.r.heap.get(p, "id") ?? dtl.Value.None)) is .Some(week) {
+            c.r.heap.set(e, "week", dtl.Value.Date(date_of(week)))
+            own = commits.lookup(week) ?? []
+        }
+        c.r.heap.set(e, "commit_count", dtl.Value.Int(own.len().to_i64()))
+        own.truncate(10)
+        let list = c.r.heap.list(move own)
+        c.r.heap.set(e, "commits", list)
+        entries.push(e)
+    }
+    let page = page_of(mut c, move entries, number, last, count, TIMELINE_PAGE)
+    c.r.set("timeline", page)
+    let filters: Vec<dtl.Value> = []
+    let known = false
+    for f in [("", "Everything"), ("releases", "Releases"), ("posts", "Write-ups"), ("digests", "Digests")] {
+        if f.0 == show { known = true }
+        let value = c.r.heap.text(f.0.clone())
+        let label = c.r.heap.text(f.1.clone())
+        filters.push(c.r.heap.list([value, label]))
+    }
+    set_list(mut c, "timeline_filters", move filters)
+    c.set_text("timeline_show", if known { show } else { "" })
+}
+
+/// The latest 20 versions, tags without a release included. A version's post has its notes.
+priv fn changelog(mut c: Ctx, id: i64) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT r.post_id, $RELEASE AS release__json FROM releases r WHERE r.project_id = ? ORDER BY r.released_at DESC, r.id DESC LIMIT 20", [int(id)])?
+    let ids: Vec<str> = []
+    for row in rows { if !row.is_null("post_id") { ids.push("${row.int("post_id")}") } }
+    let notes: Map<i64, dtl.Value> = Map.new()
+    if ids.len() > 0 && visible_kinds(c).contains("release") {
+        for p in posts_where(mut c, "$LIVE AND p.id IN (SELECT value FROM json_each(?))", [text(array(ids))])? {
+            if c.r.heap.get(p, "id") is .Some(.Int(n)) { notes.insert(n, p) }
+        }
+    }
+    let out: Vec<dtl.Value> = []
+    for row in rows {
+        let e = from_row(mut c.r.heap, row)
+        c.r.heap.set(e, "post", if row.is_null("post_id") { dtl.Value.None } else { notes.lookup(row.int("post_id")) ?? dtl.Value.None })
+        out.push(e)
+    }
+    set_list(mut c, "changelog", move out)
+}

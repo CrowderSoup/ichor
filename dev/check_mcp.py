@@ -155,7 +155,8 @@ for i, folder in enumerate(sys.argv[2:]):
     check(f"{own} is valid", isinstance(made, dict) and made["valid"], json.dumps(made, indent=1))
     token = made["preview_url"].split("?")[1]
     for path in ["/", "/blog/", "/blog/?tag=blood", "/blog/?kind=like,reply,activity", "/writing/", "/writing/?q=blood", "/now/", "/about/", "/page/colophon/",
-                 "/blog/post/hello-from-blood/", "/blog/post/morning-run/", "/blog/post/a-reply/", "/blog/post/a-like/", "/blog/post/a-note/", "/blog/post/ichor-v0-1/"]:
+                 "/blog/post/hello-from-blood/", "/blog/post/morning-run/", "/blog/post/a-reply/", "/blog/post/a-like/", "/blog/post/a-note/", "/blog/post/ichor-v0-1/",
+                 "/stream/", "/stream/?all=1&page=2", "/projects/", "/projects/ichor/", "/projects/kettle/", "/blog/post/activity-0/"]:
         status, html, _ = page(path + ("&" if "?" in path else "?") + token)
         check(f"{own} {path}", status == 200 and own in html, (status, html))
     check(f"{own} 404", page("/nope?" + token)[0] == 404)

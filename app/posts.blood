@@ -12,7 +12,29 @@ pub fn kind_label(kind: str) -> str {
     kind.clone()
 }
 
-/// A post with its tags, attachments, author and project.
+/// A project as JSON, from its row `pr`. `project_details` adds the rest. D1 takes 32 arguments here at most.
+pub const PROJECT: str = """
+    json_object('id', pr.id, 'name', pr.name, 'slug', pr.slug, 'family', pr.family, 'status', pr.status, 'description', pr.description,
+      'stack', json(pr.stack), 'color', pr.color, 'repo_url', pr.repo_url, 'live_url', pr.live_url, 'runs_on', pr.runs_on, 'forge', pr.forge, 'sort_order', pr.sort_order,
+      'featured', json(CASE pr.featured WHEN 1 THEN 'true' ELSE 'false' END), 'started_on', CASE WHEN pr.started_on IS NOT NULL THEN json_object('$$date', pr.started_on) END,
+      'logo_url', COALESCE((SELECT '/media/' || key FROM files WHERE id = pr.logo_id), ''))
+    """
+
+/// A version of a project as JSON, from its row `r`. `version` is the tag without a leading v.
+pub const RELEASE: str = """
+    json_object('id', r.id, 'tag', r.tag, '__str__', r.tag, 'url', r.url, 'sha', r.sha, 'post_id', r.post_id,
+      'version', CASE WHEN r.tag GLOB '[vV][0-9]*' THEN substr(r.tag, 2) ELSE r.tag END,
+      'prerelease', json(CASE r.prerelease WHEN 1 THEN 'true' ELSE 'false' END), 'released_at', json_object('$$date', r.released_at),
+      'tagged_at', CASE WHEN r.tagged_at IS NOT NULL THEN json_object('$$date', r.tagged_at) END)
+    """
+
+/// The stored numbers of the activity that is post `p`.
+pub const STORED: str = """
+    (SELECT json_object('type', a.activity_type, 'started_at', a.started_at, 'distance', a.distance_m, 'seconds', a.moving_time_s, 'climb', a.elevation_m)
+        FROM activities a WHERE a.post_id = p.id) AS stored__json
+    """
+
+/// A post with its tags, attachments, author, project, version and activity numbers.
 pub const POST: str = """
     SELECT p.id, p.id AS pk, p.title, p.title AS __str__, p.slug, p.kind, p.content, p.mf2 AS mf2__json, p.published_on AS published_on__at,
       p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, p.source, p.source_id, p.source_url, p.project_id, pr.is_public AS project_public__is,
@@ -25,10 +47,9 @@ pub const POST: str = """
       CASE WHEN u.id IS NOT NULL THEN json_object('id', u.id, 'username', u.username, 'first_name', u.first_name, 'last_name', u.last_name,
           'get_full_name', trim(u.first_name || ' ' || u.last_name), 'get_username', u.username, '__str__', u.username,
           'hcards', (SELECT json_group_array(json_object('name', name) ORDER BY id) FROM hcards WHERE user_id = u.id)) END AS author__json,
-      CASE WHEN pr.id IS NOT NULL THEN json_object('id', pr.id, 'name', pr.name, '__str__', pr.name, 'slug', pr.slug, 'family', pr.family,
-          'status', pr.status, 'description', pr.description, 'stack', json(pr.stack), 'color', pr.color, 'repo_url', pr.repo_url,
-          'live_url', pr.live_url, 'runs_on', pr.runs_on, 'featured', json(CASE pr.featured WHEN 1 THEN 'true' ELSE 'false' END),
-          'get_absolute_url', '/projects/' || pr.slug || '/') END AS project__json
+      CASE WHEN pr.id IS NOT NULL THEN $PROJECT END AS project__json,
+      (SELECT $RELEASE FROM releases r WHERE r.post_id = p.id) AS forge_release__json,
+      $STORED
     FROM posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN projects pr ON pr.id = p.project_id
     """
 
@@ -79,13 +100,7 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
 
     let project = h.get(post, "project") ?? dtl.Value.None
     let is_public = true_at(h, post, "project_public")
-    if !(project is .None) {
-        let about = h.safe(markdown(text_at(h, project, "description")))
-        h.set(project, "html", about)
-        let first: str = plain(h.str_of(about)).split("\n")[0].clone()
-        set_text(mut h, project, "summary", dtl.truncate_with(first, 200, "…"))
-        set_text(mut h, project, "get_status_display", dtl.title(text_at(h, project, "status")))
-    }
+    project_details(mut h, project)
     h.set(post, "public_project", if is_public { project } else { dtl.Value.None })
     let source = text_at(h, post, "source")
     let via = dtl.Value.None
@@ -121,6 +136,32 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
         }
         _ => {}
     }
+}
+
+/// What templates ask of a project besides what is stored.
+pub fn project_details(mut h: dtl.Heap, project: dtl.Value) {
+    if project is .None { return }
+    let about = h.safe(markdown(text_at(h, project, "description")))
+    h.set(project, "html", about)
+    set_text(mut h, project, "summary", dtl.truncate_with(plain(h.str_of(about)), 200, "…"))
+    set_text(mut h, project, "__str__", text_at(h, project, "name"))
+    set_text(mut h, project, "get_absolute_url", "/projects/${text_at(h, project, "slug")}/")
+    set_text(mut h, project, "get_status_display", dtl.title(text_at(h, project, "status")))
+    let family = text_at(h, project, "family")
+    set_text(mut h, project, "get_family_display", if family_label(family).len() > 0 { family_label(family) } else { family })
+    let forge: str = match text_at(h, project, "forge") {
+        "github" => "GitHub",
+        "forgejo" => "Forgejo",
+        _ => "",
+    }
+    set_text(mut h, project, "get_forge_display", forge)
+}
+
+pub const FAMILIES: [(str, str); 5] = [("vsuite", "vSuite"), ("indieweb", "IndieWeb"), ("hardware", "Hardware"), ("games", "Games"), ("dotfiles", "Dotfiles")]
+
+pub fn family_label(slug: str) -> str {
+    for f in FAMILIES { if f.0 == slug { return f.1.clone() } }
+    ""
 }
 
 priv fn file_url(h: dtl.Heap, attachment: dtl.Value) -> str {
