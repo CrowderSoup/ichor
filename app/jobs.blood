@@ -22,6 +22,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
     if spare {
         digests_when_due()?
         social_when_due()?
+        strava_when_due()?
     }
     let .Some(job) = take("jobs", "id", "1")? else { return false }
     let id = int(job.int("id"))
@@ -38,6 +39,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
         "forge-event" => forge_event(job.text("data"))?,
         "forge-history" => history_step(job)?,
         "social" => social_step(job)?,
+        "strava" => strava_step(job)?,
         "forge-digests" => {
             let clock = site_clock()?
             let _ = write_digests(clock.0, last_finished_week(clock.0, clock.1))?

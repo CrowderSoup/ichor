@@ -101,7 +101,18 @@ load("File", "files", {"key": "file"}, created_at=moment)
 load("Project", "projects", stack=json.loads)
 for r in rows("related_projects"):
     models["Project"].related_projects.through.objects.create(from_project_id=r["project_id"], to_project_id=r["other_id"])
-load("Post", "posts", published_on=moment, mf2=json.loads)
+
+
+def without_places(text):
+    """Ichor doesn't show where an activity began or ended, on purpose. Webstead does."""
+    mf2 = json.loads(text)
+    for item in mf2.get("activity") or [] if isinstance(mf2, dict) else []:
+        for key in ("x-start-latlng", "x-end-latlng"):
+            item.get("properties", {}).pop(key, None)
+    return mf2
+
+
+load("Post", "posts", published_on=moment, mf2=without_places)
 load("Tag", "tags")
 for r in rows("redirects"):
     models["Redirect"].objects.create(from_path=r["from_path"], to_path=r["to_path"], redirect_type="permanently" if r["permanent"] else "temporary")

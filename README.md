@@ -28,8 +28,15 @@ Django templates, edited over MCP while the site is up.
 - Webmentions, both ways. **Sending is off** until it is turned on under Connections.
 - Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set `GITHUB_WEBHOOK_SECRET`, or
   `FORGEJO_WEBHOOK_SECRET` and `FORGEJO_URL`, and add a webhook for `/collect/forge` with the same secret.
+- Posts from Mastodon and Bluesky, with their pictures, likes and replies, every ten minutes. Threads become one
+  post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
+  Connect Mastodon in the admin; for Bluesky, set `BLUESKY_HANDLE`.
+- Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
+  strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
+  500 meters at both ends, and where an activity began and ended isn't kept or shown, which webstead does.
+- Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - Most of the admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
-  redirects, themes (with zips in and out), projects, goals, connections (webmentions, apps, tokens and logs), and the writer,
+  redirects, themes (with zips in and out), projects, goals, connections, and the writer,
   which saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
   lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
   a project's logo can be an SVG, and is served so that nothing in it runs.
@@ -39,7 +46,8 @@ Django templates, edited over MCP while the site is up.
 ## What doesn't yet
 
 - The last of the admin: numbers.
-- Collecting from Mastodon, Bluesky and Strava, analytics and the other MCP tools.
+- Analytics and the other MCP tools.
+- Bringing in posts from before a Mastodon or Bluesky account was connected.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
 - Theme files that no revision uses any more are never deleted from storage.
 
@@ -81,6 +89,7 @@ replaces the content of the local Ichor. There is no loader for a deployed one y
 
     npm run dev:pretend             # sends every request for another site to the checks instead
     python3 dev/check_sign_in.py    # and the other checks in dev/, each on a fresh database
+                                    # (check_social.py needs BLUESKY_HANDLE=@Alice.example)
 
     python tools/compare_pages.py --webstead ../webstead     # whole pages, against webstead's
     python tools/compare_django.py --webstead ../webstead    # templates, against Django's

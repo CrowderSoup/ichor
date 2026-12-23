@@ -37,7 +37,7 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
 }
 
 /// Addresses for signing in and for apps, which may have to ask other sites before they answer.
-priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.starts_with("/mastodon/auth/") }
+priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.starts_with("/mastodon/auth/") || path.starts_with("/strava/") }
 
 /// Answers those, and every POST except to /mcp.
 priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
@@ -67,6 +67,8 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
         "/collect/forge" => { if posted { return forge_hook(req)? } }
         "/mastodon/auth/start/" | "/mastodon/auth/callback/" => return mastodon_auth(req)?,
+        "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
+        "/strava/webhook/" => return strava_hook(req)?,
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
         "/indieauth/callback" => { if !posted { return visitor_callback(req)? } }

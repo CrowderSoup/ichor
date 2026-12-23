@@ -86,6 +86,8 @@ try {
 			}
 		}
 	}
+	// Webstead keeps exactly where an activity began, which is mostly someone's home.
+	statements.push(db.prepare(`UPDATE posts SET mf2 = json_remove(mf2, '$.activity[0].properties."x-start-latlng"', '$.activity[0].properties."x-end-latlng"') WHERE kind = 'activity'`));
 	await db.batch(statements);
 
 	for (const { name, rows } of tables) {

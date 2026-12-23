@@ -194,7 +194,8 @@ priv fn activity_of(mut h: dtl.Heap, mf2: dtl.Value, track: str) -> dtl.Value {
     set_text(mut h, out, "track_url", if url.len() > 0 { url } else { track.clone() })
     if given is .Dict(id) {
         for key in h.dicts[id].keys() {
-            if !key.starts_with("x-") { continue }
+            // Where it began and ended exactly is mostly someone's home. Tracks lose their ends for that reason.
+            if !key.starts_with("x-") || key.contains("latlng") { continue }
             let list = h.get(given, key) ?? dtl.Value.None
             if h.list_len(list) > 0 && h.at(list, 0).is_text() { h.set(more, dtl.sub(key, 2, key.len()).replace("-", "_"), h.at(list, 0)) }
         }

@@ -73,6 +73,10 @@ class Other(http.server.BaseHTTPRequestHandler):
             return self.reply(200, page, "image/png")
         self.reply(200, page.encode())
 
+    def do_DELETE(self):
+        if not self.site("DELETE", {}):
+            self.reply(404)
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         got.append((self.path, dict(urllib.parse.parse_qsl(body))))
