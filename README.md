@@ -1,4 +1,8 @@
-# ichor
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img alt="ichor" src="assets/logo.svg" height="72">
+</picture>
 
 An Artery app: a Cloudflare Worker written in Blood.
 
