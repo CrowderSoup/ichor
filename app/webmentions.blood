@@ -21,9 +21,7 @@ pub fn queue_mentions(id: i64) needs { Db } fails { artery.BindingError } {
     let site: str = p.text("site_url").trim_bytes({ b => b == '/' || b == ' ' })
     if !html.is_web(site) { return }
     let out: Vec<str> = []
-    let host = host_of(site)
-    for x in mentioned(p.text("content"), [("like", p.text("like_of")), ("repost", p.text("repost_of")), ("reply", p.text("in_reply_to")), ("bookmark", p.text("bookmark_of"))]) {
-        if host_of(x.1) == host || !html.is_web(x.1) { continue }
+    for x in told(p, site) {
         let o = Obj.new()
         o.text("kind", x.0)
         o.text("target", x.1)
@@ -34,6 +32,16 @@ pub fn queue_mentions(id: i64) needs { Db } fails { artery.BindingError } {
         SELECT ?, j.value ->> 'target', j.value ->> 'kind', 'queued', 0, ?, $NOW, $NOW, $NOW FROM json_each(?) j WHERE 1
         ON CONFLICT (source, target) DO UPDATE SET status = 'queued', kind = excluded.kind, error = '', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE status IN ('rejected', 'timed_out')
         """, [text("$site/blog/post/${p.text("slug")}/"), int(id), text(array(out))])?
+}
+
+/// The other sites' pages that a post mentions, from a row with its text and what it is about: (kind, address).
+pub fn told(p: artery.Row, site: str) -> Vec<(str, str)> {
+    let host = host_of(site)
+    let out: Vec<(str, str)> = []
+    for x in mentioned(p.text("content"), [("like", p.text("like_of")), ("repost", p.text("repost_of")), ("reply", p.text("in_reply_to")), ("bookmark", p.text("bookmark_of"))]) {
+        if host_of(x.1) != host && html.is_web(x.1) { out.push((x.0.clone(), x.1.clone())) }
+    }
+    out
 }
 
 /// What a post is about, and every address in its text: (kind, address), each address once.

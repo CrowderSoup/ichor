@@ -94,8 +94,8 @@ priv fn bot_list(req: artery.Request) -> artery.Response needs { Db, Files, arte
     c.set_text("show", show_.clone())
     let query: str = c.param("q").trim()
     c.set_text("query", query.clone())
-    let like = text(if query.len() > 0 { like_of(query) } else { "" })
-    let named: str = "(?1 = '' OR a.name LIKE ?1 ESCAPE '\\')"
+    let like = text(query)
+    let named: str = "(?1 = '' OR instr(lower(a.name), lower(?1)))"
     let decided = show_ == "ignored" || show_ == "trusted"
     let from: str = if decided { "FROM agents a WHERE a.standing = '$show_' AND $named" } else { "FROM visits v JOIN agents a ON a.id = v.agent_id WHERE v.started_at >= ${days_ago(30)} AND v.is_bot = ${if show_ == "flagged" { "1" } else { "0" }} AND $UNTRACKED AND a.name <> '' AND $named" }
     let total = Db.query("SELECT COUNT(DISTINCT a.id) AS n $from", [like.clone()])?[0].int("n")

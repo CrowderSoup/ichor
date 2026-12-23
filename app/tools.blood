@@ -1,7 +1,7 @@
-/// The theme tools, over the theme store. What each is called, takes and says about itself is in
-/// builtin/tools.json.
+/// Which function does what an MCP tool says, and the theme tools, over the theme store. What each tool
+/// is called, takes and says about itself is in builtin/tools.json. The others are in agent_*.blood.
 ///
-/// Every edit goes to a theme's draft, so no tool here can change the live site except
+/// Every edit goes to a theme's draft, so no theme tool can change the live site except
 /// publish_theme, activate_theme and revert_theme. Those take two calls, and their confirm_token
 /// only works for the state the plan described.
 namespace ichor
@@ -25,8 +25,38 @@ priv const SCAFFOLD_BASE: str = r#"<!doctype html>
 </html>
 "#
 
-pub fn run_tool(mut who: Caller, name: str) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+pub fn run_tool(req: artery.Request, mut who: Caller, name: str) -> str needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, Refused } {
     match name {
+        "search_posts" => tool_search_posts(req, who)?,
+        "get_post" => tool_get_post(who)?,
+        "create_post" => tool_create_post(req, mut who)?,
+        "update_post" => tool_update_post(mut who)?,
+        "publish_post" => tool_publish_post(req, who)?,
+        "unpublish_post" => tool_unpublish_post(who)?,
+        "delete_post" => tool_delete_post(who)?,
+        "undelete_post" => tool_undelete_post(who)?,
+        "list_revisions" => tool_list_revisions(who)?,
+        "revert_post" => tool_revert_post(mut who)?,
+        "get_site" => tool_get_site(req, who)?,
+        "list_pages" => tool_list_pages(req)?,
+        "upsert_page" => tool_upsert_page(req, who)?,
+        "get_menus" => tool_get_menus()?,
+        "update_menu" => tool_update_menu(who)?,
+        "list_redirects" => tool_list_redirects()?,
+        "upsert_redirect" => tool_upsert_redirect(who)?,
+        "update_settings" => tool_update_settings(req, who)?,
+        "list_projects" => tool_list_projects(who)?,
+        "get_project" => tool_get_project(who)?,
+        "upsert_project" => tool_upsert_project(who)?,
+        "list_goals" => tool_list_goals(req, who)?,
+        "upsert_goal" => tool_upsert_goal(req, who)?,
+        "add_goal_item" => tool_add_goal_item(req, who)?,
+        "remove_goal_item" => tool_remove_goal_item(req, who)?,
+        "list_mentions" => tool_list_mentions(req, who)?,
+        "moderate" => tool_moderate(who)?,
+        "upload_media" => tool_upload_media(who)?,
+        "analytics" => tool_analytics(req, who)?,
+        "strava_recent" => tool_strava_recent(who)?,
         "list_themes" => list_themes()?,
         "get_theme" => get_theme(who)?,
         "read_theme_file" => read_theme_file(who)?,
@@ -42,9 +72,9 @@ pub fn run_tool(mut who: Caller, name: str) -> str needs { Db, Files } fails { a
     }
 }
 
-priv fn Caller.arg(who: Caller, name: str) -> str { text_at(who.h, who.args, name) }
+pub fn Caller.arg(who: Caller, name: str) -> str { text_at(who.h, who.args, name) }
 
-priv fn Caller.items(who: Caller, name: str) -> Vec<dtl.Value> {
+pub fn Caller.items(who: Caller, name: str) -> Vec<dtl.Value> {
     let list = who.h.get(who.args, name) ?? dtl.Value.None
     let out: Vec<dtl.Value> = []
     for i in 0..who.h.list_len(list) { out.push(who.h.at(list, i)) }
@@ -52,7 +82,7 @@ priv fn Caller.items(who: Caller, name: str) -> Vec<dtl.Value> {
 }
 
 /// A link that shows one revision for a week. 0 is the built-in theme.
-priv fn Caller.preview(who: Caller, revision: i64) -> str { "${who.origin}/?theme_preview=${seal(who.secret, "theme:$revision", who.now + 7 * 86400)}" }
+pub fn Caller.preview(who: Caller, revision: i64) -> str { "${who.origin}/?theme_preview=${seal(who.secret, "theme:$revision", who.now + 7 * 86400)}" }
 
 // --- Describing things --------------------------------------------------------------------
 

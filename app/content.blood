@@ -55,8 +55,8 @@ priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, art
     }
     if query.len() > 0 {
         let mark: str = "?${params.len() + 1}"
-        where_.push(" AND (p.title LIKE $mark ESCAPE '\\' OR p.slug LIKE $mark ESCAPE '\\' OR p.content LIKE $mark ESCAPE '\\')")
-        params.push(text(like_of(query)))
+        where_.push(" AND (instr(lower(p.title), lower($mark)) OR instr(lower(p.slug), lower($mark)) OR instr(lower(p.content), lower($mark)))")
+        params.push(text(query))
     }
     let total = count(where_, params)?
     let last = std.num.max(1i64, (total + 24) / 25)
@@ -157,8 +157,8 @@ priv fn post_destroy(req: artery.Request, slug: str) -> artery.Response needs { 
 pub fn trash_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let query: str = c.param("q").trim()
-    let rest: str = "WHERE p.deleted = 1 AND (?1 = '' OR p.title LIKE ?1 ESCAPE '\\' OR p.slug LIKE ?1 ESCAPE '\\' OR p.content LIKE ?1 ESCAPE '\\')"
-    let like = text(if query.len() > 0 { like_of(query) } else { "" })
+    let rest: str = "WHERE p.deleted = 1 AND (?1 = '' OR instr(lower(p.title), lower(?1)) OR instr(lower(p.slug), lower(?1)) OR instr(lower(p.content), lower(?1)))"
+    let like = text(query)
     let total = count("FROM posts p $rest", [like.clone()])?
     let last = std.num.max(1i64, (total + 24) / 25)
     let number = page_number(c, last)
@@ -189,7 +189,7 @@ pub fn page_list(req: artery.Request) -> artery.Response needs { Db, Files, arte
     let query: str = c.param("q").trim()
     let links = Db.query("SELECT rtrim(i.url, '/') AS url, i.menu_id = s.main_menu_id AS main FROM site s JOIN menu_items i ON i.menu_id IN (s.main_menu_id, s.footer_menu_id)", [])?
     let rows: Vec<dtl.Value> = []
-    for row in Db.query("SELECT title, slug, updated_at AS updated_at__at, published_on AS published_on__at FROM pages WHERE ?1 = '' OR title LIKE ?1 ESCAPE '\\' OR slug LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\' ORDER BY title", [text(if query.len() > 0 { like_of(query) } else { "" })])? {
+    for row in Db.query("SELECT title, slug, updated_at AS updated_at__at, published_on AS published_on__at FROM pages WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) OR instr(lower(content), lower(?1)) ORDER BY title", [text(query)])? {
         let slug = row.text("slug")
         let url = c.page_url(slug)
         let main = false
@@ -265,8 +265,8 @@ priv fn file_list(req: artery.Request) -> artery.Response needs { Db, Files, art
     let d = from_row(mut c.r.heap, counts[0])
     c.r.set("counts", d)
     let which: str = match show_ { "undescribed" => "f.kind = 'image' AND f.alt_text = ''", "unused" => "f.id IN (SELECT value FROM json_each(?3))", _ => "1" }
-    let rest: str = "FROM files f WHERE $which AND (?1 = '' OR f.kind = ?1) AND (?2 = '' OR f.key LIKE ?2 ESCAPE '\\' OR f.alt_text LIKE ?2 ESCAPE '\\' OR f.caption LIKE ?2 ESCAPE '\\')"
-    let params: Vec<artery.Value> = [text(kind), text(if query.len() > 0 { like_of(query) } else { "" })]
+    let rest: str = "FROM files f WHERE $which AND (?1 = '' OR f.kind = ?1) AND (?2 = '' OR instr(lower(f.key), lower(?2)) OR instr(lower(f.alt_text), lower(?2)) OR instr(lower(f.caption), lower(?2)))"
+    let params: Vec<artery.Value> = [text(kind), text(query)]
     if show_ == "unused" { params.push(text(array(unused))) }
     let total = count(rest, params)?
     let last = std.num.max(1i64, (total + 47) / 48)

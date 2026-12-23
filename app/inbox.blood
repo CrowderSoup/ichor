@@ -35,9 +35,9 @@ pub fn messages_for(mut c: Ctx, status: str, query: str, limit: i64, offset: i64
     let out: Vec<dtl.Value> = []
     let rows = Db.query("""
         SELECT m.*, m.at AS when__at, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM ($MESSAGES) m LEFT JOIN posts p ON p.id = m.post_id
-        WHERE m.status = ?1 AND (?2 = '' OR m.who LIKE ?2 ESCAPE '\\' OR m.email LIKE ?2 ESCAPE '\\' OR m.text LIKE ?2 ESCAPE '\\' OR m.source LIKE ?2 ESCAPE '\\' OR p.title LIKE ?2 ESCAPE '\\')
+        WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
         ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
-        """, [text(status), text(if query.len() > 0 { like_of(query) } else { "" }), int(limit), int(offset)])?
+        """, [text(status), text(query), int(limit), int(offset)])?
     for row in rows {
         let d = from_row(mut c.r.heap, row)
         let who: str = if row.text("kind") == "webmention" { host_of(row.text("source")) } else { row.text("who") }
@@ -75,7 +75,7 @@ pub fn inbox(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     for s in STATUSES { c.r.heap.set(counts, s, dtl.Value.Int(0)) }
     for row in Db.query("SELECT status, COUNT(*) AS n FROM ($MESSAGES) GROUP BY status", [])? { c.r.heap.set(counts, row.text("status"), dtl.Value.Int(row.int("n"))) }
     c.r.set("counts", counts)
-    let total = Db.query("SELECT COUNT(*) AS n FROM ($MESSAGES) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR m.who LIKE ?2 ESCAPE '\\' OR m.email LIKE ?2 ESCAPE '\\' OR m.text LIKE ?2 ESCAPE '\\' OR m.source LIKE ?2 ESCAPE '\\' OR p.title LIKE ?2 ESCAPE '\\')", [text(status), text(if query.len() > 0 { like_of(query) } else { "" })])?[0].int("n")
+    let total = Db.query("SELECT COUNT(*) AS n FROM ($MESSAGES) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))", [text(status), text(query)])?[0].int("n")
     let last = std.num.max(1i64, (total + 39) / 40)
     let number = page_number(c, last)
     let found = messages_for(mut c, status, query, 40, (number - 1) * 40)?
@@ -122,16 +122,7 @@ pub fn moderate(req: artery.Request, kind: str, id: i64) -> artery.Response need
     let allowed = if restoring { STATUSES.to_vec().contains(to) } else { before != "deleted" }
     if !allowed || (mention && to != "approved" && to != "rejected" && to != "pending") { return cant(req, form, here, "That can't be done to this message any more.") }
 
-    let changed = to != before
-    if changed {
-        if mention { let _ = Db.run("UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = $NOW WHERE id = ?", [text(if to == "approved" { "accepted" } else { to.clone() }), int(id)])? } else {
-            // What was decided is what the spam check should have said. Rejecting says nothing about spam.
-            let class: str = if restoring { "" } else { match to { "approved" => "ham", "spam" => "spam", "deleted" => "deleted", _ => "" } }
-            let _ = Db.run("UPDATE $table SET status = ?1, akismet_classification = iif(?2 = '', akismet_classification, ?2) WHERE id = ?3", [text(to), text(class), int(id)])?
-        }
-    }
-    let verb: str = if mention || !changed { "" } else if to == "approved" && !restoring || restoring && before == "spam" { "submit-ham" } else if to == "spam" { "submit-spam" } else { "" }
-    let told = verb.len() == 0 || tell_akismet(req, verb, kind, id)?
+    let told = judge(origin_of(req.url), kind, id, before, to, restoring)?
     let waiting = waiting_count()?
     if restoring { return done(req, form, here, Outcome { text: "Put back.", waiting }) }
 
@@ -155,6 +146,20 @@ pub fn moderate(req: artery.Request, kind: str, id: i64) -> artery.Response need
     with_work(done(req, form, here, o))
 }
 
+/// Gives a message another status, and tells Akismet where it was wrong. False when that couldn't be reached.
+pub fn judge(origin: str, kind: str, id: i64, before: str, to: str, restoring: bool) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    if to == before { return true }
+    if kind == "webmention" {
+        let _ = Db.run("UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = $NOW WHERE id = ?", [text(if to == "approved" { "accepted" } else { to.clone() }), int(id)])?
+        return true
+    }
+    // What was decided is what the spam check should have said. Rejecting says nothing about spam.
+    let class: str = if restoring { "" } else { match to { "approved" => "ham", "spam" => "spam", "deleted" => "deleted", _ => "" } }
+    let _ = Db.run("UPDATE ${if kind == "comment" { "comments" } else { "social_responses" }} SET status = ?1, akismet_classification = iif(?2 = '', akismet_classification, ?2) WHERE id = ?3", [text(to), text(class), int(id)])?
+    let verb: str = if to == "approved" && !restoring || restoring && before == "spam" { "submit-ham" } else if to == "spam" { "submit-spam" } else { "" }
+    verb.len() == 0 || tell_akismet(origin, verb, kind, id)?
+}
+
 /// Answers a comment under the same post, or a webmention with a post. Returns why it can't, or "".
 priv fn answer_message(req: artery.Request, kind: str, post: i64, source: str, reply: str) -> str needs { Db } fails { artery.BindingError } {
     if kind == "comment" {
@@ -175,7 +180,7 @@ priv fn answer_message(req: artery.Request, kind: str, post: i64, source: str, r
 }
 
 /// Tells Akismet where it was wrong. True too when there is nothing to tell.
-priv fn tell_akismet(req: artery.Request, verb: str, kind: str, id: i64) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn tell_akismet(root: str, verb: str, kind: str, id: i64) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let key = artery.Vars.get("AKISMET_API_KEY") ?? ""
     if key.len() == 0 { return true }
     let rows: Vec<artery.Row> = if kind == "comment" {
@@ -184,7 +189,6 @@ priv fn tell_akismet(req: artery.Request, verb: str, kind: str, id: i64) -> bool
         Db.query("SELECT a.name AS author_name, '' AS author_email, a.url AS author_url, r.content, r.created_at, '' AS ip_address, '' AS user_agent, '' AS referrer, p.slug FROM social_responses r JOIN social_authors a ON a.id = r.author_id JOIN posts p ON p.id = r.post_id WHERE r.id = ? AND r.kind = 'reply'", [int(id)])?
     }
     if rows.len() == 0 { return true }
-    let root = origin_of(req.url)
     let r = rows[0]
     let answer = post_form("https://$key.rest.akismet.com/1.1/$verb", [
         ("blog", "$root/"), ("user_ip", r.text("ip_address")), ("user_agent", r.text("user_agent")), ("referrer", r.text("referrer")), ("permalink", "$root/blog/post/${r.text("slug")}/"), ("comment_type", "comment"),

@@ -392,6 +392,14 @@ priv fn source_of(req: artery.Request, a: Asking) -> artery.Response needs { Db 
     if d.status() == "deleted" { return artery.Response.text(404, "") }
     let wanted: Vec<str> = []
     for p in parse_query(req.query_string()) { if p.0 == "properties[]" || p.0 == "properties" { wanted.push(p.1.clone()) } }
+    let all = properties_of(d, a.origin)?
+    let o = Obj.new()
+    for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
+    artery.Response.json(200, "{\"properties\": ${o.done()}}")
+}
+
+/// The properties of a post as Micropub has them, each a list as JSON.
+pub fn properties_of(d: Draft, origin: str) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
     let all: Vec<(str, str)> = []
     let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
     for i in 0..words.len() {
@@ -407,16 +415,14 @@ priv fn source_of(req: artery.Request, a: Asking) -> artery.Response needs { Db 
     if d.h.get(checkin, "latitude") is .Some(lat) { if d.h.get(checkin, "longitude") is .Some(long) { all.push(("location", text_array(["geo:${d.h.show(lat)},${d.h.show(long)}"]))) } }
     let photos: Vec<str> = []
     for row in Db.query("SELECT f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND f.kind = 'image' ORDER BY a.sort_order, a.id", [int(d.id)])? {
-        let at = "${a.origin}/media/${row.text("key")}"
+        let at = "${origin}/media/${row.text("key")}"
         let o = Obj.new()
         o.text("value", at)
         o.text("alt", row.text("alt_text"))
         photos.push(if row.text("alt_text").len() > 0 { o.done() } else { quoted(at) })
     }
     if photos.len() > 0 { all.push(("photo", array(photos))) }
-    let o = Obj.new()
-    for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
-    artery.Response.json(200, "{\"properties\": ${o.done()}}")
+    all
 }
 
 priv fn upload_media(a: Asking, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {

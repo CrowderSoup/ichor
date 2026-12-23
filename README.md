@@ -16,8 +16,9 @@ Django templates, edited over MCP while the site is up.
 - Themes: `packages/dtl` is Django's template language. A theme has a draft and a published
   revision; drafts have preview links, publishing is one pointer change, and any revision can come
   back. The built-in theme takes over when a stored one can't be read.
-- MCP at `/mcp`: webstead's eleven theme tools, with the same schemas and messages. A token can use sixty
-  tools a minute (`MCP_RATE_LIMIT`), and what agents did is kept for 90 days without its secrets.
+- MCP at `/mcp`: webstead's 41 tools, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
+  and themes, with its three prompts and guides. What everyone sees at once takes two calls: a plan with a token, then
+  the change. A token can use sixty tools a minute (`MCP_RATE_LIMIT`), and what agents did is kept for 90 days without its secrets.
 - Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
   `/about/`, tags, redirects, RSS, sitemap, robots, favicon and uploads. Commits, versions,
   activities and goals are shown when they are in the database, and so are webmentions, comments and
@@ -38,7 +39,7 @@ Django templates, edited over MCP while the site is up.
   is no cookie and no script, and an address is only kept as a number made from it with the site's secret. Countries
   come from Cloudflare. No other site is asked anything about a visitor, which webstead does.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
-- Most of the admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
+- The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, goals, connections, and the writer,
   which saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
   lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
@@ -48,8 +49,6 @@ Django templates, edited over MCP while the site is up.
 
 ## What doesn't yet
 
-- The last of the admin: numbers.
-- The other MCP tools.
 - Bringing in posts from before a Mastodon or Bluesky account was connected.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
 - Theme files that no revision uses any more are never deleted from storage.
@@ -90,6 +89,8 @@ replaces the content of the local Ichor. There is no loader for a deployed one y
     npm test                        # the parts that need no database
     python3 dev/check_mcp.py        # a theme's whole life over MCP, against `npm run dev`
 
+    python3 dev/check_agent.py      # the other tools (needs dev:pretend)
+
     npm run dev:pretend             # sends every request for another site to the checks instead
     python3 dev/check_sign_in.py    # and the other checks in dev/, each on a fresh database
                                     # (check_social.py needs BLUESKY_HANDLE=@Alice.example)
@@ -105,7 +106,8 @@ check the importer the same way.
 ## Where things are
 
 - `app/`: the site. `site.blood` is what every page gets, `pages.blood`, `stream.blood` and
-  `projects.blood` the pages, `store.blood` and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server.
+  `projects.blood` the pages, `store.blood` and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server,
+  with its other tools in `agent_*.blood`.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `migrations/`: the D1 database. `dev/seed/` is only for local use.

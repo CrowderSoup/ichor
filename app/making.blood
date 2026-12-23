@@ -147,6 +147,53 @@ const NOT_A_REPO: str = "That doesn't look like a repo. Paste its address."
 /// Text and choices of the form, as they are in the table.
 const PROJECT_FIELDS: [str; 10] = ["name", "slug", "family", "status", "description", "color", "started_on", "runs_on", "live_url", "default_branch"]
 
+/// Notes what is wrong with a project as it was filled in, except for its repo and logo.
+priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.BindingError } {
+    let name = f.of("name")
+    if name.len() == 0 { f.bad("name", "Give it a name.") }
+    for x in ["name", "runs_on", "default_branch"] { if dtl.chars(f.of(x)).len() > 255 { f.bad(x, "Use at most 255 characters.") } }
+    let wanted = f.of("slug")
+    let why = slug_problem(wanted)
+    if NOT_SLUGS.to_vec().contains(wanted) { why = "This address is taken by a screen of the admin." }
+    if why.len() == 0 && wanted.len() > 0 && Db.query("SELECT 1 AS n FROM projects WHERE slug = ? AND id <> ?", [text(wanted), int(id)])?.len() > 0 { why = "Another project has this address." }
+    if why.len() > 0 { f.bad("slug", why) }
+    if f.of("family").len() > 0 && family_label(f.of("family")).len() == 0 { f.bad("family", "Choose one from the list.") }
+    let known = false
+    for s in PROJECT_STATUSES { if s.0 == f.of("status") { known = true } }
+    if !known { f.bad("status", "Choose one from the list.") }
+    if f.of("color").len() > 0 && !is_color(f.of("color")) { f.bad("color", "Use a hex color like #d56b30.") }
+    if f.of("started_on").len() > 0 && (f.of("started_on").len() != 10 || dtl.DateTime.parse(f.of("started_on")).is_none()) { f.bad("started_on", "Enter a valid date.") }
+    if f.of("live_url").len() > 0 && !html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
+    let stack = stack_of(f.of("stack_text"))
+    let long = stack.len() > 20
+    for x in stack { if dtl.chars(x).len() > 40 { long = true } }
+    if long { f.bad("stack_text", "It can hold up to 20 names of at most 40 characters each.") }
+}
+
+/// Stores a project that has nothing wrong with it. Its id and slug.
+priv fn store_project(f: Filled, given: i64) -> (i64, str) needs { Db } fails { artery.BindingError } {
+    let id = given
+    let name = f.of("name")
+    let wanted = f.of("slug")
+    let address = if wanted.len() > 0 { wanted } else { free_project_slug(name, id)? }
+    if id == 0 { id = Db.run("INSERT INTO projects (name, slug) VALUES (?, ?)", [text(name), text(address)])?.last_row_id }
+    let branch = f.of("default_branch")
+    let _ = Db.run("UPDATE projects SET name = ?, slug = ?, family = ?, status = ?, description = ?, color = ?, started_on = NULLIF(?, ''), runs_on = ?, live_url = ?, default_branch = ?, stack = ? WHERE id = ?", [
+        text(name), text(address), text(f.of("family")), text(f.of("status")), text(f.of("description")), text(f.of("color")), text(f.of("started_on")), text(f.of("runs_on")), text(f.of("live_url")),
+        text(if branch.len() > 0 { branch } else { "main" }), text(text_array(stack_of(f.of("stack_text")))), int(id),
+    ])?
+    (id, address)
+}
+
+/// Related goes both ways, so other projects change too.
+priv fn set_related(id: i64, related: Vec<str>) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("DELETE FROM related_projects WHERE project_id = ?1 OR other_id = ?1", [int(id)])?
+    let _ = Db.run("""
+        INSERT OR IGNORE INTO related_projects (project_id, other_id)
+        SELECT ?1, id FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2)) UNION ALL SELECT id, ?1 FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2))
+        """, [int(id), text(array(related))])?
+}
+
 priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let rows = if slug.len() > 0 { Db.query("SELECT id, name, slug, family, status, description, color, COALESCE(started_on, '') AS started_on, runs_on, live_url, default_branch, stack, forge, repo_name, iif(repo_url = '', repo_name, repo_url) AS repo, is_public FROM projects WHERE slug = ?", [text(slug)])? } else { let none: Vec<artery.Row> = []; none }
     if slug.len() > 0 && rows.len() == 0 { return .None }
@@ -171,24 +218,8 @@ priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> 
     f.values = []
     for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "description" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
     let name = f.of("name")
-    if name.len() == 0 { f.bad("name", "Give it a name.") }
-    for x in ["name", "runs_on", "default_branch"] { if dtl.chars(f.of(x)).len() > 255 { f.bad(x, "Use at most 255 characters.") } }
     let wanted = f.of("slug")
-    let why = slug_problem(wanted)
-    if NOT_SLUGS.to_vec().contains(wanted) { why = "This address is taken by a screen of the admin." }
-    if why.len() == 0 && wanted.len() > 0 && Db.query("SELECT 1 AS n FROM projects WHERE slug = ? AND id <> ?", [text(wanted), int(id)])?.len() > 0 { why = "Another project has this address." }
-    if why.len() > 0 { f.bad("slug", why) }
-    if f.of("family").len() > 0 && family_label(f.of("family")).len() == 0 { f.bad("family", "Choose one from the list.") }
-    let known = false
-    for s in PROJECT_STATUSES { if s.0 == f.of("status") { known = true } }
-    if !known { f.bad("status", "Choose one from the list.") }
-    if f.of("color").len() > 0 && !is_color(f.of("color")) { f.bad("color", "Use a hex color like #d56b30.") }
-    if f.of("started_on").len() > 0 && (f.of("started_on").len() != 10 || dtl.DateTime.parse(f.of("started_on")).is_none()) { f.bad("started_on", "Enter a valid date.") }
-    if f.of("live_url").len() > 0 && !html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
-    let stack = stack_of(f.of("stack_text"))
-    let long = stack.len() > 20
-    for x in stack { if dtl.chars(x).len() > 40 { long = true } }
-    if long { f.bad("stack_text", "It can hold up to 20 names of at most 40 characters each.") }
+    check_project(mut f, id)?
 
     // A repo that nobody touched stays as it was, whatever this site can read from now.
     let repo = Repo { forge: "", name: "", url: "" }
@@ -208,24 +239,15 @@ priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> 
     }
     if f.problems.len() > 0 { return .Some(show_project(req, mut c, slug, id, f)?) }
 
-    let address = if wanted.len() > 0 { wanted } else { free_project_slug(name, id)? }
-    if id == 0 { id = Db.run("INSERT INTO projects (name, slug) VALUES (?, ?)", [text(name), text(address)])?.last_row_id }
-    let branch = f.of("default_branch")
-    let _ = Db.run("UPDATE projects SET name = ?, slug = ?, family = ?, status = ?, description = ?, color = ?, started_on = NULLIF(?, ''), runs_on = ?, live_url = ?, default_branch = ?, stack = ? WHERE id = ?", [
-        text(name), text(address), text(f.of("family")), text(f.of("status")), text(f.of("description")), text(f.of("color")), text(f.of("started_on")), text(f.of("runs_on")), text(f.of("live_url")),
-        text(if branch.len() > 0 { branch } else { "main" }), text(text_array(stack)), int(id),
-    ])?
+    let saved = store_project(f, id)?
+    id = saved.0
+    let address = saved.1.clone()
     // The forge's own id for the repo is learned again from the next push.
     if touched { let _ = Db.run("UPDATE projects SET repo_id = iif(forge = ?1 AND lower(repo_name) = lower(?2), repo_id, ''), forge = ?1, repo_name = ?2, repo_url = ?3 WHERE id = ?4", [text(repo.forge), text(repo.name), text(repo.url), int(id)])? }
     if kind.len() > 0 { set_logo(id, name, logo, kind)? } else if f.of("remove_logo").len() > 0 { let _ = Db.run("UPDATE projects SET logo_id = NULL WHERE id = ?", [int(id)])? }
-    // Related goes both ways.
     let related: Vec<str> = []
     for x in all_of(f.values, "related_projects") { related.push("${std.num.parse_i64(x) ?? 0}") }
-    let _ = Db.run("DELETE FROM related_projects WHERE project_id = ?1 OR other_id = ?1", [int(id)])?
-    let _ = Db.run("""
-        INSERT OR IGNORE INTO related_projects (project_id, other_id)
-        SELECT ?1, id FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2)) UNION ALL SELECT id, ?1 FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2))
-        """, [int(id), text(array(related))])?
+    set_related(id, related)?
     let public = rows.len() > 0 && rows[0].int("is_public") == 1
     let more: str = if touched { collect_history(id)? } else { "" }
     let res = done(req, [], "$PROJECT_HOME$address/", Outcome { text: "Saved $name. It is ${if public { "public" } else { "private" }}.$more" })

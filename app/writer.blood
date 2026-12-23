@@ -32,7 +32,7 @@ pub fn Ctx.for_input(c: Ctx, stored: str) -> str {
 }
 
 /// What to store for a moment from a form. The form drops seconds, so one that nobody touched stays as it was.
-priv fn Ctx.to_store(c: Ctx, given: str, before: str) -> str {
+pub fn Ctx.to_store(c: Ctx, given: str, before: str) -> str {
     if before.len() > 0 && c.for_input(before) == given.trim() { return before.clone() }
     if c.moment(given) is .Some(at) { dtl.iso(dtl.shift(at, 0), "T") } else { "" }
 }

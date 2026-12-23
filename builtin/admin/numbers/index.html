@@ -11,7 +11,7 @@
   <div class="wb-thirds">
     <section class="wb-card"><h2>What they read</h2>{% for row in report.pages %}<a class="wb-hbar" style="--w:{{ row.width }}%" href="{{ row.key }}"><span>{{ row.label }}</span><span class="wb-mono">{{ row.count|intcomma }}</span></a>{% empty %}<p class="wb-muted wb-note">Nothing yet.</p>{% endfor %}</section>
     <section class="wb-card"><h2>How they found it</h2>{% for row in report.sources %}<div class="wb-hbar" style="--w:{{ row.width }}%"><span>{{ row.label }}</span><span class="wb-mono">{{ row.count|intcomma }}</span></div>{% empty %}<p class="wb-muted wb-note">Nothing yet.</p>{% endfor %}</section>
-    <section class="wb-card"><h2>Where they are</h2>{% for row in report.countries %}<div class="wb-hbar" style="--w:{{ row.width }}%"><span data-country="{{ row.key }}">{{ row.label }}</span><span class="wb-mono">{{ row.count|intcomma }}</span></div>{% empty %}<p class="wb-muted wb-note">Nothing yet.</p>{% endfor %}{% if report.countries %}<p class="wb-muted wb-small wb-note">Most visits don't say, so this is only a sample.</p>{% endif %}</section>
+    <section class="wb-card"><h2>Where they are</h2>{% for row in report.countries %}<div class="wb-hbar" style="--w:{{ row.width }}%"><span data-country="{{ row.key }}">{{ row.label }}</span><span class="wb-mono">{{ row.count|intcomma }}</span></div>{% empty %}<p class="wb-muted wb-note">Nothing yet.</p>{% endfor %}</section>
   </div>
   <a class="wb-card wb-status" href="{% url 'site_admin:bot_list' %}"><span class="wb-grow"><b>Bots</b><span class="wb-mono">{{ report.bots|intcomma }} request{{ report.bots|pluralize }} filtered out</span></span><span class="wb-link">Look →</span></a>
 </div>

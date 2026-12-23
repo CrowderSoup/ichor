@@ -317,7 +317,7 @@ priv fn mention_list(req: artery.Request) -> artery.Response needs { Db, Files, 
     let wanted = MENTION_LISTS[0].clone()
     for x in MENTION_LISTS { if x.0 == c.param("show") { wanted = x.clone() } }
     let query: str = c.param("q").trim()
-    let found = rows_of_page(mut c, "id AS pk, source, target, kind, status, incoming AS is_incoming__is, error, created_at AS created_at__at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR source LIKE ?1 ESCAPE '\\' OR target LIKE ?1 ESCAPE '\\')", "created_at DESC, id DESC", [text(if query.len() > 0 { like_of(query) } else { "" })])?
+    let found = rows_of_page(mut c, "id AS pk, source, target, kind, status, incoming AS is_incoming__is, error, created_at AS created_at__at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [text(query)])?
     let items: Vec<dtl.Value> = []
     for row in found.0 {
         let d = from_row(mut c.r.heap, row)
@@ -649,8 +649,8 @@ priv fn request_log(req: artery.Request) -> artery.Response needs { Db, Files, a
     let source = c.param("source")
     if source != "micropub" && source != "indieauth" { source = "" }
     let query: str = c.param("q").trim()
-    let where: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR path LIKE ?2 ESCAPE '\\' OR error LIKE ?2 ESCAPE '\\' OR user_agent LIKE ?2 ESCAPE '\\' OR request_body LIKE ?2 ESCAPE '\\' OR response_body LIKE ?2 ESCAPE '\\')"
-    let found = rows_of_page(mut c, "*, created_at AS created_at__at", where, "id DESC", [text(source), text(if query.len() > 0 { like_of(query) } else { "" })])?
+    let where: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR instr(lower(path), lower(?2)) OR instr(lower(error), lower(?2)) OR instr(lower(user_agent), lower(?2)) OR instr(lower(request_body), lower(?2)) OR instr(lower(response_body), lower(?2)))"
+    let found = rows_of_page(mut c, "*, created_at AS created_at__at", where, "id DESC", [text(source), text(query)])?
     let rows: Vec<dtl.Value> = []
     for row in found.0 {
         let d = c.r.heap.dict()

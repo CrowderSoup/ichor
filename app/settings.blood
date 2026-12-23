@@ -526,8 +526,8 @@ priv fn redirect_list(req: artery.Request, id: i64) -> Option<artery.Response> n
     c.r.set("form", form)
 
     let query: str = c.param("q").trim()
-    let like = text(if query.len() > 0 { like_of(query) } else { "" })
-    let which: str = "FROM redirects WHERE ?1 = '' OR from_path LIKE ?1 ESCAPE '\\' OR to_path LIKE ?1 ESCAPE '\\'"
+    let like = text(query)
+    let which: str = "FROM redirects WHERE ?1 = '' OR instr(lower(from_path), lower(?1)) OR instr(lower(to_path), lower(?1))"
     let total = Db.query("SELECT COUNT(*) AS n $which", [like.clone()])?[0].int("n")
     let last = std.num.max(1i64, (total + 49) / 50)
     let number = page_number(c, last)

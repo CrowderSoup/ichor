@@ -91,9 +91,9 @@ priv fn might_count(mut c: Ctx, row: artery.Row, its: dtl.Value, since: i64) -> 
     for i in 0..c.r.heap.list_len(items) { if c.r.heap.get(c.r.heap.at(items, i), "id") is .Some(.Int(id)) { counted.push("$id") } }
     admin_posts(mut c, """
         WHERE $LIVE AND p.published_on >= ? AND p.id NOT IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT post_id FROM goal_posts WHERE goal_id = ? AND declined = 1)
-          AND (p.title LIKE ?4 ESCAPE '\\' OR p.id IN (SELECT x.post_id FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE t.tag LIKE ?4 ESCAPE '\\') OR p.id IN (SELECT post_id FROM activities WHERE lower(activity_type) = ?5))
+          AND (instr(lower(p.title), lower(?4)) OR p.id IN (SELECT x.post_id FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE instr(lower(t.tag), lower(?4))) OR p.id IN (SELECT post_id FROM activities WHERE lower(activity_type) = ?5))
         ORDER BY p.published_on DESC LIMIT 3
-        """, [c.midnight(since), text(array(counted)), int(row.int("id")), text(like_of(word)), text(word)])?
+        """, [c.midnight(since), text(array(counted)), int(row.int("id")), text(word), text(word)])?
 }
 
 priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
@@ -266,17 +266,16 @@ priv fn posts_named(mut f: Filled) -> Vec<str> needs { Db } fails { artery.Bindi
     ids
 }
 
-priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
-    let id = given
-    let c = open_admin(req)?
-    let units = c.setting("activity_units")
-    let stored = Filled { values: [("mode", "items"), ("year", "${date_of(c.today()).year}"), ("order", "0"), ("is_active", "on"), ("items-TOTAL_FORMS", "1"), ("items-INITIAL_FORMS", "0")] }
-    if id > 0 { if stored_goal(c, id)? is .Some(x) { stored = x } else { return .None } }
-    let name = stored.of("title")
-    if req.method != "POST" { return .Some(show_goal(req, mut c, id, name, stored)?) }
+/// What is stored of a goal that was looked at in some other form.
+priv struct Ready {
+    types: Vec<str>
+    posts: Vec<str>
+    tag: str
+    order: i64
+}
 
-    let f = Filled { values: [] }
-    for x in form_of(req) { f.values.push((x.0.clone(), if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
+/// Notes what is wrong with a goal as it was filled in.
+priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { artery.BindingError } {
     let mode = f.of("mode")
     let metric = f.of("metric")
     if f.of("title").len() == 0 { f.bad("title", "Say what you want to do.") }
@@ -319,15 +318,24 @@ priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> ne
         if f.of("items-$i-date").len() > 0 && !is_day(f.of("items-$i-date")) { f.bad("items-$i-date", "Enter a valid date.") }
         if f.of("items-$i-url").len() > 0 && !html.is_web(f.of("items-$i-url")) { f.bad("items-$i-url", "Enter a valid URL.") }
     }
-    if f.problems.len() > 0 { return .Some(show_goal(req, mut c, id, name, f)?) }
+    Ready { types, posts, tag, order: order ?? 0 }
+}
 
+/// Stores a goal that has nothing wrong with it. `stored` is the form as it was before. Its id.
+priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: str) -> i64 needs { Db } fails { artery.BindingError } {
+    let id = given
+    let mode = f.of("mode")
+    let metric = f.of("metric")
+    let target = (try std.num.parse_f64(f.of("target"))).ok() ?? 0.0
+    let year = std.num.parse_i64(f.of("year")) ?? 0
+    let tag = ready.tag.clone()
     let slug = if f.of("slug").len() > 0 { f.of("slug") } else { free_goal_slug(f.of("title"))? }
     if tag.len() > 0 { let _ = Db.run("INSERT OR IGNORE INTO tags (tag) VALUES (?)", [text(tag)])? }
     // The number on the form was rounded. If nobody touched it, the stored one stays.
     let same = id > 0
     for x in ["mode", "metric", "target"] { if f.of(x) != stored.of(x) { same = false } }
     let exact = artery.Value.Real { value: target_stored(target, mode, metric, units) }
-    let values: Vec<artery.Value> = [text(f.of("title")), text(slug), text(f.of("note")), text(mode), exact, text(f.of("unit")), if year > 0 { int(year) } else { artery.Value.Null }, text(first), text(last), text(tag), text(text_array(kinds)), text(metric), text(text_array(types)), int(order ?? 0), flag(f, "is_active")]
+    let values: Vec<artery.Value> = [text(f.of("title")), text(slug), text(f.of("note")), text(mode), exact, text(f.of("unit")), if year > 0 { int(year) } else { artery.Value.Null }, text(f.of("starts_on")), text(f.of("ends_on")), text(tag), text(text_array(all_of(f.values, "kinds"))), text(metric), text(text_array(ready.types)), int(ready.order), flag(f, "is_active")]
     if id == 0 {
         id = Db.run("""
             INSERT INTO goals (title, slug, note, mode, target, unit, year, starts_on, ends_on, tag_id, kinds, metric, activity_types, sort_order, is_active)
@@ -341,10 +349,10 @@ priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> ne
               tag_id = (SELECT id FROM tags WHERE tag = ?10), kinds = ?11, metric = ?12, activity_types = ?13, sort_order = ?14, is_active = ?15 WHERE id = ?17
             """, values)?
     }
-    let picked = text(array(posts))
+    let picked = text(array(ready.posts))
     let _ = Db.run("DELETE FROM goal_posts WHERE goal_id = ? AND declined = 0 AND post_id NOT IN (SELECT value FROM json_each(?))", [int(id), picked.clone()])?
     let _ = Db.run("INSERT OR IGNORE INTO goal_posts (goal_id, post_id, declined) SELECT ?, value, 0 FROM json_each(?)", [int(id), picked])?
-    for i in 0..count {
+    for i in 0..row_count(f, "items") {
         let item = std.num.parse_i64(f.of("items-$i-id")) ?? 0
         let title = f.of("items-$i-title")
         if f.of("items-$i-DELETE").len() > 0 { let _ = Db.run("DELETE FROM goal_items WHERE id = ? AND goal_id = ?", [int(item), int(id)])? }
@@ -354,6 +362,23 @@ priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> ne
             let _ = Db.run(if item > 0 { "UPDATE goal_items SET title = ?, creator = ?, date = NULLIF(?, ''), url = ? WHERE goal_id = ? AND id = ?" } else { "INSERT INTO goal_items (title, creator, date, url, goal_id) VALUES (?, ?, NULLIF(?, ''), ?, ?)" }, its)?
         }
     }
+    id
+}
+
+priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let id = given
+    let c = open_admin(req)?
+    let units = c.setting("activity_units")
+    let stored = Filled { values: [("mode", "items"), ("year", "${date_of(c.today()).year}"), ("order", "0"), ("is_active", "on"), ("items-TOTAL_FORMS", "1"), ("items-INITIAL_FORMS", "0")] }
+    if id > 0 { if stored_goal(c, id)? is .Some(x) { stored = x } else { return .None } }
+    let name = stored.of("title")
+    if req.method != "POST" { return .Some(show_goal(req, mut c, id, name, stored)?) }
+
+    let f = Filled { values: [] }
+    for x in form_of(req) { f.values.push((x.0.clone(), if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
+    let ready = check_goal(mut f, id)?
+    if f.problems.len() > 0 { return .Some(show_goal(req, mut c, id, name, f)?) }
+    id = store_goal(f, ready, stored, id, units)?
     .Some(done(req, [], "$GOALS_HOME$id/", Outcome { text: "Goal saved." }))
 }
 

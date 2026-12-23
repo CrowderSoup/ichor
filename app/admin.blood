@@ -233,19 +233,17 @@ priv fn admin_bar(req: artery.Request) -> artery.Response needs { Db, Files, art
 priv fn find_anything(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
     if dtl.chars(query).len() < 2 { return private_json(200, "{\"results\": []}") }
-    let like = text(like_of(query))
+    // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
+    let like = text(query)
     let out: Vec<str> = []
-    for row in Db.query("SELECT title, slug FROM pages WHERE title LIKE ?1 ESCAPE '\\' OR slug LIKE ?1 ESCAPE '\\' ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in Db.query("SELECT name, slug FROM projects WHERE name LIKE ?1 ESCAPE '\\' OR slug LIKE ?1 ESCAPE '\\' ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "/admin/projects/${row.text("slug")}/", "project")) }
+    for row in Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
+    for row in Db.query("SELECT name, slug FROM projects WHERE instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "/admin/projects/${row.text("slug")}/", "project")) }
     // Titles first: a word in the text of a post is a weaker match.
-    for row in Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\') ORDER BY title LIKE ?1 ESCAPE '\\' DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
+    for row in Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
         out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", kind_label(row.text("kind")).lower()))
     }
     private_json(200, "{\"results\": ${array(out)}}")
 }
-
-/// `%what%` for LIKE, with what would mean something there escaped by a backslash.
-pub fn like_of(what: str) -> str { "%${what.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%" }
 
 /// Turns optional parts of the admin on or off.
 priv fn section_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {

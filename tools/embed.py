@@ -37,8 +37,9 @@ version = lambda m: f"/static/{m[1]}?v={hashlib.sha256((SOURCE / 'static' / m[1]
 admin = {p: re.sub(r"\{% admin_static '([^']+)' %\}", version, t) for p, t in files(SOURCE / "admin").items()}
 out += lookup("admin_template", "A template under site_admin/, which no theme can replace.", admin)
 out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
+out += lookup("guide", "A text that the MCP server gives agents to read.", files(SOURCE / "docs"))
 out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manifest() -> str {{ {literal(json.dumps(manifest))} }}\n\n"
-for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs.")):
+for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs."), ("prompts", "The MCP prompts and the scopes each needs.")):
     data = json.loads((SOURCE / f"{name}.json").read_text())
     out += f"/// {doc}\npub fn {name}() -> str {{ {literal(json.dumps(data, ensure_ascii=False))} }}\n\n"
 (ROOT / "app/builtin.blood").write_text(out)

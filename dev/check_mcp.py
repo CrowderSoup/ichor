@@ -73,7 +73,7 @@ check("another site's page is refused", rpc("ping", Origin="https://evil.example
 check("GET is refused", http("/mcp")[0] == 405)
 check("initialize", rpc("initialize", {"protocolVersion": "2025-06-18"})[1]["result"]["protocolVersion"] == "2025-06-18")
 tools = rpc("tools/list")[1]["result"]["tools"]
-check("tools/list", len(tools) == 11 and all("scopes" not in t for t in tools), tools)
+check("tools/list", {"create_theme", "publish_theme", "get_site"} <= {t["name"] for t in tools} and all("scopes" not in t for t in tools), tools)
 check("bad arguments", "slug is required" in call("get_theme"), call("get_theme"))
 check("the contract", "templates" in call("get_theme_contract"))
 

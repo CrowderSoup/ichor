@@ -140,6 +140,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         "/blog/feed/" | "/blog/feed" => return feed(mut c)?,
         "/blog/tags/suggest/" | "/blog/tags/suggest" => return suggest_tags(c)?,
         "/sitemap.xml" => return sitemap(mut c)?,
+        "/llms.txt" => return about_for_machines(c),
         "/robots.txt" => return artery.Response.text(200, c.setting("robots_txt")),
         "/favicon.ico" => {
             let key = c.setting("favicon_key")

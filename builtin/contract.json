@@ -566,5 +566,5 @@
    "label": "Digest"
   }
  ],
- "read_more": "webstead://docs/theme-author-guide describes the fields of posts, pages and h-cards."
+ "read_more": "ichor://docs/theme-author-guide describes the fields of posts, pages and h-cards."
 }

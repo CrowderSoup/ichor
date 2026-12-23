@@ -62,7 +62,8 @@ test "tools are listed by scope" {
     assert tool_list(["read"]).contains("\"list_themes\"")
     assert !tool_list(["read"]).contains("\"publish_theme\"")
     assert tool_list(["themes"]).contains("\"publish_theme\"")
-    assert tool_list(["media"]) == "[]"
+    assert tool_list(["media"]).contains("\"upload_media\"")
+    assert tool_list([]).contains("\"get_site\"") && !tool_list([]).contains("\"list_themes\"")
 }
 
 test "weeks start on Monday" {
