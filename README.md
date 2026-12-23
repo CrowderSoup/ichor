@@ -27,7 +27,7 @@ Django templates, edited over MCP while the site is up.
   edited except in the database. MCP takes tokens from the `tokens` table, by their sha256.
 - Collecting from Mastodon, Strava, GitHub and Forgejo, analytics and the other MCP tools.
 - MCP rate limits and the request log.
-- Time zones other than UTC. `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't.
+- `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
 - Theme files that no revision uses any more are never deleted from storage.
 
 ## Running it
