@@ -11,7 +11,6 @@ plan allows, and loading a few hundred thousand visits writes more rows than its
 If your shell sets `CLOUDFLARE_API_TOKEN`, for Terraform say, `cf` and `wrangler` use that instead of your sign-in, and it may
 not be allowed to deploy. `unset CLOUDFLARE_API_TOKEN` first, in that shell.
 
-
 1. Sign in, with both, since loading goes through Wrangler: `npx cf auth login` and `npx wrangler login`.
 2. Make the database and the bucket. The names matter. (For crowdersoup.com, Terraform in `crowder-cloud` made them.)
 
@@ -50,6 +49,8 @@ not be allowed to deploy. `unset CLOUDFLARE_API_TOKEN` first, in that shell.
 12. Set `ICHOR_DOMAINS` in `deploy.env` and load it again. Then delete the site's own A record and straight away
     `npx artery deploy --secrets-file secrets.json`: the deploy refuses while that record is there, and the site is gone without it.
     Cloudflare makes the new record and the certificate.
+    For a day or two some of the internet still asks the old nameservers and gets the old site, Strava and Forgejo too.
+    Point the site's A records there at the two addresses that Cloudflare gives for the domain.
 13. In the admin: set the site's address on the Site page, connect Mastodon and Strava, and turn on Strava's webhook. Under
     Connections, turn on telling sites that you link to them, when you want that. Older posts from Mastodon and Bluesky
     can be brought in there too.
