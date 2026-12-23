@@ -115,3 +115,7 @@ check the importer the same way.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `migrations/`: the D1 database. `dev/seed/` is only for local use.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
