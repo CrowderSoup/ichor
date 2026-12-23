@@ -1,4 +1,8 @@
-# Ichor
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img alt="ichor" src="assets/logo.svg" height="72">
+</picture>
 
 An IndieWeb site in [Blood](https://blood-lang.org), on Cloudflare Workers with
 [Artery](https://github.com/matthewp/artery). It is a rebuild of
