@@ -187,7 +187,7 @@ priv fn client(id: str) -> Option<Client> needs { Db, artery.Fetch } fails { art
         let _ = Db.run("UPDATE auth_clients SET error = ?, fetched_at = $NOW WHERE client_id = ?", [text(why), text(id)])?
         return .Some(client_from(known[0]))
     }
-    let _ = Db.run("INSERT INTO auth_clients VALUES (?, ?, ?, ?, ?, $NOW) ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, logo_url = excluded.logo_url, redirect_uris = excluded.redirect_uris, error = excluded.error, fetched_at = excluded.fetched_at",
+    let _ = Db.run("INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, error, fetched_at) VALUES (?, ?, ?, ?, ?, $NOW) ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, logo_url = excluded.logo_url, redirect_uris = excluded.redirect_uris, error = excluded.error, fetched_at = excluded.fetched_at",
         [text(id), text(c.name), text(c.logo_url), text(text_array(c.redirect_uris)), text(why)])?
     .Some(c)
 }

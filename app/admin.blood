@@ -47,6 +47,7 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
         "trash" => .Some(trash_list(req)?),
         "files" => content_files(req, one, two, n)?,
         "site" => site_section(req, at)?,
+        "connections" => connections_section(req, at)?,
         _ => .None,
     }
     if found is .Some(res) { return res }

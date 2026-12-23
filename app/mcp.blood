@@ -32,7 +32,7 @@ priv fn challenge(req: artery.Request, status: u16, message: str, error: str) ->
     res
 }
 
-pub fn mcp(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } {
+pub fn mcp(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } {
     try { handle(req)? } catch {
         artery.BindingError { binding, reason } => {
             let res = artery.Response.json(500, rpc_error("null", -32603, "Internal error"))
@@ -42,7 +42,7 @@ pub fn mcp(req: artery.Request) -> artery.Response needs { Db, Files, artery.Req
     }
 }
 
-priv fn handle(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn handle(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     // A page on another site must not reach this through someone's browser.
     let from = req.header("origin") ?? ""
     let origin = origin_of(req.url)
@@ -74,6 +74,9 @@ priv fn handle(req: artery.Request) -> artery.Response needs { Db, Files, artery
     let params = h.get(message, "params") ?? dtl.Value.None
     let answer: str = match method {
         "initialize" => {
+            // It says what it is only now, and the log of what it does wants to know.
+            let called = clean_text(text_at(h, h.get(params, "clientInfo") ?? dtl.Value.None, "name"), 255)
+            if called.len() > 0 && called != token.text("client_name") { let _ = Db.run("UPDATE tokens SET client_name = ? WHERE id = ?", [text(called), int(token.int("id"))])? }
             let asked = text_at(h, params, "protocolVersion")
             let version: str = VERSIONS[0].clone()
             for v in VERSIONS { if v == asked { version = v.clone() } }
@@ -84,12 +87,39 @@ priv fn handle(req: artery.Request) -> artery.Response needs { Db, Files, artery
         "tools/call" => {
             let name = text_at(h, params, "name")
             let args = h.get(params, "arguments") ?? h.dict()
+            let kept = dtl.json_text(h, redacted(mut h, args, AGENT_SECRETS.to_vec(), ""))
             let who = Caller { token_id: token.int("id"), scopes, secret: site[0].text("secret"), now: site[0].int("now"), origin, nonce: site[0].text("nonce"), h, args }
-            call(id, mut who, name)?
+            let most = std.num.parse_i64(artery.Vars.get("MCP_RATE_LIMIT") ?? "") ?? 60
+            let lately = Db.query("SELECT COUNT(*) AS n, 60 - CAST(strftime('%S', 'now') AS INTEGER) AS wait FROM agent_log WHERE token_id = ? AND created_at >= strftime('%Y-%m-%dT%H:%M', 'now')", [int(token.int("id"))])?
+            let said = if lately[0].int("n") >= most { tool_error(id, "Rate limit: $most tool calls a minute for this token. Try again in ${lately[0].int("wait")} seconds.") } else { call(id, mut who, name)? }
+            let how = outcome_of(said)
+            let _ = Db.run("INSERT INTO agent_log (created_at, tool, arguments, status, message, client_name, token_id) VALUES ($NOW, ?, ?, ?, ?, (SELECT client_name FROM tokens WHERE id = ?5), ?5)", [text(dtl.truncate_with(name, 128, "")), text(kept), text(how.0), text(dtl.truncate_with(how.1, 2000, "")), int(token.int("id"))])?
+            said
         }
         _ => rpc_error(id, -32601, "Method not found: $method"),
     }
     artery.Response.json(200, answer)
+}
+
+/// Whether a tool call worked, and what it said.
+priv fn outcome_of(answer: str) -> (str, str) {
+    let h = dtl.Heap.new()
+    if answer.ends_with("\"isError\":true}}") {
+        let v = from_json(mut h, answer)
+        return ("tool_error", text_at(h, h.at(h.get(h.get(v, "result") ?? dtl.Value.None, "content") ?? dtl.Value.None, 0), "text"))
+    }
+    if !answer.ends_with("\"isError\":false}}") {
+        let v = from_json(mut h, answer)
+        return ("error", text_at(h, h.get(v, "error") ?? dtl.Value.None, "message"))
+    }
+    // The message comes first in what a tool gives, which can be long.
+    let start: str = "\"structuredContent\":{\"message\":"
+    let .Some(at) = (try answer.rfind(start)).ok() else { return ("ok", "") }
+    let from = at + start.len()
+    let end = from + 1
+    while end < answer.len() && answer.byte(end) != '"' { end += if answer.byte(end) == '\\' { 2 } else { 1 } }
+    let said = from_json(mut h, dtl.sub(answer, from, std.num.min(end + 1, answer.len())))
+    ("ok", h.str_of(said))
 }
 
 priv fn may_use(mut h: dtl.Heap, tool: dtl.Value, scopes: Vec<str>) -> bool {

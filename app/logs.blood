@@ -1,0 +1,76 @@
+/// What agents did, and which requests were turned away: writing it down without the secrets in it.
+namespace ichor
+
+pub const AGENT_SECRETS: [str; 3] = ["confirm_token", "content_base64", "data_base64"]
+priv const FORM_SECRETS: [str; 9] = ["access_token", "refresh_token", "client_secret", "code", "code_verifier", "code_challenge", "token", "authorization", "cookie"]
+
+/// A value as it can be kept: no secrets, no long texts, no long lists.
+pub fn redacted(mut h: dtl.Heap, v: dtl.Value, secret: Vec<str>, key: str) -> dtl.Value {
+    let name: str = key.lower()
+    if name.ends_with("[]") { name = dtl.sub(name, 0, name.len() - 2) }
+    if secret.contains(name) && !(v is .None) { return h.text(if v.is_text() { "<${h.str_of(v).len()} characters left out>" } else { "<left out>" }) }
+    if v is .Dict(id) {
+        let out = h.dict()
+        for k in h.dicts[id].keys() {
+            let x = redacted(mut h, h.get(v, k) ?? dtl.Value.None, secret, k)
+            h.set(out, k, x)
+        }
+        return out
+    }
+    if v is .List(_) {
+        let out: Vec<dtl.Value> = []
+        for i in 0..std.num.min(h.list_len(v), 50) { out.push(redacted(mut h, h.at(v, i), secret, "")) }
+        return h.list(move out)
+    }
+    if v.is_text() { return h.text(dtl.truncate_with(h.str_of(v), 500, "…")) }
+    v
+}
+
+/// Pairs as a dict of lists, as an address or a form has them.
+priv fn listed_pairs(mut h: dtl.Heap, pairs: Vec<(str, str)>) -> dtl.Value {
+    let out = h.dict()
+    for p in pairs {
+        let all: Vec<dtl.Value> = []
+        if h.get(out, p.0) is .Some(old) { for i in 0..h.list_len(old) { all.push(h.at(old, i)) } }
+        all.push(h.text(if FORM_SECRETS.to_vec().contains(p.0.lower()) { "<${p.1.len()} characters left out>" } else { dtl.truncate_with(p.1, 500, "…") }))
+        let list = h.list(move all)
+        h.set(out, p.0, list)
+    }
+    out
+}
+
+/// Writes down a request to post or sign in that was turned away.
+pub fn note_refusal(req: artery.Request, res: artery.Response) needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let path = req.path()
+    let source: str = if path.starts_with("/micropub") { "micropub" } else if path.starts_with("/indieauth/") { "indieauth" } else { "" }
+    if source.len() == 0 { return }
+    let h = dtl.Heap.new()
+    let kind: str = (req.header("content-type") ?? "").lower()
+    let sent: str = ""
+    if kind.contains("json") {
+        let given = from_json(mut h, req.text())
+        // What can't be read can't be cleaned either.
+        sent = if given is .None { "(${req.body.len()} bytes that aren't JSON)" } else { pretty(h, redacted(mut h, given, FORM_SECRETS.to_vec(), ""), 0) }
+    } else if req.body.len() > 0 {
+        let form = read_form(req)
+        let d = listed_pairs(mut h, form.fields)
+        for f in form.files { set_text(mut h, d, f.field, "a file, ${f.name}, of ${f.bytes.len()} bytes") }
+        sent = pretty(h, d, 0)
+    }
+    let headers = h.dict()
+    for name in ["accept", "content-type", "content-length", "origin", "referer", "user-agent", "cf-ipcountry"] { if req.header(name) is .Some(v) { set_text(mut h, headers, name, dtl.truncate_with(v, 500, "…")) } }
+    if req.header("authorization") is .Some(v) { set_text(mut h, headers, "authorization", "<${v.len()} characters left out>") }
+    let query = listed_pairs(mut h, parse_query(req.query_string()))
+    let answered = lossy_text(res.body.view_of().to_vec())
+    let why: str = if res.status == 404 || answered.starts_with("<!") { "" } else { answered.trim() }
+    if answered.starts_with("{") {
+        let v = from_json(mut h, answered)
+        why = text_at(h, v, "error")
+        let more = text_at(h, v, "error_description")
+        if more.len() > 0 { why = "$why: $more" }
+    } else if res.log.len() > 0 { why = res.log.clone() }
+    let _ = Db.run("INSERT INTO failed_requests (created_at, source, method, path, status_code, error, request_headers, request_query, request_body, response_body, remote_addr, user_agent) VALUES ($NOW, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        text(source), text(req.method), text(dtl.truncate_with(path, 255, "")), int(res.status.to_i64()), text(dtl.truncate_with(why, 1000, "…")), text(dtl.json_text(h, headers)), text(dtl.json_text(h, query)), text(dtl.truncate_with(sent, 10000, "…")),
+        text(if answered.starts_with("<!") { "" } else { dtl.truncate_with(answered, 2000, "…") }), text(dtl.truncate_with(req.header("cf-connecting-ip") ?? "", 45, "")), text(dtl.truncate_with(req.header("user-agent") ?? "", 500, "…")),
+    ])?
+}

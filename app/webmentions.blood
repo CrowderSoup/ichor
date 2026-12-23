@@ -1,8 +1,6 @@
 /// Webmentions: telling other sites that a post links to them, and hearing it from them.
 namespace ichor
 
-
-
 // --- Sending ----------------------------------------------------------------------------------
 
 /// Marks a post that has become public, and has its mentions sent. That is once ever: a post that
@@ -80,11 +78,18 @@ priv fn endpoint_of(target: str) -> Option<str> needs { artery.Fetch } {
     .Some(html.join_url(page.url, links[0]))
 }
 
+pub fn is_sending() -> bool needs { Db } fails { artery.BindingError } { Db.query("SELECT 1 AS n FROM site WHERE sends_webmentions = 1", [])?.len() > 0 }
+
 /// Sends the mention that has waited longest.
 pub fn send_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
-    let on = Db.query("SELECT 1 AS n FROM site WHERE sends_webmentions = 1", [])?
-    if on.len() == 0 { return false }
+    if !is_sending()? { return false }
     let .Some(row) = take("webmentions", "id", "incoming = 0")? else { return false }
+    let _ = attempt(row)?
+    true
+}
+
+/// Tells another site about a link, and keeps what came of it: (status, error).
+pub fn attempt(row: artery.Row) -> (str, str) needs { Db, artery.Fetch } fails { artery.BindingError } {
     let source = row.text("source")
     let target = row.text("target")
     let result = ("rejected", "No webmention endpoint found")
@@ -98,7 +103,7 @@ pub fn send_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError
     }
     let more = result.0 == "timed_out" && row.int("tries") < MOST_TRIES
     let _ = Db.run("UPDATE webmentions SET status = ?, error = ?, updated_at = $NOW, next_try_at = ${if more { in_minutes(1) } else { "NULL" }} WHERE id = ?", [text(result.0), text(result.1), int(row.int("id"))])?
-    true
+    result
 }
 
 priv fn deliver(to: str, fields: Vec<(str, str)>) -> (str, str) needs { artery.Fetch } {

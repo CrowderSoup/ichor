@@ -41,7 +41,11 @@ priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path 
 
 /// Answers those, and every POST except to /mcp.
 priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
-    try { route_account(req)? } catch {
+    try {
+        let res = route_account(req)?
+        if res.status >= 400 && res.status < 500 { note_refusal(req, res)? }
+        res
+    } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
         artery.BindingError { binding, reason } => broken("$binding: $reason"),
     }

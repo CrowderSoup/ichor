@@ -408,7 +408,7 @@ priv fn renamed(metadata: str, slug: str, label: str) -> Option<str> {
 }
 
 /// JSON with two spaces for each level.
-priv fn pretty(h: dtl.Heap, v: dtl.Value, depth: u64) -> str {
+pub fn pretty(h: dtl.Heap, v: dtl.Value, depth: u64) -> str {
     let pad: str = "\n"
     for _ in 0..depth { pad.push("  ") }
     let parts: Vec<str> = []
