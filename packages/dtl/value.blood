@@ -1,0 +1,299 @@
+/// What templates see. A render owns one `Heap`; a `Value` is a small handle into it, so passing
+/// values around (loops, `{% with %}`, includes) never copies text or lists.
+namespace dtl
+
+/// A date, or a date and time. `offset` is minutes east of UTC and only means something when `aware`.
+@derive(Copy, Eq)
+pub struct DateTime {
+    year: i32
+    month: u8
+    day: u8
+    hour: u8 = 0
+    minute: u8 = 0
+    second: u8 = 0
+    micro: u32 = 0
+    offset: i32 = 0
+    aware: bool = false
+    has_time: bool = false
+}
+
+@derive(Copy)
+pub enum Value {
+    None
+    Bool { v: bool }
+    Int { v: i64 }
+    Float { v: f64 }
+    Str { id: u64 }
+    /// Text that is already HTML, which autoescaping leaves alone.
+    Safe { id: u64 }
+    Date { v: DateTime }
+    List { id: u64 }
+    Dict { id: u64 }
+}
+
+pub struct Heap {
+    texts: Vec<str>
+    lists: Vec<Vec<Value>>
+    dicts: Vec<Map<str, Value>>
+}
+
+pub fn Heap.new() -> Heap { Heap { texts: [], lists: [], dicts: [] } }
+
+pub fn Heap.text(mut h: Heap, move s: str) -> Value {
+    h.texts.push(move s)
+    Value.Str(h.texts.len() - 1)
+}
+
+pub fn Heap.safe(mut h: Heap, move s: str) -> Value {
+    h.texts.push(move s)
+    Value.Safe(h.texts.len() - 1)
+}
+
+pub fn Heap.list(mut h: Heap, move items: Vec<Value>) -> Value {
+    h.lists.push(move items)
+    Value.List(h.lists.len() - 1)
+}
+
+pub fn Heap.dict(mut h: Heap) -> Value {
+    h.dicts.push(Map.new<str, Value>())
+    Value.Dict(h.dicts.len() - 1)
+}
+
+/// Sets a key of a dict. Anything else is left alone.
+pub fn Heap.set(mut h: Heap, d: Value, key: str, v: Value) {
+    if d is .Dict(id) { h.dicts[id].insert(key.clone(), v) }
+}
+
+pub fn Heap.get(h: Heap, d: Value, key: str) -> Option<Value> {
+    match d {
+        .Dict(id) => h.dicts[id].lookup(key),
+        _ => .None,
+    }
+}
+
+pub fn Heap.list_len(h: Heap, v: Value) -> u64 {
+    match v {
+        .List(id) => h.lists[id].len(),
+        _ => 0,
+    }
+}
+
+pub fn Heap.at(h: Heap, v: Value, i: u64) -> Value {
+    match v {
+        .List(id) => if i < h.lists[id].len() { h.lists[id][i] } else { Value.None },
+        _ => Value.None,
+    }
+}
+
+pub fn Value.is_text(v: Value) -> bool { v is .Str(_) || v is .Safe(_) }
+
+/// The text of a string value, or "" for any other value.
+pub fn Heap.str_of(h: Heap, v: Value) -> str {
+    match v {
+        .Str(id) => h.texts[id].clone(),
+        .Safe(id) => h.texts[id].clone(),
+        _ => "",
+    }
+}
+
+pub fn Heap.truthy(h: Heap, v: Value) -> bool {
+    match v {
+        .None => false,
+        .Bool(b) => b,
+        .Int(n) => n != 0,
+        .Float(x) => x != 0.0,
+        .Str(id) => h.texts[id].len() > 0,
+        .Safe(id) => h.texts[id].len() > 0,
+        .Date(_) => true,
+        .List(id) => h.lists[id].len() > 0,
+        .Dict(id) => h.dicts[id].len() > 0,
+    }
+}
+
+/// Python's `repr()` of a float: the shortest text that reads back the same, with a point.
+pub fn float_text(x: f64) -> str {
+    if std.f64.is_nan(x) { return "nan" }
+    if !std.f64.is_finite(x) { return if x > 0.0 { "inf" } else { "-inf" } }
+    let small = std.f64.abs(x)
+    if small > 0.0 && small < 0.0001 { return tiny_text(x) }
+    plain_float(x)
+}
+
+/// A float in digits, without an exponent unless it is huge.
+pub fn plain_float(x: f64) -> str {
+    if !std.f64.is_finite(x) { return float_text(x) }
+    let s: str = std.json.encode(x)
+    if !s.contains(".") && !s.contains("e") && !s.contains("E") { s.push(".0") }
+    s
+}
+
+/// Python writes 0.00001 as 1e-05.
+priv fn tiny_text(x: f64) -> str {
+    let s: str = std.json.encode(std.f64.abs(x))
+    let sign: str = if x < 0.0 { "-" } else { "" }
+    if (try s.find("e")).ok() is .Some(e) {
+        let power = std.num.parse_i64(sub(s, e + 1, s.len())) ?? 0
+        return "$sign${sub(s, 0, e)}e-${pad(0 - power, 2)}"
+    }
+    let at: u64 = 2
+    while at < s.len() && s.byte(at) == '0' { at += 1 }
+    let more: str = if at + 1 < s.len() { ".${sub(s, at + 1, s.len())}" } else { "" }
+    "$sign${sub(s, at, at + 1)}${more}e-${pad((at - 1).to_i64(), 2)}"
+}
+
+pub fn pad(n: i64, width: u64) -> str {
+    let digits: str = "$n"
+    let out: str = ""
+    for _ in digits.len()..std.num.max(width, digits.len()) { out.push("0") }
+    out.push(digits)
+    out
+}
+
+/// Python's `str()`. Filters that work on text use this; `{{ }}` shows dates and numbers its own way.
+pub fn Heap.show(h: Heap, v: Value) -> str {
+    match v {
+        .None => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Int(n) => "$n",
+        .Float(x) => float_text(x),
+        .Str(id) => h.texts[id].clone(),
+        .Safe(id) => h.texts[id].clone(),
+        .Date(d) => iso(d, " "),
+        .List(id) => {
+            let out: str = "["
+            for i in 0..h.lists[id].len() {
+                if i > 0 { out.push(", ") }
+                out.push(h.repr(h.lists[id][i]))
+            }
+            out.push("]")
+            out
+        }
+        .Dict(id) => {
+            // An object that has a text of its own, like a tag, carries it here.
+            if h.dicts[id].lookup("__str__") is .Some(own) { return h.show(own) }
+            let out: str = "{"
+            let keys = h.dicts[id].keys()
+            for i in 0..keys.len() {
+                if i > 0 { out.push(", ") }
+                out.push("'${keys[i]}': ")
+                out.push(h.repr(h.dicts[id].lookup(keys[i]) ?? Value.None))
+            }
+            out.push("}")
+            out
+        }
+    }
+}
+
+pub fn Heap.repr(h: Heap, v: Value) -> str {
+    if !v.is_text() { return h.show(v) }
+    let s: str = h.show(v).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    if s.contains("'") && !s.contains("\"") { "\"$s\"" } else { "'${s.replace("'", "\\'")}'" }
+}
+
+/// ISO 8601, with `sep` between the date and the time.
+pub fn iso(d: DateTime, sep: str) -> str {
+    let out: str = "${pad(d.year.to_i64(), 4)}-${pad(d.month.to_i64(), 2)}-${pad(d.day.to_i64(), 2)}"
+    if !d.has_time { return out }
+    out.push("$sep${pad(d.hour.to_i64(), 2)}:${pad(d.minute.to_i64(), 2)}:${pad(d.second.to_i64(), 2)}")
+    if d.micro > 0 { out.push(".${pad(d.micro.to_i64(), 6)}") }
+    if d.aware { out.push(offset_text(d.offset, ":")) }
+    out
+}
+
+pub fn offset_text(offset: i32, colon: str) -> str {
+    let sign: str = if offset < 0 { "-" } else { "+" }
+    let m: i64 = if offset < 0 { 0 - offset.to_i64() } else { offset.to_i64() }
+    "$sign${pad(m / 60, 2)}$colon${pad(m % 60, 2)}"
+}
+
+priv fn digits(s: str, from: u64, count: u64) -> Option<i64> {
+    if from + count > s.len() { return .None }
+    let n: i64 = 0
+    for i in from..from + count {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i64()
+    }
+    .Some(n)
+}
+
+/// Reads `2026-12-22` or `2026-12-22T10:30:00.123456+00:00` (or a trailing Z).
+pub fn DateTime.parse(s: str) -> Option<DateTime> {
+    let year = digits(s, 0, 4)?
+    let month = digits(s, 5, 2)?
+    let day = digits(s, 8, 2)?
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let d = DateTime { year: year.to_i32(), month: month.to_u8(), day: day.to_u8() }
+    if s.len() == 10 { return .Some(d) }
+    d.has_time = true
+    d.hour = digits(s, 11, 2)?.to_u8()
+    d.minute = digits(s, 14, 2)?.to_u8()
+    let at: u64 = 16
+    if at < s.len() && s.byte(at) == ':' {
+        d.second = digits(s, 17, 2)?.to_u8()
+        at = 19
+    }
+    if at < s.len() && s.byte(at) == '.' {
+        at += 1
+        let scale: u32 = 100000
+        while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' {
+            d.micro += (s.byte(at) - '0').to_u32() * scale
+            scale = scale / 10
+            at += 1
+        }
+    }
+    if at < s.len() {
+        d.aware = true
+        if s.byte(at) != 'Z' {
+            let minutes = digits(s, at + 1, 2)? * 60 + digits(s, s.len() - 2, 2)?
+            d.offset = (if s.byte(at) == '-' { 0 - minutes } else { minutes }).to_i32()
+        }
+    }
+    .Some(d)
+}
+
+/// Seconds since 1970 UTC, for comparing and for "3 days ago".
+pub fn DateTime.seconds(d: DateTime) -> i64 {
+    let date = std.time.Date { year: d.year, month: std.time.Month(d.month), day: std.time.Day(d.day) }
+    std.time.days_from_civil(date) * 86400 + d.hour.to_i64() * 3600 + d.minute.to_i64() * 60 + d.second.to_i64() - d.offset.to_i64() * 60
+}
+
+/// Puts a JSON value on the heap. JSON has no dates or HTML, so an object with the single key
+/// `$date` or `$safe` stands for one.
+pub fn Heap.from_json(mut h: Heap, v: std.json.Value) -> Value {
+    match v {
+        .Null => Value.None,
+        .Bool { value } => Value.Bool(value),
+        .Number { value } => {
+            if v.as_i64() is .Some(n) { return Value.Int(n) }
+            Value.Float(std.num.parse_f64(value.text) ?? 0.0)
+        }
+        .Str { value } => h.text(value.clone()),
+        .List { items } => {
+            let out: Vec<Value> = []
+            for i in 0..items.len() { out.push(h.from_json(items.get(i))) }
+            h.list(move out)
+        }
+        .Object { keys, values } => {
+            if keys.len() == 1 && values.get(0) is .Str { value } {
+                if keys.get(0) == "$$date" {
+                    if DateTime.parse(value) is .Some(d) { return Value.Date(d) }
+                }
+                if keys.get(0) == "$$safe" { return h.safe(value.clone()) }
+            }
+            let d = h.dict()
+            for i in 0..keys.len() {
+                let item = h.from_json(values.get(i))
+                h.set(d, keys.get(i), item)
+            }
+            d
+        }
+    }
+}
+
+/// Bytes `from` to `to` of `s`, as text of its own. A bare `s[a..b]` only borrows.
+pub fn sub(s: str, from: u64, to: u64) -> str {
+    let out: str = ""
+    out.push(s[from..to])
+    out
+}

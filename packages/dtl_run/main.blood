@@ -1,0 +1,62 @@
+namespace dtl_run
+
+/// URLs that only say what was asked, which is enough to compare.
+pub layer dtl.Site.Echo: dtl.Site {
+    fn url(name: str, args: Vec<str>, kwargs: Vec<dtl.NamedArg>) -> Option<str> {
+        if name == "missing" { return .None }
+        let out: str = "/$name/"
+        for a in args { out.push("${dtl.quote(a, "/")}/") }
+        for k in kwargs { out.push("${k.name}:${dtl.quote(k.value, "/")}/") }
+        .Some(out)
+    }
+    fn static_url(path: str) -> str { "/static/${dtl.quote(path, "/")}" }
+    fn theme_static_url(path: str) -> str { "/theme/$path" }
+}
+
+@derive(std.Json)
+struct Answer {
+    ok: bool
+    text: str
+}
+
+fn run_case(c: std.json.Value) -> Answer needs { dtl.Site } {
+    try {
+        let lib = dtl.Library.new()
+        let files = c.get("templates")?
+        for i in 0..files.len() {
+            let f = files.at(i)?
+            let layer = f.get("layer")?.as_u64() ?? 0
+            lib.add(dtl.parse(f.get("name")?.as_str() ?? "", layer, f.get("source")?.as_str() ?? "")?)
+        }
+        let now = dtl.DateTime.parse(c.get("now")?.as_str() ?? "") ?? dtl.DateTime { year: 2026, month: 1, day: 1 }
+        let r = dtl.Render.new(now)
+        let context = r.heap.from_json(c.get("context")?)
+        r.set_all(context)
+        Answer { ok: true, text: lib.render(mut r, c.get("render")?.as_str() ?? "")? }
+    } catch {
+        dtl.Error { kind, message, template, line } => Answer { ok: false, text: dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show() },
+        NotFound { .. } => Answer { ok: false, text: "bad case" },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let cases = std.json.Value.parse(std.sys.Fs.read_text(args[0])?)?
+        let out: Vec<Answer> = []
+        provide { dtl.Site.Echo } {
+            for i in 0..cases.len() { out.push(run_case(cases.at(i)?)) }
+        }
+        std.sys.write_text(args[1], std.json.encode(out))?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("can't read or write $path")
+            1
+        }
+        _ => {
+            std.sys.Stdio.eprintln("the cases aren't valid")
+            1
+        }
+    }
+}

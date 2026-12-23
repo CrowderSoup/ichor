@@ -1,0 +1,7 @@
+/// Renders templates from a file of cases, so that tools/compare_django.py can hold the engine
+/// against Django. Not part of the site.
+Package {
+    name: "dtl_run"
+    entry: "dtl_run.main"
+    deps: [Dep { name: "dtl" }]
+}

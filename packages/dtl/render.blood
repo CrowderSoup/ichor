@@ -1,0 +1,762 @@
+/// Renders a compiled template, following Django: what is missing shows as nothing, and only what
+/// Django refuses fails.
+namespace dtl
+
+/// Compiled templates. Several can share a name, one per layer; the lowest layer wins.
+pub struct Library {
+    templates: Vec<Template>
+}
+
+pub fn Library.new() -> Library { Library { templates: [] } }
+
+pub fn Library.add(mut l: Library, move t: Template) { l.templates.push(move t) }
+
+pub fn Library.has(l: Library, name: str) -> bool { l.find(name, []).is_some() }
+
+/// The template to use for a name. `skip` lists the ones already in an `{% extends %}` chain, so
+/// that a theme's base.html can extend the built-in base.html.
+fn Library.find(l: Library, name: str, skip: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..l.templates.len() {
+        if l.templates[i].name != name || skip.contains(i) { continue }
+        if best is .Some(b) {
+            if l.templates[b].layer <= l.templates[i].layer { continue }
+        }
+        best = .Some(i)
+    }
+    best
+}
+
+pub struct NamedArg {
+    name: str
+    value: str
+}
+
+/// What templates ask the site for.
+pub service Site {
+    /// The path of a named URL, or none when there is no such URL for these arguments.
+    fn url(name: str, args: Vec<str>, kwargs: Vec<NamedArg>) -> Option<str>
+    fn static_url(path: str) -> str
+    fn theme_static_url(path: str) -> str
+}
+
+priv struct Scoped {
+    name: str
+    value: Value
+}
+
+/// How deep includes and extends can go, so that a template that includes itself ends.
+priv const MAX_INCLUDES: u64 = 40
+/// The most a page can hold. A real one is far smaller.
+priv const MAX_OUTPUT: u64 = 16 * 1024 * 1024
+
+pub struct Render {
+    heap: Heap
+    priv vars: Vec<Scoped> = []
+    /// Where each scope starts in `vars`. Setting a name replaces it only within its own scope.
+    priv scopes: Vec<u64> = []
+    /// Names below this are hidden: `{% include .. only %}`.
+    priv floor: u64 = 0
+    priv autoescape: bool = true
+    /// The clock for `{% now %}` and `timesince`, in the site's time zone.
+    now: DateTime
+    /// The templates of the page being rendered, from the one asked for to its furthest parent.
+    priv chain: Vec<u64> = []
+    /// The block being rendered, and its place in `chain`, for `{{ block.super }}`.
+    priv block: Option<(str, u64)> = .None
+    priv counters: Map<str, u64>
+    priv seen: Map<str, str>
+    priv depth: u64 = 0
+    /// Where the `random` filter starts. The host sets it, since rendering has no other source.
+    seed: u64 = 1
+}
+
+pub fn Render.new(now: DateTime) -> Render {
+    Render { heap: Heap.new(), now, counters: Map.new(), seen: Map.new(), scopes: [0] }
+}
+
+/// Gives templates a variable.
+pub fn Render.set(mut r: Render, name: str, value: Value) {
+    let from = r.scopes[r.scopes.len() - 1]
+    for i in from..r.vars.len() {
+        if r.vars[i].name == name {
+            r.vars[i].value = value
+            return
+        }
+    }
+    r.vars.push(Scoped { name: name.clone(), value })
+}
+
+/// Gives templates every key of a dict as a variable.
+pub fn Render.set_all(mut r: Render, d: Value) {
+    if d is .Dict(id) {
+        let keys = r.heap.dicts[id].keys()
+        for k in keys {
+            let v = r.heap.get(d, k) ?? Value.None
+            r.set(k, v)
+        }
+    }
+}
+
+priv fn enter(mut r: Render) { r.scopes.push(r.vars.len()) }
+
+priv fn leave(mut r: Render) {
+    let from = r.scopes[r.scopes.len() - 1]
+    r.vars.truncate(from)
+    r.scopes.truncate(r.scopes.len() - 1)
+}
+
+priv fn lookup(r: Render, name: str) -> Option<Value> {
+    let i = r.vars.len()
+    while i > r.floor {
+        i -= 1
+        if r.vars[i].name == name { return .Some(r.vars[i].value) }
+    }
+    match name {
+        "True" => .Some(Value.Bool(true)),
+        "False" => .Some(Value.Bool(false)),
+        "None" => .Some(Value.None),
+        _ => .None,
+    }
+}
+
+priv fn failure(message: str) -> Error { Error { kind: .Render, message: message.clone() } }
+
+/// Renders `name` with the variables set on `r`. Fails with MissingTemplate for a template that
+/// isn't in the library, so that the caller can load it and try again.
+pub fn Library.render(l: Library, mut r: Render, name: str) -> str needs { Site } fails { Error } {
+    let out: str = ""
+    page(l, mut r, name, 0, mut out)?
+    out
+}
+
+priv fn page(l: Library, mut r: Render, name: str, line: u64, mut out: str) needs { Site } fails { Error } {
+    let .Some(first) = l.find(name, []) else { fail Error { kind: .MissingTemplate, message: name.clone(), line } }
+    if r.depth >= MAX_INCLUDES { fail failure("$name is included more than $MAX_INCLUDES levels deep.") }
+    r.depth += 1
+    let chain: Vec<u64> = [first]
+    let at = first
+    while l.templates[at].parent is .Some(parent) {
+        let v = eval(l, mut r, parent, false)?
+        let wanted = r.heap.show(v)
+        if wanted.len() == 0 { fail Error { kind: .Render, message: "Invalid template name in 'extends' tag.", template: l.templates[at].name.clone(), line: parent.line } }
+        let .Some(next) = l.find(wanted, chain) else {
+            fail Error { kind: .MissingTemplate, message: wanted, template: l.templates[at].name.clone(), line: parent.line }
+        }
+        if chain.len() > MAX_INCLUDES { fail failure("$name extends too many templates.") }
+        for n in l.templates[at].nodes[0..l.templates[at].lead] { if n is .Text(s) { out.push(s) } }
+        chain.push(next)
+        at = next
+    }
+    let outer_chain = std.mem.replace(mut r.chain, move chain)
+    let outer_block = std.mem.replace(mut r.block, .None)
+    nodes(l, mut r, at, l.templates[at].nodes, mut out)?
+    r.chain = outer_chain
+    r.block = outer_block
+    r.depth -= 1
+}
+
+/// Renders the block `name` from the first template at or after `from` in the chain that has it.
+priv fn block(l: Library, mut r: Render, name: str, from: u64, mut out: str) needs { Site } fails { Error } {
+    for i in from..r.chain.len() {
+        let t = r.chain[i]
+        for b in 0..l.templates[t].blocks.len() {
+            if l.templates[t].blocks[b].name != name { continue }
+            let outer = std.mem.replace(mut r.block, .Some((name.clone(), i)))
+            enter(mut r)
+            nodes(l, mut r, t, l.templates[t].blocks[b].body, mut out)?
+            leave(mut r)
+            r.block = outer
+            return
+        }
+    }
+}
+
+priv fn nodes(l: Library, mut r: Render, t: u64, list: Vec<Node>, mut out: str) needs { Site } fails { Error } {
+    for n in list {
+        node(l, mut r, t, n, mut out) catch {
+            // The innermost template knows best where it went wrong.
+            Error { kind, message, template, line } => {
+                let place: str = if template.len() > 0 { template.clone() } else { l.templates[t].name.clone() }
+                fail Error { kind, message: message.clone(), template: place, line: if line > 0 { line } else { node_line(n) } }
+            }
+        }
+    }
+    if out.len() > MAX_OUTPUT { fail failure("The page is larger than $MAX_OUTPUT bytes.") }
+}
+
+priv fn node_line(n: Node) -> u64 {
+    match n {
+        .Var(e) => e.line,
+        .For { line, .. } => line,
+        .Include { line, .. } => line,
+        .Url { line, .. } => line,
+        .Call { line, .. } => line,
+        .Regroup { seq, .. } => seq.line,
+        .WidthRatio { value, .. } => value.line,
+        .Filtered { by, .. } => by.line,
+        _ => 0,
+    }
+}
+
+/// A value as `{{ }}` shows it.
+priv fn display(r: Render, v: Value) -> str {
+    let s: str = match v {
+        .Date(d) => default_date(d),
+        // Without an exponent, unlike Python's str().
+        .Float(x) => plain_float(x),
+        _ => r.heap.show(v),
+    }
+    if r.autoescape && !(v is .Safe(_)) { escape(s) } else { s }
+}
+
+priv fn save_or_show(mut r: Render, save: str, move s: str, mut out: str) {
+    if save.len() > 0 {
+        let v = r.heap.safe(move s)
+        r.set(save, v)
+    } else { out.push(s) }
+}
+
+priv fn bind_all(l: Library, mut r: Render, binds: Vec<Bind>) -> Vec<Value> needs { Site } fails { Error } {
+    let out: Vec<Value> = []
+    for b in binds { out.push(eval(l, mut r, b.value, false)?) }
+    out
+}
+
+priv fn node(l: Library, mut r: Render, t: u64, n: Node, mut out: str) needs { Site } fails { Error } {
+    match n {
+        .Text(s) => out.push(s),
+        .Var(e) => {
+            let v = eval(l, mut r, e, false)?
+            out.push(display(r, v))
+        }
+        .If(branches) => {
+            for b in branches {
+                let yes = if b.cond is .Some(c) { test_cond(l, mut r, c)? } else { true }
+                if yes {
+                    nodes(l, mut r, t, b.body, mut out)?
+                    return
+                }
+            }
+        }
+        .For { vars, seq, reversed, body, empty, .. } => {
+            let v = eval(l, mut r, seq, true)?
+            let items: Vec<Value> = if v is .None { [] } else { iterate(mut r, v)? }
+            if items.len() == 0 {
+                nodes(l, mut r, t, empty, mut out)?
+                return
+            }
+            if reversed { items.reverse() }
+            let count = items.len()
+            enter(mut r)
+            let loop_info = r.heap.dict()
+            r.heap.set(loop_info, "parentloop", lookup(r, "forloop") ?? r.heap.dict())
+            r.set("forloop", loop_info)
+            for i in 0..count {
+                let at = i.to_i64()
+                r.heap.set(loop_info, "counter0", Value.Int(at))
+                r.heap.set(loop_info, "counter", Value.Int(at + 1))
+                r.heap.set(loop_info, "revcounter", Value.Int(count.to_i64() - at))
+                r.heap.set(loop_info, "revcounter0", Value.Int(count.to_i64() - at - 1))
+                r.heap.set(loop_info, "first", Value.Bool(i == 0))
+                r.heap.set(loop_info, "last", Value.Bool(i + 1 == count))
+                if vars.len() == 1 {
+                    r.set(vars[0], items[i])
+                    nodes(l, mut r, t, body, mut out)?
+                } else {
+                    let parts = unpack(mut r, items[i])
+                    if parts.len() != vars.len() {
+                        fail failure("Need ${vars.len()} values to unpack in for loop; got ${parts.len()}. ")
+                    }
+                    enter(mut r)
+                    for k in 0..vars.len() { r.set(vars[k], parts[k]) }
+                    nodes(l, mut r, t, body, mut out)?
+                    leave(mut r)
+                }
+            }
+            leave(mut r)
+        }
+        .With { binds, body } => {
+            let values = bind_all(l, mut r, binds)?
+            enter(mut r)
+            for i in 0..binds.len() { r.set(binds[i].name, values[i]) }
+            nodes(l, mut r, t, body, mut out)?
+            leave(mut r)
+        }
+        .Include { name, binds, only, line } => {
+            let v = eval(l, mut r, name, false)?
+            let wanted = r.heap.show(v)
+            let values = bind_all(l, mut r, binds)?
+            enter(mut r)
+            let floor = r.floor
+            if only { r.floor = r.vars.len() }
+            for i in 0..binds.len() { r.set(binds[i].name, values[i]) }
+            page(l, mut r, wanted, line, mut out)?
+            r.floor = floor
+            leave(mut r)
+        }
+        .Block(id) => block(l, mut r, l.templates[t].blocks[id].name, 0, mut out)?,
+        .FirstOf { values, save } => {
+            let s: str = ""
+            for e in values {
+                let v = eval(l, mut r, e, true)?
+                if r.heap.truthy(v) {
+                    s = display(r, v)
+                    break
+                }
+            }
+            save_or_show(mut r, save, move s, mut out)
+        }
+        .Regroup { seq, by, save } => {
+            let v = eval(l, mut r, seq, true)?
+            let items: Vec<Value> = if v is .None { [] } else { iterate(mut r, v)? }
+            let groups: Vec<Value> = []
+            let members: Vec<Value> = []
+            let key = Value.None
+            for i in 0..items.len() {
+                r.set(save, items[i])
+                let k = eval(l, mut r, by[0], true)?
+                if i > 0 && !equal(r.heap, k, key) {
+                    groups.push(group(mut r, key, std.mem.take(mut members)))
+                }
+                key = k
+                members.push(items[i])
+            }
+            if members.len() > 0 { groups.push(group(mut r, key, move members)) }
+            let all = r.heap.list(move groups)
+            r.set(save, all)
+        }
+        .Cycle { id, values, save, silent } => {
+            let slot: str = "$t:$id"
+            let i = r.counters.lookup(slot) ?? 0
+            r.counters.insert(slot, i + 1)
+            let v = eval(l, mut r, values[i % values.len()], false)?
+            if save.len() > 0 { set_upward(mut r, save, v) }
+            if !silent { out.push(display(r, v)) }
+        }
+        .ResetCycle(id) => r.counters.insert("$t:$id", 0),
+        .IfChanged { id, watch, body, other } => {
+            // Each run of a loop starts over.
+            let run: str = if lookup(r, "forloop") is .Some(.Dict(d)) { "$d" } else { "" }
+            let slot: str = "$t:$id:$run"
+            let shown: str = ""
+            let now: str = ""
+            if watch.len() == 0 {
+                nodes(l, mut r, t, body, mut shown)?
+                now = shown.clone()
+            } else {
+                for e in watch {
+                    let v = eval(l, mut r, e, true)?
+                    now.push("${r.heap.repr(v)}\n")
+                }
+            }
+            if r.seen.lookup(slot) == .Some(now.clone()) { nodes(l, mut r, t, other, mut out)? } else {
+                r.seen.insert(slot, now)
+                if watch.len() == 0 { out.push(shown) } else { nodes(l, mut r, t, body, mut out)? }
+            }
+        }
+        .WidthRatio { value, max, width, save } => {
+            let a = eval(l, mut r, value, false)?
+            let b = eval(l, mut r, max, false)?
+            let c = eval(l, mut r, width, false)?
+            let s: str = ""
+            if number(r.heap, a) is .Some(x) {
+                if number(r.heap, b) is .Some(y) {
+                    if number(r.heap, c) is .Some(w) { s = if y == 0.0 { "0" } else { "${round_even(x / y * w.to_i64().to_f64())}" } }
+                }
+            }
+            save_or_show(mut r, save, move s, mut out)
+        }
+        .Now { format, save } => {
+            let s = format_date(r.now, format)?
+            save_or_show(mut r, save, move s, mut out)
+        }
+        .Url { name, args, kwargs, save, .. } => {
+            let name_value = eval(l, mut r, name, false)?
+            let wanted = r.heap.show(name_value)
+            let given: Vec<str> = []
+            for e in args {
+                let v = eval(l, mut r, e, false)?
+                given.push(r.heap.show(v))
+            }
+            let named: Vec<NamedArg> = []
+            for b in kwargs {
+                let v = eval(l, mut r, b.value, false)?
+                named.push(NamedArg { name: b.name.clone(), value: r.heap.show(v) })
+            }
+            let found = Site.url(wanted, given, named)
+            if found is .Some(url) {
+                if save.len() > 0 {
+                    let v = r.heap.text(url.clone())
+                    r.set(save, v)
+                } else { out.push(if r.autoescape { escape(url) } else { url.clone() }) }
+            } else if save.len() > 0 {
+                let v = r.heap.text("")
+                r.set(save, v)
+            } else {
+                let shown: Vec<str> = given.clone()
+                for a in named { shown.push("${a.name}='${a.value}'") }
+                fail failure("There is no URL named '$wanted' for these arguments: (${std.text.join(shown, ", ")}).")
+            }
+        }
+        .Call { tag, args, save, .. } => call(l, mut r, tag, args, save, mut out)?,
+        .Autoescape { on, body } => {
+            let outer = r.autoescape
+            r.autoescape = on
+            nodes(l, mut r, t, body, mut out)?
+            r.autoescape = outer
+        }
+        .Filtered { by, body } => {
+            let inside: str = ""
+            nodes(l, mut r, t, body, mut inside)?
+            enter(mut r)
+            let v = r.heap.safe(move inside)
+            r.set("var", v)
+            let changed = eval(l, mut r, by, false)?
+            leave(mut r)
+            out.push(r.heap.show(changed))
+        }
+        .Spaceless(body) => {
+            let inside: str = ""
+            nodes(l, mut r, t, body, mut inside)?
+            out.push(join_tags(inside.trim()))
+        }
+    }
+}
+
+priv fn call(l: Library, mut r: Render, tag: str, args: Vec<Expr>, save: str, mut out: str) needs { Site } fails { Error } {
+    let given: Vec<Value> = []
+    for e in args { given.push(eval(l, mut r, e, false)?) }
+    if tag == "csrf_token" {
+        let token = lookup(r, "csrf_token") ?? Value.None
+        if r.heap.truthy(token) && r.heap.str_of(token) != "NOTPROVIDED" {
+            out.push("<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"${escaped(r.heap, token)}\">")
+        }
+        return
+    }
+    let s: str = match tag {
+        "static" => Site.static_url(r.heap.show(given[0])),
+        "theme_static" => Site.theme_static_url(r.heap.show(given[0])),
+        "get_static_prefix" => Site.static_url(""),
+        _ => author_name(r, if given.len() > 0 { given[0] } else { Value.None }),
+    }
+    if save.len() > 0 {
+        let v = r.heap.text(move s)
+        r.set(save, v)
+    } else { out.push(if r.autoescape { escape(s) } else { s }) }
+}
+
+/// The user's first h-card with a name, or else the site author's name.
+priv fn author_name(r: Render, user: Value) -> str {
+    let cards = r.heap.get(user, "hcards") ?? Value.None
+    for i in 0..r.heap.list_len(cards) {
+        let name = r.heap.str_of(r.heap.get(r.heap.at(cards, i), "name") ?? Value.None)
+        if name.len() > 0 { return name }
+    }
+    let own = lookup(r, "site_author_hcard") ?? Value.None
+    r.heap.str_of(r.heap.get(own, "name") ?? Value.None)
+}
+
+priv fn group(mut r: Render, key: Value, move members: Vec<Value>) -> Value {
+    let d = r.heap.dict()
+    let list = r.heap.list(move members)
+    r.heap.set(d, "grouper", key)
+    r.heap.set(d, "list", list)
+    d
+}
+
+priv fn set_upward(mut r: Render, name: str, v: Value) {
+    let i = r.vars.len()
+    while i > r.floor {
+        i -= 1
+        if r.vars[i].name == name {
+            r.vars[i].value = v
+            return
+        }
+    }
+    r.set(name, v)
+}
+
+/// What a loop goes over: a list's items, a dict's keys, or a text's characters.
+priv fn iterate(mut r: Render, v: Value) -> Vec<Value> fails { Error } {
+    match v {
+        .List(id) => r.heap.lists[id].clone(),
+        .Dict(id) => {
+            let out: Vec<Value> = []
+            let keys = r.heap.dicts[id].keys()
+            for k in keys { out.push(r.heap.text(k.clone())) }
+            out
+        }
+        .Str(_) | .Safe(_) => {
+            let out: Vec<Value> = []
+            let s = r.heap.str_of(v)
+            for c in s.chars() { out.push(r.heap.text(std.text.from_scalar(c))) }
+            out
+        }
+        _ => fail failure("'${r.heap.show(v)}' can't be looped over."),
+    }
+}
+
+/// The parts of one item of `{% for a, b in .. %}`.
+priv fn unpack(mut r: Render, v: Value) -> Vec<Value> {
+    if v is .Dict(id) {
+        // A group from {% regroup %} is a pair.
+        if r.heap.dicts[id].len() == 2 && r.heap.dicts[id].contains("grouper") {
+            return [r.heap.get(v, "grouper") ?? Value.None, r.heap.get(v, "list") ?? Value.None]
+        }
+    }
+    iterate(mut r, v) ?? [v]
+}
+
+// --- Values -------------------------------------------------------------------------------
+
+/// One step of `a.b.c`: a key, an index, or what a Django queryset, dict or date answers to.
+priv fn member(mut r: Render, v: Value, part: str) -> Option<Value> {
+    match v {
+        .Dict(id) => {
+            if r.heap.dicts[id].lookup(part) is .Some(found) { return .Some(found) }
+            if part != "items" && part != "keys" && part != "values" { return .None }
+            let keys = r.heap.dicts[id].keys()
+            let out: Vec<Value> = []
+            for k in keys {
+                let key = r.heap.text(k.clone())
+                let item = r.heap.get(v, k) ?? Value.None
+                out.push(if part == "keys" { key } else if part == "values" { item } else { r.heap.list([key, item]) })
+            }
+            .Some(r.heap.list(move out))
+        }
+        .List(id) => {
+            let n = r.heap.lists[id].len()
+            if (try std.num.parse_u64(part)).ok() is .Some(i) { return if i < n { .Some(r.heap.lists[id][i]) } else { .None } }
+            match part {
+                "all" => .Some(v),
+                "count" => .Some(Value.Int(n.to_i64())),
+                "exists" => .Some(Value.Bool(n > 0)),
+                "first" => .Some(if n > 0 { r.heap.lists[id][0] } else { Value.None }),
+                "last" => .Some(if n > 0 { r.heap.lists[id][n - 1] } else { Value.None }),
+                _ => .None,
+            }
+        }
+        .Str(_) | .Safe(_) => {
+            // The methods of Python's str that take nothing.
+            let s = r.heap.str_of(v)
+            match part {
+                "title" => return .Some(r.heap.text(python_title(s))),
+                "upper" => return .Some(r.heap.text(s.upper())),
+                "lower" => return .Some(r.heap.text(s.lower())),
+                "strip" => return .Some(r.heap.text(s.trim())),
+                "split" => {
+                    let out: Vec<Value> = []
+                    for w in words_of(s) { out.push(r.heap.text(w.clone())) }
+                    return .Some(r.heap.list(move out))
+                }
+                _ => {}
+            }
+            let .Some(i) = (try std.num.parse_u64(part)).ok() else { return .None }
+            let c = chars(r.heap.str_of(v))
+            if i < c.len() { .Some(r.heap.text(from_chars(c, i, i + 1))) } else { .None }
+        }
+        .Date(d) => match part {
+            "year" => .Some(Value.Int(d.year.to_i64())),
+            "month" => .Some(Value.Int(d.month.to_i64())),
+            "day" => .Some(Value.Int(d.day.to_i64())),
+            "hour" => if d.has_time { .Some(Value.Int(d.hour.to_i64())) } else { .None },
+            "minute" => if d.has_time { .Some(Value.Int(d.minute.to_i64())) } else { .None },
+            "second" => if d.has_time { .Some(Value.Int(d.second.to_i64())) } else { .None },
+            "isoformat" => .Some(r.heap.text(iso(d, "T"))),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+priv fn resolve(l: Library, mut r: Render, a: Atom) -> Option<Value> needs { Site } fails { Error } {
+    match a {
+        .Text(s) => .Some(r.heap.safe(s.clone())),
+        .Int(n) => .Some(Value.Int(n)),
+        .Float(x) => .Some(Value.Float(x)),
+        .Path(parts) => {
+            if parts.len() == 2 && parts[0] == "block" && parts[1] == "super" {
+                if r.block.clone() is .Some(current) {
+                    let above: str = ""
+                    let name: str = current.0.clone()
+                    block(l, mut r, name, current.1 + 1, mut above)?
+                    return .Some(r.heap.safe(move above))
+                }
+            }
+            let .Some(v) = lookup(r, parts[0]) else { return .None }
+            for i in 1..parts.len() {
+                let .Some(next) = member(mut r, v, parts[i]) else { return .None }
+                v = next
+            }
+            .Some(v)
+        }
+    }
+}
+
+/// An expression's value. What doesn't exist is None to tags that ask whether it does
+/// (`missing_is_none`), and empty text otherwise.
+priv fn eval(l: Library, mut r: Render, e: Expr, missing_is_none: bool) -> Value needs { Site } fails { Error } {
+    let found = resolve(l, mut r, e.atom)?
+    let v: Value = if found is .Some(x) { x } else if missing_is_none { Value.None } else { r.heap.text("") }
+    for f in e.filters {
+        let arg: Option<Value> = .None
+        if f.arg is .Some(a) {
+            arg = resolve(l, mut r, a)?
+            if arg.is_none() { fail failure("The argument of the filter ${f.name} doesn't exist.") }
+        }
+        v = apply(mut r, f.name, v, arg)?
+    }
+    v
+}
+
+pub fn equal(h: Heap, a: Value, b: Value) -> bool {
+    if a.is_text() && b.is_text() { return h.str_of(a) == h.str_of(b) }
+    if plain_number(a) is .Some(x) {
+        if plain_number(b) is .Some(y) { return x == y }
+        return false
+    }
+    match a {
+        .None => b is .None,
+        .Date(x) => if b is .Date(y) { if x.has_time != y.has_time { false } else { order(h, a, b) == .Some(Ordering.Equal) } } else { false },
+        .List(i) => {
+            if !(b is .List(_)) || h.lists[i].len() != h.list_len(b) { return false }
+            for k in 0..h.lists[i].len() { if !equal(h, h.lists[i][k], h.at(b, k)) { return false } }
+            true
+        }
+        .Dict(i) => if b is .Dict(j) { i == j } else { false },
+        _ => false,
+    }
+}
+
+/// A number or a bool, which Python counts as one.
+priv fn plain_number(v: Value) -> Option<f64> {
+    match v {
+        .Int(n) => .Some(n.to_f64()),
+        .Float(x) => .Some(x),
+        .Bool(b) => .Some(if b { 1.0 } else { 0.0 }),
+        _ => .None,
+    }
+}
+
+/// How two values compare, or none when Python would refuse to compare them.
+pub fn order(h: Heap, a: Value, b: Value) -> Option<Ordering> {
+    if a is .Int(x) && b is .Int(y) { return .Some(x.cmp(y)) }
+    if a.is_text() && b.is_text() { return .Some(std.text.cmp(h.str_of(a), h.str_of(b))) }
+    if plain_number(a) is .Some(x) {
+        let .Some(y) = plain_number(b) else { return .None }
+        return .Some(if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal })
+    }
+    if a is .Date(x) {
+        let .Date(y) = b else { return .None }
+        if x.has_time != y.has_time || x.aware != y.aware { return .None }
+        let first = x.seconds().cmp(y.seconds())
+        return .Some(if first == Ordering.Equal { x.micro.cmp(y.micro) } else { first })
+    }
+    if a is .List(i) && b is .List(j) {
+        for k in 0..std.num.min(h.lists[i].len(), h.lists[j].len()) {
+            if !equal(h, h.lists[i][k], h.lists[j][k]) { return order(h, h.lists[i][k], h.lists[j][k]) }
+        }
+        return .Some(h.lists[i].len().cmp(h.lists[j].len()))
+    }
+    .None
+}
+
+priv fn test_cond(l: Library, mut r: Render, c: Cond) -> bool needs { Site } fails { Error } {
+    let v = cond_value(l, mut r, c) catch {
+        Error { kind, message, template, line } => {
+            if kind != ErrorKind.Render { fail Error { kind, message: message.clone(), template: template.clone(), line } }
+            Value.None
+        }
+    }
+    r.heap.truthy(v)
+}
+
+/// Conditions never fail: Django counts an operator whose operand can't be worked out as false.
+priv fn cond_value(l: Library, mut r: Render, c: Cond) -> Value needs { Site } fails { Error } {
+    match c {
+        .Value(e) => eval(l, mut r, e, true)?,
+        .Not(x) => {
+            let v = operand(l, mut r, x.view())?
+            if v is .Some(y) { Value.Bool(!r.heap.truthy(y)) } else { Value.Bool(false) }
+        }
+        .And { a, b } => {
+            let .Some(x) = operand(l, mut r, a.view())? else { return Value.Bool(false) }
+            if !r.heap.truthy(x) { return x }
+            operand(l, mut r, b.view())? ?? Value.Bool(false)
+        }
+        .Or { a, b } => {
+            let .Some(x) = operand(l, mut r, a.view())? else { return Value.Bool(false) }
+            if r.heap.truthy(x) { return x }
+            operand(l, mut r, b.view())? ?? Value.Bool(false)
+        }
+        .Compare { op, a, b } => {
+            let .Some(x) = operand(l, mut r, a.view())? else { return Value.Bool(false) }
+            let .Some(y) = operand(l, mut r, b.view())? else { return Value.Bool(false) }
+            Value.Bool(compare(r.heap, op, x, y))
+        }
+    }
+}
+
+priv fn operand(l: Library, mut r: Render, c: Cond) -> Option<Value> needs { Site } fails { Error } {
+    let v = cond_value(l, mut r, c) catch {
+        Error { kind, message, template, line } => {
+            if kind != ErrorKind.Render { fail Error { kind, message: message.clone(), template: template.clone(), line } }
+            return .None
+        }
+    }
+    .Some(v)
+}
+
+priv fn compare(h: Heap, op: CompareOp, a: Value, b: Value) -> bool {
+    match op {
+        .Eq => equal(h, a, b),
+        .Ne => !equal(h, a, b),
+        .Is => same(h, a, b),
+        .IsNot => !same(h, a, b),
+        .In => contains(h, b, a) ?? false,
+        .NotIn => if contains(h, b, a) is .Some(yes) { !yes } else { false },
+        .Lt => order(h, a, b) == .Some(Ordering.Less),
+        .Gt => order(h, a, b) == .Some(Ordering.Greater),
+        .Le => if order(h, a, b) is .Some(o) { o != Ordering.Greater } else { false },
+        .Ge => if order(h, a, b) is .Some(o) { o != Ordering.Less } else { false },
+    }
+}
+
+/// `is`, which themes use with None, True and False.
+priv fn same(h: Heap, a: Value, b: Value) -> bool {
+    match a {
+        .None => b is .None,
+        .Bool(x) => if b is .Bool(y) { x == y } else { false },
+        .Int(x) => if b is .Int(y) { x == y } else { false },
+        .List(x) => if b is .List(y) { x == y } else { false },
+        _ => equal(h, a, b),
+    }
+}
+
+/// `item in all`, or none when `all` can't hold anything.
+priv fn contains(h: Heap, all: Value, item: Value) -> Option<bool> {
+    match all {
+        .List(id) => {
+            for x in h.lists[id] { if equal(h, x, item) { return .Some(true) } }
+            .Some(false)
+        }
+        .Dict(id) => .Some(item.is_text() && h.dicts[id].contains(h.str_of(item))),
+        .Str(_) | .Safe(_) => if item.is_text() { .Some(h.str_of(all).contains(h.str_of(item))) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Python's `float()`.
+pub fn number(h: Heap, v: Value) -> Option<f64> {
+    if v.is_text() { return (try std.num.parse_f64(h.str_of(v).trim())).ok() }
+    plain_number(v)
+}
+
+/// Python's `round()`, which rounds a half to the even number.
+pub fn round_even(x: f64) -> i64 {
+    let down = std.f64.floor(x)
+    let n = down.to_i64()
+    let rest = x - down
+    if rest > 0.5 || (rest == 0.5 && n % 2 != 0) { n + 1 } else { n }
+}
