@@ -15,7 +15,7 @@ pub fn work(req: artery.Request) -> artery.Response needs { Db, Files, artery.Fe
 }
 
 /// A time some minutes from now, in SQL.
-pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+$n minutes')" }
+pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '${if n < 0 { "" } else { "+" }}$n minutes')" }
 
 /// Takes the row of a table that has waited longest.
 pub fn take(table: str, key: str, also: str) -> Option<artery.Row> needs { Db } fails { artery.BindingError } {
@@ -160,7 +160,10 @@ pub fn image_extension(b: Vec<u8>) -> str {
     if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
     if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
     if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
-    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' && b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
+    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' {
+        if b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
+        if b[8] == 'h' && b[9] == 'e' || b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1' { return "heic" }
+    }
     ""
 }
 
@@ -168,6 +171,6 @@ pub fn image_extension(b: Vec<u8>) -> str {
 pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { Db, Files } fails { artery.BindingError } {
     let named = Db.query("SELECT 'uploads/image/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
     let key: str = "${named[0].text("name")}.$extension"
-    let _ = Files.put("media/$key", bytes, if extension == "avif" { "image/avif" } else { content_type(".$extension") })?
+    let _ = Files.put("media/$key", bytes, content_type(".$extension"))?
     Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES ('image', ?, ?, $NOW)", [text(key), text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
 }

@@ -114,16 +114,6 @@ priv fn deliver(to: str, fields: Vec<(str, str)>) -> (str, str) needs { artery.F
 
 // --- Receiving --------------------------------------------------------------------------------
 
-/// The fields of a form, whichever way it was sent. Files are left out.
-pub fn form_of(req: artery.Request) -> Vec<(str, str)> needs { artery.RequestData } {
-    artery.form_fields(req) catch { _ => return [] }
-}
-
-pub fn field(form: Vec<(str, str)>, name: str) -> str {
-    for f in form { if f.0 == name { return f.1.clone() } }
-    ""
-}
-
 /// The post or page of this site that an address is for: its id if it is a post.
 priv fn target_of(req: artery.Request, target: str) -> Result<Option<i64>, str> needs { Db } fails { artery.BindingError } {
     let u = html.split_url(target)

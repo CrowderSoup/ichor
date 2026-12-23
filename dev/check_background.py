@@ -7,106 +7,13 @@
 It needs dev/seed and changes the local database, which it reads as a file. Nothing here leaves this
 machine: seed posts are marked as announced, and the pages they are about as known.
 """
-import http.server
 import json
-import sqlite3
-import struct
-import sys
-import threading
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
-import zlib
-from pathlib import Path
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
-PORT = 8799
-# By number, because a site isn't told about its own host.
-THERE = f"http://127.0.0.1:{PORT}"
+from checks import BASE, THERE, check, cron, db, done, got, http_, one, pages, png, until
+
 POST = f"{BASE}/blog/post/hello-from-blood/"
-passed = 0
-pages = {}
-got = []
-
-
-def png():
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
-
-
-class Other(http.server.BaseHTTPRequestHandler):
-    def reply(self, status, body=b"", kind="text/html; charset=utf-8", **headers):
-        self.send_response(status)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        for k, v in headers.items():
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        page = pages.get(self.path)
-        if page is None:
-            return self.reply(404)
-        if isinstance(page, tuple):
-            return self.reply(*page[:2], **page[2])
-        if isinstance(page, bytes):
-            return self.reply(200, page, "image/png")
-        self.reply(200, page.encode())
-
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
-        got.append((self.path, dict(urllib.parse.parse_qsl(body))))
-        self.reply(202 if "slow" in self.path else 201)
-
-    def log_message(self, *a):
-        pass
-
-
-def database():
-    found = [p for p in Path(".cloudflare/state").rglob("*.sqlite") if "metadata" not in p.name]
-    for p in found:
-        db = sqlite3.connect(p, timeout=20, isolation_level=None)
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'webmentions'").fetchone():
-            db.row_factory = sqlite3.Row
-            return db
-    sys.exit("no local database; run npm run dev:db")
-
-
-def http_(path, form=None):
-    url = path if path.startswith("http") else BASE + path
-    data = urllib.parse.urlencode(form).encode() if form is not None else None
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=60) as r:
-            return r.status, r.read().decode(), r.headers
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(), e.headers
-
-
-def check(what, ok, detail=""):
-    global passed
-    if not ok:
-        sys.exit(f"FAILED: {what}\n{str(detail)[:3000]}")
-    passed += 1
-
-
-def one(sql, *args):
-    row = db.execute(sql, args).fetchone()
-    return dict(row) if row else None
-
-
-def until(what, sql, *args, want):
-    """Wait for background work to leave a row the way it should be."""
-    for _ in range(60):
-        row = one(sql, *args)
-        if row and all(row[k] == v for k, v in want.items()):
-            check(what, True)
-            return row
-        time.sleep(0.25)
-    check(what, False, f"{row} is not {want}")
 
 
 def mention(path, target=POST, **more):
@@ -118,16 +25,6 @@ def mention(path, target=POST, **more):
 def came(path, **want):
     return until(f"mention from {path}", "SELECT * FROM webmentions WHERE source = ?", THERE + path, want=want)
 
-
-def cron():
-    http_("/cdn-cgi/local/scheduled")
-
-
-threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
-db = database()
-db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")
-db.execute("INSERT OR IGNORE INTO link_targets (url) SELECT value FROM posts, json_each(json_array(like_of, repost_of, in_reply_to, bookmark_of)) WHERE value LIKE 'http%'")
-db.execute("UPDATE link_targets SET next_try_at = NULL")
 
 # --- Mentions of this site
 link = f'<a href="{POST}">it</a>'
@@ -204,4 +101,4 @@ with urllib.request.urlopen(f"{BASE}/media/{row['key']}") as r:
     check("and is served", r.read() == png() and r.headers["Content-Type"] == "image/png")
 until("one that can't be had stays as a link", "SELECT content LIKE '%![Photo](%/gone.png)%' AS linked FROM posts WHERE slug = 'loud'", want={"linked": 1})
 db.execute("UPDATE site SET sends_webmentions = 0")
-print(f"{passed} checks passed")
+done()

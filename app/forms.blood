@@ -1,0 +1,91 @@
+/// Forms, with files as the bytes they are. Artery's own reader takes a file for text.
+namespace ichor
+
+pub struct Upload {
+    field: str
+    bytes: Vec<u8>
+}
+
+pub struct Form {
+    fields: Vec<(str, str)>
+    files: Vec<Upload>
+}
+
+/// Where some bytes are in others, from a place on.
+priv fn find_bytes(all: Vec<u8>, what: str, from: u64) -> Option<u64> {
+    let n = what.len()
+    if n == 0 || all.len() < n { return .None }
+    let first = what.byte(0)
+    let last = all.len() - n
+    let i = from
+    while i <= last {
+        if all[i] == first {
+            let same = true
+            for k in 1..n {
+                if all[i + k] != what.byte(k) {
+                    same = false
+                    break
+                }
+            }
+            if same { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn slice(all: Vec<u8>, from: u64, to: u64) -> Vec<u8> { all[from..to].to_vec() }
+
+/// Bytes as text, with a mark for what is none.
+priv fn lossy_text(b: Vec<u8>) -> str { artery.Request { method: "GET", url: "", body: b.clone() }.text() }
+
+/// `name="photo"` of a header.
+priv fn header_part(line: str, name: str) -> Option<str> {
+    let at = (try line.find("; $name=")).ok() ?? line.len()
+    if at == line.len() { return .None }
+    let value: str = dtl.sub(line, at + name.len() + 3, line.len())
+    if !value.starts_with("\"") { return .Some(dtl.sub(value, 0, (try value.find(";")).ok() ?? value.len()).trim()) }
+    let end = (try value.find_from("\"", 1)).ok() ?? value.len()
+    .Some(dtl.sub(value, 1, end))
+}
+
+/// The fields and files of a form, however it was sent. One that can't be read has none.
+pub fn read_form(req: artery.Request) -> Form needs { artery.RequestData } {
+    let form = Form { fields: [], files: [] }
+    let kind = req.header("content-type") ?? ""
+    if !kind.lower().starts_with("multipart/form-data") {
+        if kind.len() == 0 || kind.lower().starts_with("application/x-www-form-urlencoded") { form.fields = parse_query(req.text()) }
+        return form
+    }
+    let .Some(boundary) = header_part("; ${dtl.sub(kind, std.num.min((try kind.find(";")).ok() ?? kind.len(), kind.len() - 1) + 1, kind.len()).trim()}", "boundary") else { return form }
+    if boundary.len() == 0 { return form }
+    let body = req.body.clone()
+    let mark = "--$boundary"
+    let .Some(start) = find_bytes(body, mark, 0) else { return form }
+    let at = start + mark.len()
+    while true {
+        // "--" after the last one.
+        if at + 2 > body.len() || body[at] == '-' { return form }
+        let .Some(head_end) = find_bytes(body, "\r\n\r\n", at) else { return form }
+        let .Some(end) = find_bytes(body, "\r\n$mark", head_end + 2) else { return form }
+        let from = std.num.min(head_end + 4, end)
+        for line in lossy_text(slice(body, at, head_end)).split("\r\n") {
+            if !line.lower().starts_with("content-disposition:") { continue }
+            let .Some(name) = header_part(line, "name") else { continue }
+            if header_part(line, "filename").is_some() {
+                // A file field that was left empty is sent too.
+                if end > from { form.files.push(Upload { field: name, bytes: slice(body, from, end) }) }
+            } else { form.fields.push((name, lossy_text(slice(body, from, end)))) }
+        }
+        at = end + mark.len() + 2
+    }
+    form
+}
+
+/// The fields of a form.
+pub fn form_of(req: artery.Request) -> Vec<(str, str)> needs { artery.RequestData } { read_form(req).fields }
+
+pub fn field(form: Vec<(str, str)>, name: str) -> str {
+    for f in form { if f.0 == name { return f.1.clone() } }
+    ""
+}

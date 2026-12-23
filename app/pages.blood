@@ -4,7 +4,7 @@ namespace ichor
 pub fn html(status: u16, body: str) -> artery.Response { artery.Response.html(status, artery.SafeHtml.trusted(body.clone())) }
 
 /// Renders a page, and marks it when it is a theme preview.
-priv fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
     let body = c.render(name)?
     if !c.previewing {
         let plain = html(status, body)
@@ -14,6 +14,11 @@ priv fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Db
     // The banner is private to the site, so it is written here and not looked up in the theme.
     let source = ichor.builtin.site_template("core/_theme_preview_banner.html") ?? ""
     let banner = source.replace("{{ slug }}", dtl.escape(c.theme.slug))
+    as_preview(status, body, banner)
+}
+
+/// A page with a banner at its top, kept out of caches, search engines and referrers.
+priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
     let small = body.lower()
     let at: u64 = 0
     if (try small.find("<body")).ok() is .Some(i) { at = ((try small.find_from(">", i)).ok() ?? i) + 1 }
@@ -43,7 +48,7 @@ priv fn count_where(rest: str, params: Vec<artery.Value>) -> i64 needs { Db } fa
     if rows.len() > 0 { rows[0].int("n") } else { 0 }
 }
 
-priv fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
+pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
     let v = c.r.heap.list(move items)
     c.r.set(name, v)
 }
@@ -157,7 +162,7 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     c.r.set("has_activity", dtl.Value.Bool(has_activity))
 }
 
-priv fn set_texts(mut c: Ctx, name: str, items: Vec<str>) {
+pub fn set_texts(mut c: Ctx, name: str, items: Vec<str>) {
     let out: Vec<dtl.Value> = []
     for s in items { out.push(c.r.heap.text(s.clone())) }
     set_list(mut c, name, move out)
@@ -214,7 +219,14 @@ pub fn moved(status: u16, to: str) -> artery.Response {
 
 pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
     let rows = Db.query("$POST WHERE p.slug = ? AND $LIVE", [text(slug)])?
-    if rows.len() == 0 { return not_found(mut c)? }
+    let live = rows.len() > 0
+    if !live {
+        // The owner sees what isn't public yet, and so does whoever has a preview link.
+        rows = Db.query("$POST WHERE p.slug = ? AND p.deleted = 0", [text(slug)])?
+        if rows.len() == 0 { return not_found(mut c)? }
+        let given = opened(c.secret, (dtl.DateTime.parse(c.now) ?? dtl.DateTime { year: 2100, month: 1, day: 1 }).seconds(), "post", c.param("preview"))
+        if !c.staff && given != .Some("${rows[0].int("id")}") { return not_found(mut c)? }
+    }
     c.prepare("blog/post.html")?
     let it = post_of(mut c, rows[0])
     let kind = text_at(c.r.heap, it, "kind")
@@ -230,6 +242,7 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     let project = c.r.heap.get(it, "public_project") ?? dtl.Value.None
     c.r.set("project", project)
     c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me", "comment_form"])
+    if c.visitor.len() > 0 { c.set_text("indieauth_me", c.visitor.clone()) }
     c.r.set("release", c.r.heap.get(it, "forge_release") ?? dtl.Value.None)
     if kind == "activity" {
         let numbers = stored_metrics(mut c, it)
@@ -268,7 +281,14 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     let summary = dtl.truncate_with(text_at(c.r.heap, it, "summary"), 200, "...")
     let long = kind == "article" || kind == "release" || kind == "digest"
     c.open_graph(text_at(c.r.heap, it, "title"), summary, image.0, image.1, url, if long { "article" } else { "website" })
-    finish(mut c, "blog/post.html", 200)?
+    let res = finish(mut c, "blog/post.html", 200)?
+    if live { return res }
+    let hidden = !rows[0].is_null("project_id") && project is .None && (kind == "release" || kind == "digest")
+    c.r.heap.set(it, "is_about_private_project", dtl.Value.Bool(hidden))
+    let body = res.text_body()
+    c.loaded = Loaded.new()
+    c.prepare("blog/_preview_banner.html")?
+    as_preview(200, body, c.render("blog/_preview_banner.html")?)
 }
 
 // --- Pages --------------------------------------------------------------------------------

@@ -1,0 +1,226 @@
+/// The one way that posts are changed, whoever changes them. A post is held as the JSON that
+/// post_states has for it. Every change keeps what was there before, and can be undone.
+namespace ichor
+
+/// Who makes a change, and through what.
+pub struct Actor {
+    /// micropub, mcp, admin, or a collector.
+    source: str
+    token_id: i64 = 0
+    client_id: str = ""
+}
+
+/// A post that is being changed.
+pub struct Draft {
+    /// 0 for a new one.
+    id: i64
+    h: dtl.Heap
+    state: dtl.Value
+    /// This moment, as the database writes it, and in seconds since 1970.
+    now: str
+    at: i64
+    /// Photos to copy from elsewhere: (address, description).
+    fetch: Vec<(str, str)> = []
+}
+
+pub fn Draft.text(d: Draft, key: str) -> str { text_at(d.h, d.state, key) }
+
+pub fn Draft.put(mut d: Draft, key: str, value: str) { set_text(mut d.h, d.state, key, value.clone()) }
+
+/// draft, scheduled, published or deleted.
+pub fn Draft.status(d: Draft) -> str {
+    if true_at(d.h, d.state, "deleted") { return "deleted" }
+    let at = d.text("published_on")
+    if at.len() == 0 { "draft" } else if at > d.now { "scheduled" } else { "published" }
+}
+
+pub fn new_post(kind: str) -> Draft needs { Db } fails { artery.BindingError } {
+    let now = Db.query("SELECT $NOW AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at", [])?
+    let h = dtl.Heap.new()
+    let state = from_json(mut h, "{\"title\":\"\",\"slug\":\"\",\"content\":\"\",\"mf2\":{},\"deleted\":false,\"like_of\":\"\",\"repost_of\":\"\",\"in_reply_to\":\"\",\"bookmark_of\":\"\",\"published_on\":null,\"project\":null,\"tags\":[],\"attachments\":[]}")
+    set_text(mut h, state, "kind", kind.clone())
+    Draft { id: 0, h, state, now: now[0].text("now"), at: now[0].int("at") }
+}
+
+/// The post with a slug, deleted or not.
+pub fn post_to_change(slug: str) -> Option<Draft> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, state, $NOW AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at FROM post_states WHERE slug = ?", [text(slug)])?
+    if rows.len() == 0 { return .None }
+    let h = dtl.Heap.new()
+    let state = from_json(mut h, rows[0].text("state"))
+    .Some(Draft { id: rows[0].int("id"), h, state, now: rows[0].text("now"), at: rows[0].int("at") })
+}
+
+/// Gives a post a moment to be public from. Text that is no time is now.
+pub fn Draft.publish_at(mut d: Draft, given: str) needs { Db } fails { artery.BindingError } {
+    let when = dtl.DateTime.parse(given.trim())
+    let .Some(t) = when else {
+        let now = d.now.clone()
+        d.put("published_on", now)
+        return
+    }
+    let seconds = t.seconds()
+    if !t.aware {
+        // A time without a zone is the site's.
+        let site = Db.query("SELECT clock_changes FROM site", [])?
+        let clock = from_json(mut d.h, site[0].text("clock_changes"))
+        let offset: i64 = 0
+        for i in 0..d.h.list_len(clock) {
+            let x = d.h.at(clock, i)
+            if d.h.at(x, 0) is .Int(from) { if d.h.at(x, 1) is .Int(minutes) { if from <= seconds - minutes * 60 { offset = minutes } } }
+        }
+        seconds -= offset * 60
+    }
+    let rows = Db.query("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, 'unixepoch') AS at", [int(seconds)])?
+    d.put("published_on", rows[0].text("at"))
+}
+
+pub fn Draft.unpublish(mut d: Draft) { d.h.set(d.state, "published_on", dtl.Value.None) }
+
+pub fn Draft.tags(d: Draft) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = d.h.get(d.state, "tags") ?? dtl.Value.None
+    for i in 0..d.h.list_len(list) { out.push(d.h.str_of(d.h.at(list, i))) }
+    out
+}
+
+pub fn Draft.set_tags(mut d: Draft, tags: Vec<str>) {
+    let out: Vec<dtl.Value> = []
+    let seen: Vec<str> = []
+    for t in tags {
+        let slug = dtl.slugify(t)
+        if slug.len() == 0 || seen.contains(slug) { continue }
+        seen.push(slug.clone())
+        out.push(d.h.text(slug))
+    }
+    let list = d.h.list(move out)
+    d.h.set(d.state, "tags", list)
+}
+
+priv fn Draft.photos(d: Draft) -> Vec<dtl.Value> {
+    let out: Vec<dtl.Value> = []
+    let list = d.h.get(d.state, "attachments") ?? dtl.Value.None
+    for i in 0..d.h.list_len(list) { out.push(d.h.at(list, i)) }
+    out
+}
+
+/// Attaches a file that is already here.
+pub fn Draft.attach(mut d: Draft, file: i64, role: str) {
+    let all = d.photos()
+    let order: i64 = 0
+    for a in all { if d.h.get(a, "sort_order") is .Some(.Int(n)) { order = std.num.max(order, n + 1) } }
+    let made = d.h.dict()
+    d.h.set(made, "asset_id", dtl.Value.Int(file))
+    set_text(mut d.h, made, "role", role.clone())
+    d.h.set(made, "sort_order", dtl.Value.Int(order))
+    all.push(made)
+    let list = d.h.list(move all)
+    d.h.set(d.state, "attachments", list)
+}
+
+/// Where an upload is stored, from an address of it on whatever host serves it, or "".
+pub fn upload_key(url: str) -> str {
+    let path = html.split_url(url).path
+    let at = (try path.find("/uploads/")).ok() ?? path.len()
+    if at == path.len() { "" } else { artery.url_decode(dtl.sub(path, at + 1, path.len()), false) }
+}
+
+/// Adds a photo by its address: one from here is attached, and others are copied later.
+pub fn Draft.add_photo(mut d: Draft, url: str, alt: str) needs { Db } fails { artery.BindingError } {
+    if url.starts_with("![") {
+        d.put("content", "${d.text("content")}\n$url\n")
+        return
+    }
+    let key = upload_key(url)
+    if key.len() > 0 {
+        let here = Db.query("UPDATE files SET alt_text = CASE WHEN alt_text = '' THEN ? ELSE alt_text END WHERE key = ? RETURNING id", [text(dtl.truncate_with(alt, 255, "")), text(key)])?
+        if here.len() > 0 {
+            d.attach(here[0].int("id"), "photo")
+            return
+        }
+    }
+    if html.is_web(url) { d.fetch.push((url.clone(), alt.clone())) }
+}
+
+/// Takes photos off a post. With no addresses, all of them. The files stay, for undoing it.
+pub fn Draft.remove_photos(mut d: Draft, urls: Vec<str>) needs { Db } fails { artery.BindingError } {
+    let keys: Vec<str> = []
+    for u in urls { keys.push(quoted(upload_key(u))) }
+    let gone = Db.query("SELECT id FROM files WHERE kind = 'image' AND (?1 = 0 OR key IN (SELECT value FROM json_each(?2))) AND id IN (SELECT value FROM json_each(?3))", [int(urls.len().to_i64()), text(array(keys)), text(array(d.file_ids()))])?
+    let left: Vec<dtl.Value> = []
+    for a in d.photos() {
+        let id: i64 = if d.h.get(a, "asset_id") is .Some(.Int(n)) { n } else { 0 }
+        let keep = true
+        for g in gone { if g.int("id") == id { keep = false } }
+        if keep { left.push(a) }
+    }
+    let list = d.h.list(move left)
+    d.h.set(d.state, "attachments", list)
+}
+
+priv fn Draft.file_ids(d: Draft) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in d.photos() { if d.h.get(a, "asset_id") is .Some(.Int(n)) { out.push("$n") } }
+    out
+}
+
+/// A slug as wanted, or with a number after it if another post has that.
+priv fn free_slug(wanted: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+    let base = dtl.sub(wanted, 0, std.num.min(wanted.len(), 240)).trim_bytes({ b => b == '-' })
+    let taken: Vec<str> = []
+    for row in Db.query("SELECT slug FROM posts WHERE id <> ?1 AND (slug = ?2 OR substr(slug, 1, length(?2) + 1) = ?2 || '-')", [int(id), text(base)])? { taken.push(row.text("slug")) }
+    if !taken.contains(base) { return base }
+    let n: i64 = 2
+    while taken.contains("$base-$n") { n += 1 }
+    "$base-$n"
+}
+
+/// Gives a new post the slug that was asked for, if there is anything in it to use.
+pub fn Draft.want_slug(mut d: Draft, raw: str) needs { Db } fails { artery.BindingError } {
+    let base = dtl.slugify(raw)
+    if base.len() > 0 { d.put("slug", free_slug(base, d.id)?) }
+}
+
+/// What a response says when its author said nothing.
+pub fn default_content(kind: str, about: str) -> str {
+    match kind {
+        "like" => "Liked $about",
+        "repost" => "Reposted $about",
+        "reply" => "Reply to $about",
+        "bookmark" => "Bookmarked $about",
+        "checkin" => "Checked in",
+        _ => "",
+    }
+}
+
+/// Writes a change, and has the rest of the world told where that is due.
+pub fn Draft.save(mut d: Draft, who: Actor, action: str, summary: str) needs { Db } fails { artery.BindingError } {
+    if d.text("slug").len() == 0 {
+        let base = dtl.slugify(d.text("title"))
+        base = dtl.sub(base, 0, std.num.min(base.len(), 200)).trim_bytes({ b => b == '-' })
+        if base.len() == 0 { base = d.text("kind") }
+        d.put("slug", free_slug("$base-${d.at}", d.id)?)
+    }
+    if d.text("title").trim().len() == 0 {
+        d.put("title", "${kind_label(d.text("kind"))}: ${d.at}")
+    }
+    let nothing = artery.Value.Null
+    let _ = Db.run("INSERT INTO post_writes (post_id, state, action, summary, source, token_id, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [if d.id > 0 { int(d.id) } else { nothing.clone() }, text(dtl.json_text(d.h, d.state)), text(action), text(summary), text(who.source), if who.token_id > 0 { int(who.token_id) } else { nothing.clone() }, text(who.client_id)])?
+    let row = Db.query("SELECT id, went_live_at FROM posts WHERE slug = ?", [text(d.text("slug"))])?
+    d.id = row[0].int("id")
+    for f in d.fetch { let _ = Db.run("INSERT INTO photo_downloads (post_id, url, alt_text, next_try_at) VALUES (?, ?, ?, $NOW)", [int(d.id), text(f.0), text(f.1)])? }
+    d.fetch = []
+    if d.status() == "deleted" { return }
+    // A post that just became public is found by the background work. One that already was may link to more now.
+    if !row[0].is_null("went_live_at") { queue_mentions(d.id)? }
+    let _ = wonder_about([d.text("like_of"), d.text("repost_of"), d.text("in_reply_to"), d.text("bookmark_of")])?
+}
+
+/// Puts a post in the trash, or takes it out.
+pub fn Draft.set_deleted(mut d: Draft, who: Actor, deleted: bool) needs { Db } fails { artery.BindingError } {
+    if true_at(d.h, d.state, "deleted") == deleted { return }
+    d.h.set(d.state, "deleted", dtl.Value.Bool(deleted))
+    let action: str = if deleted { "delete" } else { "undelete" }
+    d.save(who, action, action)?
+}

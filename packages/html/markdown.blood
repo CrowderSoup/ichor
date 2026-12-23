@@ -1,0 +1,314 @@
+/// HTML as Markdown, for posts from apps that write HTML. This follows markdownify, so that they
+/// come out as they did in webstead.
+namespace html
+
+/// What an element is inside of.
+@derive(Copy)
+priv struct Within {
+    /// A heading or a table's cell, which has to stay on one line.
+    line: bool = false
+    /// Code, whose text stays as it is.
+    code: bool = false
+    pre: bool = false
+    item: bool = false
+}
+
+priv fn is_heading(tag: str) -> bool { tag.len() == 2 && tag.byte(0) == 'h' && is_digit(tag.byte(1)) }
+
+/// Elements that take no notice of space at their edges.
+priv fn is_block(tag: str) -> bool {
+    is_heading(tag) || has(["p", "blockquote", "article", "div", "section", "ol", "ul", "li", "dl", "dt", "dd", "table", "thead", "tbody", "tfoot", "tr", "td", "th"], tag)
+}
+
+priv fn wide_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || (c >= 28 && c <= 32) || c == 133 || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+priv fn trim_left(s: str) -> str {
+    let c = dtl.chars(s)
+    let i: u64 = 0
+    while i < c.len() && wide_space(c[i]) { i += 1 }
+    dtl.from_chars(c, i, c.len())
+}
+
+priv fn trim_right(s: str) -> str {
+    let c = dtl.chars(s)
+    let n = c.len()
+    while n > 0 && wide_space(c[n - 1]) { n -= 1 }
+    dtl.from_chars(c, 0, n)
+}
+
+priv fn trimmed(s: str) -> str { trim_left(trim_right(s)) }
+
+/// Runs of space with a line break in them become one break, others one space.
+priv fn tidy_space(s: str, all: bool) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if !(b == ' ' || b == '\t' || b == '\n' || b == '\r') {
+            i += 1
+            continue
+        }
+        out.push(s[from..i])
+        let broken = false
+        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '\n' || s.byte(i) == '\r') {
+            if s.byte(i) == '\n' || s.byte(i) == '\r' { broken = true }
+            i += 1
+        }
+        out.push(if broken && !all { "\n" } else { " " })
+        from = i
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// Marks go right around the words, so space at the ends moves outside.
+priv fn around(text: str, before: str, after: str) -> str {
+    let inner = trimmed(text)
+    if inner.len() == 0 { return "" }
+    "${if text.starts_with(" ") { " " } else { "" }}$before$inner$after${if text.ends_with(" ") { " " } else { "" }}"
+}
+
+priv fn indent(text: str, by: str, empty: str) -> str {
+    let out: Vec<str> = []
+    for line in text.split("\n") { out.push(if line.len() > 0 { "$by$line" } else { empty.clone() }) }
+    std.text.join(out, "\n")
+}
+
+priv fn repeat(s: str, n: u64) -> str {
+    let out: str = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+priv fn titled(d: Doc, id: u64) -> str {
+    let t = d.attr(id, "title") ?? ""
+    if t.len() > 0 { " \"${t.replace("\"", "\\\"")}\"" } else { "" }
+}
+
+priv fn span_of(d: Doc, id: u64) -> u64 {
+    let n = std.num.parse_i64(d.attr(id, "colspan") ?? "") ?? 1
+    std.num.max(1i64, std.num.min(1000i64, n)).to_u64()
+}
+
+/// The elements below one that have one of these tags.
+priv fn below(d: Doc, id: u64, tags: [str], mut out: Vec<u64>) {
+    for k in d.nodes[id].kids {
+        if has(tags, d.nodes[k].tag) { out.push(k) }
+        below(d, k, tags, mut out)
+    }
+}
+
+pub fn to_markdown(s: str) -> str {
+    let d = parse(s)
+    let text = d.write(0, Within {})
+    text.trim_bytes({ b => b == '\n' })
+}
+
+priv fn Doc.write(d: Doc, id: u64, within: Within) -> str {
+    let tag = d.nodes[id].tag.clone()
+    if tag == "script" || tag == "style" { return "" }
+    let inside = within
+    if is_heading(tag) || tag == "td" || tag == "th" { inside.line = true }
+    if tag == "pre" || tag == "code" || tag == "kbd" || tag == "samp" { inside.code = true }
+    if tag == "pre" { inside.pre = true }
+    if tag == "li" { inside.item = true }
+    let kids = d.nodes[id].kids.clone()
+    let trims = is_block(tag)
+    let out: str = ""
+    // Line breaks after the last piece, which may be one with those before the next.
+    let breaks: u64 = 0
+    for i in 0..kids.len() {
+        let k = kids[i]
+        let first = i == 0
+        let last = i + 1 == kids.len()
+        let after_block = if first { trims } else { is_block(d.nodes[kids[i - 1]].tag) || d.nodes[kids[i - 1]].tag == "pre" }
+        let before_block = if last { trims } else { is_block(d.nodes[kids[i + 1]].tag) || d.nodes[kids[i + 1]].tag == "pre" }
+        let piece: str = ""
+        if d.nodes[k].tag.len() == 0 {
+            piece = d.nodes[k].text.clone()
+            if (after_block || before_block) && trimmed(piece).len() == 0 { continue }
+            if !inside.pre { piece = tidy_space(piece, false) }
+            if !inside.code { piece = piece.replace("*", "\\*").replace("_", "\\_") }
+            if after_block { piece = piece.trim_start() }
+            if before_block { piece = trim_right(piece) }
+        } else { piece = d.write(k, inside) }
+        if piece.len() == 0 { continue }
+        if inside.pre {
+            out.push(piece)
+            continue
+        }
+        let from: u64 = 0
+        while from < piece.len() && piece.byte(from) == '\n' { from += 1 }
+        let to = piece.len()
+        while to > from && piece.byte(to - 1) == '\n' { to -= 1 }
+        out.push(repeat("\n", if breaks > 0 && from > 0 { std.num.min(2u64, std.num.max(breaks, from)) } else { breaks + from }))
+        out.push(piece[from..to])
+        breaks = piece.len() - to
+    }
+    out.push(repeat("\n", breaks))
+    d.dress(id, tag, out, within)
+}
+
+/// Gives an element's text its marks.
+priv fn Doc.dress(d: Doc, id: u64, tag: str, text: str, within: Within) -> str {
+    let shown = trimmed(text)
+    if is_heading(tag) {
+        if within.line { return text.clone() }
+        if tag == "h1" || tag == "h2" {
+            return if shown.len() > 0 { "\n\n$shown\n${repeat(if tag == "h1" { "=" } else { "-" }, dtl.chars(shown).len())}\n\n" } else { "" }
+        }
+        let level = std.num.max(1u64, std.num.min(6u64, (tag.byte(1) - '0').to_u64()))
+        return "\n\n${repeat("#", level)} ${tidy_space(shown, true)}\n\n"
+    }
+    match tag {
+        "b" | "strong" => if within.code { text.clone() } else { around(text, "**", "**") },
+        "i" | "em" => if within.code { text.clone() } else { around(text, "*", "*") },
+        "del" | "s" => if within.code { text.clone() } else { around(text, "~~", "~~") },
+        "sub" | "sup" => if within.code { text.clone() } else { around(text, "", "") },
+        "a" => {
+            if within.code { return text.clone() }
+            if shown.len() == 0 { return "" }
+            let href = d.attr(id, "href") ?? ""
+            if href.len() == 0 { return text.clone() }
+            let title = titled(d, id)
+            if shown.replace("\\_", "_") == href && title.len() == 0 { return "<$href>" }
+            around(text, "[", "]($href$title)")
+        }
+        "code" | "kbd" | "samp" => {
+            if within.code { return text.clone() }
+            let most: u64 = 0
+            let run: u64 = 0
+            for i in 0..text.len() {
+                run = if text.byte(i) == '`' { run + 1 } else { 0 }
+                most = std.num.max(most, run)
+            }
+            let mark = repeat("`", most + 1)
+            let pad: str = if most > 0 { " " } else { "" }
+            around(text, "$mark$pad", "$pad$mark")
+        }
+        "pre" => {
+            if text.len() == 0 { return "" }
+            // Lines of only spaces at the start go, and all space at the end.
+            let from: u64 = 0
+            for i in 0..text.len() {
+                if text.byte(i) == '\n' { from = i + 1 } else if text.byte(i) != ' ' { break }
+            }
+            let to = text.len()
+            while to > from && (text.byte(to - 1) == ' ' || text.byte(to - 1) == '\n') { to -= 1 }
+            "\n\n```\n${text[from..to]}\n```\n\n"
+        }
+        "blockquote" => {
+            let t: str = text.trim_bytes({ b => b == ' ' || b == '\t' || b == '\r' || b == '\n' })
+            if within.line { return " $t " }
+            if t.len() == 0 { return "\n" }
+            "\n${indent(t, "> ", ">")}\n\n"
+        }
+        "br" => if within.line { " " } else { "  \n" },
+        "hr" => "\n\n---\n\n",
+        "div" | "article" | "section" | "dl" => if within.line { " $shown " } else if shown.len() > 0 { "\n\n$shown\n\n" } else { "" },
+        "p" => {
+            let t: str = text.trim_bytes({ b => b == ' ' || b == '\t' || b == '\r' || b == '\n' })
+            if within.line { " $t " } else if t.len() > 0 { "\n\n$t\n\n" } else { "" }
+        }
+        "dt" => {
+            let t = tidy_space(shown, true)
+            if within.line { " $t " } else if t.len() > 0 { "\n\n$t\n" } else { "\n" }
+        }
+        "dd" => {
+            if within.line { return " $shown " }
+            if shown.len() == 0 { return "\n" }
+            let t = indent(shown, "    ", "")
+            ":${t[1..t.len()]}\n"
+        }
+        "img" => {
+            let alt = d.attr(id, "alt") ?? ""
+            if within.line { alt } else { "![$alt](${d.attr(id, "src") ?? ""}${titled(d, id)})" }
+        }
+        "video" => {
+            if within.line { return text.clone() }
+            let src = d.attr(id, "src") ?? ""
+            let sources: Vec<u64> = []
+            below(d, id, ["source"], mut sources)
+            for s in sources { if src.len() == 0 { src = d.attr(s, "src") ?? "" } }
+            let poster = d.attr(id, "poster") ?? ""
+            if src.len() > 0 && poster.len() > 0 { "[![$text]($poster)]($src)" } else if src.len() > 0 { "[$text]($src)" } else if poster.len() > 0 { "![$text]($poster)" } else { text.clone() }
+        }
+        "ul" | "ol" => {
+            if within.item { return "\n${trim_right(text)}" }
+            let kids = d.nodes[d.nodes[id].parent].kids.clone()
+            let more = false
+            let found = false
+            for k in kids {
+                if k <= id || found { continue }
+                let t = d.nodes[k].tag.clone()
+                if t.len() == 0 && trimmed(d.nodes[k].text).len() == 0 { continue }
+                found = true
+                more = t != "ul" && t != "ol"
+            }
+            "\n\n$text${if more { "\n" } else { "" }}"
+        }
+        "li" => {
+            if shown.len() == 0 { return "\n" }
+            let parent = d.nodes[id].parent
+            let mark: str = ""
+            if d.nodes[parent].tag == "ol" {
+                let n = std.num.parse_i64(d.attr(parent, "start") ?? "") ?? 1
+                if n < 0 { n = 1 }
+                for k in d.nodes[parent].kids { if k < id && d.nodes[k].tag == "li" { n += 1 } }
+                mark = "$n. "
+            } else {
+                let depth: u64 = 2
+                let at = id
+                while at > 0 {
+                    if d.nodes[at].tag == "ul" { depth += 1 }
+                    at = d.nodes[at].parent
+                }
+                mark = match depth % 3 { 0 => "* ", 1 => "+ ", _ => "- " }
+            }
+            let t = indent(shown, repeat(" ", mark.len()), "")
+            "$mark${t[mark.len()..t.len()]}\n"
+        }
+        "q" => "\"$text\"",
+        "table" | "figcaption" => "\n\n$shown\n\n",
+        "caption" => "$shown\n\n",
+        "td" | "th" => " ${shown.replace("\n", " ")}${repeat(" |", span_of(d, id))}",
+        "tr" => d.row(id, text),
+        _ => text.clone(),
+    }
+}
+
+/// A table's row. Markdown needs a heading above the first one, if only an empty one.
+priv fn Doc.row(d: Doc, id: u64, text: str) -> str {
+    let cells: Vec<u64> = []
+    below(d, id, ["td", "th"], mut cells)
+    let heads = true
+    let width: u64 = 0
+    for c in cells {
+        if d.nodes[c].tag != "th" { heads = false }
+        width += span_of(d, c)
+    }
+    let parent = d.nodes[id].parent
+    let within = d.nodes[parent].tag.clone()
+    let first = true
+    for k in d.nodes[parent].kids { if k < id && d.nodes[k].tag.len() > 0 { first = false } }
+    let rows: Vec<u64> = []
+    below(d, parent, ["tr"], mut rows)
+    let is_head = heads || (within == "thead" && rows.len() == 1)
+    let theads: Vec<u64> = []
+    below(d, d.nodes[parent].parent, ["thead"], mut theads)
+    let lone = true
+    for k in d.nodes[d.nodes[parent].parent].kids { if k < parent && d.nodes[k].tag.len() > 0 { lone = false } }
+    let line: Vec<str> = []
+    let empty: Vec<str> = []
+    for _ in 0..width {
+        line.push("---")
+        empty.push("")
+    }
+    let rule = "| ${std.text.join(line, " | ")} |\n"
+    if first && is_head { return "|$text\n$rule" }
+    if first && (within != "tbody" || theads.len() == 0 || lone) { return "| ${std.text.join(empty, " | ")} |\n$rule|$text\n" }
+    "|$text\n"
+}

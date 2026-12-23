@@ -17,9 +17,11 @@ pub struct Ctx {
     /// This moment, as the database writes it.
     now: str
     settings: dtl.Value
-    /// The signed-in visitor can see what isn't public. Nobody can sign in yet.
+    /// The owner is signed in, and can see what isn't public.
     staff: bool = false
     previewing: bool = false
+    /// The website that a visitor signed in with, or "".
+    visitor: str = ""
     /// Something to put in the log, though the page works.
     problem: str = ""
 }
@@ -96,7 +98,7 @@ pub fn origin_of(url: str) -> str {
 }
 
 /// Reads what a page needs before its own query. `?theme_preview=` picks another theme.
-pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files } fails { artery.BindingError } {
+pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
     let rows = Db.query(SITE, [])?
     if rows.len() == 0 { fail artery.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
     let row = artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
@@ -137,7 +139,8 @@ pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files } fails { artery.
     r.heap.set(settings, "clock_changes", dtl.Value.None)
     r.heap.set(settings, "secret", dtl.Value.None)
     let c = Ctx {
-        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret, now, settings, previewing, problem
+        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret: secret.clone(), now, settings, previewing, problem, staff: is_owner(req)?,
+        visitor: opened(secret, at.seconds(), "visitor", get_cookie(req, "ichor_visitor")) ?? ""
     }
     c
 }

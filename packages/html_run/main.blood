@@ -27,6 +27,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     try {
         let args = std.os.args()
         let cases = std.json.Value.parse(std.sys.Fs.read_text(args[0])?)?
+        if args.len() > 2 {
+            // Only as Markdown.
+            let all: Vec<str> = []
+            for i in 0..cases.len() { all.push(html.to_markdown(cases.at(i)?.as_str() ?? "")) }
+            std.sys.write_text(args[1], std.json.encode(all))?
+            return 0
+        }
         let out: Vec<Answer> = []
         for i in 0..cases.len() { out.push(read(cases.at(i)?)?) }
         std.sys.write_text(args[1], std.json.encode(out))?

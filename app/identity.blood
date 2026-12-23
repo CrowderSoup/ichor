@@ -1,0 +1,121 @@
+/// Who is asking: the owner in a browser, or an app with a token.
+namespace ichor
+
+const SESSION_DAYS: i64 = 30
+
+/// Text nobody can guess, from the database, since a Worker written in Blood has no other source.
+pub fn random_text() -> str needs { Db } fails { artery.BindingError } { Db.query("SELECT lower(hex(randomblob(32))) AS r", [])?[0].text("r") }
+
+/// Whether a form was sent from a page of this site. Browsers always say so. What says nothing is
+/// no browser, so it has no one's cookies to misuse either.
+pub fn is_own_form(req: artery.Request) -> bool needs { artery.RequestData } {
+    if req.header("sec-fetch-site") is .Some(from) { return from == "same-origin" || from == "none" }
+    let from = req.header("origin") ?? ""
+    from.len() == 0 || from == origin_of(req.url)
+}
+
+pub fn forbidden() -> artery.Response { artery.Response.text(403, "This form was sent from another site.\n") }
+
+/// With https, a name that no other host of the domain can set.
+priv fn cookie_name(req: artery.Request, name: str) -> str { if req.url.starts_with("https://") { "__Host-$name" } else { name.clone() } }
+
+/// `seconds` 0 forgets it.
+pub fn set_cookie(req: artery.Request, mut res: artery.Response, name: str, value: str, seconds: i64) {
+    let secure: str = if req.url.starts_with("https://") { "; Secure" } else { "" }
+    res.headers.add("set-cookie", "${cookie_name(req, name)}=$value; Path=/; Max-Age=$seconds; HttpOnly; SameSite=Lax$secure")
+}
+
+pub fn get_cookie(req: artery.Request, name: str) -> str needs { artery.RequestData } { req.cookie(cookie_name(req, name)) ?? "" }
+
+pub fn is_owner(req: artery.Request) -> bool needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let cookie = get_cookie(req, "ichor_session")
+    if cookie.len() == 0 { return false }
+    Db.query("SELECT 1 AS n FROM sessions WHERE hash = ? AND expires_at > $NOW", [text(sha256_hex(cookie))])?.len() > 0
+}
+
+/// Keeps a page out of other sites' frames, where its buttons could be made to look like others.
+pub fn unframed(move res: artery.Response) -> artery.Response {
+    res.headers.set("x-frame-options", "DENY")
+    res.headers.set("content-security-policy", "frame-ancestors 'none'")
+    res.headers.set("cache-control", "private, no-store")
+    res
+}
+
+/// An address on this site to go on to, or "/".
+pub fn safe_next(req: artery.Request, next: str) -> str {
+    for i in 0..next.len() { if next.byte(i) < 33 || next.byte(i) == '\\' { return "/" } }
+    if next.starts_with("/") && !next.starts_with("//") { return next.clone() }
+    if next.starts_with("${origin_of(req.url)}/") { return next.clone() }
+    "/"
+}
+
+/// Where to sign in, and come back from.
+pub fn to_sign_in(req: artery.Request) -> artery.Response {
+    let query = req.query_string()
+    let back: str = if query.len() > 0 { "${req.path()}?$query" } else { req.path() }
+    moved(302, "/admin/login/?next=${dtl.quote(back, "/")}")
+}
+
+pub fn login(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    if req.method != "POST" {
+        let next = safe_next(req, req.query("next") ?? "")
+        if is_owner(req)? { return moved(302, next) }
+        return login_page(200, next, "")?
+    }
+    if !is_own_form(req) { return forbidden() }
+    let form = form_of(req)
+    let next = safe_next(req, field(form, "next"))
+    let given: str = field(form, "key").trim()
+    let rows = Db.query("SELECT hash FROM owner_key", [])?
+    if rows.len() == 0 { return login_page(403, next, "This site has no owner key yet. Make one with: npm run owner-key")? }
+    if !std.crypto.ct_eq(sha256_hex(given), rows[0].text("hash")) { return login_page(403, next, "That isn't the key.")? }
+    let cookie = random_text()?
+    let _ = Db.run("DELETE FROM sessions WHERE expires_at <= $NOW", [])?
+    let _ = Db.run("INSERT INTO sessions VALUES (?, $NOW, ${in_minutes(SESSION_DAYS * 1440)})", [text(sha256_hex(cookie))])?
+    let res = moved(302, next)
+    set_cookie(req, mut res, "ichor_session", cookie, SESSION_DAYS * 86400)
+    unframed(res)
+}
+
+pub fn logout(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    if req.method != "POST" || !is_own_form(req) { return forbidden() }
+    let _ = Db.run("DELETE FROM sessions WHERE hash = ?", [text(sha256_hex(get_cookie(req, "ichor_session")))])?
+    let res = moved(302, "/")
+    set_cookie(req, mut res, "ichor_session", "", 0)
+    res
+}
+
+/// Plain on purpose: it has to work whatever the theme does.
+priv fn login_page(status: u16, next: str, problem: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let title = dtl.escape(Db.query("SELECT title FROM site", [])?[0].text("title"))
+    let why: str = if problem.len() > 0 { "<p role=\"alert\">${dtl.escape(problem)}</p>" } else { "" }
+    unframed(html(status, """
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Sign in · $title</title>
+        <style>body{font:1rem/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;color-scheme:light dark}form{display:grid;gap:.75rem;width:min(22rem,90vw)}h1,p{margin:0}input,button{font:inherit;padding:.5rem}</style></head>
+        <body><main><form method="post" action="/admin/login/"><h1>Sign in</h1><p>to look after $title</p>$why
+        <input type="hidden" name="next" value="${dtl.escape(next)}"><label for="key">Owner key</label>
+        <input id="key" name="key" type="password" autocomplete="current-password" required autofocus><button>Sign in</button></form></main></body></html>
+        """))
+}
+
+// --- Apps -----------------------------------------------------------------------------------
+
+/// The token in `Authorization: Bearer ..`, or "".
+pub fn bearer(req: artery.Request) -> str needs { artery.RequestData } {
+    let given: str = req.header("authorization") ?? ""
+    if given.len() < 8 || dtl.sub(given, 0, 7).lower() != "bearer " { return "" }
+    dtl.sub(given, 7, given.len()).trim()
+}
+
+/// A token's row, if it still works. Notes that it was used, at most once a minute.
+pub fn token_row(raw: str) -> Option<artery.Row> needs { Db } fails { artery.BindingError } {
+    if raw.len() == 0 { return .None }
+    let rows = Db.query("SELECT *, client_id = 'urn:ichor:pat' AS personal, CAST(strftime('%s', created_at) AS INTEGER) AS iat, CAST(strftime('%s', expires_at) AS INTEGER) AS exp, last_used_at IS NULL OR last_used_at < ${in_minutes(-1)} AS stale FROM tokens WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > $NOW)", [text(sha256_hex(raw))])?
+    if rows.len() == 0 { return .None }
+    .Some(artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() })
+}
+
+pub fn note_use(token: artery.Row) needs { Db } fails { artery.BindingError } {
+    if token.int("stale") == 1 { let _ = Db.run("UPDATE tokens SET last_used_at = $NOW WHERE id = ?", [int(token.int("id"))])? }
+}

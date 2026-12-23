@@ -22,9 +22,9 @@ pub service ichor.App {
 
 pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, artery.Fetch } {
     fn home(req: artery.Request) -> artery.Response { answer(req) }
-    fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else { answer(req) } }
+    fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else if is_account(req.path()) { answer_account(req) } else { answer(req) } }
     fn mcp_post(req: artery.Request) -> artery.Response { mcp(req) }
-    fn post(req: artery.Request, path: str) -> artery.Response { answer_post(req) }
+    fn post(req: artery.Request, path: str) -> artery.Response { answer_account(req) }
     fn mcp_upload(req: artery.Request, signed: str) -> artery.Response { upload(req, signed) }
 }
 
@@ -36,20 +36,39 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
     }
 }
 
-/// Answers a POST, except those to /mcp.
-priv fn answer_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } {
-    try { route_post(req)? } catch {
+/// Addresses for signing in and for apps, which may have to ask other sites before they answer.
+priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") }
+
+/// Answers those, and every POST except to /mcp.
+priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } {
+    try { route_account(req)? } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
         artery.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
-priv fn route_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
     match req.path() {
-        "/_ichor/work" => work(req)?,
-        "/webmention" => receive_webmention(req)?,
-        _ => artery.Response.not_found(),
+        "/indieauth/authorize" => return authorize(req)?,
+        "/indieauth/token" => return token(req)?,
+        "/indieauth/introspect" => return introspect(req)?,
+        "/indieauth/revoke" => return revoke(req)?,
+        "/indieauth/userinfo" => return userinfo(req)?,
+        "/indieauth/login" => return visitor_login(req)?,
+        "/micropub" | "/micropub/media" => return micropub(req)?,
+        "/admin/login/" => return login(req)?,
+        "/admin/logout/" => return logout(req)?,
+        "/_ichor/work" => { if posted { return work(req)? } }
+        "/webmention" => { if posted { return receive_webmention(req)? } }
+        "/webmention/submit" => { if posted { return submit_webmention(req)? } }
+        "/indieauth/callback" => { if !posted { return visitor_callback(req)? } }
+        "/indieauth/metadata" | "/.well-known/oauth-authorization-server" => { if !posted { return auth_metadata(req) } }
+        "/.well-known/oauth-protected-resource" => { if !posted { return resource_metadata(req, true)? } }
+        "/.well-known/oauth-protected-resource/mcp" => { if !posted { return resource_metadata(req, false)? } }
+        _ => {}
     }
+    if posted { artery.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
 }
 
 /// Asks worker.js to do background work once the response is out.
@@ -148,6 +167,8 @@ pub fn content_type(path: str) -> str {
         ".png" => "image/png",
         ".jpg" | ".jpeg" => "image/jpeg",
         ".webp" => "image/webp",
+        ".avif" => "image/avif",
+        ".heic" => "image/heic",
         ".svg" => "image/svg+xml",
         ".gif" => "image/gif",
         ".woff2" => "font/woff2",

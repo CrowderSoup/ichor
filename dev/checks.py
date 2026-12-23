@@ -1,0 +1,130 @@
+"""What the checks share: a pretend other site, the local database, and a way to say what failed."""
+import http.server
+import json
+import sqlite3
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from pathlib import Path
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
+PORT = 8799
+# By number, because a site isn't told about its own host.
+THERE = f"http://127.0.0.1:{PORT}"
+passed = 0
+pages = {}
+got = []
+# What a POST to a path is answered with, as JSON.
+answers = {}
+
+
+def png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
+
+
+class Other(http.server.BaseHTTPRequestHandler):
+    def reply(self, status, body=b"", kind="text/html; charset=utf-8", **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        page = pages.get(self.path)
+        if page is None:
+            return self.reply(404)
+        if isinstance(page, tuple):
+            status, body, headers = page
+            kind = "application/json" if headers.get("X-Kind") == "json" else "text/html; charset=utf-8"
+            return self.reply(status, body, kind, **headers)
+        if isinstance(page, bytes):
+            return self.reply(200, page, "image/png")
+        self.reply(200, page.encode())
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        got.append((self.path, dict(urllib.parse.parse_qsl(body))))
+        if self.path in answers:
+            return self.reply(200, answers[self.path], "application/json")
+        self.reply(202 if "slow" in self.path else 201)
+
+    def log_message(self, *a):
+        pass
+
+
+def database():
+    found = [p for p in Path(".cloudflare/state").rglob("*.sqlite") if "metadata" not in p.name]
+    for p in found:
+        db = sqlite3.connect(p, timeout=20, isolation_level=None)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'webmentions'").fetchone():
+            db.row_factory = sqlite3.Row
+            return db
+    sys.exit("no local database; run npm run dev:db")
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
+
+
+opener = urllib.request.build_opener(Stay)
+
+
+def http_(path, form=None, headers=None, method=None):
+    """Sends a form (or bytes as they are) and doesn't follow redirects."""
+    url = path if path.startswith("http") else BASE + path
+    data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
+    try:
+        with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:
+            return r.status, r.read().decode(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), e.headers
+
+
+def check(what, ok, detail=""):
+    global passed
+    if not ok:
+        sys.exit(f"FAILED: {what}\n{str(detail)[:3000]}")
+    passed += 1
+
+
+def done():
+    print(f"{passed} checks passed")
+
+
+def one(sql, *args):
+    row = db.execute(sql, args).fetchone()
+    return dict(row) if row else None
+
+
+def until(what, sql, *args, want):
+    """Wait for background work to leave a row the way it should be."""
+    for _ in range(60):
+        row = one(sql, *args)
+        if row and all(row[k] == v for k, v in want.items()):
+            check(what, True)
+            return row
+        time.sleep(0.25)
+    check(what, False, f"{row} is not {want}")
+
+
+def cron():
+    http_("/cdn-cgi/local/scheduled")
+
+
+threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
+db = database()
+db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")
+db.execute("INSERT OR IGNORE INTO link_targets (url) SELECT value FROM posts, json_each(json_array(like_of, repost_of, in_reply_to, bookmark_of)) WHERE value LIKE 'http%'")
+db.execute("UPDATE link_targets SET next_try_at = NULL")

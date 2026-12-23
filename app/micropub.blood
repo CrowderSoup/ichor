@@ -1,0 +1,437 @@
+/// Micropub: writing posts from other apps.
+namespace ichor
+
+priv struct Asking {
+    scopes: Vec<str>
+    who: Actor
+    origin: str
+}
+
+priv fn Asking.can(a: Asking, any: Vec<str>) -> bool {
+    for s in any { if a.scopes.contains(s) { return true } }
+    false
+}
+
+priv fn bad(why: str) -> artery.Response {
+    let res = artery.Response.text(400, why)
+    res.log = "micropub: $why"
+    res
+}
+
+priv fn failed(status: u16, error: str) -> artery.Response {
+    let res = artery.Response.json(status, "{\"error\": ${quoted(error)}}")
+    res.log = "micropub: $error"
+    res
+}
+
+priv fn no_scope() -> artery.Response { failed(403, "insufficient_scope") }
+
+pub fn micropub(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let media = req.path() == "/micropub/media"
+    if media && req.method != "POST" { return artery.Response.text(405, "") }
+    let form = if req.method == "POST" { read_form(req) } else { Form { fields: [], files: [] } }
+    let h = dtl.Heap.new()
+    let data = h.dict()
+    let is_json = (req.header("content-type") ?? "").lower().contains("json")
+    if req.method == "POST" { read_properties(mut h, data, form, if is_json { req.text() } else { "" }) }
+
+    // One token, wherever it is.
+    let tokens: Vec<str> = []
+    for t in [bearer(req), first(h, data, "access_token"), req.query("access_token") ?? ""] { if t.len() > 0 && !tokens.contains(t) { tokens.push(t.clone()) } }
+    if tokens.len() > 1 { return failed(400, "invalid_request") }
+    let row = token_row(if tokens.len() > 0 { tokens[0].clone() } else { "" })?
+    let .Some(token) = row else { return failed(401, "unauthorized") }
+    // One for the MCP endpoint is for nothing else.
+    if token.text("resource").len() > 0 { return failed(401, "unauthorized") }
+    note_use(token)?
+    let a = Asking { scopes: dtl.words_of(token.text("scopes")), who: Actor { source: "micropub", token_id: token.int("id"), client_id: token.text("client_id") }, origin: origin_of(req.url) }
+
+    if media { return upload_media(a, form)? }
+    if req.method != "POST" { return ask_micropub(req, a)? }
+    match first(h, data, "action") {
+        "delete" => remove_post(a, first(h, data, "url"))?,
+        "undelete" => restore_post(a, first(h, data, "url"))?,
+        "update" => change_post(a, mut h, data)?,
+        _ => create_post(a, mut h, data, form)?,
+    }
+}
+
+// --- What was sent --------------------------------------------------------------------------
+
+/// Whatever way it was sent, a dict of lists: the properties, and the commands beside them.
+priv fn read_properties(mut h: dtl.Heap, data: dtl.Value, form: Form, json: str) {
+    if json.len() == 0 {
+        for f in form.fields {
+            let v = h.text(f.1.clone())
+            append(mut h, data, f.0, v)
+        }
+        return
+    }
+    let raw = from_json(mut h, json)
+    let properties = h.get(raw, "properties") ?? dtl.Value.None
+    if properties is .Dict(id) {
+        for k in h.dicts[id].keys() { append_all(mut h, data, k, h.get(properties, k) ?? dtl.Value.None) }
+        for k in ["action", "url", "replace", "add", "delete", "type", "mp-slug", "access_token"] {
+            if h.get(raw, k) is .Some(v) { if h.get(data, k).is_none() { append_all(mut h, data, k, v) } }
+        }
+    } else if raw is .Dict(id) {
+        for k in h.dicts[id].keys() { append_all(mut h, data, k, h.get(raw, k) ?? dtl.Value.None) }
+    }
+}
+
+priv fn append_all(mut h: dtl.Heap, data: dtl.Value, key: str, v: dtl.Value) {
+    if v is .List(_) {
+        if h.list_len(v) == 0 && h.get(data, key).is_none() {
+            let none = h.list([])
+            h.set(data, key, none)
+        }
+        for i in 0..h.list_len(v) { append(mut h, data, key, h.at(v, i)) }
+    } else { append(mut h, data, key, v) }
+}
+
+/// Adds one value, in the form that the rest of this file expects.
+priv fn append(mut h: dtl.Heap, data: dtl.Value, key: str, given: dtl.Value) {
+    let name: str = if key.ends_with("[]") { dtl.sub(key, 0, key.len() - 2) } else { key.clone() }
+    let v = given
+    if name == "content" && v is .Dict(_) {
+        let as_html = h.get(v, "html") ?? dtl.Value.None
+        let plain = h.get(v, "value") ?? dtl.Value.None
+        if as_html.is_text() { v = h.text(html.to_markdown(h.str_of(as_html))) } else if plain.is_text() { v = plain }
+    }
+    if name == "photo" && v is .Dict(_) {
+        let url = one(h, v, "value")
+        if url.len() == 0 { url = one(h, v, "url") }
+        if url.len() > 0 {
+            let photo = h.dict()
+            set_text(mut h, photo, "url", url)
+            set_text(mut h, photo, "alt", one(h, v, "alt"))
+            v = photo
+        }
+    }
+    let all: Vec<dtl.Value> = []
+    if h.get(data, name) is .Some(old) { for i in 0..h.list_len(old) { all.push(h.at(old, i)) } }
+    all.push(v)
+    let list = h.list(move all)
+    h.set(data, name, list)
+}
+
+/// The text of a member, or of the first in it.
+priv fn one(h: dtl.Heap, d: dtl.Value, key: str) -> str {
+    let v = h.get(d, key) ?? dtl.Value.None
+    if v is .List(_) { h.str_of(h.at(v, 0)) } else { h.str_of(v) }
+}
+
+priv fn first(h: dtl.Heap, data: dtl.Value, key: str) -> str { one(h, data, key) }
+
+priv fn texts(h: dtl.Heap, data: dtl.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = h.get(data, key) ?? dtl.Value.None
+    for i in 0..h.list_len(v) {
+        let x = h.at(v, i)
+        let s = if x.is_text() { h.str_of(x) } else if x is .Dict(_) { one(h, x, "url") } else { h.show(x) }
+        if s.len() > 0 { out.push(s) }
+    }
+    out
+}
+
+/// `geo:45.5,-122.6` as a checkin's JSON members.
+pub fn read_geo(uri: str) -> Option<(str, str)> {
+    let s: str = uri.trim()
+    if !s.starts_with("geo:") { return .None }
+    let semi = (try s.find(";")).ok() ?? s.len()
+    let parts = dtl.sub(s, 4, semi).split(",")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    for p in parts {
+        let digits: str = if p.starts_with("-") { dtl.sub(p, 1, p.len()) } else { p.clone() }
+        let halves = digits.split(".")
+        if halves.len() > 2 { return .None }
+        for x in halves {
+            if x.len() == 0 { return .None }
+            for i in 0..x.len() { if x.byte(i) < '0' || x.byte(i) > '9' { return .None } }
+        }
+    }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+priv fn set_checkin(mut h: dtl.Heap, mf2: dtl.Value, geo: (str, str), name: str) {
+    let c = h.dict()
+    for x in [("latitude", geo.0.clone()), ("longitude", geo.1.clone())] {
+        let n = std.num.parse_f64(x.1) ?? 0.0
+        h.set(c, x.0, dtl.Value.Float(n))
+    }
+    if name.len() > 0 { set_text(mut h, c, "name", name.clone()) }
+    h.set(mf2, "checkin", c)
+}
+
+// --- Creating -------------------------------------------------------------------------------
+
+priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+    if !a.can(["create", "draft"]) { return no_scope() }
+    let status = first(h, data, "post-status")
+    if status.len() == 0 { status = "published" }
+    if status != "draft" && status != "published" { return bad("post-status must be one of: draft, published") }
+    // Who can only draft always drafts.
+    if !a.can(["create"]) { status = "draft" }
+    let files: Vec<(Vec<u8>, str)> = []
+    for f in form.files {
+        if f.field != "photo" && f.field != "photo[]" { continue }
+        let kind = image_extension(f.bytes)
+        if kind.len() == 0 { return bad("A photo is not an image this site can show") }
+        files.push((f.bytes.clone(), kind))
+    }
+    let name = first(h, data, "name")
+    let geo = read_geo(first(h, data, "location"))
+    let about: [(str, str, str); 4] = [("bookmark", "bookmark_of", "bookmark-of"), ("like", "like_of", "like-of"), ("repost", "repost_of", "repost-of"), ("reply", "in_reply_to", "in-reply-to")]
+    let kind: str = ""
+    let what: str = ""
+    for x in about {
+        let v = first(h, data, x.2)
+        if v.len() > 0 && kind.len() == 0 {
+            kind = x.0.clone()
+            what = v
+        }
+    }
+    let photos = h.get(data, "photo") ?? dtl.Value.None
+    if kind.len() == 0 { kind = if geo.is_some() { "checkin" } else if files.len() > 0 || h.list_len(photos) > 0 { "photo" } else if name.len() > 0 { "article" } else { "note" } }
+
+    let d = new_post(kind)?
+    d.put("title", name)
+    let content = first(h, data, "content")
+    d.put("content", if content.len() > 0 { content } else { default_content(kind, what) })
+    for x in about { d.put(x.1, first(h, data, x.2)) }
+    let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
+    if data is .Dict(id) {
+        // Things with properties of their own are kept as they came.
+        for k in h.dicts[id].keys() {
+            let kept: Vec<str> = []
+            let v = h.get(data, k) ?? dtl.Value.None
+            for i in 0..h.list_len(v) { if true_at(h, h.at(v, i), "type") && true_at(h, h.at(v, i), "properties") { kept.push(dtl.json_text(h, h.at(v, i))) } }
+            if kept.len() == 0 { continue }
+            let list = from_json(mut d.h, array(kept))
+            d.h.set(mf2, k, list)
+        }
+    }
+    if kind == "checkin" { if geo is .Some(g) { set_checkin(mut d.h, mf2, g, name) } }
+    d.set_tags(texts(h, data, "category"))
+    if status == "published" { d.publish_at(first(h, data, "published"))? }
+    d.want_slug(first(h, data, "mp-slug"))?
+    for f in files { d.attach(store_image(f.0, f.1, "")?, "photo") }
+    add_photos(mut d, h, photos)?
+    d.save(a.who, "create", "create $kind as $status")?
+    let res = with_work(artery.Response.text(201, ""))
+    res.headers.set("location", "${a.origin}/blog/post/${d.text("slug")}/")
+    res
+}
+
+priv fn add_photos(mut d: Draft, h: dtl.Heap, photos: dtl.Value) needs { Db } fails { artery.BindingError } {
+    for i in 0..h.list_len(photos) {
+        let p = h.at(photos, i)
+        if p.is_text() { d.add_photo(h.str_of(p), "")? } else { d.add_photo(one(h, p, "url"), one(h, p, "alt"))? }
+    }
+}
+
+// --- Changing -------------------------------------------------------------------------------
+
+/// The post an address is for, by the last part of its path.
+priv fn post_at(url: str) -> Option<Draft> needs { Db } fails { artery.BindingError } {
+    let slug = slug_of(url)
+    if slug.len() == 0 { .None } else { post_to_change(slug)? }
+}
+
+priv fn slug_of(url: str) -> str {
+    let out: str = ""
+    for p in html.split_url(url).path.split("/") { if p.len() > 0 { out = p.clone() } }
+    out
+}
+
+/// Whether a post may be changed. One that isn't out yet takes less.
+priv fn Asking.may(a: Asking, d: Draft, scope: str) -> bool { a.can([scope.clone()]) || (d.text("published_on").len() == 0 && a.can(["draft"])) }
+
+/// What is wrong with an address, said only to those who may know which posts there are.
+priv fn no_post(a: Asking, url: str, scope: str, status: u16) -> artery.Response {
+    if !a.can([scope.clone(), "draft"]) { return no_scope() }
+    if url.len() == 0 { return bad("Missing url for $scope") }
+    if slug_of(url).len() == 0 { return bad("Invalid url for $scope") }
+    if status == 400 { bad("Post not found for $scope") } else { artery.Response.text(status, "") }
+}
+
+priv fn remove_post(a: Asking, url: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let .Some(d) = post_at(url)? else { return no_post(a, url, "delete", 404) }
+    if !a.may(d, "delete") { return no_scope() }
+    d.set_deleted(a.who, true)?
+    artery.Response.text(204, "")
+}
+
+priv fn restore_post(a: Asking, url: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+    if !a.can(["undelete"]) { return no_scope() }
+    let .Some(d) = post_at(url)? else { return no_post(a, url, "undelete", 404) }
+    d.set_deleted(a.who, false)?
+    with_work(artery.Response.text(204, ""))
+}
+
+/// The changes of one kind, each a list of values as `append` leaves them. A bare list of names,
+/// which only `delete` takes, is those properties with no values.
+priv fn changes(mut h: dtl.Heap, data: dtl.Value, op: str) -> Option<dtl.Value> {
+    let out = h.dict()
+    let given = h.get(data, op) ?? dtl.Value.None
+    for i in 0..h.list_len(given) {
+        let v = h.at(given, i)
+        if v is .Dict(id) {
+            for k in h.dicts[id].keys() { append_all(mut h, out, k, h.get(v, k) ?? dtl.Value.None) }
+        } else if op == "delete" && v.is_text() {
+            let none = h.list([])
+            h.set(out, h.str_of(v), none)
+        } else if h.truthy(v) { return .None }
+    }
+    .Some(out)
+}
+
+priv fn names(h: dtl.Heap, d: dtl.Value) -> str {
+    let out: Vec<str> = []
+    if d is .Dict(id) { for k in h.dicts[id].keys() { out.push(k.clone()) } }
+    std.text.join(out, ", ")
+}
+
+priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let url = first(h, data, "url")
+    let .Some(d) = post_at(url)? else { return no_post(a, url, "update", 400) }
+    if !a.may(d, "update") { return no_scope() }
+    let .Some(replace) = changes(mut h, data, "replace") else { return bad("Invalid replace payload") }
+    let .Some(add) = changes(mut h, data, "add") else { return bad("Invalid add payload") }
+    let .Some(delete) = changes(mut h, data, "delete") else { return bad("Invalid delete payload") }
+    let status = first(h, replace, "post-status")
+    // Publishing a draft is going live, which takes more than changing it.
+    if status == "published" && d.text("published_on").len() == 0 && !a.can(["create"]) { return no_scope() }
+    let why = apply_changes(mut d, mut h, replace, add, delete)?
+    if why.len() > 0 { return bad(why) }
+    let said: Vec<str> = []
+    for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }
+    d.save(a.who, "update", std.text.join(said, "; "))?
+    with_work(artery.Response.text(204, ""))
+}
+
+/// Changes a post as Micropub describes it. Returns why it can't be, or "".
+pub fn apply_changes(mut d: Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { Db } fails { artery.BindingError } {
+    let place = h.get(replace, "location")
+    if place.is_some() && d.text("kind") != "checkin" { return "location is only editable on check-in posts" }
+    let has_status = h.get(replace, "post-status").is_some() && h.list_len(h.get(replace, "post-status") ?? dtl.Value.None) > 0
+    let status = first(h, replace, "post-status")
+    if has_status && status != "draft" && status != "published" { return "post-status must be one of: draft, published" }
+
+    let content = h.get(replace, "content") ?? dtl.Value.None
+    if h.at(content, 0).is_text() { d.put("content", h.str_of(h.at(content, 0))) }
+    if first(h, replace, "name").len() > 0 { d.put("title", first(h, replace, "name")) }
+
+    let tags = if h.get(replace, "category").is_some() { texts(h, replace, "category") } else { d.tags() }
+    for t in texts(h, add, "category") { tags.push(t.clone()) }
+    if h.get(delete, "category") is .Some(_) {
+        let gone: Vec<str> = []
+        for t in texts(h, delete, "category") { gone.push(dtl.slugify(t)) }
+        let left: Vec<str> = []
+        for t in tags { if gone.len() > 0 && !gone.contains(dtl.slugify(t)) { left.push(t.clone()) } }
+        tags = left
+    }
+    d.set_tags(tags)
+
+    if read_geo(first(h, replace, "location")) is .Some(geo) {
+        let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
+        if !(mf2 is .Dict(_)) {
+            mf2 = d.h.dict()
+            d.h.set(d.state, "mf2", mf2)
+        }
+        set_checkin(mut d.h, mf2, geo, d.text("title"))
+    }
+
+    if h.get(delete, "photo") is .Some(_) {
+        let urls = texts(h, delete, "photo")
+        d.remove_photos(urls)?
+    }
+    if h.get(replace, "photo") is .Some(photos) {
+        d.remove_photos([])?
+        add_photos(mut d, h, photos)?
+    }
+    if h.get(add, "photo") is .Some(photos) { add_photos(mut d, h, photos)? }
+
+    if status == "draft" { d.unpublish() }
+    // One that is out already keeps its date.
+    if status == "published" && d.status() != "published" { d.publish_at("")? }
+    ""
+}
+
+// --- Asking ---------------------------------------------------------------------------------
+
+priv fn ask_micropub(req: artery.Request, a: Asking) -> artery.Response needs { Db } fails { artery.BindingError } {
+    match req.query("q") ?? "" {
+        "config" => {
+            let kinds: Vec<str> = []
+            for k in [("article", "Article"), ("note", "Note"), ("photo", "Photo"), ("like", "Like"), ("repost", "Repost"), ("reply", "Reply"), ("bookmark", "Bookmark")] {
+                let o = Obj.new()
+                o.text("type", k.0)
+                o.text("name", k.1)
+                kinds.push(o.done())
+            }
+            let o = Obj.new()
+            o.text("media-endpoint", "${a.origin}/micropub/media")
+            o.raw("post-types", array(kinds))
+            o.raw("syndicate-to", "[]")
+            artery.Response.json(200, o.done())
+        }
+        "syndicate-to" => artery.Response.json(200, "{\"syndicate-to\": []}"),
+        "source" => source_of(req, a)?,
+        _ => bad("Unsupported query"),
+    }
+}
+
+/// A post as Micropub sees it.
+priv fn source_of(req: artery.Request, a: Asking) -> artery.Response needs { Db } fails { artery.BindingError } {
+    if !a.can(["read"]) { return no_scope() }
+    let url = req.query("url") ?? ""
+    if url.len() == 0 { return bad("Missing url for source query") }
+    if slug_of(url).len() == 0 { return bad("Invalid url for source query") }
+    let .Some(d) = post_at(url)? else { return artery.Response.text(404, "") }
+    if d.status() == "deleted" { return artery.Response.text(404, "") }
+    let wanted: Vec<str> = []
+    for p in parse_query(req.query_string()) { if p.0 == "properties[]" || p.0 == "properties" { wanted.push(p.1.clone()) } }
+    let all: Vec<(str, str)> = []
+    let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
+    for i in 0..words.len() {
+        let v = d.text(words[i].1)
+        if words[i].0 == "published" { v = v.replace(".000+", "+") }
+        // The first three are always there, if only empty.
+        if v.len() > 0 || i < 3 { all.push((words[i].0.clone(), if v.len() > 0 { text_array([v]) } else { "[]" })) }
+    }
+    if d.text("bookmark_of").len() > 0 { all.push(("bookmark-of", text_array([d.text("bookmark_of")]))) }
+    all.push(("category", text_array(d.tags())))
+    if d.status() == "draft" { all.push(("post-status", "[\"draft\"]")) }
+    let checkin = d.h.get(d.h.get(d.state, "mf2") ?? dtl.Value.None, "checkin") ?? dtl.Value.None
+    if d.h.get(checkin, "latitude") is .Some(lat) { if d.h.get(checkin, "longitude") is .Some(long) { all.push(("location", text_array(["geo:${d.h.show(lat)},${d.h.show(long)}"]))) } }
+    let photos: Vec<str> = []
+    for row in Db.query("SELECT f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND f.kind = 'image' ORDER BY a.sort_order, a.id", [int(d.id)])? {
+        let at = "${a.origin}/media/${row.text("key")}"
+        let o = Obj.new()
+        o.text("value", at)
+        o.text("alt", row.text("alt_text"))
+        photos.push(if row.text("alt_text").len() > 0 { o.done() } else { quoted(at) })
+    }
+    if photos.len() > 0 { all.push(("photo", array(photos))) }
+    let o = Obj.new()
+    for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
+    artery.Response.json(200, "{\"properties\": ${o.done()}}")
+}
+
+priv fn upload_media(a: Asking, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+    if !a.can(["media", "create"]) { return no_scope() }
+    for name in ["file", "photo"] {
+        for f in form.files {
+            if f.field != name { continue }
+            let kind = image_extension(f.bytes)
+            if kind.len() == 0 { return bad("That file is not an image this site can show") }
+            let id = store_image(f.bytes, kind, field(form.fields, "alt"))?
+            let row = Db.query("SELECT key FROM files WHERE id = ?", [int(id)])?
+            let res = artery.Response.text(201, "")
+            res.headers.set("location", "${a.origin}/media/${row[0].text("key")}")
+            return res
+        }
+    }
+    bad("No file provided")
+}

@@ -1,0 +1,118 @@
+/// Visitors who sign in with their own website, to tell this one about a post of theirs. All that
+/// is kept is in their cookies, signed.
+namespace ichor
+
+/// An address in one way of writing it, with `https://` where it has nothing.
+priv fn visitor_me(value: str) -> Option<str> {
+    let v: str = value.trim()
+    if v.len() == 0 || v.len() > 1000 { return .None }
+    let full: str = if v.contains("://") { v } else { "https://$v" }
+    if !html.is_web(full) { return .None }
+    let u = html.split_url(full)
+    if u.path.len() == 0 { u.path = "/" }
+    u.netloc = u.netloc.lower()
+    u.fragment = .None
+    .Some(u.show())
+}
+
+/// Text sealed for a cookie.
+priv fn sealed(what: str, value: str, seconds: i64) -> str needs { Db } fails { artery.BindingError } {
+    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    dtl.quote(seal(s[0].text("secret"), "$what:$value", s[0].int("now") + seconds), "")
+}
+
+/// What `sealed` was given, unless it has expired or was made for something else.
+pub fn opened(secret: str, now: i64, what: str, cookie: str) -> Option<str> {
+    if cookie.len() == 0 { return .None }
+    let .Some(v) = unseal(secret, cookie, now) else { return .None }
+    if v.starts_with("$what:") { .Some(dtl.sub(v, what.len() + 1, v.len())) } else { .None }
+}
+
+priv fn cookie_text(req: artery.Request, name: str, what: str) -> Option<str> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    opened(s[0].text("secret"), s[0].int("now"), what, get_cookie(req, name))
+}
+
+/// Where a page's owner is asked, and where the code is traded.
+priv fn endpoints_of(me: str) -> (str, str) needs { artery.Fetch } {
+    let page = get_page(me)
+    if page.status != 200 { return ("", "") }
+    let doc = if page.content_type.contains("html") { html.parse(page.body) } else { html.parse("") }
+    let found: Vec<str> = []
+    for rel in ["indieauth-metadata", "authorization_endpoint", "token_endpoint"] {
+        let links = doc.links(rel)
+        let at: str = html.link_header(page.link, rel) ?? (if links.len() > 0 { links[0].clone() } else { "" })
+        found.push(if at.len() > 0 { html.join_url(page.url, at) } else { "" })
+    }
+    if found[0].len() > 0 {
+        let h = dtl.Heap.new()
+        let d = from_json(mut h, get_page(found[0]).body)
+        let ask_at = text_at(h, d, "authorization_endpoint")
+        if ask_at.len() > 0 { return (ask_at, text_at(h, d, "token_endpoint")) }
+    }
+    (found[1].clone(), found[2].clone())
+}
+
+pub fn visitor_login(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+    if req.method == "POST" && !is_own_form(req) { return forbidden() }
+    let given = if req.method == "POST" { form_of(req) } else { parse_query(req.query_string()) }
+    let next = safe_next(req, field(given, "next"))
+    if field(given, "me").trim().len() == 0 {
+        let c = open_site(req)?
+        c.prepare("micropub/indieauth_login.html")?
+        c.set_text("next", next)
+        return finish(mut c, "micropub/indieauth_login.html", 200)?
+    }
+    let .Some(me) = visitor_me(field(given, "me")) else { return moved(302, next) }
+    let ends = endpoints_of(me)
+    if !html.is_web(ends.0) { return moved(302, next) }
+    let state = random_text()?
+    let verifier = random_text()?
+    let origin = origin_of(req.url)
+    let o: Vec<str> = [state.clone(), verifier.clone(), me.clone(), next, if ends.1.len() > 0 { ends.1.clone() } else { ends.0.clone() }]
+    let res = moved(302, with_params(ends.0, [("me", me), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("state", state), ("response_type", "code"), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]))
+    set_cookie(req, mut res, "ichor_login", sealed("login", text_array(o), 1800)?, 1800)
+    res
+}
+
+pub fn visitor_callback(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch } fails { artery.BindingError } {
+    let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return moved(302, "/") }
+    let h = dtl.Heap.new()
+    let list = from_json(mut h, kept)
+    let v: Vec<str> = []
+    for i in 0..h.list_len(list) { v.push(h.str_of(h.at(list, i))) }
+    if v.len() != 5 { return moved(302, "/") }
+    let res = moved(302, safe_next(req, v[3]))
+    set_cookie(req, mut res, "ichor_login", "", 0)
+    let given = parse_query(req.query_string())
+    let code = field(given, "code")
+    if code.len() == 0 || !std.crypto.ct_eq(field(given, "state"), v[0]) { return res }
+    let origin = origin_of(req.url)
+    let answer = post_form(v[4], [("grant_type", "authorization_code"), ("code", code), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("code_verifier", v[1].clone())])
+    if answer.status != 200 { return res }
+    let said: str = ""
+    if answer.content_type.contains("json") { said = text_at(h, from_json(mut h, answer.body), "me") } else { said = field(parse_query(answer.body), "me") }
+    // The site that was asked may only speak for the address it was found at.
+    if visitor_me(said) == .Some(v[2].clone()) { set_cookie(req, mut res, "ichor_visitor", sealed("visitor", v[2], 1209600)?, 1209600) }
+    res
+}
+
+/// Whether an address is on the website that a visitor signed in with.
+pub fn is_theirs(me: str, source: str) -> bool {
+    let mine = html.split_url(me).host()
+    let host = html.split_url(source).host()
+    html.is_web(source) && mine.len() > 0 && (host == mine || host.ends_with(".$mine"))
+}
+
+/// The form on a post's page.
+pub fn submit_webmention(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    if !is_own_form(req) { return forbidden() }
+    let form = form_of(req)
+    let next = safe_next(req, field(form, "next"))
+    let source: str = field(form, "source").trim()
+    // The website they have shown to be theirs.
+    let me = cookie_text(req, "ichor_visitor", "visitor")? ?? ""
+    if me.len() == 0 || !is_theirs(me, source) { return moved(302, next) }
+    let why = take_in(req, source, field(form, "target").trim(), field(form, "mention_type").trim())?
+    if why.is_some() { moved(302, next) } else { with_work(moved(302, next)) }
+}
