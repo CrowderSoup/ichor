@@ -1,0 +1,426 @@
+/// Posts from Mastodon and Bluesky as Markdown and plain text.
+///
+/// Remote text never becomes markup here. Both networks' formats come down to runs of plain text,
+/// some with a link. Markdown is built from those, with everything that Markdown or HTML could act
+/// on escaped. It comes out the way webstead makes it, so that what it collected stays as it is.
+namespace ichor
+
+pub struct Run {
+    text: str
+    url: str = ""
+    mention: bool = false
+}
+
+/// Text without control characters, or the marks that change the order of what follows.
+pub fn social_clean(s: str, most: u64) -> str {
+    let out: str = ""
+    for c in clean_text(s, most).chars() { if !(c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069) { out.push_scalar(c) } }
+    out
+}
+
+/// A display name on one line, without custom emoji codes.
+pub fn clean_name(s: str) -> str {
+    let c = social_clean(s, 1000)
+    let out: str = ""
+    let i: u64 = 0
+    while i < c.len() {
+        if c.byte(i) == ':' {
+            let end = i + 1
+            while end < c.len() && (word_byte(c.byte(end)) || c.byte(end) >= 'A' && c.byte(end) <= 'Z') && c.byte(end) != '-' { end += 1 }
+            if end < c.len() && end - i > 2 { if c.byte(end) == ':' {
+                i = end + 1
+                continue
+            } }
+        }
+        let next = i + 1
+        while next < c.len() && c.byte(next) >= 128 && c.byte(next) < 192 { next += 1 }
+        out.push(c[i..next])
+        i = next
+    }
+    dtl.truncate_with(std.text.join(dtl.words_of(out), " "), 200, "")
+}
+
+/// The address, encoded, if it is plain http(s), or "".
+pub fn social_url(s: str) -> str { safe_url(dtl.quote(social_clean(s, 4000).trim(), "/#%[]=:;$$&()+,!?*@~").replace("'", "%27")) }
+
+const RUN_BLOCKS: [str; 13] = ["p", "div", "blockquote", "ul", "ol", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "section"]
+
+pub fn html_runs(page: str) -> Vec<Run> {
+    let doc = html.parse(page)
+    let out: Vec<Run> = []
+    walk_runs(doc, 0, "", false, mut out)
+    tidy_runs(out)
+}
+
+priv fn walk_runs(d: html.Doc, id: u64, href: str, mention: bool, mut out: Vec<Run>) {
+    let tag = d.nodes[id].tag.clone()
+    if tag == "" {
+        let text: str = ""
+        let space = false
+        for c in social_clean(d.nodes[id].text, 100000).chars() {
+            let blank = c == ' ' || c == '\t' || c == '\n'
+            if blank && space { continue }
+            space = blank
+            text.push_scalar(if blank { 32 } else { c })
+        }
+        out.push(Run { text, url: href.clone(), mention })
+        return
+    }
+    let classes = d.nodes[id].classes.clone()
+    if tag == "script" || tag == "style" || classes.contains("quote-inline") || tag == "span" && classes.contains("invisible") { return }
+    if tag == "br" {
+        out.push(Run { text: "\n" })
+        return
+    }
+    let block = RUN_BLOCKS.to_vec().contains(tag)
+    if block { out.push(Run { text: "\n\n" }) }
+    if tag == "li" { out.push(Run { text: "\n- " }) }
+    let to = href.clone()
+    let named = mention
+    if tag == "a" {
+        to = ""
+        // Hashtags lead to a page on their server. Here they become tags.
+        if !classes.contains("hashtag") { for a in d.nodes[id].attrs { if a.0 == "href" { to = social_url(a.1) } } }
+        named = classes.contains("mention")
+    }
+    for kid in d.nodes[id].kids { walk_runs(d, kid, to, named, mut out) }
+    if tag == "span" && classes.contains("ellipsis") { out.push(Run { text: "…", url: to.clone(), mention: named }) }
+    if block { out.push(Run { text: "\n\n" }) }
+}
+
+/// Joins neighbours that share a link, and makes links of bare addresses.
+pub fn tidy_runs(runs: Vec<Run>) -> Vec<Run> {
+    let joined: Vec<Run> = []
+    for r in runs {
+        if r.text.len() == 0 { continue }
+        let n = joined.len()
+        if n > 0 { if joined[n - 1].url == r.url && joined[n - 1].mention == r.mention {
+            joined[n - 1].text.push(r.text)
+            continue
+        } }
+        joined.push(r.clone())
+    }
+    let out: Vec<Run> = []
+    for r in joined {
+        if r.url.len() > 0 {
+            out.push(r.clone())
+            continue
+        }
+        let s = r.text.clone()
+        let at: u64 = 0
+        let from: u64 = 0
+        while (try s.find_from("http", from)).ok() is .Some(open) {
+            from = open + 4
+            if !std.text.matches_at(s, open, "http://") && !std.text.matches_at(s, open, "https://") { continue }
+            let end = open
+            while end < s.len() && s.byte(end) > ' ' && s.byte(end) != '<' && s.byte(end) != '>' && s.byte(end) != '"' { end += 1 }
+            from = end
+            let found = without_marks(dtl.sub(s, open, end))
+            while found.ends_with(")") && count_byte(found, ')') > count_byte(found, '(') { found = without_marks(dtl.sub(found, 0, found.len() - 1)) }
+            let url = social_url(found)
+            if url.len() == 0 { continue }
+            if open > at { out.push(Run { text: dtl.sub(s, at, open), mention: r.mention }) }
+            at = open + found.len()
+            out.push(Run { text: found, url })
+        }
+        if at < s.len() { out.push(Run { text: dtl.sub(s, at, s.len()), mention: r.mention }) }
+    }
+    out
+}
+
+priv fn without_marks(s: str) -> str {
+    let end = s.len()
+    while end > 0 && ".,;:!?'\"*_]}".contains(dtl.sub(s, end - 1, end)) { end -= 1 }
+    dtl.sub(s, 0, end)
+}
+
+priv fn count_byte(s: str, b: u8) -> u64 {
+    let n: u64 = 0
+    for x in std.bytes.of_str(s) { if x == b { n += 1 } }
+    n
+}
+
+/// Without a last line that only has hashtags, since a post lists its tags anyway. It stays if one of
+/// them couldn't become a tag here.
+pub fn drop_hashtag_line(runs: Vec<Run>) -> Vec<Run> {
+    let all: str = ""
+    for r in runs { all.push(r.text) }
+    let whole: str = "|$all".trim()
+    let end = whole.len() - 1
+    let .Some(at) = (try dtl.sub(all, 0, std.num.min(end, all.len())).rfind("\n")).ok() else { return runs.clone() }
+    let tags = dtl.words_of(dtl.sub(all, at, end))
+    if tags.len() == 0 || dtl.sub(all, 0, at).trim().len() == 0 { return runs.clone() }
+    for t in tags { if !t.starts_with("#") || t.len() < 2 || count_byte(t, '#') != 1 || dtl.slugify(t).len() == 0 { return runs.clone() } }
+    let kept: Vec<Run> = []
+    let room = at
+    for r in runs {
+        if room == 0 { break }
+        let n = std.num.min(room, r.text.len())
+        kept.push(Run { text: dtl.sub(r.text, 0, n), url: r.url.clone(), mention: r.mention })
+        room -= n
+    }
+    kept
+}
+
+pub fn tag_slugs(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names {
+        let slug: str = dtl.slugify(n)
+        slug = dtl.sub(slug, 0, std.num.min(slug.len(), 64)).trim_bytes({ b => b == '-' })
+        if slug.len() > 0 && !out.contains(slug) { out.push(slug) }
+    }
+    out.sort_by({ a, b => a.cmp(b) })
+    out
+}
+
+/// A Markdown link, or only the text if the address isn't one to link to.
+pub fn social_link(label: str, url: str) -> str {
+    let shown = social_clean(label, 100000)
+    if shown.trim().len() > 0 { markdown_link(shown, social_url(url)) } else { "" }
+}
+
+pub fn runs_markdown(runs: Vec<Run>) -> str {
+    let all: str = ""
+    for r in runs { all.push(if r.url.len() > 0 { social_link(r.text, r.url) } else { escape_inline(r.text) }) }
+    let out: str = ""
+    let before: str = ""
+    for given in all.trim().split("\n") {
+        let line: str = given.trim()
+        if line.len() == 0 {
+            if out.len() > 0 { before = "\n\n" }
+            continue
+        }
+        // Under another line these make a heading, and tildes open a block of code.
+        let shown: str = if line.starts_with("=") { "&#61;${dtl.sub(line, 1, line.len())}" } else if line.starts_with("~") { "&#126;${dtl.sub(line, 1, line.len())}" } else { escape_line_start(line) }
+        out.push("$before$shown")
+        before = "  \n"
+    }
+    out
+}
+
+/// Text for people, and for comparing. Links are written out in full.
+pub fn runs_plain(runs: Vec<Run>, most: i64) -> str {
+    let all: str = ""
+    for r in runs {
+        let words = dtl.words_of(r.text)
+        if r.url.len() == 0 || r.mention { all.push(r.text) }
+        else if words.len() == 1 && has_dot_inside(words[0]) { all.push(r.url) }
+        else { all.push("${r.text} (${r.url})") }
+    }
+    let out: str = ""
+    let blank: u64 = 0
+    for line in all.split("\n") {
+        let text: str = line.trim()
+        blank = if text.len() == 0 { blank + 1 } else { 0 }
+        if blank < 2 { out.push("$text\n") }
+    }
+    dtl.truncate_with(out.trim(), most, "")
+}
+
+priv fn has_dot_inside(s: str) -> bool {
+    for i in 1..s.len() { if s.byte(i) == '.' && i + 1 < s.len() { return true } }
+    false
+}
+
+/// The address that the text ends with, maybe in brackets, or "".
+pub fn last_link(runs: Vec<Run>) -> str {
+    let i = runs.len()
+    while i > 0 {
+        i -= 1
+        if runs[i].url.len() > 0 { return if runs[i].mention { "" } else { runs[i].url.clone() } }
+        if runs[i].text.trim().trim_bytes({ b => b == ')' || b == '.' }).trim().len() > 0 { return "" }
+    }
+    ""
+}
+
+/// The first line of a post that has words, without addresses, as its title.
+pub fn title_from(s: str) -> str {
+    for line in s.split("\n") {
+        let words: Vec<str> = []
+        for w in dtl.words_of(line) {
+            let at = (try w.find("http")).ok() ?? w.len()
+            if at < w.len() && (std.text.matches_at(w, at, "http://") || std.text.matches_at(w, at, "https://")) {
+                if at > 0 { if w.byte(at - 1) == '(' { at -= 1 } }
+                if at > 0 { words.push(dtl.sub(w, 0, at)) }
+            } else { words.push(w.clone()) }
+        }
+        let text: str = std.text.join(words, " ")
+        if social_words(text).len() > 0 { return dtl.truncate_with(text, 80, "…") }
+    }
+    ""
+}
+
+// --- The same post in two places ------------------------------------------------------------------
+//
+// Two copies in the feed are a small nuisance, and merging two different posts loses one of them. So
+// any doubt keeps them apart.
+
+const LEAST_WORDS: u64 = 40
+/// Longer texts have to be the same, because comparing them letter by letter takes too long.
+const MOST_COMPARED: u64 = 1500
+
+priv fn is_word_char(c: u32) -> bool {
+    if c < 128 { return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+    let .Some(x) = std.text.Char.check(c) else { return false }
+    std.text.is_alphabetic(x)
+}
+
+/// What a text says: its words in lower case, without addresses, mentions or punctuation.
+pub fn social_words(s: str) -> str {
+    let out: Vec<str> = []
+    for given in dtl.words_of(s) {
+        let w: str = given.clone()
+        let at = (try w.find("http")).ok() ?? w.len()
+        if at < w.len() { if std.text.matches_at(w, at, "http://") || std.text.matches_at(w, at, "https://") { w = dtl.sub(w, 0, at) } }
+        let word: str = ""
+        // In a mention: everything up to something that can't be in a name.
+        let named = false
+        for c in w.lower().chars() {
+            if c == '@' {
+                named = true
+                if word.len() > 0 { out.push(word.clone()) }
+                word = ""
+                continue
+            }
+            if is_word_char(c) || named && (c == '.' || c == '-') {
+                if !named { word.push_scalar(c) }
+                continue
+            }
+            named = false
+            if word.len() > 0 { out.push(word.clone()) }
+            word = ""
+        }
+        if word.len() > 0 { out.push(word) }
+    }
+    std.text.join(out, " ")
+}
+
+/// The addresses in a text, without what the networks write differently.
+priv fn social_links(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in dtl.words_of(s) {
+        let at = (try w.find("http")).ok() ?? w.len()
+        if at == w.len() || !std.text.matches_at(w, at, "http://") && !std.text.matches_at(w, at, "https://") { continue }
+        let end = w.len()
+        while end > at && ".,;:!?)".contains(dtl.sub(w, end - 1, end)) { end -= 1 }
+        let u = html.split_url(dtl.sub(w, at, end))
+        let host: str = u.netloc.lower()
+        if host.starts_with("www.") { host = dtl.sub(host, 4, host.len()) }
+        let path: str = u.path
+        while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
+        let one: str = "$host$path"
+        if !out.contains(one) { out.push(one) }
+    }
+    out.sort_by({ a, b => a.cmp(b) })
+    out
+}
+
+priv fn numbers_in(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: str = ""
+    for c in s.chars() {
+        if c >= '0' && c <= '9' { n.push_scalar(c) } else if n.len() > 0 {
+            out.push(n.clone())
+            n = ""
+        }
+    }
+    if n.len() > 0 { out.push(n) }
+    out
+}
+
+pub fn same_words(a: str, b: str) -> bool {
+    let one = social_words(a)
+    let two = social_words(b)
+    if one.len() == 0 || two.len() == 0 { return false }
+    if one == two { return true }
+    let x = dtl.chars(one)
+    let y = dtl.chars(two)
+    if x.len() < LEAST_WORDS || y.len() < LEAST_WORDS || x.len() > MOST_COMPARED || y.len() > MOST_COMPARED { return false }
+    let all = x.len() + y.len()
+    // No use counting what can't be enough.
+    if std.num.min(x.len(), y.len()) * 200 < all * 92 || numbers_in(one) != numbers_in(two) { return false }
+    letters_shared(x, 0, x.len(), y, 0, y.len()) * 200 >= all * 92
+}
+
+/// How many letters two texts have in common, in order: the longest piece they share, then the same
+/// for what is before it and after it.
+priv fn letters_shared(a: Vec<u32>, a_from: u64, a_to: u64, b: Vec<u32>, b_from: u64, b_to: u64) -> u64 {
+    if a_from >= a_to || b_from >= b_to { return 0 }
+    let best: u64 = 0
+    let best_a = a_from
+    let best_b = b_from
+    let before: Vec<u64> = Vec.filled(b_to - b_from + 1, 0)
+    for i in a_from..a_to {
+        let row: Vec<u64> = Vec.filled(b_to - b_from + 1, 0)
+        for j in b_from..b_to {
+            if a[i] != b[j] { continue }
+            let k = before[j - b_from] + 1
+            row[j - b_from + 1] = k
+            if k > best {
+                best = k
+                best_a = i + 1 - k
+                best_b = j + 1 - k
+            }
+        }
+        before = row
+    }
+    if best == 0 { return 0 }
+    best + letters_shared(a, a_from, best_a, b, b_from, best_b) + letters_shared(a, best_a + best, a_to, b, best_b + best, b_to)
+}
+
+/// Whether two posts from different networks, made around the same time, say the same thing.
+pub fn same_post(a: str, a_pictures: bool, b: str, b_pictures: bool) -> bool {
+    if a_pictures != b_pictures { return false }
+    let one = social_links(a)
+    let two = social_links(b)
+    if one.len() > 0 && two.len() > 0 && one != two { return false }
+    same_words(a, b)
+}
+
+test "a toot as Markdown and as text" {
+    let page: str = "<p><a href=\"https://example.com/a/long/path\" rel=\"nofollow\"><span class=\"invisible\">https://</span><span class=\"ellipsis\">example.com/a/lo</span><span class=\"invisible\">ng/path</span></a> by <span class=\"h-card\"><a href=\"https://other.example/@bob\" class=\"u-url mention\">@<span>bob</span></a></span> <a href=\"https://social.example/tags/Cats\" class=\"mention hashtag\">#<span>Cats</span></a></p>"
+    assert runs_markdown(html_runs(page)) == "[example.com/a/lo…](https://example.com/a/long/path) by [@bob](https://other.example/@bob) #Cats"
+    assert runs_plain(html_runs(page), 20000) == "https://example.com/a/long/path by @bob #Cats"
+    assert runs_markdown(html_runs("<p>One<br>two</p><p>Three</p>")) == "One  \ntwo\n\nThree"
+    assert runs_markdown(html_runs("<p class=\"quote-inline\">RE: <a href=\"https://a.example/1\">x</a></p><p>So true</p>")) == "So true"
+    let bad: str = "<script>alert(1)</script><p>&lt;img src=x onerror=alert(1)&gt; <a href=\"javascript:alert(1)\">click</a> <img src=x onerror=alert(2)><a href=\"https://user:pass@evil.example/\">creds</a></p>"
+    assert markdown(runs_markdown(html_runs(bad))).trim() == "<p>&lt;img src=x onerror=alert(1)&gt; click creds</p>"
+}
+
+test "Markdown in someone's text stays text" {
+    for s in ["# heading", "> quote", "- item", "1. item", "+ item", "*stars* and _lines_", "`code`", "~~~", "***", "[a](https://b.example)", "![a](https://b.example/x.png)", "[id]: https://b.example", "&copy; <b>", "back\\slash", "    indented", "- - -"] {
+        let page: str = markdown(runs_markdown([Run { text: s.clone() }])).trim()
+        assert page.starts_with("<p>")
+        assert count_byte(page, '<') == 2
+    }
+    assert !markdown(runs_markdown([Run { text: "Title\n=====\nText\n---" }])).contains("<h")
+    let link: str = markdown(social_link("a](https://evil.example) [b", "https://ok.example/a(b)\"onclick=\"x<y>"))
+    assert link.contains("href=\"https://ok.example/a%28b%29%22onclick=%22x%3Cy%3E\"")
+}
+
+test "addresses, tags, names and titles" {
+    assert runs_markdown(tidy_runs([Run { text: "See https://a.example/x_(y). (https://b.example/z)" }])) == "See [https://a.example/x\\_(y)](https://a.example/x_%28y%29). ([https://b.example/z](https://b.example/z))"
+    assert social_url("https://a.example/ü'") == "https://a.example/%C3%BC%27"
+    for bad in ["ftp://a.example", "//a.example", "https://", "data:text/html,x", ""] { assert social_url(bad) == "" }
+    assert runs_markdown(drop_hashtag_line([Run { text: "I like #cats\n\n#dogs #birds" }])) == "I like #cats"
+    for kept in ["#dogs #birds", "Cats\n#日本語", "Cats\n#a b"] { assert runs_plain(drop_hashtag_line([Run { text: kept.clone() }]), 100) == kept }
+    let link = Run { text: "blog.example/…", url: "https://blog.example/x" }
+    assert last_link([Run { text: "Title (" }, link.clone(), Run { text: ")" }]) == "https://blog.example/x"
+    assert last_link([link, Run { text: " is what I wrote" }]) == ""
+    assert clean_name("Al\u{202e}ice :blobcat:\n\u{0}") == "Alice"
+    assert title_from("https://a.example\nHello *you*\nmore") == "Hello *you*"
+    assert dtl.chars(title_from("word ".repeat(50))).len() == 80
+    assert title_from("🎉") == ""
+    assert tag_slugs(["Big Cats", "a", "a", "日本"]) == ["a", "big-cats"]
+}
+
+test "the same post in two places" {
+    let long: str = "Spent the whole afternoon fixing the fence and now everything hurts"
+    for x in [("Good morning!", "good morning"), ("Hi @bob@social.example", "Hi @bob.bsky.social"), ("Read https://www.a.example/x/ now", "Read https://a.example/x now"), ("Read https://a.example/x now", "Read now"), (long.clone(), long.replace("everything", "everthing"))] {
+        assert same_post(x.0, false, x.1, false)
+    }
+    for x in [("", ""), ("https://a.example", "https://a.example"), ("Good morning", "Good evening"), ("$long day 4", "$long day 5"), ("$long https://a.example/1", "$long https://a.example/2"), (long.clone(), "$long, but it was worth it")] {
+        assert !same_post(x.0, false, x.1, false)
+    }
+    assert !same_post(long, true, long, false)
+}

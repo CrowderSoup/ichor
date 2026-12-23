@@ -1,0 +1,169 @@
+/// Accounts elsewhere that this site reads, and their tokens. Nothing is ever posted there.
+namespace ichor
+
+pub struct Account {
+    network: str
+    id: str
+    name: str
+    username: str
+    photo: str
+    server: str
+    token: str
+    refresh: str
+    /// Seconds since 1970, or 0.
+    expires: i64
+    now: i64
+    auto_post: bool
+    webhook: str
+    webhook_token: str
+    checked_at: str
+}
+
+const NO_KEY: str = "This site can't keep a token safe yet. Set CONNECTION_KEY on the Worker to a long random text first."
+
+/// The key that tokens are encrypted with, made from what the owner set.
+priv fn connection_key() -> Option<[u8; 32]> needs { artery.Vars } {
+    let given = artery.Vars.get("CONNECTION_KEY") ?? ""
+    if given.len() < 32 { .None } else { .Some(std.crypto.sha256("ichor tokens:$given")) }
+}
+
+pub fn can_connect() -> bool needs { artery.Vars } { connection_key().is_some() }
+
+/// Encrypts a token for the database. Every one gets its own nonce.
+pub fn conceal(secret: str) -> str needs { Db, artery.Vars } fails { artery.BindingError } {
+    let .Some(key) = connection_key() else { return "" }
+    let random = std.crypto.sha256(random_text()?)
+    let nonce: [u8; 12] = [0; 12]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..12u64 {
+        nonce[i] = random[i]
+        out.push_bytes([random[i]])
+    }
+    std.crypto.chacha20_poly1305_seal(key, nonce, std.bytes.of_str(""), std.bytes.of_str(secret), mut out) catch { _ => return "" }
+    std.enc.base64_str(out.view_of(), .Standard)
+}
+
+/// What `conceal` was given, or "" if the key is another one by now.
+pub fn reveal(sealed: str) -> str needs { artery.Vars } {
+    let .Some(key) = connection_key() else { return "" }
+    let all = std.enc.base64_decode_vec(sealed, .Standard) catch { _ => return "" }
+    if all.len() < 28 { return "" }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = all[i] }
+    let rest: Vec<u8> = []
+    for i in 12..all.len() { rest.push(all[i]) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(key, nonce, std.bytes.of_str(""), rest, mut out) catch { _ => return "" }
+    lossy_text(out.view_of().to_vec())
+}
+
+pub fn account(network: str) -> Option<Account> needs { Db, artery.Vars } fails { artery.BindingError } {
+    let rows = Db.query("SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE network = ?", [text(network)])?
+    if rows.len() == 0 { return .None }
+    let r = rows[0]
+    .Some(Account {
+        network: network.clone(), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token")), refresh: reveal(r.text("refresh_token"))
+        expires: r.int("expires"), now: r.int("now"), auto_post: r.int("auto_post") == 1, webhook: r.text("webhook_id"), webhook_token: r.text("webhook_token"), checked_at: if r.is_null("checked_at") { "" } else { r.text("checked_at") }
+    })
+}
+
+/// Forgets an account, and what went wrong with it.
+pub fn forget_account(network: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("DELETE FROM accounts WHERE network = ?", [text(network)])?
+    let _ = Db.run("DELETE FROM jobs WHERE kind IN ('social', 'strava') AND key IN (?1, '') AND (kind = 'social' AND key = ?1 OR kind = ?1)", [text(network)])?
+    let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(network)])?
+}
+
+// --- Signing in there ---------------------------------------------------------------------------------
+
+/// A text for another site to hand back, so that nobody can finish a sign-in that wasn't begun here.
+priv fn connect_state(what: str) -> str needs { Db } fails { artery.BindingError } {
+    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    seal(s[0].text("secret"), "connect:$what", s[0].int("now") + 600)
+}
+
+priv fn read_state(given: str) -> Option<str> needs { Db } fails { artery.BindingError } {
+    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    let .Some(what) = unseal(s[0].text("secret"), given, s[0].int("now")) else { return .None }
+    if what.starts_with("connect:") { .Some(dtl.sub(what, 8, what.len())) } else { .None }
+}
+
+const MASTODON_PAGE: str = "/admin/connections/mastodon/"
+/// Just enough to know the account, read its own posts and hear of reactions.
+const MASTODON_SCOPES: str = "read:accounts read:statuses read:notifications"
+
+/// Goes back to a page with something to say.
+pub fn back_with(req: artery.Request, to: str, level: str, text: str) -> artery.Response {
+    let res = moved(302, to)
+    say(req, mut res, level, text)
+    res
+}
+
+/// /mastodon/auth/start/ and /mastodon/auth/callback/, only for the owner.
+pub fn mastodon_auth(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    if !is_owner(req)? { return to_sign_in(req) }
+    let back: str = "${origin_of(req.url)}/mastodon/auth/callback/"
+    let h = dtl.Heap.new()
+    if req.path() == "/mastodon/auth/start/" {
+        if req.method != "POST" { return moved(302, MASTODON_PAGE) }
+        if !is_own_form(req) { return forbidden() }
+        if !can_connect() { return back_with(req, MASTODON_PAGE, "error", NO_KEY) }
+        let typed: str = field(form_of(req), "instance_url").trim()
+        if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
+        let u = html.split_url("https://$typed")
+        if !html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.words_of(typed).len() != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
+        // Tokens only ever go over https.
+        let server: str = "https://${u.netloc.lower()}"
+        let apps = Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [text(server), text(MASTODON_SCOPES), text(back)])?
+        let id: str = if apps.len() > 0 { apps[0].text("client_id") } else { "" }
+        if id.len() == 0 {
+            let got = post_form("$server/api/v1/apps", [("client_name", "Ichor"), ("redirect_uris", back.clone()), ("scopes", MASTODON_SCOPES.clone()), ("website", origin_of(req.url))])
+            let made = from_json(mut h, got.body)
+            id = text_at(h, made, "client_id")
+            let secret = text_at(h, made, "client_secret")
+            if got.status != 200 || id.len() == 0 || secret.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Couldn't connect to ${u.netloc}. ${why_not(got)}") }
+            let _ = Db.run("INSERT OR REPLACE INTO mastodon_apps (server, client_id, client_secret, scopes, redirect_uri) VALUES (?, ?, ?, ?, ?)", [text(server), text(id), text(conceal(secret)?), text(MASTODON_SCOPES), text(back)])?
+        }
+        return moved(302, with_params("$server/oauth/authorize", [("response_type", "code"), ("client_id", id), ("redirect_uri", back), ("scope", MASTODON_SCOPES.clone()), ("state", connect_state(server)?)]))
+    }
+    let refused = req.query("error") ?? ""
+    if refused.len() > 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon said no: ${dtl.truncate_with(social_clean(refused, 100), 100, "")}") }
+    let .Some(server) = read_state(req.query("state") ?? "")? else { return back_with(req, MASTODON_PAGE, "error", "That took too long, or didn't start here. Try again.") }
+    let apps = Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(server)])?
+    let code = req.query("code") ?? ""
+    if apps.len() == 0 || code.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon sent nothing to sign in with. Try again.") }
+    let got = post_form("$server/oauth/token", [("grant_type", "authorization_code"), ("code", code), ("client_id", apps[0].text("client_id")), ("client_secret", reveal(apps[0].text("client_secret"))), ("redirect_uri", back), ("scope", MASTODON_SCOPES.clone())])
+    let token = text_at(h, from_json(mut h, got.body), "access_token")
+    if got.status != 200 || token.len() == 0 {
+        // It may have forgotten this app, so the next try registers anew.
+        let _ = Db.run("DELETE FROM mastodon_apps WHERE server = ?", [text(server)])?
+        return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't finish the sign-in. ${why_not(got)}")
+    }
+    let ask_me = artery.Request { method: "GET", url: "$server/api/v1/accounts/verify_credentials" }
+    ask_me.headers.set("authorization", "Bearer $token")
+    let answer = ask(ask_me)
+    let me = from_json(mut h, answer.body)
+    let id = id_at(h, me, "id")
+    if answer.status != 200 || id.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't say whose account it is. ${why_not(answer)}") }
+    let username: str = "${clean_name(text_at(h, me, "username"))}@${html.split_url(server).netloc}"
+    let _ = Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES ('mastodon', ?, ?, ?, ?, ?, ?, $NOW)",
+        [text(id), text(clean_name(text_at(h, me, "display_name"))), text(username), text(social_url(text_at(h, me, "avatar"))), text(server), text(conceal(token)?)])?
+    let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name LIKE 'mastodon%'", [])?
+    add_job("social", "mastodon", "{}")?
+    with_work(back_with(req, MASTODON_PAGE, "success", "Connected to Mastodon as @$username. New posts show up here from now on."))
+}
+
+/// Why another site didn't do as asked, without what it said: that may have secrets in it.
+pub fn why_not(r: Reply) -> str { if r.problem.len() > 0 { "It couldn't be reached." } else { "It answered with status ${r.status}." } }
+
+/// An id, which some send as a number.
+pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { text_at(h, d, key) } }
+
+pub fn disconnect_mastodon() needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let .Some(a) = account("mastodon")? else { return }
+    for app in Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(a.server)])? {
+        // It is forgotten here even if the server can't be told.
+        let _ = post_form("${a.server}/oauth/revoke", [("client_id", app.text("client_id")), ("client_secret", reveal(app.text("client_secret"))), ("token", a.token.clone())])
+    }
+    forget_account("mastodon")?
+}

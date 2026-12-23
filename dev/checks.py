@@ -21,6 +21,9 @@ pages = {}
 got = []
 # What a POST to a path is answered with, as JSON.
 answers = {}
+# Whole other sites, by host: a function of (method, path, query, form, headers) that returns a status,
+# something to send as JSON (or bytes, a picture), and maybe headers.
+sites = {}
 
 
 def png():
@@ -40,7 +43,21 @@ class Other(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def site(self, method, form):
+        host, _, path = self.path[1:].partition("/")
+        if host not in sites:
+            return False
+        query = urllib.parse.parse_qs(self.headers.get("X-Query", "").lstrip("?"), keep_blank_values=True)
+        status, body, *headers = sites[host](method, "/" + urllib.parse.unquote(path), query, form, self.headers)
+        if isinstance(body, bytes):
+            self.reply(status, body, "image/png")
+        else:
+            self.reply(status, json.dumps(body).encode(), "application/json", **(headers[0] if headers else {}))
+        return True
+
     def do_GET(self):
+        if self.site("GET", {}):
+            return
         # The Worker sends the query apart. A list that has no such page is at its end.
         n = urllib.parse.parse_qs(self.headers.get("X-Query", "").lstrip("?")).get("page", ["1"])[0]
         page = pages.get(self.path)
@@ -59,6 +76,8 @@ class Other(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         got.append((self.path, dict(urllib.parse.parse_qsl(body))))
+        if self.site("POST", got[-1][1]):
+            return
         if self.path in answers:
             answer = answers[self.path]
             body, headers = answer if isinstance(answer, tuple) else (answer, {})

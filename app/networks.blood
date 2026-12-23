@@ -1,0 +1,608 @@
+/// Reading the owner's posts and what people made of them, on Mastodon and on Bluesky, in one shape for
+/// both. What goes wrong is shown in the admin, so it never says more than which network and why.
+namespace ichor
+
+const BSKY_API: str = "https://public.api.bsky.app/xrpc/"
+const BSKY_WEB: str = "https://bsky.app/profile/"
+const MOST_PEOPLE: u64 = 1000
+const MOST_REPLY: i64 = 5000
+
+/// One of the two, ready to be asked.
+pub struct Network {
+    name: str
+    label: str
+    /// How the ids of the owner's own posts begin.
+    mine: str
+    /// What the account is known by, so that a new one starts afresh.
+    account: str
+    server: str = ""
+    token: str = ""
+    /// The account's id there.
+    id: str
+}
+
+pub struct SocialImage {
+    /// Stays the same for as long as the picture does.
+    key: str
+    url: str
+    alt: str
+}
+
+/// A post of the owner's on another network. One with `skip` isn't taken in.
+pub struct Remote {
+    remote_id: str
+    url: str = ""
+    published_on: str
+    skip: bool = false
+    /// Its id among replies.
+    uri: str = ""
+    /// The post of the owner's that this one goes on from.
+    parent: str = ""
+    title: str = ""
+    content: str = ""
+    text: str = ""
+    tags: Vec<str> = []
+    images: Vec<SocialImage> = []
+    /// The link it ends with, or its card's.
+    points_to: str = ""
+    /// Likes, reposts and replies, to see when they change.
+    counts: str = ""
+}
+
+pub struct Person {
+    id: str
+    name: str
+    handle: str
+    url: str
+    photo: str
+}
+
+/// Someone's like, repost or reply.
+pub struct Reaction {
+    kind: str
+    who: Person
+    /// "" when the network doesn't say.
+    at: str = ""
+    /// The rest is only for replies: its id, the id it would have as a post of the owner's, and the reply it answers.
+    id: str = ""
+    post_id: str = ""
+    parent: str = ""
+    mine: bool = false
+    url: str = ""
+    content: str = ""
+    /// Not public. Only here to hold a thread together.
+    hidden: bool = false
+}
+
+pub struct Reactions {
+    counts: str
+    all: Vec<Reaction>
+    /// Whether every like and every repost was read. If not, nobody can be said to be missing.
+    all_likes: bool = true
+    all_reposts: bool = true
+}
+
+/// A moment as the database writes it, or "".
+pub fn moment_text(s: str) -> str {
+    let .Some(given) = dtl.DateTime.parse(s) else { return "" }
+    if !given.aware || given.year < 1971 || given.year > 2200 { return "" }
+    let d = dtl.shift(given, 0)
+    "${dtl.pad(d.year.to_i64(), 4)}-${dtl.pad(d.month.to_i64(), 2)}-${dtl.pad(d.day.to_i64(), 2)}T${dtl.pad(d.hour.to_i64(), 2)}:${dtl.pad(d.minute.to_i64(), 2)}:${dtl.pad(d.second.to_i64(), 2)}.${dtl.pad(d.micro.to_i64() / 1000, 3)}+00:00"
+}
+
+priv fn earlier(a: str, b: str) -> str { if a.len() == 0 || a > b { b.clone() } else { a.clone() } }
+
+pub fn list_at(h: dtl.Heap, d: dtl.Value, key: str) -> Vec<dtl.Value> {
+    let out: Vec<dtl.Value> = []
+    if h.get(d, key) is .Some(.List(id)) { for i in 0..h.list_len(dtl.Value.List(id)) { out.push(h.at(dtl.Value.List(id), i)) } }
+    out
+}
+
+pub fn dict_at(h: dtl.Heap, d: dtl.Value, key: str) -> dtl.Value { h.get(d, key) ?? dtl.Value.None }
+
+pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) is .Some(.Int(n)) { n } else { 0 } }
+
+pub fn network(name: str) -> Option<Network> needs { Db, artery.Vars } fails { artery.BindingError } {
+    if name == "mastodon" {
+        let .Some(a) = account("mastodon")? else { return .None }
+        let host = html.split_url(a.server).netloc
+        return .Some(Network { name: name.clone(), label: "Mastodon", mine: "$host/", account: "$host/${a.id}", server: a.server, token: a.token, id: a.id })
+    }
+    let handle = bluesky_handle()
+    if name != "bluesky" || handle.len() == 0 { return .None }
+    .Some(Network { name: name.clone(), label: "Bluesky", mine: "", account: "", id: handle })
+}
+
+pub fn bluesky_handle() -> str needs { artery.Vars } {
+    let s: str = (artery.Vars.get("BLUESKY_HANDLE") ?? "").trim().lower()
+    if s.starts_with("@") { dtl.sub(s, 1, s.len()) } else { s }
+}
+
+/// Finds the account behind a Bluesky handle. It is remembered with the handle, as did and handle, so
+/// that changing handles there needs no change here.
+pub fn Network.find(mut n: Network, known_handle: str, known_did: str) -> Option<Trouble> needs { artery.Fetch } {
+    if n.name != "bluesky" { return .None }
+    let handle = n.id.clone()
+    let did: str = if handle.starts_with("did:") { handle.clone() } else if known_handle == handle { known_did.clone() } else { "" }
+    if did.len() == 0 {
+        let h = dtl.Heap.new()
+        match n.read(mut h, "com.atproto.identity.resolveHandle?handle=${dtl.quote(handle, "")}") {
+            .Ok(a) => { did = text_at(h, a.0, "did") }
+            .Err(t) => return .Some(if t.missing { Trouble { why: "Bluesky doesn't know @$handle." } } else { t }),
+        }
+        if !did.starts_with("did:") { return .Some(Trouble { why: "Bluesky doesn't know @$handle." }) }
+    }
+    n.id = did
+    n.account = n.id.clone()
+    n.mine = "at://${n.id}/"
+    .None
+}
+
+/// Asks for something: a path on Bluesky or on the owner's server. The answer, and where its next page is.
+pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value, str), Trouble> needs { artery.Fetch } {
+    let mastodon = n.name == "mastodon"
+    let url: str = if !mastodon { "$BSKY_API$path" } else if path.starts_with("https://") { path.clone() } else { "${n.server}$path" }
+    // The token is only for its own server, whatever that says comes next.
+    if mastodon && !url.starts_with("${n.server}/") { return .Err(Trouble { why: "Mastodon sent an address on another server." }) }
+    if mastodon && n.token.len() == 0 { return .Err(Trouble { why: "The token can't be read, because CONNECTION_KEY changed. Reconnect Mastodon." }) }
+    let req = artery.Request { method: "GET", url }
+    req.headers.set("accept", "application/json")
+    req.headers.set("x-ichor-most", "8000000")
+    if mastodon { req.headers.set("authorization", "Bearer ${n.token}") }
+    let page = ask(req)
+    if page.problem.len() > 0 { return .Err(Trouble { why: "Couldn't reach ${n.label}.", again: true }) }
+    if page.status == 429 { return .Err(Trouble { why: "${n.label}'s rate limit is reached.", again: true }) }
+    let v = from_json(mut h, page.body)
+    if page.status == 404 && mastodon || page.status == 400 && text_at(h, v, "error") == "NotFound" { return .Err(Trouble { why: "${n.label} says this no longer exists.", missing: true }) }
+    if page.status != 200 { return .Err(Trouble { why: "${n.label} answered with status ${page.status}.", again: page.status >= 500 }) }
+    if v is .None { return .Err(Trouble { why: "${n.label} sent something that isn't JSON, or too much of it." }) }
+    let next: str = if mastodon { html.link_header(page.link, "next") ?? "" } else { text_at(h, v, "cursor") }
+    .Ok((v, next))
+}
+
+/// A page of the owner's posts, newest first, and where the next one is. Boosts, and replies to others, aren't asked for.
+pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), Trouble> needs { artery.Fetch } {
+    let h = dtl.Heap.new()
+    let out: Vec<Remote> = []
+    if n.name == "mastodon" {
+        match n.read(mut h, if page.len() > 0 { page } else { "/api/v1/accounts/${dtl.quote(n.id, "")}/statuses?limit=40&exclude_reblogs=true&exclude_replies=true" }) {
+            .Err(t) => return .Err(t),
+            .Ok(a) => {
+                for i in 0..h.list_len(a.0) { if n.toot(h, h.at(a.0, i)) is .Some(r) { out.push(r) } }
+                return .Ok((out, a.1))
+            }
+        }
+    }
+    let path: str = "app.bsky.feed.getAuthorFeed?actor=${dtl.quote(n.id, "")}&limit=50&filter=posts_and_author_threads&includePins=false"
+    if page.len() > 0 { path.push("&cursor=${dtl.quote(page, "")}") }
+    match n.read(mut h, path) {
+        .Err(t) => .Err(t),
+        .Ok(a) => {
+            for item in list_at(h, a.0, "feed") { if n.skeet(h, item, now) is .Some(r) { out.push(r) } }
+            .Ok((out, a.1))
+        }
+    }
+}
+
+/// Which of these posts are gone, or why that can't be told.
+pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, Trouble> needs { artery.Fetch } {
+    let out: Vec<str> = []
+    if n.name == "mastodon" {
+        for id in ids {
+            let h = dtl.Heap.new()
+            match n.read(mut h, "/api/v1/statuses/${dtl.quote(last_part(id), "")}") {
+                .Ok(_) => {}
+                .Err(t) => { if t.missing { out.push(id.clone()) } else { return .Err(t) } }
+            }
+        }
+        return .Ok(out)
+    }
+    let h = dtl.Heap.new()
+    let asked: Vec<str> = []
+    for id in ids { asked.push("uris=${dtl.quote(id, "")}") }
+    match n.read(mut h, "app.bsky.feed.getPosts?${std.text.join(asked, "&")}") {
+        .Err(t) => .Err(t),
+        .Ok(a) => {
+            // An answer without a list says nothing about what is gone.
+            if !(dict_at(h, a.0, "posts") is .List(_)) { return .Err(Trouble { why: "Bluesky sent an unexpected answer." }) }
+            let here: Vec<str> = []
+            for p in list_at(h, a.0, "posts") { here.push(text_at(h, p, "uri")) }
+            for id in ids { if !here.contains(id) { out.push(id.clone()) } }
+            .Ok(out)
+        }
+    }
+}
+
+priv fn last_part(id: str) -> str { dtl.sub(id, ((try id.rfind("/")).ok() ?? 0) + 1, id.len()) }
+
+// --- Mastodon ----------------------------------------------------------------------------------------
+
+priv fn is_public_toot(h: dtl.Heap, s: dtl.Value) -> bool { ["public", "unlisted"].to_vec().contains(text_at(h, s, "visibility")) && !true_at(h, s, "local_only") }
+
+priv fn toot_counts(h: dtl.Heap, s: dtl.Value) -> str { "${number_at(h, s, "favourites_count")}/${number_at(h, s, "reblogs_count")}/${number_at(h, s, "replies_count")}" }
+
+priv fn one_line(s: str, most: u64) -> str { std.text.join(dtl.words_of(social_clean(s, most)), " ") }
+
+priv fn Network.toot(n: Network, h: dtl.Heap, s: dtl.Value) -> Option<Remote> {
+    let id = id_at(h, s, "id")
+    let at = moment_text(text_at(h, s, "created_at"))
+    if id.len() == 0 || at.len() == 0 { return .None }
+    let r = Remote { remote_id: "${n.mine}$id", url: social_url(text_at(h, s, "url")), published_on: at }
+    let parent = id_at(h, s, "in_reply_to_id")
+    if true_at(h, s, "reblog") || !is_public_toot(h, s) || parent.len() > 0 && id_at(h, s, "in_reply_to_account_id") != n.id {
+        r.skip = true
+        return .Some(r)
+    }
+    let runs = html_runs(text_at(h, s, "content"))
+    let warning = one_line(text_at(h, s, "spoiler_text"), 500)
+    let blocks: Vec<str> = []
+    if warning.len() > 0 { blocks.push("**Content warning:** ${social_link(warning, "")}") }
+    blocks.push(runs_markdown(drop_hashtag_line(runs)))
+    let poll = dict_at(h, s, "poll")
+    if poll is .Dict(_) {
+        let options: Vec<str> = []
+        for o in list_at(h, poll, "options") { options.push("- ${runs_markdown([Run { text: one_line(text_at(h, o, "title"), 1000) }])}") }
+        blocks.push(std.text.join(options, "\n"))
+        blocks.push(social_link("See the poll on Mastodon", r.url))
+    }
+    for m in list_at(h, s, "media_attachments") {
+        let kind = text_at(h, m, "type")
+        let source = text_at(h, m, if kind == "image" { "url" } else { "preview_url" })
+        if source.len() > 0 && kind != "audio" { r.images.push(SocialImage { key: id_at(h, m, "id"), url: source, alt: social_clean(text_at(h, m, "description"), 100000) }) }
+        let what: str = match kind { "image" => "", "video" => "Watch the video", "gifv" => "Watch the animation", "audio" => "Listen to the audio", _ => "See the attachment" }
+        if what.len() > 0 { blocks.push(social_link("$what on Mastodon", r.url)) }
+    }
+    let quoted_ = dict_at(h, dict_at(h, s, "quote"), "quoted_status")
+    if quoted_ is .Dict(_) { blocks.push("Quoting ${social_link("@${text_at(h, dict_at(h, quoted_, "account"), "acct")}", text_at(h, quoted_, "url"))}") }
+    let words = runs_plain(runs, 20000)
+    let tags: Vec<str> = []
+    for t in list_at(h, s, "tags") { tags.push(text_at(h, t, "name")) }
+    r.uri = text_at(h, s, "uri")
+    if parent.len() > 0 { r.parent = "${n.mine}$parent" }
+    r.title = title_from(if warning.len() > 0 { warning } else { words })
+    r.content = joined_blocks(blocks)
+    r.text = words
+    r.tags = tag_slugs(tags)
+    r.points_to = last_link(runs)
+    r.counts = toot_counts(h, s)
+    .Some(r)
+}
+
+priv fn joined_blocks(blocks: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for b in blocks { if b.len() > 0 { kept.push(b.clone()) } }
+    std.text.join(kept, "\n\n")
+}
+
+priv fn Network.tooter(n: Network, h: dtl.Heap, a: dtl.Value) -> Person {
+    let acct = text_at(h, a, "acct")
+    let handle = clean_name(if acct.contains("@") { acct } else { "$acct@${dtl.sub(n.mine, 0, n.mine.len() - 1)}" })
+    let name = clean_name(text_at(h, a, "display_name"))
+    let id = text_at(h, a, "uri")
+    let photo = text_at(h, a, "avatar_static")
+    Person { id: if id.len() > 0 { id } else { text_at(h, a, "url") }, name: if name.len() > 0 { name } else { handle.clone() }, handle: "@$handle", url: social_url(text_at(h, a, "url")), photo: social_url(if photo.len() > 0 { photo } else { text_at(h, a, "avatar") }) }
+}
+
+/// Everyone who liked or boosted a toot. Says whether that is all of them.
+priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { artery.Fetch } {
+    let next: str = if count > 0 { "/api/v1/statuses/$id/${if kind == "like" { "favourited_by" } else { "reblogged_by" }}?limit=80" } else { "" }
+    let read: u64 = 0
+    while next.len() > 0 {
+        let h = dtl.Heap.new()
+        match n.read(mut h, next) {
+            .Err(t) => return .Err(t),
+            .Ok(a) => {
+                let got = h.list_len(a.0)
+                for i in 0..got { if !true_at(h, h.at(a.0, i), "suspended") { out.push(Reaction { kind: kind.clone(), who: n.tooter(h, h.at(a.0, i)) }) } }
+                read += got
+                next = if got == 0 { "" } else { a.1 }
+                if read >= MOST_PEOPLE { return .Ok(next.len() == 0) }
+            }
+        }
+    }
+    .Ok(true)
+}
+
+/// What there is on one post right now.
+pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, Trouble> needs { artery.Fetch } {
+    if n.name != "mastodon" { return n.skeet_reactions(remote_id, now) }
+    let id = dtl.quote(last_part(remote_id), "")
+    let h = dtl.Heap.new()
+    let toot = dtl.Value.None
+    match n.read(mut h, "/api/v1/statuses/$id") {
+        .Err(t) => return .Err(t),
+        .Ok(a) => { toot = a.0 }
+    }
+    let out = Reactions { counts: toot_counts(h, toot), all: [] }
+    match n.toot_people("like", id, number_at(h, toot, "favourites_count"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_likes = all } }
+    match n.toot_people("repost", id, number_at(h, toot, "reblogs_count"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_reposts = all } }
+    if number_at(h, toot, "replies_count") == 0 { return .Ok(out) }
+    match n.read(mut h, "/api/v1/statuses/$id/context") {
+        .Err(t) => return .Err(t),
+        .Ok(a) => {
+            let all = list_at(h, a.0, "descendants")
+            for s in all {
+                let who = dict_at(h, s, "account")
+                let above = id_at(h, s, "in_reply_to_id")
+                let parent: str = ""
+                for x in all { if id_at(h, x, "id") == above { parent = text_at(h, x, "uri") } }
+                let url = text_at(h, s, "url")
+                let words: Vec<str> = []
+                let warning = one_line(text_at(h, s, "spoiler_text"), 500)
+                if warning.len() > 0 { words.push("[$warning]") }
+                words.push(runs_plain(html_runs(text_at(h, s, "content")), MOST_REPLY))
+                if list_at(h, s, "media_attachments").len() > 0 { words.push("[attachment]") }
+                out.all.push(Reaction {
+                    kind: "reply", who: n.tooter(h, who), at: moment_text(text_at(h, s, "created_at")), id: text_at(h, s, "uri"), post_id: "${n.mine}${id_at(h, s, "id")}", parent, mine: id_at(h, who, "id") == n.id
+                    url: social_url(if url.len() > 0 { url } else { text_at(h, s, "uri") }), content: joined_blocks(words), hidden: !is_public_toot(h, s) || true_at(h, who, "suspended")
+                })
+            }
+        }
+    }
+    .Ok(out)
+}
+
+// --- Bluesky --------------------------------------------------------------------------------------------
+
+/// Labels on a person or a post that ask for it not to be shown to everyone, or say that it was taken down.
+const HIDING: [str; 6] = ["!no-unauthenticated", "!hide", "!takedown", "!suspend", "!warn", "spam"]
+const OWN_LABELS: [(str, str); 4] = [("porn", "adult content"), ("sexual", "sexually suggestive"), ("nudity", "nudity"), ("graphic-media", "graphic media")]
+
+priv fn is_hidden_there(h: dtl.Heap, subject: dtl.Value) -> bool {
+    for l in list_at(h, subject, "labels") { if HIDING.to_vec().contains(text_at(h, l, "val")) { return true } }
+    false
+}
+
+/// A post's page, by the account's own id, so that it survives a new handle.
+pub fn skeet_url(uri: str) -> str {
+    let s: str = if uri.starts_with("at://") { dtl.sub(uri, 5, uri.len()) } else { uri.clone() }
+    "$BSKY_WEB${s.split("/")[0]}/post/${last_part(s)}"
+}
+
+priv fn skeet_counts(h: dtl.Heap, p: dtl.Value) -> str { "${number_at(h, p, "likeCount")}/${number_at(h, p, "repostCount")}/${number_at(h, p, "replyCount")}" }
+
+priv fn after_mark(s: str, mark: str) -> str {
+    let at = (try s.rfind(mark)).ok()
+    if at is .Some(i) { dtl.sub(s, i + 1, s.len()) } else { s.clone() }
+}
+
+/// Text split at what is marked in it, whose places count bytes.
+pub fn facet_runs(h: dtl.Heap, record: dtl.Value) -> Vec<Run> {
+    let s = text_at(h, record, "text")
+    let spans: Vec<(i64, i64, str, bool)> = []
+    for f in list_at(h, record, "facets") {
+        let index = dict_at(h, f, "index")
+        let .Some(.Int(from)) = h.get(index, "byteStart") else { continue }
+        let .Some(.Int(to)) = h.get(index, "byteEnd") else { continue }
+        if from < 0 || from >= to || to > s.len().to_i64() { continue }
+        for x in list_at(h, f, "features") {
+            let kind = after_mark(text_at(h, x, "$$type"), "#")
+            let url = social_url(text_at(h, x, "uri"))
+            if kind == "link" && url.len() > 0 {
+                spans.push((from, to, url, false))
+                break
+            }
+            if kind == "mention" && text_at(h, x, "did").len() > 0 {
+                spans.push((from, to, social_url("$BSKY_WEB${text_at(h, x, "did")}"), true))
+                break
+            }
+        }
+    }
+    spans.sort_by({ a, b => a.0.cmp(b.0) })
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    for x in spans {
+        let from = x.0.to_u64()
+        let to = x.1.to_u64()
+        // It may overlap the one before, or point into the middle of a letter.
+        if from < at || !starts_letter(s, from) || !starts_letter(s, to) { continue }
+        runs.push(Run { text: social_clean(dtl.sub(s, at, from), 100000) })
+        runs.push(Run { text: social_clean(dtl.sub(s, from, to), 100000), url: x.2.clone(), mention: x.3 })
+        at = to
+    }
+    runs.push(Run { text: social_clean(dtl.sub(s, at, s.len()), 100000) })
+    tidy_runs(runs)
+}
+
+priv fn starts_letter(s: str, at: u64) -> bool { at >= s.len() || s.byte(at) < 128 || s.byte(at) >= 192 }
+
+priv fn Network.skeet(n: Network, h: dtl.Heap, item: dtl.Value, now: str) -> Option<Remote> {
+    let post = dict_at(h, item, "post")
+    let record = dict_at(h, post, "record")
+    let uri = text_at(h, post, "uri")
+    if !uri.starts_with("at://") { return .None }
+    let seen = moment_text(text_at(h, post, "indexedAt"))
+    if seen.len() == 0 { seen = now.clone() }
+    // Never later than when Bluesky first saw it, or it would be scheduled here.
+    let r = Remote { remote_id: uri.clone(), uri: uri.clone(), url: skeet_url(uri), published_on: earlier(moment_text(text_at(h, record, "createdAt")), seen) }
+    let reason = dict_at(h, item, "reason")
+    if reason is .Dict(_) {
+        let at = moment_text(text_at(h, reason, "indexedAt"))
+        r.published_on = if at.len() > 0 { at } else { seen }
+        r.skip = true
+        return .Some(r)
+    }
+    let reply = dict_at(h, record, "reply")
+    let parent = text_at(h, dict_at(h, reply, "parent"), "uri")
+    if parent.len() > 0 && !(parent.starts_with(n.mine) && text_at(h, dict_at(h, reply, "root"), "uri").starts_with(n.mine)) {
+        r.skip = true
+        return .Some(r)
+    }
+    let runs = facet_runs(h, record)
+    let warnings: Vec<str> = []
+    for l in list_at(h, dict_at(h, record, "labels"), "values") { for x in OWN_LABELS { if x.0 == text_at(h, l, "val") { warnings.push(x.1.clone()) } } }
+    let view = dict_at(h, post, "embed")
+    let extra: Vec<str> = []
+    let card: str = embedded(h, view, dict_at(h, record, "embed"), r.url, mut r.images, mut extra)
+    let blocks: Vec<str> = []
+    if warnings.len() > 0 { blocks.push("**Content warning:** ${std.text.join(warnings, ", ")}") }
+    blocks.push(runs_markdown(drop_hashtag_line(runs)))
+    let named = false
+    for x in runs { if x.url == card { named = true } }
+    if card.len() > 0 && !named {
+        let media = dict_at(h, view, "media")
+        let title = text_at(h, dict_at(h, if media is .Dict(_) { media } else { view }, "external"), "title")
+        // Moving pictures are cards too, with what they show as the title.
+        blocks.push(social_link("${if card.starts_with("https://media.tenor.com/") { "GIF: " } else { "" }}${if title.len() > 0 { title } else { card.clone() }}", card))
+    }
+    for x in extra { blocks.push(x.clone()) }
+    let tags: Vec<str> = []
+    for f in list_at(h, record, "facets") { for x in list_at(h, f, "features") { if text_at(h, x, "$$type").ends_with("#tag") { tags.push(text_at(h, x, "tag")) } } }
+    for t in list_at(h, record, "tags") { tags.push(h.str_of(t)) }
+    r.text = runs_plain(runs, 20000)
+    r.parent = parent
+    r.title = title_from(r.text)
+    r.content = joined_blocks(blocks)
+    r.tags = tag_slugs(tags)
+    r.points_to = if card.len() > 0 { card } else { last_link(runs) }
+    r.counts = skeet_counts(h, post)
+    .Some(r)
+}
+
+/// Adds the pictures and Markdown for what a post embeds, and returns its card's address. `view` is
+/// Bluesky's rendering of it, and `record` what the post holds.
+priv fn embedded(h: dtl.Heap, view: dtl.Value, record: dtl.Value, url: str, mut images: Vec<SocialImage>, mut blocks: Vec<str>) -> str {
+    let kind: str = text_at(h, view, "$$type")
+    if kind.len() == 0 { return "" }
+    if kind.ends_with("#view") { kind = dtl.sub(kind, 0, kind.len() - 5) }
+    match after_mark(kind, ".") {
+        "recordWithMedia" => {
+            let card = embedded(h, dict_at(h, view, "media"), dict_at(h, record, "media"), url, mut images, mut blocks)
+            quote_of(h, dict_at(h, dict_at(h, view, "record"), "record"), mut blocks)
+            return card
+        }
+        "record" => quote_of(h, dict_at(h, view, "record"), mut blocks),
+        "images" => {
+            let held = list_at(h, record, "images")
+            let shown = list_at(h, view, "images")
+            for i in 0..shown.len() {
+                let full = text_at(h, shown[i], "fullsize")
+                let blob: str = if i < held.len() { text_at(h, dict_at(h, dict_at(h, held[i], "image"), "ref"), "$$link") } else { "" }
+                images.push(SocialImage { key: if blob.len() > 0 { blob } else { full.clone() }, url: full, alt: social_clean(text_at(h, shown[i], "alt"), 100000) })
+            }
+        }
+        "external" => return social_url(text_at(h, dict_at(h, view, "external"), "uri")),
+        "video" => {
+            let still = text_at(h, view, "thumbnail")
+            let cid = text_at(h, view, "cid")
+            if still.len() > 0 { images.push(SocialImage { key: if cid.len() > 0 { cid } else { still.clone() }, url: still, alt: social_clean(text_at(h, view, "alt"), 100000) }) }
+            blocks.push(social_link("Watch the video on Bluesky", url))
+        }
+        _ => blocks.push(social_link("See the attachment on Bluesky", url)),
+    }
+    ""
+}
+
+/// A link to a post that is quoted. Its text stays there, where its author can still change their mind.
+/// Nothing if it's deleted, blocked or detached.
+priv fn quote_of(h: dtl.Heap, q: dtl.Value, mut blocks: Vec<str>) {
+    let author = text_at(h, dict_at(h, q, "author"), "handle")
+    let uri = text_at(h, q, "uri")
+    if uri.contains("/app.bsky.feed.post/") && author.len() > 0 {
+        blocks.push("Quoting ${social_link("@$author", skeet_url(uri))}")
+        return
+    }
+    let name = text_at(h, q, "displayName")
+    if name.len() == 0 { name = text_at(h, dict_at(h, q, "record"), "name") }
+    if name.len() == 0 { name = text_at(h, q, "name") }
+    let creator = text_at(h, dict_at(h, q, "creator"), "did")
+    let key = last_part(uri)
+    let page: str = if uri.contains("/app.bsky.feed.generator/") { "$BSKY_WEB$creator/feed/$key" } else if uri.contains("/app.bsky.graph.list/") { "$BSKY_WEB$creator/lists/$key" } else if uri.contains("/app.bsky.graph.starterpack/") { "https://bsky.app/starter-pack/$creator/$key" } else { "" }
+    if name.len() > 0 && creator.len() > 0 && page.len() > 0 { blocks.push(social_link(name, page)) }
+}
+
+priv fn skeeter(h: dtl.Heap, a: dtl.Value) -> Person {
+    let handle = clean_name(text_at(h, a, "handle"))
+    let name = clean_name(text_at(h, a, "displayName"))
+    let did = text_at(h, a, "did")
+    Person { id: did, name: if name.len() > 0 { name } else { handle.clone() }, handle: "@$handle", url: "$BSKY_WEB$did", photo: social_url(text_at(h, a, "avatar").replace("/img/avatar/", "/img/avatar_thumbnail/")) }
+}
+
+priv fn Network.skeet_people(n: Network, kind: str, uri: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { artery.Fetch } {
+    let cursor: str = ""
+    let read: u64 = 0
+    while count > 0 {
+        let h = dtl.Heap.new()
+        let like = kind == "like"
+        match n.read(mut h, "app.bsky.feed.${if like { "getLikes" } else { "getRepostedBy" }}?uri=${dtl.quote(uri, "")}&limit=100${if cursor.len() > 0 { "&cursor=${dtl.quote(cursor, "")}" } else { "" }}") {
+            .Err(t) => return .Err(t),
+            .Ok(a) => {
+                let got = list_at(h, a.0, if like { "likes" } else { "repostedBy" })
+                for x in got {
+                    let actor = if like { dict_at(h, x, "actor") } else { x }
+                    if !is_hidden_there(h, actor) { out.push(Reaction { kind: kind.clone(), who: skeeter(h, actor), at: if like { moment_text(text_at(h, x, "createdAt")) } else { "" } }) }
+                }
+                read += got.len()
+                if got.len() == 0 || a.1.len() == 0 { return .Ok(true) }
+                if read >= MOST_PEOPLE { return .Ok(false) }
+                cursor = a.1
+            }
+        }
+    }
+    .Ok(true)
+}
+
+priv fn Network.skeet_reactions(n: Network, uri: str, now: str) -> Result<Reactions, Trouble> needs { artery.Fetch } {
+    let h = dtl.Heap.new()
+    let thread = dtl.Value.None
+    match n.read(mut h, "app.bsky.feed.getPostThread?uri=${dtl.quote(uri, "")}&depth=100&parentHeight=0") {
+        .Err(t) => return .Err(t),
+        .Ok(a) => { thread = a.0 }
+    }
+    let root = dict_at(h, thread, "thread")
+    let post = dict_at(h, root, "post")
+    if !(post is .Dict(_)) { return .Err(Trouble { why: "Bluesky says this no longer exists.", missing: true }) }
+    let out = Reactions { counts: skeet_counts(h, post), all: [] }
+    match n.skeet_people("like", uri, number_at(h, post, "likeCount"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_likes = all } }
+    match n.skeet_people("repost", uri, number_at(h, post, "repostCount"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_reposts = all } }
+    // Replies that the owner hid there stay hidden here.
+    let hidden: Vec<str> = []
+    for x in list_at(h, dict_at(h, dict_at(h, thread, "threadgate"), "record"), "hiddenReplies") { hidden.push(h.str_of(x)) }
+    let waiting: Vec<(dtl.Value, str)> = []
+    for x in list_at(h, root, "replies") { waiting.push((x, "")) }
+    let i: u64 = 0
+    while i < waiting.len() {
+        let node = waiting[i].0
+        let parent = waiting[i].1.clone()
+        i += 1
+        let p = dict_at(h, node, "post")
+        // Deleted or blocked, and Bluesky doesn't say what is below it.
+        if !(p is .Dict(_)) { continue }
+        let id = text_at(h, p, "uri")
+        let who = dict_at(h, p, "author")
+        let record = dict_at(h, p, "record")
+        let seen = moment_text(text_at(h, p, "indexedAt"))
+        if seen.len() == 0 { seen = now.clone() }
+        let words: Vec<str> = [runs_plain(facet_runs(h, record), MOST_REPLY)]
+        if dict_at(h, p, "embed") is .Dict(_) { words.push("[attachment]") }
+        out.all.push(Reaction {
+            kind: "reply", who: skeeter(h, who), at: earlier(moment_text(text_at(h, record, "createdAt")), seen), id: id.clone(), post_id: id.clone(), parent, mine: text_at(h, who, "did") == n.id, url: skeet_url(id)
+            content: joined_blocks(words), hidden: hidden.contains(id) || is_hidden_there(h, p) || is_hidden_there(h, who)
+        })
+        for x in list_at(h, node, "replies") { waiting.push((x, id.clone())) }
+    }
+    .Ok(out)
+}
+
+/// A facet for a part of a text.
+priv fn a_facet(words: str, part: str, more: str) -> str {
+    let at = (try words.find(part)).ok() ?? 0
+    "{\"index\":{\"byteStart\":$at,\"byteEnd\":${at + part.len()}},\"features\":[{\"$$type\":\"app.bsky.richtext.facet#$more}]}"
+}
+
+test "Bluesky's facets count bytes" {
+    let h = dtl.Heap.new()
+    let words: str = "🎉 café example.com/lo... by @bob.example #Fun"
+    let record = from_json(mut h, "{\"text\":${quoted(words)},\"facets\":[${a_facet(words, "@bob.example", "mention\",\"did\":\"did:plc:bob\"")},${a_facet(words, "example.com/lo...", "link\",\"uri\":\"https://example.com/long\"")},${a_facet(words, "#Fun", "tag\",\"tag\":\"Fun\"")}]}")
+    assert runs_markdown(facet_runs(h, record)) == "🎉 café [example.com/lo...](https://example.com/long) by [@bob.example](https://bsky.app/profile/did:plc:bob) #Fun"
+    for bad in ["1,\"byteEnd\":3", "0,\"byteEnd\":99", "5,\"byteEnd\":5", "-1,\"byteEnd\":4", "\"0\",\"byteEnd\":4"] {
+        let one = from_json(mut h, "{\"text\":\"🎉 hello\",\"facets\":[{},{\"index\":{\"byteStart\":$bad},\"features\":[{\"$$type\":\"x#link\",\"uri\":\"https://a.example\"}]}]}")
+        assert runs_markdown(facet_runs(h, one)) == "🎉 hello"
+    }
+}
+
+test "moments are written alike" {
+    assert moment_text("2026-12-01T10:00:00.123456-07:00") == "2026-12-01T17:00:00.123+00:00"
+    assert moment_text("2026-12-01T10:00:00Z") == "2026-12-01T10:00:00.000+00:00"
+    for bad in ["nonsense", "", "2026-12-01", "2026-12-01T10:00:00"] { assert moment_text(bad) == "" }
+}

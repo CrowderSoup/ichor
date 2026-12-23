@@ -18,12 +18,17 @@ pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { artery.Bindi
 }
 
 /// Does one step of the job that has waited longest. With time to `spare`, looks at the clock too.
-priv fn job_one(spare: bool) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
-    if spare { digests_when_due()? }
+priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    if spare {
+        digests_when_due()?
+        social_when_due()?
+    }
     let .Some(job) = take("jobs", "id", "1")? else { return false }
     let id = int(job.int("id"))
     let kind = job.text("kind")
-    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else { kind.clone() }
+    // The social collectors note how each of their parts went by themselves.
+    let own = kind == "social"
+    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else if own { job.text("key") } else { kind.clone() }
     if job.int("tries") > MOST_JOB_TRIES {
         went_wrong(state, "It stopped halfway every time, so it was given up.")?
         let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
@@ -32,6 +37,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, artery.Fetch, artery.Vars } fai
     let step = match kind {
         "forge-event" => forge_event(job.text("data"))?,
         "forge-history" => history_step(job)?,
+        "social" => social_step(job)?,
         "forge-digests" => {
             let clock = site_clock()?
             let _ = write_digests(clock.0, last_finished_week(clock.0, clock.1))?
@@ -41,7 +47,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, artery.Fetch, artery.Vars } fai
     }
     match step {
         .Done => {
-            went_well(state)?
+            if !own { went_well(state)? }
             let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
         }
         .More { progress } => { let _ = Db.run("UPDATE jobs SET progress = ?, tries = 0, next_try_at = $NOW WHERE id = ?", [text(progress), id])? }

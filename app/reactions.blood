@@ -1,0 +1,226 @@
+/// Likes, reposts and replies on the owner's posts elsewhere, as responses here.
+///
+/// Each read of a post gives everything on it, and the rows here are made to match, so an undone like or
+/// a deleted reply goes away on the next read. That is soon after anything changes on a recent post, and
+/// within a month on any other. One that a moderator removed keeps its row, so that reading the post again
+/// doesn't bring it back.
+namespace ichor
+
+const MOST_FACE: u64 = 1048576
+/// Akismet is asked about at most this many replies in one step. The rest wait for the next.
+const MOST_JUDGED: u64 = 10
+const MOST_LOOKED_UP: u64 = 15
+
+/// Takes in a page of notifications, and says whether there may be more. What they are about is put in line to be read.
+priv fn one_page_of_notes(n: Network) -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let state: str = "${n.name}-notifications"
+    let c = cursor_of(state)?
+    if text_at(c.h, c.d, "account") != n.account {
+        c.d = c.h.dict()
+        set_text(mut c.h, c.d, "account", n.account.clone())
+    }
+    let last = text_at(c.h, c.d, "notification")
+    let h = dtl.Heap.new()
+    // min_id gives the page right after the one last seen, so none is skipped however many there are.
+    let path: str = if last.len() == 0 { "/api/v1/notifications?limit=1" } else { "/api/v1/notifications?min_id=${dtl.quote(last, "")}&types[]=favourite&types[]=reblog&types[]=mention&limit=40" }
+    let page = dtl.Value.None
+    match n.read(mut h, path) {
+        .Err(t) => {
+            let refused = t.why.ends_with(" 401.") || t.why.ends_with(" 403.")
+            went_wrong(state, if refused { "This connection may not read notifications. Reconnect Mastodon in the admin. Until then, reactions to older posts only show up when those are read again, up to a month later." } else { t.why })?
+            return false
+        }
+        .Ok(a) => { page = a.0 }
+    }
+    let total = h.list_len(page)
+    let newest: str = if total > 0 { id_at(h, h.at(page, 0), "id") } else if last.len() > 0 { last.clone() } else { "0" }
+    if last.len() > 0 {
+        let touched: Vec<str> = []
+        let looked: u64 = 0
+        for i in 0..total {
+            let note = h.at(page, i)
+            let status = dict_at(h, note, "status")
+            if text_at(h, note, "type") != "mention" {
+                touched.push("${n.mine}${id_at(h, status, "id")}")
+                continue
+            }
+            let parent = id_at(h, status, "in_reply_to_id")
+            if parent.len() == 0 { continue }
+            touched.push("${n.mine}$parent")
+            // Deep in a thread, look for the post that it is under.
+            if looked >= MOST_LOOKED_UP || count("FROM social_posts WHERE network = ? AND remote_id = ? AND gone_at IS NULL", [text(n.name), text("${n.mine}$parent")])? > 0 { continue }
+            looked += 1
+            if n.read(mut h, "/api/v1/statuses/${dtl.quote(id_at(h, status, "id"), "")}/context") is .Ok(a) { for x in list_at(h, a.0, "ancestors") { touched.push("${n.mine}${id_at(h, x, "id")}") } }
+        }
+        let _ = Db.run("UPDATE social_posts SET next_sync_at = $NOW WHERE network = ? AND gone_at IS NULL AND remote_id IN (SELECT value FROM json_each(?))", [text(n.name), text(text_array(touched))])?
+    }
+    set_text(mut c.h, c.d, "notification", newest.clone())
+    c.keep()?
+    if last.len() > 0 && total > 0 && newest != last { return true }
+    went_well(state)?
+    false
+}
+
+/// Public replies that belong to a post, each with its nearest public ancestor as its parent. Branches
+/// under the owner's own collected posts belong to those.
+priv fn own_replies(all: Vec<Reaction>, collected: Vec<str>) -> Vec<Reaction> {
+    let dropped: Vec<str> = []
+    // What stands in for each reply as a parent: itself, or for a hidden one what is above it.
+    let stand_in: Map<str, str> = Map.new()
+    let kept: Vec<Reaction> = []
+    for r in all {
+        if r.kind != "reply" { continue }
+        if collected.contains(r.post_id) || r.parent.len() > 0 && dropped.contains(r.parent) {
+            dropped.push(r.id.clone())
+            continue
+        }
+        let above: str = if (try stand_in.get(r.parent)).ok() is .Some(x) { x.clone() } else { "" }
+        if r.hidden {
+            let _ = stand_in.insert(r.id.clone(), above)
+            continue
+        }
+        let _ = stand_in.insert(r.id.clone(), r.id.clone())
+        let one = r.clone()
+        one.parent = above
+        kept.push(one)
+    }
+    kept
+}
+
+/// Whether a reply may be shown: its status, and what Akismet said. Only a clean bill of health shows one
+/// right away, and anything uncertain waits for the owner.
+priv fn judged(r: Reaction, slug: str, site: str, shows: bool) -> (str, str) needs { artery.Fetch, artery.Vars } {
+    if r.mine { return ("approved", "") }
+    let key = artery.Vars.get("AKISMET_API_KEY") ?? ""
+    if key.len() == 0 { return ("pending", "") }
+    let answer = post_form("https://$key.rest.akismet.com/1.1/comment-check", [
+        ("blog", "$site/"), ("user_ip", ""), ("permalink", "$site/blog/post/$slug/"), ("comment_type", "reply"), ("comment_author", r.who.name.clone()), ("comment_author_url", r.who.url.clone()), ("comment_content", r.content.clone()), ("comment_date_gmt", r.at.clone()),
+    ])
+    if answer.status != 200 { return ("pending", "") }
+    let said: str = answer.body.trim().lower()
+    let discard = (answer.headers.get("x-akismet-pro-tip") ?? "").lower() == "discard"
+    if said == "true" { return ("spam", if discard { "discard" } else { "spam" }) }
+    // A wrong key is said with a 200 as well.
+    if said != "false" { return ("pending", "error") }
+    (if shows { "approved" } else { "pending" }, "ham")
+}
+
+priv fn short_id(s: str) -> str { dtl.truncate_with(s, 512, "") }
+
+/// Makes the responses to one post match those there.
+priv fn read_reactions(n: Network, link: i64, now: str) -> Result<bool, Trouble> needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let rows = Db.query("SELECT s.remote_id, s.published_on, s.post_id, p.slug, x.site_url, x.show_social_replies FROM social_posts s JOIN posts p ON p.id = s.post_id, site x WHERE s.id = ?", [int(link)])?
+    if rows.len() == 0 { return .Ok(true) }
+    let l = rows[0]
+    let there = Reactions { counts: "", all: [] }
+    match n.reactions(l.text("remote_id"), now) {
+        .Ok(r) => { there = r }
+        .Err(t) => {
+            if !t.missing { return .Err(t) }
+            let kept = remove_gone(n, [l.text("remote_id")])?
+            return if kept.len() > 0 { .Err(Trouble { why: kept }) } else { .Ok(true) }
+        }
+    }
+    let ids: Vec<str> = []
+    for r in there.all { if r.kind == "reply" { ids.push(r.post_id.clone()) } }
+    let collected: Vec<str> = []
+    if ids.len() > 0 { for row in Db.query("SELECT remote_id FROM social_posts WHERE network = ? AND remote_id IN (SELECT value FROM json_each(?))", [text(n.name), text(text_array(ids))])? { collected.push(row.text("remote_id")) } }
+    let incoming: Vec<Reaction> = []
+    for r in there.all {
+        if r.kind == "reply" { continue }
+        let one = r.clone()
+        one.id = "${r.kind}:$link:${r.who.id}"
+        incoming.push(one)
+    }
+    for r in own_replies(there.all, collected) { incoming.push(r.clone()) }
+
+    ids = []
+    for r in incoming { ids.push(short_id(r.id)) }
+    let here: Map<str, (str, str)> = Map.new()
+    for row in Db.query("SELECT remote_id, status, content FROM social_responses WHERE network = ?1 AND (social_post_id = ?2 OR remote_id IN (SELECT value FROM json_each(?3)))", [text(n.name), int(link), text(text_array(ids))])? { let _ = here.insert(row.text("remote_id"), (row.text("status"), row.text("content"))) }
+
+    let site: str = l.text("site_url").trim_bytes({ b => b == '/' || b == ' ' })
+    let shows = l.int("show_social_replies") == 1
+    let people: Map<str, str> = Map.new()
+    let wanted: Vec<str> = []
+    let parents: Vec<str> = []
+    let asked: u64 = 0
+    let more = false
+    for r in incoming {
+        let id = short_id(r.id)
+        let status: str = "approved"
+        let class: str = ""
+        let before = (try here.get(id)).ok()
+        if before is .Some(b) { status = b.0.clone() }
+        if status == "deleted" { continue }
+        if r.kind == "reply" {
+            let judge = if before is .Some(b) { b.0 == "approved" && b.1 != r.content } else { true }
+            if judge {
+                if !r.mine && asked >= MOST_JUDGED {
+                    more = true
+                    continue
+                }
+                if !r.mine { asked += 1 }
+                let said = judged(r, l.text("slug"), site, shows)
+                status = said.0
+                class = said.1
+            } else { class = "=" }
+            parents.push(text_array([id.clone(), short_id(r.parent)]))
+        } else if before is .Some(_) { class = "=" }
+        let person = short_id(r.who.id)
+        let _ = people.insert(person.clone(), text_array([person.clone(), r.who.name.clone(), r.who.handle.clone(), r.who.url.clone(), r.who.photo.clone()]))
+        wanted.push(text_array([id, r.kind.clone(), person, if r.mine { "1" } else { "0" }, r.content.clone(), r.url.clone(), r.at.clone(), status, class]))
+    }
+    let everyone: Vec<str> = []
+    for k in people.keys() { if (try people.get(k)).ok() is .Some(x) { everyone.push(x.clone()) } }
+    let _ = Db.run("""
+        INSERT INTO social_authors (network, remote_id, name, handle, url, avatar_url) SELECT ?1, value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 FROM json_each(?2) WHERE 1
+        ON CONFLICT DO UPDATE SET name = excluded.name, handle = excluded.handle, url = excluded.url, avatar_url = excluded.avatar_url
+        """, [text(n.name), text(array(everyone))])?
+    let _ = Db.run("""
+        INSERT INTO social_responses (post_id, social_post_id, network, remote_id, kind, author_id, is_owner, content, url, published_on, status, akismet_classification, created_at)
+        SELECT ?1, ?2, ?3, j.value ->> 0, j.value ->> 1, a.id, CAST(j.value ->> 3 AS INTEGER), j.value ->> 4, j.value ->> 5, NULLIF(j.value ->> 6, ''), j.value ->> 7, j.value ->> 8, $NOW
+        FROM json_each(?4) j JOIN social_authors a ON a.network = ?3 AND a.remote_id = j.value ->> 2 WHERE 1 ORDER BY j.key
+        ON CONFLICT (network, remote_id) DO UPDATE SET post_id = excluded.post_id, social_post_id = excluded.social_post_id, author_id = excluded.author_id, is_owner = excluded.is_owner, content = excluded.content, url = excluded.url, published_on = excluded.published_on,
+          status = excluded.status, akismet_classification = CASE excluded.akismet_classification WHEN '=' THEN akismet_classification ELSE excluded.akismet_classification END
+        WHERE status <> 'deleted'
+        """, [int(l.int("post_id")), int(link), text(n.name), text(array(wanted))])?
+    let _ = Db.run("""
+        UPDATE social_responses SET parent_id = (SELECT x.id FROM json_each(?2) j JOIN social_responses x ON x.network = ?1 AND x.remote_id = j.value ->> 1 WHERE j.value ->> 0 = social_responses.remote_id)
+        WHERE network = ?1 AND status <> 'deleted' AND remote_id IN (SELECT value ->> 0 FROM json_each(?2))
+        """, [text(n.name), text(array(parents))])?
+
+    // What is gone there goes here. One that was removed leaves an empty row, in case it comes back.
+    let gone: str = "social_post_id = ?1 AND remote_id NOT IN (SELECT value FROM json_each(?2)) AND (kind = 'reply' OR kind = 'like' AND ?3 OR kind = 'repost' AND ?4)"
+    let params = [int(link), text(text_array(ids)), int(if there.all_likes { 1 } else { 0 }), int(if there.all_reposts { 1 } else { 0 })]
+    let _ = Db.run("DELETE FROM social_responses WHERE $gone AND status IN ('approved', 'pending')", params.to_vec())?
+    let _ = Db.run("UPDATE social_responses SET author_id = NULL, content = '', url = '' WHERE $gone", params.to_vec())?
+
+    // New reactions to recent posts are noticed right away by their counts. This is for what doesn't change those.
+    let age = seconds_of(now) - seconds_of(l.text("published_on"))
+    let wait: i64 = if more { 0 } else if age < 172800 { 360 } else if age < 2592000 { 1440 } else { 43200 }
+    let _ = Db.run("UPDATE social_posts SET counts = ?, synced_at = $NOW, next_sync_at = ${in_minutes(wait)} WHERE id = ?", [text(there.counts), int(link)])?
+    .Ok(true)
+}
+
+/// Tidies one person: drops the picture of someone without reactions left, or copies a new one. The copy
+/// is there because showing the original would tell its server about every visitor here.
+priv fn one_face(network: str) -> bool needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let left = Db.query("DELETE FROM social_authors WHERE id = (SELECT a.id FROM social_authors a WHERE a.network = ? AND NOT EXISTS (SELECT 1 FROM social_responses r WHERE r.author_id = a.id) LIMIT 1) RETURNING avatar_key", [text(network)])?
+    if left.len() > 0 {
+        if left[0].text("avatar_key").len() > 0 { Files.delete("media/${left[0].text("avatar_key")}")? }
+        return true
+    }
+    let rows = Db.query("""
+        UPDATE social_authors SET avatar_tried_at = $NOW WHERE id = (SELECT id FROM social_authors WHERE network = ? AND avatar_url <> '' AND avatar_url <> avatar_source AND (avatar_tried_at IS NULL OR avatar_tried_at < ${in_minutes(-1440)}) LIMIT 1)
+        RETURNING id, avatar_url, avatar_key, lower(hex(randomblob(16))) AS fresh
+        """, [text(network)])?
+    if rows.len() == 0 { return false }
+    if picture_from(rows[0].text("avatar_url"), MOST_FACE) is .Some(x) {
+        let key: str = "uploads/avatars/${rows[0].text("fresh")}.${x.1}"
+        let _ = Files.put("media/$key", x.0, content_type(".${x.1}"))?
+        let _ = Db.run("UPDATE social_authors SET avatar_key = ?, avatar_source = avatar_url WHERE id = ?", [text(key), int(rows[0].int("id"))])?
+        if rows[0].text("avatar_key").len() > 0 { Files.delete("media/${rows[0].text("avatar_key")}")? }
+    }
+    true
+}

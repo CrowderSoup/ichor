@@ -30,6 +30,14 @@ pub fn connections_section(req: artery.Request, at: Vec<str>) -> Option<artery.R
         "tokens" => { if n == 4 && posted && at[3] == "revoke" { return token_revoke(req, id)? } }
         "agents" => { if n == 2 && !posted { return .Some(agent_log(req)?) } }
         "requests" => { if n == 2 && !posted { return .Some(request_log(req)?) } }
+        "check" => { if n == 2 && posted { return .Some(check_now(req)?) } }
+        "mastodon" => {
+            if n == 2 && !posted { return .Some(mastodon_page(req)?) }
+            if n == 3 && posted && what == "disconnect" {
+                disconnect_mastodon()?
+                return .Some(done(req, form_of(req), MASTODON_PAGE, Outcome { text: "Disconnected Mastodon. What was copied stays." }))
+            }
+        }
         _ => {}
     }
     .None
@@ -61,6 +69,9 @@ priv fn feeding(req: artery.Request) -> Vec<Feeding> needs { Db, artery.Vars } f
         """, [])?
     let hook: str = "${origin_of(req.url)}/collect/forge"
     let out: Vec<Feeding> = []
+    let toots = Db.query("SELECT username FROM accounts WHERE network = 'mastodon'", [])?
+    out.push(Feeding { icon: "M", name: "Mastodon", on: toots.len() > 0, what: "Posts, plus likes and replies", who: if toots.len() > 0 { "@${toots[0].text("username")}" } else { "" }, url: MASTODON_PAGE, states: ["mastodon", "mastodon-notifications", "mastodon-reactions"] })
+    out.push(Feeding { icon: "B", name: "Bluesky", on: bluesky_handle().len() > 0, what: "Posts, plus likes and replies", who: bluesky_handle(), setup: "Set BLUESKY_HANDLE on the Worker.", states: ["bluesky", "bluesky-reactions"] })
     for x in [("GH", "GitHub", "github", "GITHUB_WEBHOOK_SECRET"), ("FJ", "Forgejo", "forgejo", "FORGEJO_WEBHOOK_SECRET")] {
         let repos = row[0].int(x.2)
         let on = (artery.Vars.get(x.3) ?? "").len() > 0 && (x.2 == "github" || forgejo_url().len() > 0)
@@ -98,6 +109,8 @@ priv fn overview(req: artery.Request) -> artery.Response needs { Db, Files, arte
         }
         if f.on { on.push(d) } else { off.push(d) }
     }
+    let social = Db.query("SELECT 1 AS x FROM accounts LIMIT 1", [])?
+    c.r.set("can_check", dtl.Value.Bool(social.len() > 0 || bluesky_handle().len() > 0))
     set_list(mut c, "sources", move on)
     set_list(mut c, "more_sources", move off)
 
@@ -138,6 +151,30 @@ priv fn set_sending(req: artery.Request) -> artery.Response needs { Db, artery.R
     }
     let _ = Db.run("UPDATE site SET sends_webmentions = ?", [int(if on { 1 } else { 0 })])?
     done(req, form, CONNECTIONS, Outcome { text: if on { "Sites you link to are told from now on." } else { "Nothing is sent any more." } })
+}
+
+/// Has everything that this site asks by itself asked now.
+priv fn check_now(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    // One that is already at it just goes on.
+    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', 'mastodon', $NOW FROM accounts WHERE network = 'mastodon' UNION ALL SELECT 'social', 'bluesky', $NOW WHERE ?", [int(if bluesky_handle().len() > 0 { 1 } else { 0 })])?
+    with_work(done(req, form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
+}
+
+priv fn mastodon_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    show_account(mut c, "mastodon")?
+    show(req, mut c, "site_admin/connections/mastodon.html", MASTODON_PAGE)?
+}
+
+/// Sets `account`, without its tokens.
+priv fn show_account(mut c: Ctx, network: str) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT name AS display_name, username, photo_url AS avatar_url, auto_post AS auto_post__is, webhook_id FROM accounts WHERE network = ?", [text(network)])?
+    if rows.len() == 0 {
+        c.set_none(["account"])
+        return
+    }
+    let d = from_row(mut c.r.heap, rows[0])
+    c.r.set("account", d)
 }
 
 /// What agents changed lately, newest first, each with a way to look or go back.

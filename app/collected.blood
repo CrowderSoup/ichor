@@ -24,6 +24,9 @@ pub struct Found {
     slug: str = ""
     tags: Vec<str> = []
     data: str = "{}"
+    /// For a post that is here already: tags to add to its own, and whether a note may become a photo or the other way round.
+    more_tags: Vec<str> = []
+    follow_kind: bool = false
 }
 
 /// What a collector wrote, as a hash. Webstead makes the same one, so its posts are known here.
@@ -50,7 +53,7 @@ priv fn kept_json(f: Found, print: str, withdrawn: bool) -> str {
     o.done()
 }
 
-const COLLECTED_POST: str = "SELECT c.id, c.post_id, c.fingerprint, c.withdrawn, c.data, p.slug, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, p.source_url FROM collected_posts c LEFT JOIN posts p ON p.id = c.post_id WHERE c.source = ? AND c.source_id = ?"
+const COLLECTED_POST: str = "SELECT c.id, c.post_id, c.fingerprint, c.withdrawn, c.data, p.slug, p.kind, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, p.source_url FROM collected_posts c LEFT JOIN posts p ON p.id = c.post_id WHERE c.source = ? AND c.source_id = ?"
 
 priv fn is_edited(row: artery.Row) -> bool { fingerprint(row.text("title"), row.text("content"), row.int("project")) != row.text("fingerprint") }
 
@@ -79,8 +82,16 @@ pub fn collect_post(f: Found) -> (str, i64) needs { Db } fails { artery.BindingE
     let gone = row.int("deleted") == 1
     if gone && row.int("withdrawn") == 0 { return ("deleted here", id) }
     if is_edited(row) { return ("edited here", id) }
-    if !gone && wanted == row.text("fingerprint") { return ("unchanged", id) }
+    let turns = f.follow_kind && row.text("kind") != f.kind && (row.text("kind") == "note" || row.text("kind") == "photo")
+    let same = !gone && !turns && wanted == row.text("fingerprint")
+    if same && f.more_tags.len() == 0 { return ("unchanged", id) }
     let .Some(d) = post_to_change(row.text("slug"))? else { return ("deleted here", 0) }
+    let tags = d.tags()
+    let had = tags.len()
+    for t in f.more_tags { if !tags.contains(t) { tags.push(t.clone()) } }
+    if same && tags.len() == had { return ("unchanged", id) }
+    d.set_tags(tags)
+    if turns { d.put("kind", f.kind) }
     d.put("title", title)
     d.put("content", f.content)
     d.h.set(d.state, "project", if f.project > 0 { dtl.Value.Int(f.project) } else { dtl.Value.None })
