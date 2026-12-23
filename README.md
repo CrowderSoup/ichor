@@ -9,6 +9,8 @@ An IndieWeb site in [Blood](https://blood-lang.org), on Cloudflare Workers with
 [webstead](https://github.com/CrowderSoup/webstead), and it runs webstead's themes as they are:
 Django templates, edited over MCP while the site is up.
 
+It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
+
 **This is not finished.** Blood, Artery and the crypto they come with are pre-alpha and unaudited.
 
 ## What works
