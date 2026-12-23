@@ -1,129 +1,141 @@
-/// ichor: the routes and pages. `ichor.App` lists the routes; `ichor.App.Live` does
-/// the work, with what it needs from the Worker as services: `Notes` (a KV namespace),
-/// `Files` (an R2 bucket) and `artery.Vars`.
+/// The routes. Pages' addresses match webstead's exactly, last slash included, so one router reads
+/// every path here instead of a pattern for each.
 namespace ichor
-
-@derive(artery.Template)
-@artery.html("""
-    <!doctype html>
-    <html lang="en"><head><meta charset="utf-8"><title>{title}</title></head><body>{content}</body></html>
-    """)
-pub struct Layout {
-    title: str
-    content: artery.SafeHtml
-}
-
-@derive(artery.Template)
-@artery.html("""
-    <main>
-      <h1>{greeting}</h1>
-      <p>Visit number {visits}.</p>
-      <ul>{#each names as n}<li><a href="/hello/{n}">Say hello to {n}</a></li>{/each}</ul>
-      <form method="post" action="/hello"><input name="name" placeholder="Your name"> <button>Say hello</button></form>
-      <h2>Files</h2>
-      <ul>{#each files as f}<li><a href="/files/{f}">{f}</a></li>{/each}</ul>
-      <p>Add one with <code>curl -T photo.jpg -H 'content-type: image/jpeg' http://localhost:8787/files/photo.jpg</code></p>
-    </main>
-    """)
-pub struct HomePage {
-    greeting: str
-    visits: u64
-    names: Vec<str>
-    files: Vec<str>
-}
-
-@derive(artery.Template)
-@artery.html("""
-    <main><h1>Hello, {name}!</h1><p><a href="/">Back</a></p></main>
-    """)
-pub struct HelloPage {
-    name: str
-}
-
-/// The KV namespace bound as NOTES (cloudflare.config.ts). Declare the operations you use;
-/// `Notes.Live` and `Notes.Memory` are derived.
-@derive(artery.Kv) @artery.binding("NOTES")
-pub service Notes {
-    fn get(key: str) -> Option<str> fails { artery.BindingError };
-    fn put(key: str, value: str) fails { artery.BindingError };
-}
-
-/// The R2 bucket bound as FILES.
-@derive(artery.R2) @artery.binding("FILES")
-pub service Files {
-    fn put(key: str, body: [u8], content_type: str) -> artery.ObjectInfo fails { artery.BindingError };
-    fn list(opts: artery.R2List) -> artery.R2Page fails { artery.BindingError };
-    fn serve(req: artery.Request, key: str) -> artery.Response fails { artery.BindingError };
-}
 
 @derive(artery.Routes)
 pub service ichor.App {
     @artery.get("/")
-    fn home() -> artery.Response fails { artery.BindingError }
+    fn home(req: artery.Request) -> artery.Response
 
-    @artery.get("/hello/{name}")
-    fn hello(name: str) -> artery.Response
+    @artery.get("/{*path}")
+    fn get(req: artery.Request, path: str) -> artery.Response
 
-    /// A form post: `name` is a field of the body. A missing field is a 400.
-    @artery.post("/hello")
-    fn greet(@artery.from(form) name: str) -> artery.Response
+    @artery.post("/mcp")
+    fn mcp_post(req: artery.Request) -> artery.Response
 
-    @artery.get("/api/add/{a}/{b}")
-    fn add(a: i64, b: i64) -> artery.Response
-
-    /// Query and header parameters: `/api/repeat?text=hi&times=3`. `times` may be left out;
-    /// `user_agent` is the user-agent header. A `times` that isn't a number is a 400.
-    @artery.get("/api/repeat")
-    fn repeat(@artery.from(query) text: str, @artery.from(query) times: Option<u64>, @artery.from(header) user_agent: Option<str>) -> artery.Response
-
-    @artery.get("/files/{*key}")
-    fn file(req: artery.Request, key: str) -> artery.Response fails { artery.BindingError }
-
-    @artery.put("/files/{*key}")
-    fn upload(req: artery.Request, key: str) -> artery.Response fails { artery.BindingError }
+    @artery.put("/mcp/uploads/{signed}")
+    fn mcp_upload(req: artery.Request, signed: str) -> artery.Response
 }
 
-/// `artery.RequestData` is for `req.header(..)` in `upload`: on the Worker a request's headers stay
-/// in JavaScript until one is read.
-pub layer ichor.App.Live: ichor.App needs { Notes, Files, artery.Vars, artery.RequestData } {
-    fn home() -> artery.Response fails { artery.BindingError } {
-        let greeting: str = artery.Vars.get("GREETING") ?? "Hello"
-        let visits: u64 = (std.num.parse_u64(Notes.get("visits")? ?? "0") ?? 0) + 1
-        Notes.put("visits", "$visits")?
-        let files: Vec<str> = []
-        for o in Files.list(.{})?.objects { files.push(o.key.clone()) }
-        page("ichor", artery.render(HomePage { greeting, visits, names: ["Ada", "Blood & <friends>"], files }))
-    }
+pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData } {
+    fn home(req: artery.Request) -> artery.Response { answer(req) }
+    fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else { answer(req) } }
+    fn mcp_post(req: artery.Request) -> artery.Response { mcp(req) }
+    fn mcp_upload(req: artery.Request, signed: str) -> artery.Response { upload(req, signed) }
+}
 
-    fn hello(name: str) -> artery.Response {
-        page("Hello", artery.render(HelloPage { name: name.clone() }))
-    }
-
-    fn greet(name: str) -> artery.Response {
-        artery.Response.redirect("/hello/${artery.url_encode(name)}")
-    }
-
-    fn add(a: i64, b: i64) -> artery.Response {
-        artery.Response.json(200, "{\"sum\":${a + b}}")
-    }
-
-    fn repeat(text: str, times: Option<u64>, user_agent: Option<str>) -> artery.Response {
-        let out: Vec<str> = []
-        for _ in 0..(times ?? 1) { out.push(text.clone()) }
-        artery.Response.text(200, "${std.text.join(out, " ")} (for ${user_agent ?? "someone"})\n")
-    }
-
-    /// Streams the object from R2 (with ETag, 304 and Range handled), or 404.
-    fn file(req: artery.Request, key: str) -> artery.Response fails { artery.BindingError } {
-        Files.serve(req, key)?
-    }
-
-    fn upload(req: artery.Request, key: str) -> artery.Response fails { artery.BindingError } {
-        let info = Files.put(key, req.body, req.header("content-type") ?? "application/octet-stream")?
-        artery.Response.json(201, "{\"key\":\"${info.key}\",\"size\":${info.size},\"etag\":\"${info.etag}\"}")
+/// Answers a GET. What fails becomes a 500 with the reason in the Worker's log, never on the page.
+priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } {
+    try { route(req)? } catch {
+        dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
+        artery.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
-priv fn page(title: str, move content: artery.SafeHtml) -> artery.Response {
-    artery.Response.html(200, artery.render(Layout { title: title.clone(), content }))
+/// The built-in theme's own error page: the active theme may be what broke.
+priv fn broken(reason: str) -> artery.Response {
+    let res = html(500, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Something broke</title></head><body><h1>Something broke</h1><p>Try again in a moment.</p></body></html>")
+    res.log = reason.clone()
+    res
+}
+
+priv fn cached(content_type: str, body: str, seconds: u64) -> artery.Response {
+    let res = artery.Response.text(200, body)
+    res.headers.set("content-type", content_type)
+    res.headers.set("cache-control", "public, max-age=$seconds")
+    res
+}
+
+priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let path = req.path()
+    if path == "/healthz" { return artery.Response.text(200, "ok") }
+    if path == "/microsub" || path.starts_with("/microsub/") { return artery.Response.text(410, "Microsub is no longer available on this site.\n") }
+    if path.starts_with("/static/") {
+        let name = dtl.sub(path, 8, path.len())
+        let mine: str = "themes/$BUILTIN/"
+        let found = if name.starts_with("${mine}static/") { ichor.builtin.theme_file(dtl.sub(name, mine.len(), name.len())) } else { ichor.builtin.site_static(name) }
+        let .Some(body) = found else { return artery.Response.not_found() }
+        return cached(content_type(name), body, 3600)
+    }
+    if path.starts_with("/media/") { return Files.serve(req, artery.url_decode(dtl.sub(path, 1, path.len()), false))? }
+    if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
+
+    let c = open_site(req)?
+    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path = ? LIMIT 1", [text(path)])?
+    let theme_has = false
+    for name in ["writing", "now", "about"] { if path == "/$name/" && c.is_on(name) { theme_has = true } }
+    if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }
+
+    match path {
+        "/" => return home(mut c)?,
+        "/blog/" => return posts(mut c)?,
+        "/blog/feed/" | "/blog/feed" => return feed(mut c)?,
+        "/blog/tags/suggest/" | "/blog/tags/suggest" => return suggest_tags(c)?,
+        "/sitemap.xml" => return sitemap(mut c)?,
+        "/robots.txt" => return artery.Response.text(200, c.setting("robots_txt")),
+        "/favicon.ico" => {
+            let key = c.setting("favicon_key")
+            return moved(302, if key.len() > 0 { "/media/$key" } else { "/static/favicon.svg" })
+        }
+        "/writing/" => { if c.is_on("writing") { return writing(mut c)? } }
+        "/now/" => { if c.is_on("now") { return theme_page(mut c, "now")? } }
+        "/about/" => { if c.is_on("about") { return theme_page(mut c, "about")? } }
+        "/stream/" => return moved(302, c.posts_index()),
+        _ => {}
+    }
+    for name in ["writing", "now", "about"] { if path == "/$name" && c.is_on(name) { return moved(302, "/$name/") } }
+    if one_part(path, "/page/", "/") is .Some(slug) { return page(mut c, slug)? }
+    if one_part(path, "/blog/post/", "/") is .Some(slug) { return post(mut c, slug)? }
+    if one_part(path, "/blog/post/", "") is .Some(slug) { return post(mut c, slug)? }
+    if one_part(path, "/blog/tag/", "") is .Some(tag) {
+        let rows = Db.query("SELECT 1 AS n FROM tags WHERE tag = ?", [text(tag)])?
+        if rows.len() > 0 { return moved(301, "${c.posts_index()}?tag=$tag") }
+    }
+    // Django adds a missing last slash when that address exists.
+    if path == "/blog" || one_part(path, "/page/", "").is_some() { return moved(301, "$path/") }
+    not_found(mut c)?
+}
+
+/// The one path segment between two texts.
+priv fn one_part(path: str, before: str, after: str) -> Option<str> {
+    if !path.starts_with(before) || !path.ends_with(after) || path.len() <= before.len() + after.len() { return .None }
+    let part = dtl.sub(path, before.len(), path.len() - after.len())
+    if part.contains("/") { .None } else { .Some(part) }
+}
+
+pub fn content_type(path: str) -> str {
+    let dot = (try path.rfind(".")).ok() ?? path.len()
+    match dtl.sub(path, dot, path.len()).lower() {
+        ".html" | ".htm" => "text/html; charset=utf-8",
+        ".txt" => "text/plain; charset=utf-8",
+        ".xml" => "application/xml",
+        ".md" => "text/markdown; charset=utf-8",
+        ".css" => "text/css; charset=utf-8",
+        ".js" => "text/javascript; charset=utf-8",
+        ".json" => "application/json",
+        ".png" => "image/png",
+        ".jpg" | ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".gif" => "image/gif",
+        ".woff2" => "font/woff2",
+        ".ico" => "image/x-icon",
+        _ => "application/octet-stream",
+    }
+}
+
+/// /theme-files/<revision>/static/..: a stored theme's file. Its address changes with every
+/// revision, so browsers can keep it for good.
+priv fn theme_static(req: artery.Request, rest: str) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+    let slash = (try rest.find("/")).ok() ?? rest.len()
+    let id = std.num.parse_i64(dtl.sub(rest, 0, slash)) ?? 0
+    let name = artery.url_decode(dtl.sub(rest, std.num.min(slash + 1, rest.len()), rest.len()), false)
+    // Templates are private, so only what is under static/ is served.
+    if !name.starts_with("static/") { return artery.Response.not_found() }
+    let rows = Db.query("SELECT json_extract(j.value, '$$.sha256') AS sha FROM theme_revisions v, json_each(v.files) j WHERE v.id = ? AND j.key = ?", [int(id), text(name)])?
+    if rows.len() == 0 { return artery.Response.not_found() }
+    let res = Files.serve(req, blob_key(rows[0].text("sha")))?
+    res.headers.set("cache-control", "public, max-age=31536000, immutable")
+    res.headers.set("content-type", content_type(name))
+    res
 }

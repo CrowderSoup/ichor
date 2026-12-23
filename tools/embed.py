@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Write app/builtin.blood: the built-in theme, the site's own templates and static files, and what
+the MCP server says about them. Run it after changing anything in builtin/.
+
+A Worker has no disk, and these must work when storage doesn't, so they are part of the module.
+"""
+import hashlib
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "builtin"
+
+
+def literal(text: str) -> str:
+    out = text.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$").replace("\r", "\\r").replace("\t", "\\t").replace("\n", "\\n")
+    assert all(c.isprintable() or c == " " or ord(c) > 127 for c in out), "a control character needs escaping"
+    return f'"{out}"'
+
+
+def files(folder: Path) -> dict[str, str]:
+    return {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def lookup(name: str, doc: str, found: dict[str, str]) -> str:
+    arms = "".join(f"        {literal(path)} => .Some({literal(text)}),\n" for path, text in found.items())
+    return f"/// {doc}\npub fn {name}(path: str) -> Option<str> {{\n    match path {{\n{arms}        _ => .None,\n    }}\n}}\n\n"
+
+
+theme = {p: t for p, t in files(SOURCE / "theme").items() if p == "theme.json" or p.startswith(("templates/", "static/"))}
+manifest = {p: {"sha256": hashlib.sha256(t.encode()).hexdigest(), "size": len(t.encode())} for p, t in theme.items()}
+out = "/// Written by tools/embed.py from builtin/. Don't edit.\nnamespace ichor.builtin\n\n"
+out += lookup("theme_file", "A file of the built-in theme.", theme)
+out += lookup("site_template", "One of the site's own templates, which every theme can include or replace.", files(SOURCE / "site"))
+out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
+out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manifest() -> str {{ {literal(json.dumps(manifest))} }}\n\n"
+for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs.")):
+    data = json.loads((SOURCE / f"{name}.json").read_text())
+    out += f"/// {doc}\npub fn {name}() -> str {{ {literal(json.dumps(data, ensure_ascii=False))} }}\n\n"
+(ROOT / "app/builtin.blood").write_text(out)
+print(f"app/builtin.blood: {len(out)} bytes, {len(theme)} theme files")

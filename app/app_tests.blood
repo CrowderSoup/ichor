@@ -1,61 +1,66 @@
+/// What can be tested without a database. dev/check_mcp.py and tools/compare_pages.py do the rest.
 namespace ichor
 
-priv fn get(path: str) -> artery.Response needs { ichor.App, artery.RequestData } {
-    ichor.App.handle(artery.Request.of("GET", path))
+test "a sealed text opens only unchanged, in time and with the same secret" {
+    let s = seal("secret", "theme:7", 100)
+    assert unseal("secret", s, 100) == .Some("theme:7")
+    assert unseal("secret", s, 101).is_none()
+    assert unseal("other", s, 50).is_none()
+    assert unseal("secret", s.replace("theme:7", "theme:8"), 50).is_none()
+    assert unseal("secret", s.replace(".100.", ".900."), 50).is_none()
+    assert unseal("secret", "", 50).is_none()
+    assert unseal("secret", "...", 50).is_none()
 }
 
-test "home greets with the GREETING variable" {
-    provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } {
-        artery.VarsControl.set("GREETING", "Hi there")
-        let res = get("/")
-        assert res.status == 200 && res.text_body().contains("<h1>Hi there</h1>")
-        assert res.text_body().contains("Visit number 1.") && get("/").text_body().contains("Visit number 2.")
-        assert res.text_body().contains("Say hello to Blood &amp; &lt;friends&gt;")
-    }
+test "headings get ids of their own" {
+    let r = markdown_with_ids("## Why?\n\nx\n\n## Why?\n\n### Café *au* lait", "p1-")
+    assert r.toc.len() == 3
+    assert r.toc[0].id == "p1-why"
+    assert r.toc[1].id == "p1-why_1"
+    assert r.toc[2].id == "p1-café-au-lait"
+    assert r.html.contains("<h2 id=\"p1-why_1\">Why?</h2>")
 }
 
-test "hello escapes the name from the path" {
-    provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } {
-        assert get("/hello/A%20%3Cb%3E").text_body().contains("<h1>Hello, A &lt;b&gt;!</h1>")
+test "theme paths stay inside the theme" {
+    for bad in ["../x.html", "/templates/x.html", "templates//x.html", "templates/../x.html", "templates\\x.html", "", "templates/.x.html", "x.html", "templates/x.py", "templates/x.png"] {
+        assert path_issue(bad).is_some()
     }
+    for good in ["theme.json", "templates/a/b.html", "static/x.woff2", "static/X.PNG"] { assert path_issue(good).is_none() }
 }
 
-test "typed parameters, 404 and 405" {
-    provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } {
-        assert get("/api/add/2/-5").text_body() == "{\"sum\":-3}"
-        assert get("/api/add/2/x").status == 404
-        assert get("/nope").status == 404
-        assert ichor.App.handle(artery.Request.of("POST", "/")).status == 405
-    }
+test "the built-in theme passes its own checks" {
+    let files: Map<str, str> = Map.new()
+    for f in files_of(ichor.builtin.manifest()) { if is_bundled(f.path) { files.insert(f.path.clone(), ichor.builtin.theme_file(f.path) ?? "") } }
+    assert files.len() > 10
+    assert template_issues(files).len() == 0
+    assert metadata_issues(files.lookup(META) ?? "", BUILTIN).len() == 0
+    assert structure_issues(files_of(ichor.builtin.manifest())).len() == 0
 }
 
-test "form, query and header parameters" {
-    provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } {
-        let post = artery.Request { method: "POST", url: "http://localhost/hello", body: b"name=Ada+L" }
-        post.headers.set("content-type", "application/x-www-form-urlencoded")
-        let res = ichor.App.handle(post)
-        assert res.status == 303 && res.headers.get("location") == .Some("/hello/Ada%20L")
-        assert ichor.App.handle(artery.Request.of("POST", "/hello")).status == 400
-        let rep = artery.Request.of("GET", "/api/repeat?text=hi&times=3")
-        rep.headers.set("user-agent", "tests")
-        assert ichor.App.handle(rep).text_body() == "hi hi hi (for tests)\n"
-        assert get("/api/repeat?text=yo").text_body() == "yo (for someone)\n"
-        let bad = get("/api/repeat?text=hi&times=lots")
-        assert bad.status == 400 && bad.text_body() == "Bad Request: query parameter \"times\" must be a whole number, not \"lots\"\n"
-    }
+test "problems in templates are found where they are" {
+    let files: Map<str, str> = Map.new()
+    files.insert("templates/a.html", "\n{% if x %}")
+    files.insert("templates/b.html", "{% extends 'gone.html' %}")
+    files.insert("templates/base.html", "{% extends 'base.html' %}")
+    let found = template_issues(files)
+    assert found.len() == 2
+    assert found[0].code == "template_syntax"
+    assert found[0].field == "templates/a.html"
+    assert found[1].code == "missing_parent"
 }
 
-test "files: upload, list, serve" {
-    provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } {
-        let up = artery.Request.of("PUT", "/files/notes/a.txt")
-        up.headers.set("content-type", "text/plain")
-        up.body = b"hello"
-        assert ichor.App.handle(up).status == 201
-        let res = get("/files/notes/a.txt")
-        assert res.status == 200 && res.text_body() == "hello" && res.headers.get("content-type") == .Some("text/plain")
-        // The key is one hole after a fixed prefix, so its / is percent-encoded; the route decodes it.
-        assert get("/").text_body().contains("<a href=\"/files/notes%2Fa.txt\">notes/a.txt</a>")
-        assert get("/files/notes%2Fa.txt").text_body() == "hello"
-        assert get("/files/nope").status == 404
-    }
+test "arguments are checked against the tools' schemas" {
+    let h = dtl.Heap.new()
+    let schema = from_json(mut h, "{\"type\":\"object\",\"properties\":{\"slug\":{\"type\":\"string\",\"minLength\":1},\"n\":{\"type\":[\"string\",\"integer\"],\"minimum\":1}},\"required\":[\"slug\"],\"additionalProperties\":false}")
+    let args = from_json(mut h, "{\"n\":0,\"x\":true}")
+    let out: Vec<str> = []
+    validate(h, args, schema, "arguments", mut out)
+    assert std.text.join(out, "; ") == "arguments.slug is required; arguments.n must be at least 1; arguments.x is not a known argument (allowed: slug, n)"
+}
+
+test "tools are listed by scope" {
+    assert tool_list(["read"]).contains("\"list_themes\"")
+    assert !tool_list(["read"]).contains("\"publish_theme\"")
+    assert tool_list(["themes"]).contains("\"publish_theme\"")
+    assert tool_list(["media"]) == "[]"
 }

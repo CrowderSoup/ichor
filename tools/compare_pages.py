@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Compare whole pages with webstead's: the same content, the same theme, the same addresses.
+
+Run it with a Python that has webstead's dependencies, while `npm run dev` runs on a database that
+has only dev/seed:
+
+    python tools/compare_pages.py --webstead ../webstead [--theme path/to/theme] [--lines 20]
+
+It loads the seed into a throwaway sqlite database. With --theme, that theme must also be in Ichor;
+it is previewed there and made active in webstead.
+"""
+import argparse
+import difflib
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--webstead", required=True, type=Path)
+parser.add_argument("--ichor", default="http://localhost:8787")
+parser.add_argument("--theme", type=Path)
+parser.add_argument("--lines", type=int, default=20)
+options = parser.parse_args()
+ROOT = Path(__file__).resolve().parent.parent
+work = tempfile.mkdtemp(prefix="ichor-compare-")
+
+from cryptography.fernet import Fernet  # noqa: E402
+
+os.environ.update(
+    SECRET_KEY="x", FIELD_ENCRYPTION_KEY=Fernet.generate_key().decode(), DEBUG="1", DB_ENGINE="django.db.backends.sqlite3", DB_NAME=f"{work}/db.sqlite3",
+    AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x", AWS_STORAGE_BUCKET_NAME="x", AWS_S3_ENDPOINT_URL="http://localhost", AWS_S3_REGION_NAME="x",
+)
+FILES = "django.core.files.storage.FileSystemStorage"
+Path(work, "compare_settings.py").write_text(f"""from config.settings import *
+DEBUG, ALLOWED_HOSTS, SECURE_SSL_REDIRECT = False, ["*"], False
+STATIC_URL, MEDIA_URL, MEDIA_ROOT = "/static/", "/media/", {work + "/media"!r}
+STORAGES = {{"default": {{"BACKEND": {FILES!r}}}, "themes": {{"BACKEND": {FILES!r}}},
+            "staticfiles": {{"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}}}
+CACHES = {{"default": {{"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}}}
+LOGGING = {{"version": 1, "disable_existing_loggers": True}}
+""")
+os.environ["DJANGO_SETTINGS_MODULE"] = "compare_settings"
+sys.path[:0] = [str(options.webstead), work]
+
+import django  # noqa: E402
+
+django.setup()
+from django.apps import apps  # noqa: E402
+from django.contrib.auth import get_user_model  # noqa: E402
+from django.core.management import call_command  # noqa: E402
+from django.test import Client  # noqa: E402
+
+call_command("migrate", verbosity=0)
+seed = sqlite3.connect(":memory:")
+seed.row_factory = sqlite3.Row
+for name in ("migrations/0001_init.sql", "dev/seed/0001_seed.sql"):
+    seed.executescript((ROOT / name).read_text())
+models = {m.__name__: m for m in apps.get_models()}
+
+
+def rows(table):
+    return [dict(r) for r in seed.execute(f"SELECT * FROM {table}")]
+
+
+def load(model, table, **convert):
+    for row in rows(table):
+        row = {k: convert[k](v) if k in convert else v for k, v in row.items()}
+        fields = {f.attname for f in models[model]._meta.concrete_fields}
+        # bulk_create, because saving a post would tell the world about it.
+        models[model].objects.bulk_create([models[model](**{k: v for k, v in row.items() if k in fields})])
+
+
+for r in rows("users"):
+    get_user_model().objects.create(**{k: r[k] for k in ("id", "username", "first_name", "last_name")})
+load("Menu", "menus")
+load("MenuItem", "menu_items")
+load("Page", "pages", published_on=datetime.fromisoformat)
+for r in rows("pages"):  # loading it stamped today's date
+    models["Page"].objects.filter(pk=r["id"]).update(updated_at=datetime.fromisoformat(r["updated_at"] or r["published_on"]))
+load("HCard", "hcards")
+load("HCardUrl", "hcard_urls")
+load("Project", "projects", stack=json.loads)
+load("Post", "posts", published_on=datetime.fromisoformat, mf2=json.loads)
+load("Tag", "tags")
+for r in rows("redirects"):
+    models["Redirect"].objects.create(from_path=r["from_path"], to_path=r["to_path"], redirect_type="permanently" if r["permanent"] else "temporary")
+for r in rows("post_tags"):
+    models["Post"].tags.through.objects.create(post_id=r["post_id"], tag_id=r["tag_id"])
+config = models["SiteConfiguration"].get_solo()
+for key in ("title", "tagline", "site_author_id", "main_menu_id", "footer_menu_id", "robots_txt"):
+    setattr(config, key, rows("site")[0][key])
+config.save()
+
+token = ""
+if options.theme:
+    from core import theme_store
+
+    slug = json.loads((options.theme / "theme.json").read_text())["slug"]
+    found = {p.relative_to(options.theme).as_posix(): p.read_bytes() for p in options.theme.rglob("*") if p.is_file()}
+    theme_store.create_theme(slug, slug, {p: b for p, b in found.items() if p == "theme.json" or p.startswith(("templates/", "static/"))})
+    theme_store.activate(slug)
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_theme", "arguments": {"slug": slug}}}).encode()
+    ask = urllib.request.Request(options.ichor + "/mcp", body, {"Authorization": "Bearer local-dev-token"})
+    token = json.load(urllib.request.urlopen(ask))["result"]["structuredContent"]["preview_url"].split("?")[1]
+
+PATHS = """/ /blog/ /blog/?tag=blood /blog/?kind=like,reply /blog/?kind=activity,release /blog/?kind=article&tag=web&page=9 /writing/
+/writing/?q=words+first /writing/?tag=blood /writing/?project=ichor /writing/?project=secret /now/ /about/ /page/now/ /page/colophon/
+/blog/post/hello-from-blood/ /blog/post/an-older-one/ /blog/post/a-note/ /blog/post/a-like/ /blog/post/a-reply/ /blog/post/morning-run/
+/blog/post/ichor-v0-1/ /blog/post/secret-v1/ /blog/post/from-the-future/ /blog/post/deleted-post/ /blog/feed/ /blog/feed/?all=1
+/blog/feed/?kind=like,reply /sitemap.xml /robots.txt /nope /old /blog /writing /page/colophon /blog/tag/blood /blog/tag/none
+/blog/tags/suggest/?q=b /favicon.ico /healthz /microsub /stream/ /projects/""".split()
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+opener = urllib.request.build_opener(Stay)
+
+
+def ichor(path):
+    if token:
+        path += ("&" if "?" in path else "?") + token
+    try:
+        r = opener.open(options.ichor + path)
+    except urllib.error.HTTPError as e:
+        r = e
+    return r.status, r.read().decode(), r.headers.get("Location", "")
+
+
+def plain(text):
+    """What is the same on both apart from where each keeps things."""
+    text = text.replace("http://testserver", "HOST").replace(options.ichor, "HOST")
+    text = re.sub(r"(/theme-files/\d+/static/|/media/theme-revisions/[^\"' ]*?/static/)", "THEME/", text)
+    if token:
+        text = re.sub(r"[?&](amp;)?theme_preview=[\w.:%-]*", "", text)
+        text = re.sub(r"<div role=\"status\"[^>]*>\s*Theme preview: .*?</div>", "", text, flags=re.S)
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+client = Client(raise_request_exception=False)
+same = 0
+for path in PATHS:
+    r = client.get(path)
+    a, b = (r.status_code, r.content.decode(), r.headers.get("Location", "")), ichor(path)
+    diff = list(difflib.unified_diff(plain(a[1]), plain(b[1]), "webstead", "ichor", lineterm="", n=1))
+    if a[0] == b[0] and not diff and plain(a[2]) == plain(b[2]):
+        same += 1
+        continue
+    print(f"===== {path}: {a[0]} {a[2]} and {b[0]} {b[2]}")
+    print("\n".join(line[:300] for line in diff[: options.lines]))
+print(f"{same} of {len(PATHS)} are the same")

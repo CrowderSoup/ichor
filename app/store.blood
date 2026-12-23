@@ -1,0 +1,367 @@
+/// Create, change, publish and revert themes.
+///
+/// A theme has a published revision, a draft revision, or both. Revisions are immutable: changing
+/// a draft makes a new one and drops the old one. Nothing takes effect partway: files are written
+/// first, each under its own checksum, then the revision's row, and one UPDATE then moves the
+/// theme's pointer to it, only if nobody else moved it first.
+///
+/// Changing a draft never affects the live site, even when the theme is the active one.
+namespace ichor
+
+/// A problem that whoever made the call can act on. The message is written for them.
+pub struct Refused { message: str }
+
+/// The theme would not be valid. Nothing was stored.
+pub struct Invalid { issues: Vec<Issue> }
+
+pub struct Revision {
+    id: i64
+    theme_id: i64
+    /// Its place in the published history; 0 for one that was never published.
+    number: i64
+    files: Vec<FileEntry>
+    metadata: str
+    bundle: str
+    note: str
+    created_at: str
+    published_at: str
+}
+
+pub struct Stored {
+    id: i64
+    slug: str
+    published: Option<Revision>
+    draft: Option<Revision>
+}
+
+/// A file's new contents.
+pub struct Written {
+    path: str
+    bytes: Vec<u8>
+}
+
+pub struct Edit {
+    path: str
+    find: str
+    replace: str
+    all: bool
+}
+
+/// What to do to a draft.
+pub struct Changes {
+    written: Vec<Written> = []
+    edits: Vec<Edit> = []
+    delete: Vec<str> = []
+    /// Make `written` the whole theme.
+    replace: bool = false
+    note: str = ""
+    /// The revision the changes were made from, or 0 to redo them on whatever is latest.
+    expected: i64 = 0
+}
+
+pub fn Stored.latest(t: Stored) -> Revision {
+    if t.draft is .Some(d) { return d.clone() }
+    if t.published is .Some(p) { return p.clone() }
+    Revision { id: 0, theme_id: t.id, number: 0, files: [], metadata: "{}", bundle: "", note: "", created_at: "", published_at: "" }
+}
+
+pub fn Revision.file(r: Revision, path: str) -> Option<FileEntry> {
+    for f in r.files { if f.path == path { return .Some(f.clone()) } }
+    .None
+}
+
+priv const REVISION: str = "v.id, v.theme_id, COALESCE(v.number, 0) AS number, v.files, v.metadata, v.bundle, v.note, v.created_at, v.published_at"
+
+pub fn files_of(json: str) -> Vec<FileEntry> {
+    let h = dtl.Heap.new()
+    let all = from_json(mut h, json)
+    let out: Vec<FileEntry> = []
+    if all is .Dict(id) {
+        for path in h.dicts[id].keys() {
+            let f = h.get(all, path) ?? dtl.Value.None
+            let size: u64 = if h.get(f, "size") is .Some(.Int(n)) { n.to_u64() } else { 0 }
+            out.push(FileEntry { path: path.clone(), sha256: text_at(h, f, "sha256"), size })
+        }
+    }
+    out
+}
+
+priv fn revision_of(row: artery.Row) -> Revision {
+    Revision {
+        id: row.int("id"), theme_id: row.int("theme_id"), number: row.int("number"), files: files_of(row.text("files")), metadata: row.text("metadata")
+        bundle: row.text("bundle"), note: row.text("note"), created_at: row.text("created_at"), published_at: row.text("published_at")
+    }
+}
+
+/// Every installed theme, or the one with a slug.
+pub fn stored_themes(slug: str) -> Vec<Stored> needs { Db } fails { artery.BindingError } {
+    let out: Vec<Stored> = []
+    let all = slug.len() == 0
+    for row in Db.query("SELECT t.slug, v.id = t.draft_revision_id AS is_draft, $REVISION FROM themes t JOIN theme_revisions v ON v.id IN (t.published_revision_id, t.draft_revision_id) WHERE ? OR t.slug = ? ORDER BY t.slug", [int(if all { 1 } else { 0 }), text(slug)])? {
+        let r = revision_of(row)
+        if out.len() == 0 || out[out.len() - 1].id != r.theme_id { out.push(Stored { id: r.theme_id, slug: row.text("slug"), published: .None, draft: .None }) }
+        let last = out.len() - 1
+        if row.int("is_draft") == 1 { out[last].draft = .Some(move r) } else { out[last].published = .Some(move r) }
+    }
+    out
+}
+
+pub fn find_theme(slug: str) -> Stored needs { Db } fails { artery.BindingError, Refused } {
+    if slug == BUILTIN {
+        fail Refused { message: "$slug is the built-in theme and is read-only. To change it, call create_theme with copy_from='$slug' and edit the copy." }
+    }
+    let found = stored_themes(slug)?
+    let .Some(t) = (try found.pop()).ok() else { fail Refused { message: "No theme named $slug. list_themes shows what is installed." } }
+    t
+}
+
+/// Published revisions, newest first: the one with a number, or the latest ten.
+pub fn published_revisions(theme_id: i64, number: i64) -> Vec<Revision> needs { Db } fails { artery.BindingError } {
+    let out: Vec<Revision> = []
+    for row in Db.query("SELECT $REVISION FROM theme_revisions v WHERE v.theme_id = ? AND v.number IS NOT NULL AND (? = 0 OR v.number = ?) ORDER BY v.number DESC LIMIT 10", [int(theme_id), int(number), int(number)])? { out.push(revision_of(row)) }
+    out
+}
+
+pub fn active_slug() -> str needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT active_theme FROM site", [])?
+    let slug: str = if rows.len() > 0 { rows[0].text("active_theme") } else { "" }
+    if slug.len() == 0 { BUILTIN } else { slug }
+}
+
+// --- Reading files ------------------------------------------------------------------------
+
+priv fn storage(what: str) -> Refused { Refused { message: "$what can't be read from storage. Trying again later may work." } }
+
+/// A revision's templates and theme.json.
+pub fn texts_of(r: Revision) -> Map<str, str> needs { Files } fails { Refused } {
+    if r.bundle.len() == 0 { return Map.new() }
+    let .Some(found) = read_bundle(r.bundle) else { fail storage("The theme's templates") }
+    found
+}
+
+pub fn read_file(r: Revision, path: str) -> Vec<u8> needs { Files } fails { artery.BindingError, Refused } {
+    let .Some(f) = r.file(path) else { fail Refused { message: "$path isn't in this revision." } }
+    if is_bundled(path) { return std.bytes.of_str(texts_of(r)?.lookup(path) ?? "") }
+    let .Some(o) = Files.get(blob_key(f.sha256))? else { fail storage(path) }
+    if sha256_hex(o.body) != f.sha256 { fail Refused { message: "$path in storage doesn't match its checksum." } }
+    o.body
+}
+
+// --- Writing revisions --------------------------------------------------------------------
+
+/// The text of a file that is to be edited or bundled, when it is text.
+priv fn as_text(bytes: Vec<u8>) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+
+/// The texts of `base` with edits made. Each has to find what it replaces.
+priv fn edited(base: Revision, texts: Map<str, str>, edits: Vec<Edit>) -> Vec<Written> needs { Files } fails { artery.BindingError, Refused } {
+    let done: Map<str, str> = Map.new()
+    let order: Vec<str> = []
+    for e in edits {
+        if !done.contains(e.path) {
+            if base.file(e.path).is_none() { fail Refused { message: "${e.path} isn't in this revision." } }
+            let now: Option<str> = if is_bundled(e.path) { texts.lookup(e.path) } else { as_text(read_file(base, e.path)?) }
+            let .Some(s) = now else { fail Refused { message: "${e.path} isn't text, so it can't be edited. Send the whole file." } }
+            done.insert(e.path.clone(), s)
+            order.push(e.path.clone())
+        }
+        let s = done.lookup(e.path) ?? ""
+        let n = s.count(e.find)
+        let letters = dtl.chars(e.find)
+        let shown = quoted(dtl.from_chars(letters, 0, std.num.min(letters.len(), 200)))
+        if n == 0 { fail Refused { message: "${e.path} doesn't contain $shown. Read the file and copy the text exactly." } }
+        if n > 1 && !e.all { fail Refused { message: "${e.path} contains $shown $n times. Include more of the text around it, or pass replace_all." } }
+        done.insert(e.path.clone(), s.replace(e.find, e.replace))
+    }
+    let out: Vec<Written> = []
+    for p in order { out.push(Written { path: p.clone(), bytes: std.bytes.of_str(done.lookup(p) ?? "") }) }
+    out
+}
+
+pub fn files_json(files: Vec<FileEntry>) -> str {
+    let o = Obj.new()
+    for f in files {
+        let e = Obj.new()
+        e.text("sha256", f.sha256)
+        e.int("size", f.size.to_i64())
+        o.raw(f.path, e.done())
+    }
+    o.done()
+}
+
+/// Checks a theme and stores it as a revision that nothing points at yet. `kept` are the files of
+/// another revision or theme that stay, and `texts` the bundled ones among them.
+fn write_revision(theme_id: i64, slug: str, kept: Vec<FileEntry>, texts: Map<str, str>, written: Vec<Written>, note: str) -> i64
+    needs { Db, Files } fails { artery.BindingError, Invalid }
+{
+    let issues: Vec<Issue> = []
+    for w in written { if path_issue(w.path) is .Some(i) { issues.push(move i) } }
+    if issues.len() > 0 { fail Invalid { issues } }
+    let entries: Map<str, FileEntry> = Map.new()
+    for f in kept { entries.insert(f.path.clone(), f.clone()) }
+    for w in written { entries.insert(w.path.clone(), FileEntry { path: w.path.clone(), sha256: sha256_hex(w.bytes), size: w.bytes.len() }) }
+    let paths: Vec<str> = []
+    for p in entries.keys() { paths.push(p.clone()) }
+    paths.sort()
+    let files: Vec<FileEntry> = []
+    for p in paths { if entries.lookup(p) is .Some(f) { files.push(f) } }
+
+    issues = structure_issues(files)
+    for i in size_issues(files) { issues.push(i.clone()) }
+    // Don't compile something oversized.
+    if issues.len() > 0 { fail Invalid { issues } }
+    let all: Map<str, str> = Map.new()
+    for p in paths { if is_bundled(p) { if texts.lookup(p) is .Some(s) { all.insert(p.clone(), s) } } }
+    for w in written {
+        if !is_bundled(w.path) { continue }
+        if as_text(w.bytes) is .Some(s) { all.insert(w.path.clone(), s) }
+        else { issues.push(Issue { code: "not_text", message: "${w.path} is not UTF-8 text.", field: w.path.clone() }) }
+    }
+    let metadata = all.lookup(META) ?? ""
+    for i in metadata_issues(metadata, slug) { issues.push(i.clone()) }
+    for i in template_issues(all) { issues.push(i.clone()) }
+    if issues.len() > 0 { fail Invalid { issues } }
+
+    for w in written { if !is_bundled(w.path) { let _ = Files.put(blob_key(sha256_hex(w.bytes)), w.bytes, content_type(w.path))? } }
+    let bundle = Obj.new()
+    for p in paths { if all.lookup(p) is .Some(s) { bundle.text(p, s) } }
+    let packed = bundle.done()
+    let sha = sha256_hex(packed)
+    let _ = Files.put(bundle_key(sha), packed, "application/json")?
+    let letters = dtl.chars(note)
+    let short = dtl.from_chars(letters, 0, std.num.min(letters.len(), 500))
+    let r = Db.run("INSERT INTO theme_revisions (theme_id, files, metadata, bundle, note, created_at) VALUES (?, ?, ?, ?, ?, $NOW)", [int(theme_id), text(files_json(files)), text(metadata), text(sha), text(short)])?
+    r.last_row_id
+}
+
+/// Deletes a revision unless something points at it or it is part of the history. Files stay in
+/// storage: other revisions may share them.
+fn discard(id: i64) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", [int(id)])?
+}
+
+priv fn stale(expected: i64, latest: i64) -> Refused {
+    Refused { message: "The theme changed since revision id $expected; the latest is $latest. Read it again and retry." }
+}
+
+/// Where a new theme's first files come from.
+pub struct Source {
+    files: Vec<FileEntry> = []
+    texts: Map<str, str> = Map.new()
+}
+
+priv fn valid_slug(slug: str) -> bool {
+    if slug.len() == 0 || slug.len() > 64 || slug.starts_with("-") || slug.ends_with("-") || slug.contains("--") { return false }
+    for c in slug.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    true
+}
+
+/// Creates a theme with these files as its draft. It isn't published.
+pub fn create(slug: str, label: str, from: Source, written: Vec<Written>, note: str) needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    if !valid_slug(slug) { fail Invalid { issues: [Issue { code: "invalid_slug", message: "slug must be lowercase letters, numbers and single hyphens, 64 characters or fewer.", field: "slug" }] } }
+    if slug == BUILTIN { fail Refused { message: "$slug is the built-in theme. Pick another slug." } }
+    let taken: str = "A theme named $slug already exists."
+    if stored_themes(slug)?.len() > 0 { fail Refused { message: taken } }
+    // A row left empty by an earlier failure is used again.
+    let _ = Db.run("INSERT INTO themes (slug, label, created_at, updated_at) VALUES (?, ?, $NOW, $NOW) ON CONFLICT (slug) DO NOTHING", [text(slug), text(label)])?
+    let rows = Db.query("SELECT id FROM themes WHERE slug = ?", [text(slug)])?
+    let theme_id = rows[0].int("id")
+    let id = write_revision(theme_id, slug, from.files, from.texts, written, note)?
+    let r = Db.run("UPDATE themes SET draft_revision_id = ?, label = ?, updated_at = $NOW WHERE id = ? AND draft_revision_id IS NULL AND published_revision_id IS NULL", [int(id), text(label), int(theme_id)])?
+    if r.changes == 0 {
+        discard(id)?
+        fail Refused { message: taken }
+    }
+}
+
+/// Saves changes to a theme's draft. Returns the revision they were made on top of. Two saves at
+/// once both survive: the second is redone on top of the first.
+pub fn save(slug: str, changes: Changes) -> Revision needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    for _ in 0..4u64 {
+        let theme = find_theme(slug)?
+        let base = theme.latest()
+        if changes.expected != 0 && base.id != changes.expected { fail stale(changes.expected, base.id) }
+        let written: Vec<Written> = []
+        for w in changes.written { written.push(w.clone()) }
+        let kept: Vec<FileEntry> = []
+        let texts: Map<str, str> = Map.new()
+        if !changes.replace {
+            texts = texts_of(base)?
+            for w in edited(base, texts, changes.edits)? { written.push(w.clone()) }
+            let missing: Vec<str> = []
+            for p in changes.delete { if base.file(p).is_none() { missing.push(p.clone()) } }
+            missing.sort()
+            if missing.len() > 0 { fail Refused { message: "${std.text.join(missing, ", ")} isn't in $slug, so it can't be deleted." } }
+            for f in base.files { if !changes.delete.contains(f.path) { kept.push(f.clone()) } }
+        }
+        let id = write_revision(theme.id, slug, kept, texts, written, changes.note)?
+        let r = Db.run("UPDATE themes SET draft_revision_id = ?, updated_at = $NOW WHERE id = ? AND COALESCE(draft_revision_id, published_revision_id) = ?", [int(id), int(theme.id), int(base.id)])?
+        if r.changes > 0 {
+            if theme.draft is .Some(old) { discard(old.id)? }
+            // What an interrupted save left behind.
+            let _ = Db.run("DELETE FROM theme_revisions WHERE theme_id = ? AND number IS NULL AND created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 hour') AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", [int(theme.id)])?
+            return base
+        }
+        discard(id)?
+    }
+    fail Refused { message: "$slug keeps changing. Read it again and retry." }
+}
+
+pub fn discard_draft(theme: Stored) needs { Db } fails { artery.BindingError } {
+    let .Some(d) = theme.draft else { return }
+    if theme.published.is_none() {
+        // Its slug is free after this.
+        let _ = Db.run("DELETE FROM themes WHERE id = ? AND published_revision_id IS NULL AND draft_revision_id = ?", [int(theme.id), int(d.id)])?
+        return
+    }
+    let _ = Db.run("UPDATE themes SET draft_revision_id = NULL, updated_at = $NOW WHERE id = ? AND draft_revision_id = ?", [int(theme.id), int(d.id)])?
+    discard(d.id)?
+}
+
+// --- Going live ---------------------------------------------------------------------------
+
+/// Checks a revision again before it goes live: the site's own templates may have changed since it
+/// was saved. Reading it also proves that storage has it.
+priv fn refuse_broken(r: Revision, allow_missing: bool) needs { Files } fails { Refused, Invalid } {
+    let bad: Vec<Issue> = []
+    // A missing include may be in a template that is never reached.
+    for i in template_issues(texts_of(r)?) { if !allow_missing || i.code != "missing_template" { bad.push(i.clone()) } }
+    if bad.len() > 0 { fail Invalid { issues: bad } }
+}
+
+/// Makes a draft the published revision.
+pub fn publish(theme: Stored, draft: Revision, note: str) needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    refuse_broken(draft, false)?
+    if note.len() > 0 { let _ = Db.run("UPDATE theme_revisions SET note = substr(?, 1, 500) WHERE id = ? AND number IS NULL", [text(note), int(draft.id)])? }
+    let label = label_of(theme.slug, draft.metadata)
+    let r = Db.run("UPDATE themes SET published_revision_id = draft_revision_id, draft_revision_id = NULL, label = ?, updated_at = $NOW WHERE id = ? AND draft_revision_id = ?", [text(label), int(theme.id), int(draft.id)])?
+    if r.changes == 0 { fail stale(draft.id, find_theme(theme.slug)?.latest().id) }
+}
+
+/// Makes a theme the live one. One that was never published has its draft published first.
+pub fn activate(theme: Stored) needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    let going = theme.latest()
+    if theme.published is .Some(p) {
+        going = p.clone()
+        refuse_broken(p, true)?
+    } else { publish(theme, going, "")? }
+    let r = Db.run("UPDATE site SET active_theme = ? WHERE id = 1 AND EXISTS (SELECT 1 FROM themes WHERE slug = ? AND published_revision_id = ?)", [text(theme.slug), text(theme.slug), int(going.id)])?
+    if r.changes == 0 { fail stale(going.id, find_theme(theme.slug)?.latest().id) }
+}
+
+pub fn activate_builtin() needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("UPDATE site SET active_theme = ? WHERE id = 1", [text(BUILTIN)])?
+}
+
+/// Publishes the files of an older revision again, as a new revision. The history only ever grows,
+/// so a revert can be reverted.
+pub fn revert(theme: Stored, published: Revision, target: Revision, note: str) needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    refuse_broken(target, true)?
+    let why: str = if note.len() > 0 { note.clone() } else { "Revert to revision ${target.number}" }
+    let made = Db.run("INSERT INTO theme_revisions (theme_id, files, metadata, bundle, note, created_at) SELECT theme_id, files, metadata, bundle, substr(?, 1, 500), $NOW FROM theme_revisions WHERE id = ?", [text(why), int(target.id)])?
+    let label = label_of(theme.slug, target.metadata)
+    let r = Db.run("UPDATE themes SET published_revision_id = ?, label = ?, updated_at = $NOW WHERE id = ? AND published_revision_id = ?", [int(made.last_row_id), text(label), int(theme.id), int(published.id)])?
+    if r.changes == 0 {
+        discard(made.last_row_id)?
+        fail Refused { message: "${theme.slug} was published while reverting. Check it and retry." }
+    }
+}

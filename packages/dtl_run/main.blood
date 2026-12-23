@@ -10,7 +10,7 @@ pub layer dtl.Site.Echo: dtl.Site {
         .Some(out)
     }
     fn static_url(path: str) -> str { "/static/${dtl.quote(path, "/")}" }
-    fn theme_static_url(path: str) -> str { "/theme/$path" }
+    fn theme_static_url(prefix: str, path: str) -> str { "/theme/$prefix$path" }
 }
 
 @derive(std.Json)

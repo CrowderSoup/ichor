@@ -1,0 +1,122 @@
+/// Which theme renders a request, and its templates.
+///
+/// A template is looked up in the theme, then in the site's own, then in the built-in theme. When
+/// a stored theme can't be read, the whole request uses the built-in one.
+namespace ichor
+
+pub const BUILTIN: str = "webstead-default-2026"
+
+pub struct Theme {
+    slug: str
+    label: str
+    /// theme.json
+    metadata: str
+    /// The revision's id, or 0 for the built-in theme.
+    revision: i64
+    static_prefix: str
+    /// Template sources by path, for a stored theme.
+    templates: Map<str, str>
+}
+
+pub fn Theme.is_builtin(t: Theme) -> bool { t.revision == 0 }
+
+/// Whether the theme itself has a template. The built-in theme is what others fall back to, so it
+/// never counts as having one.
+pub fn Theme.has(t: Theme, name: str) -> bool { t.templates.contains("templates/$name") }
+
+pub fn static_prefix(revision: i64) -> str {
+    if revision == 0 { "/static/themes/$BUILTIN/static/" } else { "/theme-files/$revision/static/" }
+}
+
+pub fn builtin_theme() -> Theme {
+    Theme { slug: BUILTIN, label: "Webstead Default 2026", metadata: ichor.builtin.theme_file("theme.json") ?? "{}", revision: 0, static_prefix: static_prefix(0), templates: Map.new() }
+}
+
+pub fn bundle_key(sha: str) -> str { "themes/bundles/$sha.json" }
+
+pub fn blob_key(sha: str) -> str { "themes/files/$sha" }
+
+/// A revision's text files: every template, and theme.json. None when storage doesn't have them
+/// or they don't match their checksum.
+pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { Files } {
+    let object = Files.get(bundle_key(sha)) catch { _ => return .None }
+    let .Some(o) = object else { return .None }
+    if sha256_hex(o.body) != sha { return .None }
+    (try std.json.decode<Map<str, str>>(o.text())).ok()
+}
+
+pub fn label_of(slug: str, metadata: str) -> str {
+    let h = dtl.Heap.new()
+    let m = from_json(mut h, metadata)
+    for key in ["label", "name"] {
+        let s = text_at(h, m, key)
+        if s.len() > 0 { return s }
+    }
+    dtl.title(slug.replace("-", " "))
+}
+
+/// The theme of a row with slug, revision_id, metadata and bundle.
+pub fn load_theme(row: artery.Row) -> Option<Theme> needs { Files } {
+    if row.is_null("revision_id") { return .None }
+    let .Some(templates) = read_bundle(row.text("bundle")) else { return .None }
+    let slug = row.text("slug")
+    let metadata = row.text("metadata")
+    let id = row.int("revision_id")
+    .Some(Theme { slug, label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), templates })
+}
+
+/// Where the site's own templates are among the layers: before the built-in theme's when another
+/// theme is active, and after them when it is the active one.
+priv fn source(t: Theme, layer: u64, name: str) -> Option<str> {
+    if t.is_builtin() {
+        return match layer {
+            0 => ichor.builtin.theme_file("templates/$name"),
+            1 => ichor.builtin.site_template(name),
+            _ => .None,
+        }
+    }
+    match layer {
+        0 => t.templates.lookup("templates/$name"),
+        1 => ichor.builtin.site_template(name),
+        2 => ichor.builtin.theme_file("templates/$name"),
+        _ => .None,
+    }
+}
+
+/// The compiled templates of one page.
+pub struct Loaded {
+    library: dtl.Library
+    names: Vec<str>
+    sources: Vec<str>
+}
+
+pub fn Loaded.new() -> Loaded { Loaded { library: dtl.Library.new(), names: [], sources: [] } }
+
+/// Compiles a template and everything it names. False when there is no such template.
+pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool fails { dtl.Error } {
+    let queue: Vec<str> = [name.clone()]
+    let found = false
+    while (try queue.pop()).ok() is .Some(next) {
+        if l.names.contains(next) { continue }
+        l.names.push(next.clone())
+        for layer in 0..3u64 {
+            let .Some(text) = source(t, layer, next) else { continue }
+            if next == name { found = true }
+            let template = dtl.parse(next, layer, text)?
+            for r in template.includes { queue.push(r.name.clone()) }
+            let above: str = if template.extends is .Some(e) { e.name.clone() } else { "" }
+            if above.len() > 0 { queue.push(above.clone()) }
+            l.library.add(move template)
+            l.sources.push(text)
+            // Lower layers only matter to a template that extends its own name.
+            if above != next { break }
+        }
+    }
+    found
+}
+
+/// Whether any template of the page mentions a variable. What none mentions isn't looked up.
+pub fn Loaded.uses(l: Loaded, name: str) -> bool {
+    for s in l.sources { if s.contains(name) { return true } }
+    false
+}

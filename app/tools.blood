@@ -1,0 +1,666 @@
+/// The theme tools, over the theme store. What each is called, takes and says about itself is in
+/// builtin/tools.json.
+///
+/// Every edit goes to a theme's draft, so no tool here can change the live site except
+/// publish_theme, activate_theme and revert_theme. Those take two calls, and their confirm_token
+/// only works for the state the plan described.
+namespace ichor
+
+priv const MAX_READ_CHARS: u64 = 60000
+priv const MAX_READ_BINARY_BYTES: u64 = 200000
+priv const LISTED_CHANGES: u64 = 20
+
+priv const SCAFFOLD_BASE: str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ settings.title }}{% endblock %}</title>
+<link rel="stylesheet" href="{% theme_static 'css/theme.css' %}">
+{% block head %}{% endblock %}
+</head>
+<body>
+{% block content %}{% endblock %}
+</body>
+</html>
+"#
+
+pub fn run_tool(mut who: Caller, name: str) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    match name {
+        "list_themes" => list_themes()?,
+        "get_theme" => get_theme(who)?,
+        "read_theme_file" => read_theme_file(who)?,
+        "get_theme_contract" => "{\"message\":\"What a theme on this site may contain and rely on.\",${dtl.sub(ichor.builtin.contract(), 1, ichor.builtin.contract().len())}",
+        "create_theme_upload" => create_theme_upload(who)?,
+        "create_theme" => create_theme(mut who)?,
+        "save_theme_draft" => save_theme_draft(mut who)?,
+        "discard_theme_draft" => discard_theme_draft(who)?,
+        "publish_theme" => publish_theme(who)?,
+        "activate_theme" => activate_theme(who)?,
+        "revert_theme" => revert_theme(who)?,
+        _ => fail Refused { message: "$name isn't available on this site yet." },
+    }
+}
+
+priv fn Caller.arg(who: Caller, name: str) -> str { text_at(who.h, who.args, name) }
+
+priv fn Caller.items(who: Caller, name: str) -> Vec<dtl.Value> {
+    let list = who.h.get(who.args, name) ?? dtl.Value.None
+    let out: Vec<dtl.Value> = []
+    for i in 0..who.h.list_len(list) { out.push(who.h.at(list, i)) }
+    out
+}
+
+/// A link that shows one revision for a week. 0 is the built-in theme.
+priv fn Caller.preview(who: Caller, revision: i64) -> str { "${who.origin}/?theme_preview=${seal(who.secret, "theme:$revision", who.now + 7 * 86400)}" }
+
+// --- Describing things --------------------------------------------------------------------
+
+priv fn is_digits(s: str) -> bool {
+    for c in s.chars() { if c < '0' || c > '9' { return false } }
+    s.len() > 0 && s.len() < 16
+}
+
+/// The revision that `revision` asks for: draft, published, a number, or else the latest.
+priv fn pick(who: Caller, theme: Stored) -> Revision needs { Db } fails { artery.BindingError, Refused } {
+    let .Some(v) = who.h.get(who.args, "revision") else { return theme.latest() }
+    let which = who.h.show(v)
+    if which == "draft" || which == "published" {
+        let found = if which == "draft" { theme.draft } else { theme.published }
+        if found is .Some(r) { return r.clone() }
+        fail Refused { message: "${theme.slug} has no $which revision." }
+    }
+    if !is_digits(which) { fail Refused { message: "revision must be draft, published, or a revision number." } }
+    let number = std.num.parse_i64(which) ?? 0
+    let found: Vec<Revision> = if number > 0 { published_revisions(theme.id, number)? } else { [] }
+    if found.len() == 0 { fail Refused { message: "${theme.slug} has no published revision $which. get_theme lists recent ones." } }
+    found[0].clone()
+}
+
+priv fn describe(theme: Stored, r: Revision) -> str {
+    if theme.draft is .Some(d) { if d.id == r.id { return "draft" } }
+    "revision ${r.number}"
+}
+
+priv fn nullable(s: str) -> str { if s.len() > 0 { quoted(s) } else { "null" } }
+
+priv fn revision_row(r: Revision) -> Obj {
+    let o = Obj.new()
+    o.int("id", r.id)
+    o.raw("revision", if r.number > 0 { "${r.number}" } else { "null" })
+    o.text("note", r.note)
+    o.text("created_at", r.created_at)
+    o.raw("published_at", nullable(r.published_at))
+    o
+}
+
+priv fn file_rows(files: Vec<FileEntry>) -> str {
+    let out: Vec<str> = []
+    for f in files {
+        let o = Obj.new()
+        o.text("path", f.path)
+        o.int("bytes", f.size.to_i64())
+        o.text("sha256", f.sha256)
+        out.push(o.done())
+    }
+    array(out)
+}
+
+priv fn summarize_theme(mut o: Obj, slug: str, metadata: str, active: str) {
+    let h = dtl.Heap.new()
+    let m = from_json(mut h, metadata)
+    o.text("slug", slug)
+    o.text("label", label_of(slug, metadata))
+    for key in ["author", "version"] { o.raw(key, dtl.json_text(h, h.get(m, key) ?? dtl.Value.None)) }
+    o.bool("active", slug == active)
+    o.bool("builtin", slug == BUILTIN)
+}
+
+/// Which files differ between two revisions, sorted.
+priv struct Diff {
+    added: Vec<str> = []
+    changed: Vec<str> = []
+    deleted: Vec<str> = []
+}
+
+priv fn diff(before: Option<Revision>, after: Revision) -> Diff {
+    let d = Diff {}
+    let old: Map<str, str> = Map.new()
+    if before is .Some(b) { for f in b.files { old.insert(f.path.clone(), f.sha256.clone()) } }
+    let new: Map<str, bool> = Map.new()
+    for f in after.files {
+        new.insert(f.path.clone(), true)
+        if old.lookup(f.path) is .Some(sha) { if sha != f.sha256 { d.changed.push(f.path.clone()) } } else { d.added.push(f.path.clone()) }
+    }
+    for p in old.keys() { if !new.contains(p) { d.deleted.push(p.clone()) } }
+    d.added.sort()
+    d.changed.sort()
+    d.deleted.sort()
+    d
+}
+
+priv fn Diff.json(d: Diff) -> str { "{\"added\":${text_array(d.added)},\"changed\":${text_array(d.changed)},\"deleted\":${text_array(d.deleted)}}" }
+
+priv fn some_of(paths: Vec<str>, verb: str) -> str {
+    let shown: Vec<str> = []
+    for p in paths { if shown.len() < LISTED_CHANGES { shown.push(p.clone()) } }
+    let more: str = if paths.len() > LISTED_CHANGES { " and ${paths.len() - LISTED_CHANGES} more" } else { "" }
+    "${paths.len()} $verb (${std.text.join(shown, ", ")}$more)"
+}
+
+priv fn Diff.words(d: Diff) -> str {
+    let parts: Vec<str> = []
+    if d.added.len() > 0 { parts.push(some_of(d.added, "added")) }
+    if d.changed.len() > 0 { parts.push(some_of(d.changed, "changed")) }
+    if d.deleted.len() > 0 { parts.push(some_of(d.deleted, "deleted")) }
+    if parts.len() == 0 { "no files differ" } else { std.text.join(parts, "; ") }
+}
+
+// --- Reading ------------------------------------------------------------------------------
+
+priv fn list_themes() -> str needs { Db } fails { artery.BindingError } {
+    let active = active_slug()?
+    let first = Obj.new()
+    summarize_theme(mut first, BUILTIN, builtin_theme().metadata, active)
+    let rows: Vec<str> = [first.done()]
+    for t in stored_themes("")? {
+        let o = Obj.new()
+        let shown = if t.published is .Some(p) { p.clone() } else { t.latest() }
+        summarize_theme(mut o, t.slug, shown.metadata, active)
+        o.raw("published_revision", if t.published is .Some(p) { "${p.number}" } else { "null" })
+        o.bool("has_draft", t.draft.is_some())
+        rows.push(o.done())
+    }
+    let o = Obj.new()
+    o.text("message", "${rows.len()} theme(s). $active is active.")
+    o.text("active_theme", active)
+    o.raw("themes", array(rows))
+    o.done()
+}
+
+priv fn get_theme(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let active = active_slug()?
+    let o = Obj.new()
+    if slug == BUILTIN {
+        let metadata = builtin_theme().metadata
+        summarize_theme(mut o, slug, metadata, active)
+        o.text("message", "$slug is the built-in theme. It is read-only; create_theme can copy it.")
+        o.raw("theme_json", metadata)
+        o.raw("files", file_rows(files_of(ichor.builtin.manifest())))
+        o.text("preview_url", who.preview(0))
+        return o.done()
+    }
+    let theme = find_theme(slug)?
+    let r = pick(who, theme)?
+    let shown = describe(theme, r)
+    summarize_theme(mut o, slug, r.metadata, active)
+    let state: str = if slug == active { "the active theme" } else { "not the active theme" }
+    o.text("message", "$slug is $state. Showing its $shown.${if theme.draft.is_some() { " It has an unpublished draft." } else { "" }}")
+    o.text("showing", shown)
+    o.raw("theme_json", r.metadata)
+    o.raw("published", if theme.published is .Some(p) { revision_row(p).done() } else { "null" })
+    let draft: str = "null"
+    if theme.draft is .Some(d) {
+        let row = revision_row(d)
+        row.raw("changes", diff(theme.published, d).json())
+        draft = row.done()
+    }
+    o.raw("draft", draft)
+    let recent: Vec<str> = []
+    for x in published_revisions(theme.id, 0)? { recent.push(revision_row(x).done()) }
+    o.raw("revisions", array(recent))
+    o.raw("files", file_rows(r.files))
+    o.text("static_url", "${who.origin}${static_prefix(r.id)}")
+    o.text("preview_url", who.preview(r.id))
+    o.done()
+}
+
+priv fn read_theme_file(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let path = who.arg("path")
+    let source: str = "built-in theme"
+    let content: Vec<u8> = []
+    if slug == BUILTIN {
+        let .Some(s) = ichor.builtin.theme_file(path) else { fail Refused { message: "$path isn't in $slug. get_theme lists its files." } }
+        content = std.bytes.of_str(s)
+    } else {
+        let theme = find_theme(slug)?
+        let r = pick(who, theme)?
+        source = describe(theme, r)
+        if r.file(path).is_none() { fail Refused { message: "$path isn't in the $source of $slug. get_theme lists its files." } }
+        content = read_file(r, path)?
+    }
+    let o = Obj.new()
+    o.text("slug", slug)
+    o.text("path", path)
+    o.text("source", source)
+    o.int("bytes", content.len().to_i64())
+    o.text("sha256", sha256_hex(content))
+    let .Some(s) = (try std.text.from_utf8_slice(content)).ok() else {
+        if content.len() > MAX_READ_BINARY_BYTES {
+            let hint: str = if path.starts_with("static/") { " Download it from static_url in get_theme." } else { "" }
+            fail Refused { message: "$path is a binary file of ${content.len()} bytes, too large to read here.$hint" }
+        }
+        o.text("message", "Read $path ($source), ${content.len()} bytes of binary.")
+        o.text("content_base64", std.enc.base64_str(content, .Standard))
+        return o.done()
+    }
+    let start: u64 = if who.h.get(who.args, "start_line") is .Some(.Int(n)) { n.to_u64() } else { 1 }
+    let count: u64 = if who.h.get(who.args, "line_count") is .Some(.Int(n)) { n.to_u64() } else { 1000000000 }
+    // Split on \n alone, as line numbers in errors do.
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    while from < s.len() {
+        let end = if (try s.find_from("\n", from)).ok() is .Some(e) { e + 1 } else { s.len() }
+        lines.push(dtl.sub(s, from, end))
+        from = end
+    }
+    if start > std.num.max(lines.len(), 1) { fail Refused { message: "$path has ${lines.len()} lines, so there is no line $start." } }
+    let shown: str = ""
+    let size: u64 = 0
+    let taken: u64 = 0
+    let cut = false
+    while taken < count && start - 1 + taken < lines.len() {
+        let line = lines[start - 1 + taken].clone()
+        let n = dtl.chars(line).len()
+        if taken > 0 && size + n > MAX_READ_CHARS { break }
+        if n > MAX_READ_CHARS {
+            line = dtl.from_chars(dtl.chars(line), 0, MAX_READ_CHARS)
+            cut = true
+        }
+        shown.push(line)
+        size += n
+        taken += 1
+    }
+    let end = start + taken - 1
+    o.text("message", "Read lines $start-$end of ${lines.len()} in $path ($source).${if cut { " Line $start is too long, so its end is left out." } else { "" }}")
+    o.text("content", shown)
+    o.int("start_line", start.to_i64())
+    o.int("total_lines", lines.len().to_i64())
+    if end < lines.len() { o.int("next_line", end.to_i64() + 1) }
+    o.done()
+}
+
+// --- Writing drafts -----------------------------------------------------------------------
+
+priv fn create_theme_upload(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    // Expired uploads go first, their files too.
+    for row in Db.query("SELECT id FROM uploads WHERE expires_at <= $NOW LIMIT 20", [])? {
+        Files.delete("uploads/${row.text("id")}")?
+        let _ = Db.run("DELETE FROM uploads WHERE id = ?", [text(row.text("id"))])?
+    }
+    let waiting = Db.query("SELECT COUNT(*) AS n, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+10 minutes') AS until FROM uploads", [])?
+    if waiting[0].int("n") >= MAX_FILES.to_i64() { fail Refused { message: "$MAX_FILES uploads are already waiting. Save them into a draft, or let them expire." } }
+    let until = waiting[0].text("until")
+    let _ = Db.run("INSERT INTO uploads (id, token_id, expires_at) VALUES (?, ?, ?)", [text(who.nonce), int(who.token_id), text(until)])?
+    let o = Obj.new()
+    o.text("message", "PUT one file to url, then use upload_id.")
+    o.text("upload_id", who.nonce)
+    o.text("url", "${who.origin}/mcp/uploads/${seal(who.secret, "upload:${who.nonce}", who.now + 600)}")
+    o.text("method", "PUT")
+    o.text("expires_at", until)
+    o.int("max_bytes", MAX_FILE_BYTES.to_i64())
+    o.done()
+}
+
+/// The files of `files`, with their contents. Adds the uploads among them to `used`.
+priv fn written_files(who: Caller, mut used: Vec<str>) -> Vec<Written> needs { Db, Files } fails { artery.BindingError, Refused } {
+    let out: Vec<Written> = []
+    let seen: Vec<str> = []
+    for f in who.items("files") {
+        let path = text_at(who.h, f, "path")
+        if seen.contains(path) { fail Refused { message: "$path is listed twice." } }
+        seen.push(path.clone())
+        let ways: Vec<str> = []
+        for key in ["text", "content_base64", "upload_id"] { if who.h.get(f, key).is_some() { ways.push(key.clone()) } }
+        if ways.len() != 1 { fail Refused { message: "$path needs exactly one of text, content_base64 or upload_id." } }
+        let given = text_at(who.h, f, ways[0])
+        if ways[0] == "text" {
+            out.push(Written { path, bytes: std.bytes.of_str(given) })
+            continue
+        }
+        if ways[0] == "content_base64" {
+            let bytes = std.enc.base64_decode_vec(given, .Standard) catch { _ => fail Refused { message: "$path: content_base64 isn't valid base64." } }
+            out.push(Written { path, bytes })
+            continue
+        }
+        if used.contains(given) { fail Refused { message: "Each upload_id can be used for one file only." } }
+        // Another token's upload is reported as unknown.
+        let rows = Db.query("SELECT size FROM uploads WHERE id = ? AND token_id = ? AND expires_at > $NOW", [text(given), int(who.token_id)])?
+        if rows.len() == 0 { fail Refused { message: "upload_id $given is unknown, expired or already used. Upload the file again." } }
+        let found: Option<artery.Object> = if rows[0].is_null("size") { .None } else { Files.get("uploads/$given")? }
+        let .Some(o) = found else { fail Refused { message: "Nothing has been sent to upload_id $given yet. PUT the file to its url first." } }
+        out.push(Written { path, bytes: o.body })
+        used.push(given)
+    }
+    out
+}
+
+/// Uploads are for one use. A mistake in another file doesn't use them up.
+priv fn forget_uploads(used: Vec<str>) needs { Db, Files } fails { artery.BindingError } {
+    for id in used {
+        let _ = Db.run("DELETE FROM uploads WHERE id = ?", [text(id)])?
+        Files.delete("uploads/$id")?
+    }
+}
+
+priv fn issue_text(issues: Vec<Issue>) -> str {
+    let out: Vec<str> = []
+    for i in issues { out.push(if i.hint.len() > 0 { "${i.message} ${i.hint}" } else { i.message.clone() }) }
+    std.text.join(out, " ")
+}
+
+priv fn invalid(slug: str, issues: Vec<Issue>) -> str {
+    let rows: Vec<str> = []
+    for i in issues {
+        let r = Obj.new()
+        r.text("code", i.code)
+        // The others name a key in theme.json, or the slug argument.
+        r.raw("file", if i.field == META || i.field.contains("/") { quoted(i.field) } else { "null" })
+        r.raw("line", if i.line > 0 { "${i.line}" } else { "null" })
+        r.raw("field", nullable(i.field))
+        r.text("message", i.message)
+        r.raw("hint", nullable(i.hint))
+        rows.push(r.done())
+    }
+    let o = Obj.new()
+    o.text("message", "Nothing changed. $slug would be invalid: ${issue_text(issues)}")
+    o.text("slug", slug)
+    o.bool("changed", false)
+    o.bool("valid", false)
+    o.raw("issues", array(rows))
+    o.done()
+}
+
+priv fn saved(who: Caller, slug: str, base: Option<Revision>, message: str) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let draft = find_theme(slug)?.latest()
+    let d = diff(base, draft)
+    let touched: Vec<FileEntry> = []
+    let total: u64 = 0
+    for f in draft.files {
+        total += f.size
+        if d.added.contains(f.path) || d.changed.contains(f.path) { touched.push(f.clone()) }
+    }
+    let preview = who.preview(draft.id)
+    let o = Obj.new()
+    o.text("message", "$message The live site hasn't changed. Preview: $preview")
+    o.text("slug", slug)
+    o.bool("changed", true)
+    o.bool("valid", true)
+    o.raw("issues", "[]")
+    o.int("draft_id", draft.id)
+    o.raw("files", file_rows(touched))
+    o.raw("deleted", text_array(d.deleted))
+    o.raw("total", "{\"files\":${draft.files.len()},\"bytes\":$total}")
+    o.text("preview_url", preview)
+    o.done()
+}
+
+/// theme.json with another label and slug.
+priv fn renamed(metadata: str, slug: str, label: str) -> Option<str> {
+    let h = dtl.Heap.new()
+    let m = from_json(mut h, metadata)
+    if !(m is .Dict(_)) { return .None }
+    set_text(mut h, m, "label", label.clone())
+    set_text(mut h, m, "slug", slug.clone())
+    .Some(pretty(h, m, 0))
+}
+
+/// JSON with two spaces for each level.
+priv fn pretty(h: dtl.Heap, v: dtl.Value, depth: u64) -> str {
+    let pad: str = "\n"
+    for _ in 0..depth { pad.push("  ") }
+    let parts: Vec<str> = []
+    match v {
+        .Dict(id) => {
+            for k in h.dicts[id].keys() { parts.push("$pad  ${quoted(k)}: ${pretty(h, h.dicts[id].lookup(k) ?? dtl.Value.None, depth + 1)}") }
+            if parts.len() == 0 { "{}" } else { "{${std.text.join(parts, ",")}$pad}" }
+        }
+        .List(id) => {
+            for x in h.lists[id] { parts.push("$pad  ${pretty(h, x, depth + 1)}") }
+            if parts.len() == 0 { "[]" } else { "[${std.text.join(parts, ",")}$pad]" }
+        }
+        .Str(_) | .Safe(_) => quoted(h.str_of(v)),
+        _ => dtl.json_text(h, v),
+    }
+}
+
+/// An invalid theme isn't an error: the answer lists everything that is wrong with it.
+priv fn create_theme(mut who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let words: str = std.text.join(dtl.words_of(who.arg("label")), " ")
+    let letters = dtl.chars(words)
+    let label = dtl.from_chars(letters, 0, std.num.min(letters.len(), 200))
+    if label.len() == 0 { fail Refused { message: "label must not be empty." } }
+    let source = who.arg("copy_from")
+    let used: Vec<str> = []
+    let written = written_files(who, mut used)?
+    let has_meta = false
+    for w in written { if w.path == META { has_meta = true } }
+    let from = Source {}
+    let metadata: str = "{\n  \"slug\": ${quoted(slug)},\n  \"label\": ${quoted(label)},\n  \"version\": \"0.1.0\"\n}"
+    if source == BUILTIN {
+        // Its static files are only in the program until now.
+        for f in files_of(ichor.builtin.manifest()) {
+            let s = ichor.builtin.theme_file(f.path) ?? ""
+            if is_bundled(f.path) { from.texts.insert(f.path.clone(), s) }
+            else { let _ = Files.put(blob_key(f.sha256), s, content_type(f.path))? }
+            from.files.push(f.clone())
+        }
+    } else if source.len() > 0 {
+        let theme = find_theme(source)?
+        let r = if theme.published is .Some(p) { p.clone() } else { theme.latest() }
+        from.texts = texts_of(r)?
+        for f in r.files { from.files.push(f.clone()) }
+    } else if written.len() == 0 {
+        written.push(Written { path: "templates/base.html", bytes: std.bytes.of_str(SCAFFOLD_BASE) })
+        written.push(Written { path: "static/css/theme.css", bytes: std.bytes.of_str("/* theme */\n") })
+    }
+    if from.texts.lookup(META) is .Some(s) { metadata = renamed(s, slug, label) ?? metadata }
+    if !has_meta { written.push(Written { path: META, bytes: std.bytes.of_str("$metadata\n") }) }
+    let problem: Vec<Issue> = []
+    create(slug, label, from, written, who.arg("note")) catch {
+        Invalid { issues } => { for i in issues { problem.push(i.clone()) } }
+        Refused { message } => fail Refused { message: message.clone() },
+        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+    }
+    if problem.len() > 0 { return invalid(slug, problem) }
+    forget_uploads(used)?
+    let copied: str = if source.len() > 0 { " from $source" } else { "" }
+    saved(who, slug, .None, "Created $slug ($label)$copied as a draft.")?
+}
+
+priv fn save_theme_draft(mut who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let _ = find_theme(slug)?
+    let changes = Changes { replace: who.arg("mode") == "replace", note: who.arg("note") }
+    if who.h.get(who.args, "expected_base") is .Some(.Int(n)) { changes.expected = if n == 0 { -1 } else { n } }
+    for d in who.items("delete") { changes.delete.push(who.h.str_of(d)) }
+    for e in who.items("edits") {
+        changes.edits.push(Edit { path: text_at(who.h, e, "path"), find: text_at(who.h, e, "find"), replace: text_at(who.h, e, "replace"), all: true_at(who.h, e, "replace_all") })
+    }
+    let files = who.items("files")
+    if files.len() == 0 && changes.edits.len() == 0 && changes.delete.len() == 0 { fail Refused { message: "Nothing to save. Pass files, edits or delete." } }
+    if changes.replace && (changes.edits.len() > 0 || changes.delete.len() > 0) { fail Refused { message: "mode=replace takes only files, because they become the whole theme." } }
+    let paths: Vec<str> = []
+    for f in files { paths.push(text_at(who.h, f, "path")) }
+    let twice: Vec<str> = []
+    for e in changes.edits { if (paths.contains(e.path) || changes.delete.contains(e.path)) && !twice.contains(e.path) { twice.push(e.path.clone()) } }
+    twice.sort()
+    if twice.len() > 0 { fail Refused { message: "${std.text.join(twice, ", ")} is in edits and also in files or delete." } }
+    for p in paths { if changes.delete.contains(p) { return invalid(slug, [Issue { code: "changed_and_deleted", message: "$p is both changed and deleted.", field: p.clone() }]) } }
+    let used: Vec<str> = []
+    changes.written = written_files(who, mut used)?
+    let problem: Vec<Issue> = []
+    let base: Option<Revision> = .None
+    try { base = .Some(save(slug, changes)?) } catch {
+        Invalid { issues } => { for i in issues { problem.push(i.clone()) } }
+        Refused { message } => fail Refused { message: message.clone() },
+        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+    }
+    if problem.len() > 0 { return invalid(slug, problem) }
+    forget_uploads(used)?
+    saved(who, slug, base, "Saved the draft of $slug.")?
+}
+
+priv fn discard_theme_draft(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let theme = find_theme(who.arg("slug"))?
+    let o = Obj.new()
+    if theme.draft.is_none() { o.text("message", "${theme.slug} has no draft. Nothing changed.") } else {
+        discard_draft(theme)?
+        let left: str = if theme.published is .Some(p) { "Revision ${p.number} is still published." } else { "It was never published, so the theme is gone." }
+        o.text("message", "Discarded the draft of ${theme.slug}. $left")
+    }
+    o.text("slug", theme.slug)
+    o.bool("discarded", theme.draft.is_some())
+    o.done()
+}
+
+// --- Going live ---------------------------------------------------------------------------
+
+/// What a confirm_token signs: this token, this tool, these arguments, and what the plan saw.
+priv fn confirm_message(who: Caller, name: str, state: str) -> str {
+    let parts: Vec<str> = []
+    if who.args is .Dict(id) {
+        for k in who.h.dicts[id].keys() { if k != "confirm_token" { parts.push("${quoted(k)}:${dtl.json_text(who.h, who.h.get(who.args, k) ?? dtl.Value.None)}") } }
+    }
+    parts.sort()
+    "confirm:${sha256_hex("${who.token_id}\n$name\n${std.text.join(parts, ",")}\n$state")}"
+}
+
+/// None when the call may go ahead, otherwise the plan to show.
+priv fn waiting(who: Caller, name: str, state: str, plan: str, message: str, preview: str) -> Option<str> fails { Refused } {
+    let signed = confirm_message(who, name, state)
+    let given = who.arg("confirm_token")
+    if given.len() > 0 {
+        if unseal(who.secret, given, who.now) is .Some(m) { if m == signed { return .None } }
+        fail Refused { message: "confirm_token is expired, or doesn't match these arguments or what they would change now. Call again without confirm_token to get a fresh plan and token." }
+    }
+    let o = Obj.new()
+    o.text("message", "Nothing changed yet. $message Preview: $preview To go ahead, call $name again with the same arguments plus confirm_token.")
+    o.raw("plan", plan)
+    o.text("preview_url", preview)
+    o.text("confirm_token", seal(who.secret, signed, who.now + 600))
+    .Some(o.done())
+}
+
+/// What stopped a theme from going live, as one message.
+priv fn unchanged(message: str) -> Refused { Refused { message: "Nothing changed: $message" } }
+
+priv fn publish_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let theme = find_theme(slug)?
+    let .Some(draft) = theme.draft else { fail Refused { message: "$slug has no draft to publish. save_theme_draft makes one." } }
+    let live = slug == active_slug()?
+    let changes = diff(theme.published, draft)
+    let old: i64 = if theme.published is .Some(p) { p.number } else { 0 }
+    let old_id: i64 = if theme.published is .Some(p) { p.id } else { 0 }
+    let effect: str = if live { "$slug is the active theme, so this changes the live site at once." } else { "$slug isn't the active theme, so the live site doesn't change." }
+    let plan = Obj.new()
+    plan.text("action", "publish")
+    plan.text("slug", slug)
+    plan.bool("changes_live_site", live)
+    plan.raw("replaces_revision", if old > 0 { "$old" } else { "null" })
+    plan.raw("files", changes.json())
+    if waiting(who, "publish_theme", "${draft.id},$old_id,$live", plan.done(), "This would publish the draft of $slug: ${changes.words()}. $effect", who.preview(draft.id))? is .Some(w) { return w }
+    publish(theme, draft, who.arg("note")) catch {
+        Invalid { issues } => fail unchanged(issue_text(issues)),
+        Refused { message } => fail unchanged(message),
+        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+    }
+    let now = find_theme(slug)?
+    let .Some(r) = now.published else { fail Refused { message: "$slug was published, and then changed again. get_theme shows where it is now." } }
+    let undo: str = if old > 0 { " To undo it, call revert_theme with revision $old." } else { "" }
+    let what: str = if live { " It is live now." } else { " The live site didn't change; activate_theme makes this theme live." }
+    let o = Obj.new()
+    o.text("message", "Published $slug as revision ${r.number}.$what$undo")
+    o.text("slug", slug)
+    o.bool("live", live)
+    o.raw("published", revision_row(r).done())
+    o.done()
+}
+
+priv fn activate_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let current = active_slug()?
+    let theme = if slug == BUILTIN { Stored { id: 0, slug: slug.clone(), published: .None, draft: .None } } else { find_theme(slug)? }
+    let o = Obj.new()
+    if slug == current && (slug == BUILTIN || theme.published.is_some()) {
+        o.text("message", "$slug is already the active theme. Nothing changed.")
+        o.text("slug", slug)
+        o.bool("active", true)
+        return o.done()
+    }
+    let going: str = "the built-in theme"
+    let draft: str = "none"
+    let revision: i64 = 0
+    if theme.published is .Some(p) {
+        going = "revision ${p.number} of $slug"
+        revision = p.id
+        if theme.draft.is_some() { draft = "stays unpublished" }
+    } else if theme.draft is .Some(d) {
+        going = "$slug, publishing its draft as revision 1"
+        revision = d.id
+        draft = "published"
+    }
+    let unpublished: str = if draft == "stays unpublished" { " Its newer draft stays a draft; to use that, call publish_theme first." } else { "" }
+    let plan = Obj.new()
+    plan.text("action", "activate")
+    plan.text("from", current)
+    plan.text("to", slug)
+    plan.bool("changes_live_site", true)
+    plan.text("draft", draft)
+    if waiting(who, "activate_theme", "$revision,$current", plan.done(), "This would change the live site from $current to $going.$unpublished", who.preview(revision))? is .Some(w) { return w }
+    if slug == BUILTIN { activate_builtin()? } else {
+        activate(theme) catch {
+            Invalid { issues } => fail unchanged(issue_text(issues)),
+            Refused { message } => fail unchanged(message),
+            artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+        }
+    }
+    let undo: str = if current != slug { " To undo it, activate $current again." } else { "" }
+    o.text("message", "$slug is live now.$undo$unpublished")
+    o.text("slug", slug)
+    o.bool("active", true)
+    o.text("replaced", current)
+    o.done()
+}
+
+priv fn revert_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+    let slug = who.arg("slug")
+    let theme = find_theme(slug)?
+    let target = pick(who, theme)?
+    let number = target.number
+    let .Some(published) = theme.published else { fail Refused { message: "$slug has no published revision." } }
+    let o = Obj.new()
+    if target.id == published.id {
+        o.text("message", "Revision $number is already the published one. Nothing changed.")
+        o.text("slug", slug)
+        return o.done()
+    }
+    let live = slug == active_slug()?
+    let changes = diff(theme.published, target)
+    let effect: str = if live { "This changes the live site at once." } else { "The live site doesn't change." }
+    let draft: str = if theme.draft.is_some() { " Its draft is left alone." } else { "" }
+    let plan = Obj.new()
+    plan.text("action", "revert")
+    plan.text("slug", slug)
+    plan.bool("changes_live_site", live)
+    plan.int("from_revision", published.number)
+    plan.int("to_revision", number)
+    plan.raw("files", changes.json())
+    if waiting(who, "revert_theme", "${target.id},${published.id},$live", plan.done(), "This would replace revision ${published.number} of $slug with the files of revision $number: ${changes.words()}. $effect$draft", who.preview(target.id))? is .Some(w) { return w }
+    revert(theme, published, target, who.arg("note")) catch {
+        Invalid { issues } => fail unchanged(issue_text(issues)),
+        Refused { message } => fail unchanged(message),
+        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+    }
+    let now = find_theme(slug)?
+    let .Some(r) = now.published else { fail Refused { message: "$slug was reverted, and then changed again. get_theme shows where it is now." } }
+    o.text("message", "$slug is back to the files of revision $number, published as revision ${r.number}.${if live { " It is live now." } else { "" }}")
+    o.text("slug", slug)
+    o.bool("live", live)
+    o.raw("published", revision_row(r).done())
+    o.done()
+}

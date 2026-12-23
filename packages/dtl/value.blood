@@ -71,6 +71,13 @@ pub fn Heap.get(h: Heap, d: Value, key: str) -> Option<Value> {
     }
 }
 
+/// The list to loop over for an object that stands for one, like a page of posts: its `__iter__`.
+/// Any other value is itself.
+pub fn Heap.listed(h: Heap, v: Value) -> Value {
+    if v is .Dict(id) { return h.dicts[id].lookup("__iter__") ?? v }
+    v
+}
+
 pub fn Heap.list_len(h: Heap, v: Value) -> u64 {
     match v {
         .List(id) => h.lists[id].len(),
@@ -106,7 +113,7 @@ pub fn Heap.truthy(h: Heap, v: Value) -> bool {
         .Safe(id) => h.texts[id].len() > 0,
         .Date(_) => true,
         .List(id) => h.lists[id].len() > 0,
-        .Dict(id) => h.dicts[id].len() > 0,
+        .Dict(id) => if h.dicts[id].lookup("__iter__") is .Some(own) { h.list_len(own) > 0 } else { h.dicts[id].len() > 0 },
     }
 }
 

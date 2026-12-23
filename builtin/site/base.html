@@ -1,0 +1,48 @@
+{% load static author %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ settings.title }}{% block title %}{% endblock %}</title>
+    {% if settings.favicon_id %}
+    <link rel="icon" href="{{ settings.favicon.file.url }}" />
+    {% else %}
+    <link rel="icon" href="{% static 'favicon.svg' %}" />
+    {% endif %}
+    {% if feed_url %}
+    <link rel="alternate" type="application/rss+xml" href="{{ feed_url }}" title="{{ settings.title }} RSS" />
+    {% endif %}
+    {% block head %}{% endblock %}
+  </head>
+  <body>
+    <header>
+      <p><a href="/">{{ settings.title }}</a></p>
+      {% if settings.tagline %}
+      <p>{{ settings.tagline }}</p>
+      {% endif %}
+      {% if menu_items %}
+      <nav aria-label="Main navigation">
+        {% for item in menu_items %}
+        <a href="{{ item.url }}">{{ item.text }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </header>
+
+    <main id="content">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer>
+      <p>© {% now "Y" %} {% author_hcard_name %}</p>
+      {% if footer_menu_items %}
+      <nav aria-label="Footer navigation">
+        {% for item in footer_menu_items %}
+        <a href="{{ item.url }}">{{ item.text }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </footer>
+  </body>
+</html>

@@ -38,7 +38,7 @@ pub fn escape(s: str) -> str {
     out
 }
 
-priv fn unescape(s: str) -> str {
+pub fn unescape(s: str) -> str {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&")
 }
 
@@ -103,8 +103,12 @@ pub fn words_of(s: str) -> Vec<str> {
 
 priv fn combining(c: u32) -> bool { (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x20d0 && c <= 0x20ff) || c == 0xfe20 }
 
-pub fn truncate_chars(s: str, limit: i64) -> str {
+pub fn truncate_chars(s: str, limit: i64) -> str { truncate_with(s, limit, "…") }
+
+/// At most `limit` characters, the last of which are `mark` when some were cut.
+pub fn truncate_with(s: str, limit: i64, mark: str) -> str {
     if limit <= 0 { return "" }
+    let mark_len = chars(mark).len()
     let c = chars(s)
     let most = limit.to_u64()
     let seen: u64 = 0
@@ -112,10 +116,10 @@ pub fn truncate_chars(s: str, limit: i64) -> str {
     for i in 0..c.len() {
         if combining(c[i]) { continue }
         seen += 1
-        if end.is_none() && seen > most - 1 { end = .Some(i) }
+        if end.is_none() && seen + mark_len > most { end = .Some(i) }
         if seen > most {
             let short = from_chars(c, 0, end ?? 0)
-            if !short.ends_with("…") { short.push("…") }
+            if !short.ends_with(mark) { short.push(mark) }
             return short
         }
     }
@@ -649,4 +653,17 @@ pub fn printf(spec: str, text: str, repr: str, whole: Option<i64>, decimal: Opti
         else if zero && numeric { "$sign${"0".repeat(gap)}$body" }
         else { "${" ".repeat(gap)}$sign$body" }
     .Some("$shown$rest")
+}
+
+/// Escapes text for XML, leaving quotes.
+pub fn escape_xml(s: str) -> str {
+    let out: str = std.text.with_capacity(s.len() + 16)
+    for c in s.chars() {
+        if c == '&' { out.push("&amp;") }
+        else if c == '<' { out.push("&lt;") }
+        else if c == '>' { out.push("&gt;") }
+        // XML has no way to write other control characters.
+        else if c >= 32 || c == '\n' || c == '\t' || c == '\r' { out.push_scalar(c) }
+    }
+    out
 }

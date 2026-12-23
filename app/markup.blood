@@ -1,0 +1,102 @@
+/// Markdown, as posts and pages use it.
+namespace ichor
+
+pub struct Heading {
+    level: i64
+    id: str
+    title: str
+}
+
+pub struct Rendered {
+    html: str
+    toc: Vec<Heading>
+}
+
+/// The site's owner writes the Markdown, so its HTML goes through as it is.
+pub fn markdown(source: str) -> str {
+    let options = md.Options.commonmark()
+    options.unsafe_html = true
+    md.to_html_with(source, options).trim()
+}
+
+/// Markdown with an id on every heading. `prefix` keeps ids apart when a page shows several posts.
+pub fn markdown_with_ids(source: str, prefix: str) -> Rendered {
+    let html = markdown(source)
+    let out: str = ""
+    let toc: Vec<Heading> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i + 4 <= html.len() {
+        let level = if html.byte(i) == '<' && html.byte(i + 1) == 'h' && html.byte(i + 3) == '>' { html.byte(i + 2) } else { 0u8 }
+        if level < '1' || level > '6' {
+            i += 1
+            continue
+        }
+        let n = (level - '0').to_i64()
+        let .Some(end) = (try html.find_from("</h$n>", i)).ok() else { break }
+        let title = dtl.unescape(dtl.strip_tags(dtl.sub(html, i + 4, end))).trim()
+        let base: str = "$prefix${slug_unicode(title)}"
+        let id = base.clone()
+        let again: u64 = 1
+        while taken(toc, id) {
+            id = "${base}_$again"
+            again += 1
+        }
+        out.push(html[start..i])
+        out.push("<h$n id=\"${dtl.escape(id)}\">")
+        toc.push(Heading { level: n, id, title })
+        start = i + 4
+        i = end
+    }
+    out.push(html[start..html.len()])
+    Rendered { html: out, toc }
+}
+
+priv fn taken(toc: Vec<Heading>, id: str) -> bool {
+    for h in toc { if h.id == id { return true } }
+    false
+}
+
+/// `slugify(allow_unicode=True)`, or "section" when nothing is left.
+priv fn slug_unicode(s: str) -> str {
+    let out: str = ""
+    for c in s.lower().chars() {
+        if c == '_' || std.text.is_alphabetic(c) || (c >= '0' && c <= '9') { out.push_scalar(c) }
+        else if (c == '-' || std.text.is_whitespace(c)) && !out.ends_with("-") { out.push("-") }
+    }
+    let clean: str = out.trim_bytes({ b => b == '-' || b == '_' })
+    if clean.len() == 0 { "section" } else { clean }
+}
+
+/// The text of some HTML, without its tags.
+pub fn plain(html: str) -> str { dtl.unescape(dtl.strip_tags(html)).trim() }
+
+/// The start of some Markdown as text, for link previews. Entities stay as they are.
+pub fn summarize(source: str, limit: i64) -> str {
+    if source.len() == 0 { return "" }
+    dtl.truncate_with(dtl.strip_tags(markdown(source)).trim(), limit, "...")
+}
+
+/// Release notes without what GitHub writes around the changes.
+pub fn without_boilerplate(source: str) -> str {
+    let out: Vec<str> = []
+    for line in source.split("\n") {
+        if line.starts_with("**Full Changelog**:") { out.push("") ; continue }
+        if line.starts_with("* @") && line.contains(" made their first contribution in ") { out.push("") ; continue }
+        if line.starts_with("#") {
+            let title: str = line.trim_bytes({ b => b == '#' || b == ' ' }).lower().replace("’", "'")
+            if title == "what's changed" || title == "new contributors" { out.push("") ; continue }
+        }
+        if (try line.rfind(" by @")).ok() is .Some(at) {
+            let words = dtl.words_of(dtl.sub(line, at, line.len()))
+            if words.len() == 4 && words[2] == "in" && (words[3].contains("https://") || words[3].contains("http://")) {
+                let kept = dtl.sub(line, 0, at)
+                if !(kept.ends_with(".") || kept.ends_with("!") || kept.ends_with("?")) { kept.push(".") }
+                out.push(kept)
+                continue
+            }
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}

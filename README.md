@@ -1,22 +1,52 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
-  <img alt="ichor" src="assets/logo.svg" height="72">
-</picture>
+# Ichor
 
-An Artery app: a Cloudflare Worker written in Blood.
+An IndieWeb site in [Blood](https://blood-lang.org), on Cloudflare Workers with
+[Artery](https://github.com/matthewp/artery). It is a rebuild of
+[webstead](https://github.com/CrowderSoup/webstead), and it runs webstead's themes as they are:
+Django templates, edited over MCP while the site is up.
 
-```sh
-npm install
-npx artery test      # the app's tests, natively, with test layers for every binding
-npx artery dev       # local Worker (cf dev), rebuilt when app/ changes
-npx artery deploy    # build and cf deploy
-```
+**This is not finished.** Blood, Artery and the crypto they come with are pre-alpha and unaudited.
 
-- `app/app.blood`: the bindings as services (`Notes`, a KV namespace, and `Files`, an R2
-  bucket), routes (`@derive(artery.Routes)` on `ichor.App`), the layer that implements them
-  (`ichor.App.Live`), and templates (`@derive(artery.Template)`).
-- `app/app_tests.blood`: tests,
-  `provide { artery.Testing, Notes.Memory, Files.Memory, ichor.App.Live } { .. }`.
-- `cloudflare.config.ts`: the Worker's name, variables and bindings. `artery build` checks
-  that every `@artery.binding("NAME")` is there, as the right kind.
+## What works
+
+- Themes: `packages/dtl` is Django's template language. A theme has a draft and a published
+  revision; drafts have preview links, publishing is one pointer change, and any revision can come
+  back. The built-in theme takes over when a stored one can't be read.
+- MCP at `/mcp`: webstead's eleven theme tools, with the same schemas and messages.
+- Pages: home, posts and their listing, pages, `/writing/`, `/now/`, `/about/`, tags, redirects,
+  RSS, sitemap, robots, favicon and uploads.
+
+## What doesn't yet
+
+- `/stream/`, `/projects/` and what they feed the homepage. They count as pages the theme doesn't have.
+- Signing in, the admin, IndieAuth, Micropub, webmentions, comments. Nothing but themes can be
+  edited except in the database. MCP takes tokens from the `tokens` table, by their sha256.
+- Mastodon, Strava, Forgejo, analytics, goals, the other MCP tools and an importer from webstead.
+- MCP rate limits and the request log.
+- Time zones other than UTC. `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't.
+- Theme files that no revision uses any more are never deleted from storage.
+
+## Running it
+
+    npm install
+    npm run dev:db      # makes a local database with a small site in it
+    npm run dev         # http://localhost:8787
+
+`local-dev-token` is the MCP token of the local database.
+
+## Checking it
+
+    npm test                        # the parts that need no database
+    python3 dev/check_mcp.py        # a theme's whole life over MCP, against `npm run dev`
+    python tools/compare_pages.py --webstead ../webstead     # whole pages, against webstead's
+    python tools/compare_django.py --webstead ../webstead    # templates, against Django's
+
+The last two need a Python with webstead's dependencies.
+
+## Where things are
+
+- `app/`: the site. `site.blood` is what every page gets, `pages.blood` the pages, `store.blood`
+  and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server.
+- `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
+  `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
+- `migrations/`: the D1 database. `dev/seed/` is only for local use.

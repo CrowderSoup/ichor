@@ -27,7 +27,7 @@ priv fn int_of(h: Heap, v: Value) -> Option<i64> {
 priv fn length_of(h: Heap, v: Value) -> Option<u64> {
     match v {
         .List(id) => .Some(h.lists[id].len()),
-        .Dict(id) => .Some(h.dicts[id].len()),
+        .Dict(id) => .Some(if h.dicts[id].lookup("__iter__") is .Some(own) { h.list_len(own) } else { h.dicts[id].len() }),
         .Str(_) | .Safe(_) => .Some(chars(h.str_of(v)).len()),
         _ => .None,
     }
@@ -396,7 +396,7 @@ priv fn json_date(d: DateTime) -> str {
     if s.ends_with("+00:00") { "${sub(s, 0, s.len() - 6)}Z" } else { s }
 }
 
-priv fn json_string(s: str) -> str {
+pub fn json_string(s: str) -> str {
     let out: str = "\""
     for c in s.chars() {
         if c == '"' { out.push("\\\"") }

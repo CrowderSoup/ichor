@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="indieauth-approve entry-summary">
+    <header class="indieauth-header">
+      <h1>Authorize application</h1>
+      <p class="indieauth-subtitle">
+        Review what this app is asking for before you approve the request.
+      </p>
+    </header>
+
+    <div class="indieauth-client">
+      {% if client.logo_url %}
+      <img class="indieauth-client-logo" src="{{ client.logo_url }}" alt="" />
+      {% endif %}
+      <div class="indieauth-client-meta">
+        <p class="indieauth-client-name">{{ client.name|default:client_id }}</p>
+        <p class="indieauth-client-id">{{ client_id }}</p>
+      </div>
+    </div>
+
+    <p class="indieauth-request">
+      {% if is_mcp %}
+        This app wants to work on <strong>{{ me }}</strong> through its MCP server.
+      {% else %}
+        This application is requesting access to <strong>{{ me }}</strong>.
+      {% endif %}
+    </p>
+    <p class="indieauth-redirect">After you decide, you'll be sent to <strong>{{ redirect_host }}</strong>.</p>
+    {% if redirect_is_loopback %}
+    <p class="indieauth-warning">
+      This app runs on your own computer (it redirects to {{ redirect_host }}). Only approve if you
+      started this connection yourself, from an app you trust.
+    </p>
+    {% endif %}
+
+    {% if is_mcp %}
+    {# Scope checkboxes live inside the form below. #}
+    {% elif scopes %}
+    <div class="indieauth-scopes">
+      <p class="indieauth-scopes-label">Requested scopes:</p>
+      <ul>
+        {% for scope_item in scopes %}
+        <li>{{ scope_item }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    <form method="post" class="indieauth-form">
+      {% csrf_token %}
+      <input type="hidden" name="client_id" value="{{ client_id }}" />
+      <input type="hidden" name="redirect_uri" value="{{ redirect_uri }}" />
+      <input type="hidden" name="me" value="{{ me }}" />
+      <input type="hidden" name="scope" value="{{ scope }}" />
+      <input type="hidden" name="state" value="{{ state }}" />
+      <input type="hidden" name="code_challenge" value="{{ code_challenge }}" />
+      <input type="hidden" name="code_challenge_method" value="{{ code_challenge_method }}" />
+
+      {% if is_mcp %}
+      <fieldset class="indieauth-scopes">
+        <legend class="indieauth-scopes-label">Allow it to:</legend>
+        <input type="hidden" name="scope_choice_present" value="1" />
+        {% for option in scope_options %}
+        <label class="indieauth-scope-option">
+          <input type="checkbox" name="scope_choice" value="{{ option.name }}" {% if option.checked %}checked{% endif %} />
+          <span><code>{{ option.name }}</code>: {{ option.description }}</span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      {% endif %}
+
+      <label class="indieauth-remember">
+        <input type="checkbox" name="remember" value="1" />
+        Remember this approval
+      </label>
+
+      <div class="indieauth-actions">
+        <button type="submit" name="decision" value="approve" class="indieauth-button indieauth-button--approve">
+          Approve
+        </button>
+        <button type="submit" name="decision" value="deny" class="indieauth-button indieauth-button--deny">
+          Deny
+        </button>
+      </div>
+    </form>
+  </section>
+{% endblock %}

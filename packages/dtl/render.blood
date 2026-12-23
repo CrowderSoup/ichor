@@ -37,7 +37,8 @@ pub service Site {
     /// The path of a named URL, or none when there is no such URL for these arguments.
     fn url(name: str, args: Vec<str>, kwargs: Vec<NamedArg>) -> Option<str>
     fn static_url(path: str) -> str
-    fn theme_static_url(path: str) -> str
+    /// `prefix` is the page's `active_theme.static_prefix`.
+    fn theme_static_url(prefix: str, path: str) -> str
 }
 
 priv struct Scoped {
@@ -85,6 +86,19 @@ pub fn Render.set(mut r: Render, name: str, value: Value) {
         }
     }
     r.vars.push(Scoped { name: name.clone(), value })
+}
+
+/// Gets ready to render again after a failure, with the same variables.
+pub fn Render.reset(mut r: Render) {
+    if r.scopes.len() > 1 { r.vars.truncate(r.scopes[1]) }
+    r.scopes = [0]
+    r.floor = 0
+    r.autoescape = true
+    r.chain = []
+    r.block = .None
+    r.counters = Map.new()
+    r.seen = Map.new()
+    r.depth = 0
 }
 
 /// Gives templates every key of a dict as a variable.
@@ -434,9 +448,11 @@ priv fn call(l: Library, mut r: Render, tag: str, args: Vec<Expr>, save: str, mu
         }
         return
     }
+    let active = lookup(r, "active_theme") ?? Value.None
+    let prefix = r.heap.str_of(r.heap.get(active, "static_prefix") ?? Value.None)
     let s: str = match tag {
         "static" => Site.static_url(r.heap.show(given[0])),
-        "theme_static" => Site.theme_static_url(r.heap.show(given[0])),
+        "theme_static" => Site.theme_static_url(prefix, r.heap.show(given[0])),
         "get_static_prefix" => Site.static_url(""),
         _ => author_name(r, if given.len() > 0 { given[0] } else { Value.None }),
     }
@@ -478,7 +494,8 @@ priv fn set_upward(mut r: Render, name: str, v: Value) {
 }
 
 /// What a loop goes over: a list's items, a dict's keys, or a text's characters.
-priv fn iterate(mut r: Render, v: Value) -> Vec<Value> fails { Error } {
+priv fn iterate(mut r: Render, given: Value) -> Vec<Value> fails { Error } {
+    let v = r.heap.listed(given)
     match v {
         .List(id) => r.heap.lists[id].clone(),
         .Dict(id) => {

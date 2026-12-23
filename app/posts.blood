@@ -1,0 +1,288 @@
+/// Posts: which ones the public sees, and what templates get to know about them.
+namespace ichor
+
+pub const KINDS: [(str, str); 13] = [
+    ("article", "Article"), ("note", "Note"), ("photo", "Photo"), ("activity", "Activity"), ("like", "Like"), ("repost", "Repost"),
+    ("reply", "Reply"), ("event", "Event"), ("rsvp", "RSVP"), ("checkin", "Check-in"), ("bookmark", "Bookmark"), ("release", "Release"),
+    ("digest", "Digest"),
+]
+
+pub fn kind_label(kind: str) -> str {
+    for k in KINDS { if k.0 == kind { return k.1.clone() } }
+    kind.clone()
+}
+
+/// A post with its tags, attachments, author and project.
+pub const POST: str = """
+    SELECT p.id, p.id AS pk, p.title, p.title AS __str__, p.slug, p.kind, p.content, p.mf2 AS mf2__json, p.published_on AS published_on__at,
+      p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, p.source, p.source_id, p.source_url, p.project_id, pr.is_public AS project_public__is,
+      '/blog/post/' || p.slug || '/' AS get_absolute_url,
+      (SELECT json_group_array(json_object('id', t.id, 'tag', t.tag, '__str__', t.tag) ORDER BY t.tag)
+        FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id) AS tags__json,
+      (SELECT json_group_array(json_object('id', a.id, 'role', a.role, 'sort_order', a.sort_order, 'asset', json_object('id', f.id, 'kind', f.kind,
+          'alt_text', f.alt_text, 'caption', f.caption, 'file', json_object('url', '/media/' || f.key, 'name', f.key))) ORDER BY a.sort_order, a.id)
+        FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = p.id) AS attachments__json,
+      CASE WHEN u.id IS NOT NULL THEN json_object('id', u.id, 'username', u.username, 'first_name', u.first_name, 'last_name', u.last_name,
+          'get_full_name', trim(u.first_name || ' ' || u.last_name), 'get_username', u.username, '__str__', u.username,
+          'hcards', (SELECT json_group_array(json_object('name', name) ORDER BY id) FROM hcards WHERE user_id = u.id)) END AS author__json,
+      CASE WHEN pr.id IS NOT NULL THEN json_object('id', pr.id, 'name', pr.name, '__str__', pr.name, 'slug', pr.slug, 'family', pr.family,
+          'status', pr.status, 'description', pr.description, 'stack', json(pr.stack), 'color', pr.color, 'repo_url', pr.repo_url,
+          'live_url', pr.live_url, 'runs_on', pr.runs_on, 'featured', json(CASE pr.featured WHEN 1 THEN 'true' ELSE 'false' END),
+          'get_absolute_url', '/projects/' || pr.slug || '/') END AS project__json
+    FROM posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN projects pr ON pr.id = p.project_id
+    """
+
+/// What the public can see. A release or digest names its project, so it goes where that goes.
+pub const LIVE: str = "p.deleted = 0 AND p.published_on <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AND (p.kind NOT IN ('release', 'digest') OR p.project_id IS NULL OR pr.is_public = 1)"
+
+/// A post's row as templates see it.
+pub fn post_of(mut c: Ctx, row: artery.Row) -> dtl.Value {
+    let post = from_row(mut c.r.heap, row)
+    decorate(mut c.r.heap, post)
+    post
+}
+
+priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
+    let id: i64 = if h.get(post, "id") is .Some(.Int(n)) { n } else { 0 }
+    let kind = text_at(h, post, "kind")
+    let content = text_at(h, post, "content")
+    let made = markdown_with_ids(content, "p$id-")
+    let toc: Vec<dtl.Value> = []
+    for x in made.toc {
+        let d = h.dict()
+        h.set(d, "level", dtl.Value.Int(x.level))
+        set_text(mut h, d, "id", x.id.clone())
+        set_text(mut h, d, "title", x.title.clone())
+        toc.push(d)
+    }
+    let toc_list = h.list(move toc)
+    h.set(post, "toc", toc_list)
+    let summary_of = if kind == "release" { markdown(without_boilerplate(content)) } else { made.html.clone() }
+    set_text(mut h, post, "summary", dtl.truncate_with(plain(summary_of), 500, "..."))
+    let html = h.safe(made.html.clone())
+    h.set(post, "html", html)
+    let minutes = dtl.round_even(dtl.words_of(content).len().to_f64() / 230.0)
+    h.set(post, "reading_minutes", dtl.Value.Int(std.num.max(minutes, 1)))
+    set_text(mut h, post, "get_kind_display", kind_label(kind))
+    let photos: Vec<dtl.Value> = []
+    let track: str = ""
+    let all = h.get(post, "attachments") ?? dtl.Value.None
+    for i in 0..h.list_len(all) {
+        let a = h.at(all, i)
+        let role = text_at(h, a, "role")
+        if role == "photo" { photos.push(a) }
+        if role == "gpx" && track.len() == 0 { track = file_url(h, a) }
+    }
+    let photo_list = h.list(move photos)
+    h.set(post, "photos", photo_list)
+    h.set(post, "photo_attachments", photo_list)
+
+    let project = h.get(post, "project") ?? dtl.Value.None
+    let is_public = true_at(h, post, "project_public")
+    if !(project is .None) {
+        let about = h.safe(markdown(text_at(h, project, "description")))
+        h.set(project, "html", about)
+        let first: str = plain(h.str_of(about)).split("\n")[0].clone()
+        set_text(mut h, project, "summary", dtl.truncate_with(first, 200, "…"))
+        set_text(mut h, project, "get_status_display", dtl.title(text_at(h, project, "status")))
+    }
+    h.set(post, "public_project", if is_public { project } else { dtl.Value.None })
+    let source = text_at(h, post, "source")
+    let via = dtl.Value.None
+    if source != "manual" && source != "digest" {
+        via = h.dict()
+        let label: str = match source {
+            "strava" => "Strava",
+            "forgejo" => "Forgejo",
+            "github" => "GitHub",
+            "mastodon" => "Mastodon",
+            "bluesky" => "Bluesky",
+            _ => source.clone(),
+        }
+        set_text(mut h, via, "source", source)
+        set_text(mut h, via, "label", label)
+        // A release's address would name a private repository.
+        set_text(mut h, via, "url", if !(project is .None) && !is_public { "" } else { text_at(h, post, "source_url") })
+    }
+    h.set(post, "via", via)
+
+    let mf2 = h.get(post, "mf2") ?? dtl.Value.None
+    match kind {
+        "event" => h.set(post, "event_data", h.get(mf2, "event") ?? dtl.Value.None),
+        "rsvp" => h.set(post, "rsvp_value", h.get(mf2, "rsvp") ?? dtl.Value.None),
+        "checkin" => {
+            h.set(post, "checkin_data", h.get(mf2, "checkin") ?? dtl.Value.None)
+            h.set(post, "checkin_photos", photo_list)
+        }
+        "activity" => {
+            h.set(post, "activity_photos", photo_list)
+            let activity = activity_of(mut h, mf2, track)
+            h.set(post, "activity", activity)
+        }
+        _ => {}
+    }
+}
+
+priv fn file_url(h: dtl.Heap, attachment: dtl.Value) -> str {
+    let asset = h.get(attachment, "asset") ?? dtl.Value.None
+    text_at(h, h.get(asset, "file") ?? dtl.Value.None, "url")
+}
+
+/// The first image among some attachments: its URL and alternative text.
+pub fn first_image(h: dtl.Heap, attachments: dtl.Value) -> (str, str) {
+    for i in 0..h.list_len(attachments) {
+        let a = h.at(attachments, i)
+        let asset = h.get(a, "asset") ?? dtl.Value.None
+        if text_at(h, asset, "kind") == "image" { return (file_url(h, a), text_at(h, asset, "alt_text")) }
+    }
+    ("", "")
+}
+
+/// An activity's microformats. Each `x-total-time` property becomes `properties.total_time`.
+priv fn activity_of(mut h: dtl.Heap, mf2: dtl.Value, track: str) -> dtl.Value {
+    let item = h.get(mf2, "activity") ?? dtl.Value.None
+    if h.list_len(item) > 0 { item = h.at(item, 0) }
+    let given = h.get(item, "properties") ?? dtl.Value.None
+    let out = h.dict()
+    let more = h.dict()
+    let name: str = ""
+    for key in ["name", "activity-type", "category"] { if name.len() == 0 { name = first_text(h, given, key) } }
+    set_text(mut h, out, "name", name)
+    set_text(mut h, out, "activity_type", first_text(h, given, "activity-type"))
+    let url = first_text(h, given, "track")
+    set_text(mut h, out, "track_url", if url.len() > 0 { url } else { track.clone() })
+    if given is .Dict(id) {
+        for key in h.dicts[id].keys() {
+            if !key.starts_with("x-") { continue }
+            let list = h.get(given, key) ?? dtl.Value.None
+            if h.list_len(list) > 0 && h.at(list, 0).is_text() { h.set(more, dtl.sub(key, 2, key.len()).replace("-", "_"), h.at(list, 0)) }
+        }
+    }
+    h.set(out, "properties", more)
+    out
+}
+
+priv fn first_text(h: dtl.Heap, d: dtl.Value, key: str) -> str {
+    let list = h.get(d, key) ?? dtl.Value.None
+    if h.list_len(list) == 0 { return "" }
+    h.show(h.at(list, 0))
+}
+
+// --- Responses to other pages -------------------------------------------------------------
+
+/// The field that says what a post responds to, and how to say it.
+priv fn interaction_kind(kind: str) -> Option<(str, str)> {
+    match kind {
+        "like" => .Some(("like_of", "Liked")),
+        "repost" => .Some(("repost_of", "Reposted")),
+        "reply" => .Some(("in_reply_to", "Replying to")),
+        "rsvp" => .Some(("in_reply_to", "RSVP to")),
+        "bookmark" => .Some(("bookmark_of", "Bookmarked")),
+        _ => .None,
+    }
+}
+
+/// The slug in a URL of this site, or "".
+priv fn local_slug(url: str, origin: str) -> str {
+    let path = url.clone()
+    if url.contains("://") {
+        if origin_of(url) != origin { return "" }
+        path = dtl.sub(url, origin.len(), url.len())
+    }
+    for mark in ["?", "#"] { if (try path.find(mark)).ok() is .Some(i) { path = dtl.sub(path, 0, i) } }
+    let parts = path.split("/")
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if parts[i].len() > 0 { return parts[i].clone() }
+    }
+    ""
+}
+
+/// Sets `post.interaction` on likes, replies and such. Only posts of this site have details, since
+/// other sites aren't asked yet.
+pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { artery.BindingError } {
+    let slugs: Vec<str> = []
+    for p in posts {
+        if interaction_kind(text_at(c.r.heap, p, "kind")) is .Some(k) {
+            let slug = local_slug(text_at(c.r.heap, p, k.0), c.origin)
+            if slug.len() > 0 && !slugs.contains(slug) { slugs.push(slug) }
+        }
+    }
+    let found = c.r.heap.dict()
+    if slugs.len() > 0 {
+        let params: Vec<artery.Value> = []
+        for s in slugs { params.push(text(s)) }
+        for row in Db.query("SELECT p.slug, p.title, p.content, p.kind FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND p.slug IN (${marks(slugs.len())})", params)? {
+            let target = c.r.heap.dict()
+            let summary = dtl.truncate_with(plain(markdown(row.text("content"))), 500, "...")
+            set_text(mut c.r.heap, target, "title", row.text("title"))
+            set_text(mut c.r.heap, target, "summary_excerpt", dtl.truncate_with(summary, 240, "..."))
+            c.r.heap.set(target, "summary_truncated", dtl.Value.Bool(dtl.chars(summary).len() > 240))
+            set_text(mut c.r.heap, target, "summary_text", summary)
+            c.r.heap.set(target, "summary_html", dtl.Value.None)
+            c.r.heap.set(found, row.text("slug"), target)
+        }
+    }
+    for p in posts {
+        let kind = text_at(c.r.heap, p, "kind")
+        let .Some(k) = interaction_kind(kind) else { continue }
+        let url = text_at(c.r.heap, p, k.0)
+        let target = c.r.heap.get(found, local_slug(url, c.origin)) ?? dtl.Value.None
+        if !(target is .None) { set_text(mut c.r.heap, target, "original_url", url.clone()) }
+        let content: str = text_at(c.r.heap, p, "content").trim()
+        let stock: str = match kind {
+            "like" => "Liked $url",
+            "repost" => "Reposted $url",
+            "reply" => "Reply to $url",
+            "bookmark" => "Bookmarked $url",
+            _ => "",
+        }
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "kind", kind.clone())
+        set_text(mut c.r.heap, d, "label", k.1.clone())
+        set_text(mut c.r.heap, d, "target_url", url.clone())
+        c.r.heap.set(d, "target", target)
+        c.r.heap.set(d, "show_content", dtl.Value.Bool(content.len() > 0 && (url.len() == 0 || content != stock)))
+        c.r.heap.set(p, "interaction", d)
+    }
+}
+
+// --- Which kinds are listed where ---------------------------------------------------------
+
+/// "main_feed", "stream_only" or "hidden", from the site's choices or else the defaults.
+pub fn placement(c: Ctx, kind: str) -> str {
+    let h = dtl.Heap.new()
+    let stored = from_json(mut h, c.setting("feed_placement"))
+    let chosen = text_at(h, stored, kind)
+    if chosen == "main_feed" || chosen == "stream_only" || chosen == "hidden" { return chosen }
+    match kind {
+        "article" | "note" | "photo" | "release" => "main_feed",
+        _ => "stream_only",
+    }
+}
+
+pub fn main_kinds(c: Ctx) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in KINDS { if placement(c, k.0) == "main_feed" { out.push(k.0.clone()) } }
+    out
+}
+
+pub fn visible_kinds(c: Ctx) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in KINDS { if placement(c, k.0) != "hidden" { out.push(k.0.clone()) } }
+    out
+}
+
+/// Live posts of some kinds that have every one of some tags, newest first: the condition and
+/// its parameters.
+pub fn listing(kinds: Vec<str>, tags: Vec<str>) -> (str, Vec<artery.Value>) {
+    let where_: str = "$LIVE AND p.kind IN (${marks(kinds.len())})"
+    let params: Vec<artery.Value> = []
+    for k in kinds { params.push(text(k)) }
+    for t in tags {
+        where_.push(" AND EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id AND t.tag = ?)")
+        params.push(text(t))
+    }
+    (where_, params)
+}

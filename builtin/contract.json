@@ -1,0 +1,570 @@
+{
+ "files": {
+  "required": [
+   "theme.json is missing.",
+   "Theme must include at least one file in templates/.",
+   "Theme must include at least one file in static/."
+  ],
+  "where": "theme.json at the root, and everything else under templates/ or static/.",
+  "allowed_suffixes": {
+   "templates/": [
+    ".html",
+    ".htm",
+    ".txt",
+    ".xml",
+    ".md",
+    ".css",
+    ".js",
+    ".json",
+    ".svg"
+   ],
+   "static/": [
+    ".html",
+    ".htm",
+    ".txt",
+    ".xml",
+    ".md",
+    ".css",
+    ".js",
+    ".json",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".woff2",
+    ".ico"
+   ]
+  },
+  "limits": {
+   "files": 300,
+   "bytes_per_template": 262144,
+   "bytes_per_static_file": 5242880,
+   "bytes_in_total": 26214400,
+   "characters_in_a_path": 200
+  }
+ },
+ "theme_json": {
+  "required": "label (or name).",
+  "optional": "slug (must be the theme's own), version (a string), author, description and settings. Templates can read all of it as theme.metadata.",
+  "settings": "Constants for templates: {\"fields\": {\"accent\": {\"type\": \"color\", \"default\": \"#cc3368\"}}} makes {{ theme.settings.accent }} render #cc3368. To change a value, edit its default. There is no form for them.",
+  "setting_types": [
+   "boolean",
+   "color",
+   "color_alpha",
+   "number",
+   "select",
+   "string",
+   "text"
+  ]
+ },
+ "templates": {
+  "rule": "No single template is required. A page is looked up in the theme, then in the site's plain templates, then in the built-in theme. Pages marked only_with_this_template are different: they exist only if the theme itself has the template.",
+  "pages": {
+   "core/index.html": {
+    "shown": "The homepage.",
+    "context": {
+     "recent_posts": "The 5 latest articles.",
+     "home_page": "The page chosen as homepage content, or None.",
+     "project_cards": "Public projects: project (name, slug, html, description, family, status, stack, color, logo_url (empty without a logo), featured, repo_url, live_url, runs_on, started_on), url, version (tag, version, released_at, prerelease, url) or None, commits_since that version, sparkline (14 weeks of start, count, percent), last_push, commit_count, recent_commits (26 weeks), write_ups (how many articles).",
+     "project_totals": "projects, commits (since the date in since), pushed_this_month and write_ups, over all public projects.",
+     "release_radar": "The 5 latest release posts. Each has public_project and forge_release (tag, prerelease).",
+     "lately": "The 6 latest notes and photos, imported ones included. post.photos has the images (asset.file.url, asset.alt_text), post.via where an imported one came from.",
+     "goals": "Active goals: goal (title, note, start, end, mode), summary like 10.6 / 13.1 mi, current_display, target_display, unit, percent (0 to 100), is_complete, items (title, url, date, creator, detail), newest first.",
+     "on_foot": "This month's runs, walks and hikes, or None: start, end, count, distance (59.2) and unit (mi), moving_time (h:mm), elevation (312 ft), types (label, count, distance), longest (title, url, distance, date) or None, bars (start, end, distance, percent). A bar is a week.",
+     "articles_this_year": "How many articles went out this year."
+    },
+    "context_when_home_feed_mode_is_home": {
+     "posts": "One page of posts (a Django paginator page). In a listing, activity, event, checkin and response posts also carry post.activity, post.event_data, post.checkin_data and post.interaction.",
+     "post_kinds": "(value, label) for every post kind, for a filter.",
+     "selected_kinds": "Kinds being shown.",
+     "selected_tags": "Tags being filtered by.",
+     "default_kinds": "Kinds shown when nothing is filtered.",
+     "filter_query": "Query string of the current filter, for pagination links.",
+     "feed_filter_query": "Query string of the current filter, for the feed link.",
+     "has_active_filters": "True when a filter is applied.",
+     "has_activity": "True when this page of posts includes an activity, which needs the map scripts."
+    }
+   },
+   "core/page.html": {
+    "shown": "A page such as /page/about/.",
+    "context": {
+     "page": "The page: title, html, author, attachments, is_gallery, published_on.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_image": "Absolute image URL, or empty.",
+     "og_image_alt": "Alt text of og_image.",
+     "og_url": "Canonical URL.",
+     "og_type": "article or website."
+    }
+   },
+   "blog/posts.html": {
+    "shown": "The posts listing at /blog/, with filters by kind and tag.",
+    "context": {
+     "posts": "One page of posts (a Django paginator page). In a listing, activity, event, checkin and response posts also carry post.activity, post.event_data, post.checkin_data and post.interaction.",
+     "post_kinds": "(value, label) for every post kind, for a filter.",
+     "selected_kinds": "Kinds being shown.",
+     "selected_tags": "Tags being filtered by.",
+     "default_kinds": "Kinds shown when nothing is filtered.",
+     "filter_query": "Query string of the current filter, for pagination links.",
+     "feed_filter_query": "Query string of the current filter, for the feed link.",
+     "has_active_filters": "True when a filter is applied.",
+     "has_activity": "True when this page of posts includes an activity, which needs the map scripts.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_url": "Canonical URL."
+    }
+   },
+   "blog/post.html": {
+    "shown": "One post, of any kind. Branch on post.kind.",
+    "context": {
+     "post": "The post: title, kind, html, toc (level, id, title), summary, reading_minutes, published_on, author, tags, attachments, photo_attachments, get_absolute_url. post.via (source, label, url) says where a collected post came from and is None for others. Responses also have post.interaction.",
+     "activity": "For an activity: name, activity_type, track_url and properties. Otherwise None.",
+     "activity_metrics": "An activity's stored numbers as text in the site's units: type (trail run), date, distance (10.6 mi), moving_time (h:mm), pace (10:33/mi) and elevation (312 ft), each empty when unknown. None without any, as for an activity written by hand. js/activity_map.js works numbers out from the track instead, in the units its .activity-map element names: data-units=\"{{ settings.activity_units }}\".",
+     "activity_photos": "Photos of an activity.",
+     "checkin_photos": "Photos of a checkin.",
+     "event_data": "Microformats data of an event, or None.",
+     "rsvp_value": "The answer of an rsvp, or None.",
+     "checkin_data": "Microformats data of a checkin, or None.",
+     "project": "The project it is about, or None. Never use post.project: that one can be private.",
+     "project_write_ups": "Up to 3 other articles about the project: title, published_on, get_absolute_url.",
+     "project_write_up_count": "How many articles are about the project, this one included.",
+     "previous_post": "The next older post of the same kind, or None.",
+     "next_post": "The next newer post of the same kind, or None.",
+     "release": "For a collected release: tag, version (the tag without its v), prerelease, url. Otherwise None.",
+     "webmention_replies": "Replies from other sites: source, created_at, author_name, author_url, author_photo, excerpt.",
+     "webmention_likes": "Likes from other sites.",
+     "webmention_reposts": "Reposts from other sites.",
+     "webmention_total": "How many webmentions there are.",
+     "social_responses": "Responses from Mastodon and Bluesky: likes, reposts, replies (a tree: each has replies), reply_count, total, and copies (network, label, url) of the post there. An imported post is its own first copy, so leave out the one whose network is post.via.source. A response has source, author_name, author_handle, author_url, author_photo (may be empty), url, content (plain text), date and is_owner. blog/social_responses.html shows them.",
+     "post_responses": "The same, with webmentions and comments included. Use it instead of the lists above and approved_comments, not next to them.",
+     "webmention_target": "Absolute URL of the post, for the webmention form.",
+     "webmention_next": "Where the webmention form returns to.",
+     "indieauth_me": "The visitor's own site when they signed in with it, or None.",
+     "indieauth_login_url": "Where a visitor signs in with their own site.",
+     "comment_form": "The comment form, or None when comments are off.",
+     "comments_enabled": "True when comments are on.",
+     "comments_configured": "True when comments can be accepted.",
+     "turnstile_site_key": "Cloudflare Turnstile key for the comment form.",
+     "comments_debug": "True in development, when spam checks are skipped.",
+     "approved_comments": "Comments to show.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_image": "Absolute image URL, or empty.",
+     "og_image_alt": "Alt text of og_image.",
+     "og_url": "Canonical URL.",
+     "og_type": "article or website."
+    }
+   },
+   "blog/feed_item.html": {
+    "shown": "The body of one item in the RSS feed. Use absolute URLs and no styles.",
+    "every_page_context": false,
+    "context": {
+     "post": "The post.",
+     "post_url": "Absolute URL of the post.",
+     "interaction": "What a like, repost or reply responds to, or None.",
+     "media_items": "Attachments: kind, url, alt, caption, name.",
+     "track_url": "Absolute URL of the GPX track, or empty."
+    }
+   },
+   "projects/index.html": {
+    "only_with_this_template": "/projects/",
+    "shown": "All public projects.",
+    "context": {
+     "project_cards": "Public projects: project (name, slug, html, description, family, status, stack, color, logo_url (empty without a logo), featured, repo_url, live_url, runs_on, started_on), url, version (tag, version, released_at, prerelease, url) or None, commits_since that version, sparkline (14 weeks of start, count, percent), last_push, commit_count, recent_commits (26 weeks), write_ups (how many articles).",
+     "families": "The same cards by family: slug, label, cards. Only families with projects.",
+     "featured": "The cards of featured projects.",
+     "project_totals": "projects, commits (since the date in since), pushed_this_month and write_ups, over all public projects.",
+     "private_count": "How many projects are private. Nothing else about them is ever available.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_url": "Canonical URL."
+    }
+   },
+   "projects/detail.html": {
+    "only_with_this_template": "/projects/<slug>/",
+    "shown": "One public project.",
+    "context": {
+     "project": "The project. See card.",
+     "card": "Its numbers: project (name, slug, html, description, family, status, stack, color, logo_url (empty without a logo), featured, repo_url, live_url, runs_on, started_on), url, version (tag, version, released_at, prerelease, url) or None, commits_since that version, sparkline (14 weeks of start, count, percent), last_push, commit_count, recent_commits (26 weeks), write_ups (how many articles).",
+     "last_commit": "Its newest commit (subject, url, sha, authored_at), or None.",
+     "heatmap": "Commits per day: weeks (26 of 7 days from Monday, each day with date, count, level 0 to 4 and is_future), start, end, total.",
+     "timeline": "One page (a Django paginator page) of posts about it and digests it is in, newest first: type (release, post or digest), post, date. A digest also has week (a Monday), commit_count and commits: this project's own, at most 10.",
+     "timeline_filters": "(value, label) for ?show=. The first value is empty.",
+     "timeline_show": "The filter in use. Keep it in pagination links: ?show=...&page=2.",
+     "changelog": "Its 20 latest versions: release (tag, version, released_at, prerelease, url) and post, the notes, or None for a plain tag.",
+     "write_ups": "Its 5 latest articles: title, published_on, get_absolute_url. card.write_ups counts them all.",
+     "related_projects": "Related public projects: name, summary, get_absolute_url, status, color.",
+     "unwritten": "For signed-in staff, a busy week without an article or note: week (a Monday), commit_count, draft_url. None for everyone else.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_url": "Canonical URL."
+    }
+   },
+   "blog/stream.html": {
+    "only_with_this_template": "/stream/",
+    "shown": "Every post in one list. Replaces /blog/, which then redirects here. By default the main feed, which is what the RSS feed has; ?all=1 for everything; ?kind=note,photo and ?tag= filter.",
+    "context": {
+     "entries": "One page (a Django paginator page) of entries, newest first: kind, date, and post, or week for activities, which come as one entry per week. week has summary (start, end, count, distance (59.2) and unit (mi), moving_time (h:mm), elevation (312 ft), types (label, count, distance), longest (title, url, distance, date) or None, bars (start, end, distance, percent); a bar is a day), activities (post, type, date, distance, moving_time, pace, elevation) and photos (attachments). A post has what it has in blog/posts.html, and post.photos. interaction.target is only known for posts of this site.",
+     "groups": "The same entries under a label: This week, Last week, or a month. Each has label and entries.",
+     "feed": "main or all: which side of the switch is on. A tag alone is all.",
+     "kind_filters": "Kinds the site has: value, label, count, selected, in_main_feed.",
+     "selected_kinds": "Kinds picked with ?kind=.",
+     "selected_tags": "Tags picked with ?tag=.",
+     "filter_query": "Query string of the current filter, for pagination links.",
+     "feed_filter_query": "The same for a link to the RSS feed.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_url": "Canonical URL."
+    }
+   },
+   "blog/archive.html": {
+    "only_with_this_template": "/writing/",
+    "shown": "Every article. ?q= searches titles and text, ?tag= and ?project=<slug> filter.",
+    "context": {
+     "years": "Articles found, by year: year and articles (title, published_on, tags, public_project, get_absolute_url). Don't use html, summary or reading_minutes: the text isn't loaded.",
+     "found_count": "How many were found.",
+     "article_count": "How many there are.",
+     "query": "What was searched for.",
+     "selected_tag": "The tag filtered by, or empty.",
+     "selected_project": "The project filtered by, or None.",
+     "filter_query": "Query string of the current search and filters.",
+     "tags": "Tags of all articles, most used first: tag, count, size (1 to 4).",
+     "projects": "Public projects with articles: project, count.",
+     "start_here": "Up to 3 articles tagged start-here, newest first.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_url": "Canonical URL."
+    }
+   },
+   "core/now.html": {
+    "only_with_this_template": "/now/",
+    "shown": "The page with the slug now. /page/now/ then redirects here.",
+    "context": {
+     "page": "The page, or None if there isn't one: title, html, updated (a date).",
+     "goals": "Active goals: goal (title, note, start, end, mode), summary like 10.6 / 13.1 mi, current_display, target_display, unit, percent (0 to 100), is_complete, items (title, url, date, creator, detail), newest first.",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_image": "Absolute image URL, or empty.",
+     "og_image_alt": "Alt text of og_image.",
+     "og_url": "Canonical URL.",
+     "og_type": "article or website."
+    }
+   },
+   "core/about.html": {
+    "only_with_this_template": "/about/",
+    "shown": "The page with the slug about, next to site_author_hcard. /page/about/ then redirects here.",
+    "context": {
+     "page": "The page, or None if there isn't one: title, html, updated (a date).",
+     "start_here": "Up to 3 articles tagged start-here, newest first.",
+     "project_cards": "Public projects: project (name, slug, html, description, family, status, stack, color, logo_url (empty without a logo), featured, repo_url, live_url, runs_on, started_on), url, version (tag, version, released_at, prerelease, url) or None, commits_since that version, sparkline (14 weeks of start, count, percent), last_push, commit_count, recent_commits (26 weeks), write_ups (how many articles).",
+     "og_title": "Title for link previews.",
+     "og_description": "Description for link previews.",
+     "og_image": "Absolute image URL, or empty.",
+     "og_image_alt": "Alt text of og_image.",
+     "og_url": "Canonical URL.",
+     "og_type": "article or website."
+    }
+   },
+   "indieauth/authorize.html": {
+    "shown": "The consent screen where the owner approves an app. Keep every form field of the built-in one: without them nobody can connect, including MCP clients.",
+    "context": {
+     "is_mcp": "True when the app wants to edit the site over MCP.",
+     "resource": "What access is asked for, when is_mcp.",
+     "redirect_host": "Where the browser goes next.",
+     "redirect_is_loopback": "True when that is the owner's own computer.",
+     "scope_options": "Scopes to choose from, when is_mcp.",
+     "client": "The app: name, logo_url, client_id.",
+     "client_id": "The app's URL.",
+     "redirect_uri": "Form field.",
+     "me": "Form field: the owner's site.",
+     "scope": "Form field: scopes asked for.",
+     "scopes": "The same scopes as a list.",
+     "state": "Form field.",
+     "code_challenge": "Form field.",
+     "code_challenge_method": "Form field."
+    }
+   },
+   "indieauth/error.html": {
+    "shown": "When connecting an app fails.",
+    "context": {
+     "message": "What went wrong."
+    }
+   },
+   "micropub/indieauth_login.html": {
+    "shown": "Where a visitor enters their own site to sign in and reply.",
+    "context": {
+     "next": "Form field: where to go afterwards."
+    }
+   },
+   "404.html": {
+    "shown": "A page that doesn't exist.",
+    "context": {
+     "request_path": "The path that was asked for.",
+     "exception": "Why, for developers."
+    }
+   },
+   "403.html": {
+    "shown": "A page the visitor may not see.",
+    "context": {
+     "exception": "Why, for developers."
+    }
+   },
+   "400.html": {
+    "shown": "A malformed request.",
+    "context": {}
+   },
+   "500.html": {
+    "shown": "Something failed. Keep it simple: it must render when other things don't.",
+    "context": {}
+   }
+  },
+  "context_on_every_page": {
+   "request": "The request.",
+   "user": "The signed-in user, or an anonymous one.",
+   "perms": "Django permissions of the user.",
+   "messages": "Notices to show once, such as after sending a comment.",
+   "DEFAULT_MESSAGE_LEVELS": "Django message levels.",
+   "csrf_token": "Use {% csrf_token %} in every form that posts.",
+   "settings": "Site configuration: title, tagline, favicon, home_page, comments_enabled, activity_units (imperial or metric) and more. Not the theme's settings.",
+   "menu_items": "Main menu items (text, url), or None.",
+   "footer_menu_items": "Footer menu items (text, url), or None.",
+   "feed_url": "Absolute URL of the RSS feed.",
+   "home_feed_mode": "home when the full posts feed is on the homepage, otherwise blog. Always blog with a stream.",
+   "posts_index_url": "Where the full posts feed is.",
+   "site_author_hcard": "The site author's h-card (name, note_html, primary_photo_url, urls), or None.",
+   "site_author_display_name": "The site author's name.",
+   "og_default_image": "Absolute URL of the image to use when a page has none.",
+   "request_url": "Absolute URL of this page.",
+   "theme_pages": "URLs of the pages this theme switches on by having a template for them: projects, stream, writing, now, about. Empty for one it doesn't have, so {% if theme_pages.now %} works in a menu.",
+   "live_commit": "The newest commit of a public project, or None: project, subject, url, authored_at.",
+   "active_theme": "The theme being rendered. theme_static needs it.",
+   "theme": "slug, label, metadata (all of theme.json), settings (the defaults in theme.json)."
+  },
+  "in_the_site": [
+   "400.html",
+   "403.html",
+   "404.html",
+   "500.html",
+   "base.html",
+   "blog/feed_item.html",
+   "blog/post.html",
+   "blog/posts.html",
+   "blog/social_responses.html",
+   "core/index.html",
+   "core/page.html",
+   "core/svg/bluesky.svg",
+   "core/svg/email.svg",
+   "core/svg/github.svg",
+   "core/svg/globe.svg",
+   "core/svg/instagram.svg",
+   "core/svg/mastodon.svg",
+   "core/svg/twitter.svg"
+  ],
+  "in_the_builtin_theme": [
+   "400.html",
+   "403.html",
+   "404.html",
+   "500.html",
+   "base.html",
+   "blog/_activity_stats.html",
+   "blog/_photo_gallery.html",
+   "blog/activity-summary.html",
+   "blog/activity.html",
+   "blog/article-summary.html",
+   "blog/article.html",
+   "blog/bookmark.html",
+   "blog/checkin.html",
+   "blog/comments_form.html",
+   "blog/comments_list.html",
+   "blog/event.html",
+   "blog/interaction-target.html",
+   "blog/interaction_forms.html",
+   "blog/interaction_forms_panel.html",
+   "blog/like.html",
+   "blog/note.html",
+   "blog/photo.html",
+   "blog/post.html",
+   "blog/posts.html",
+   "blog/posts_by_tag.html",
+   "blog/reply.html",
+   "blog/repost.html",
+   "blog/rsvp.html",
+   "blog/tags.html",
+   "blog/webmention_form.html",
+   "blog/webmentions.html",
+   "core/index.html",
+   "core/page.html",
+   "indieauth/authorize.html",
+   "indieauth/error.html",
+   "micropub/indieauth_login.html"
+  ]
+ },
+ "template_tags": {
+  "always_available": "Django's built-in tags and filters, and theme_static.",
+  "loadable": {
+   "author": {
+    "tags": [
+     "author_hcard_name"
+    ],
+    "filters": []
+   },
+   "cache": {
+    "tags": [],
+    "filters": []
+   },
+   "i18n": {
+    "tags": [],
+    "filters": []
+   },
+   "l10n": {
+    "tags": [],
+    "filters": []
+   },
+   "static": {
+    "tags": [
+     "get_static_prefix",
+     "static"
+    ],
+    "filters": []
+   },
+   "theme": {
+    "tags": [
+     "theme_static"
+    ],
+    "filters": []
+   },
+   "tz": {
+    "tags": [],
+    "filters": []
+   }
+  },
+  "rule": "{% load %} of anything else is refused.",
+  "note": "i18n, l10n, tz and cache can be loaded but have no tags here yet."
+ },
+ "static_files": {
+  "in_templates": "{% theme_static 'css/theme.css' %} gives the URL of static/css/theme.css.",
+  "in_css": "Use relative URLs, such as url('../img/pattern.svg').",
+  "caching": "Files are public and cached for a year. Each revision has its own URLs, so a change shows at once and no version suffix is needed."
+ },
+ "url_names": {
+  "use": "{% url 'post' slug=post.slug %}. A name that isn't here breaks the page when it renders.",
+  "names": {
+   "about": [],
+   "comment_create": [
+    "slug"
+   ],
+   "delete_post": [
+    "slug"
+   ],
+   "favicon": [],
+   "forge_webhook": [],
+   "healthz": [],
+   "index": [],
+   "indieauth-authorize": [],
+   "indieauth-callback": [],
+   "indieauth-introspect": [],
+   "indieauth-login": [],
+   "indieauth-metadata": [],
+   "indieauth-oauth-authorization-server": [],
+   "indieauth-revoke": [],
+   "indieauth-token": [],
+   "indieauth-userinfo": [],
+   "llms-txt": [],
+   "mastodon_oauth_callback": [],
+   "mastodon_oauth_start": [],
+   "mcp-protected-resource": [],
+   "mcp-protected-resource-root": [],
+   "micropub-endpoint": [],
+   "micropub-media": [],
+   "microsub-endpoint": [],
+   "microsub-websub-callback": [
+    "subscription_id"
+   ],
+   "now": [],
+   "page": [
+    "slug"
+   ],
+   "post": [
+    "slug"
+   ],
+   "posts": [],
+   "posts_by_tag": [
+    "tag"
+   ],
+   "posts_feed": [],
+   "project": [
+    "slug"
+   ],
+   "projects": [],
+   "robots_txt": [],
+   "sitemap": [],
+   "strava_oauth_callback": [],
+   "strava_oauth_start": [],
+   "strava_webhook": [],
+   "stream": [],
+   "suggest_tags_for_content": [],
+   "tag_suggestions": [],
+   "webmention-endpoint": [],
+   "webmention-submit": [],
+   "writing": []
+  },
+  "admin": "Also site_admin:admin_bar, site_admin:login and site_admin:dashboard."
+ },
+ "post_kinds": [
+  {
+   "kind": "article",
+   "label": "Article"
+  },
+  {
+   "kind": "note",
+   "label": "Note"
+  },
+  {
+   "kind": "photo",
+   "label": "Photo"
+  },
+  {
+   "kind": "activity",
+   "label": "Activity"
+  },
+  {
+   "kind": "like",
+   "label": "Like"
+  },
+  {
+   "kind": "repost",
+   "label": "Repost"
+  },
+  {
+   "kind": "reply",
+   "label": "Reply"
+  },
+  {
+   "kind": "event",
+   "label": "Event"
+  },
+  {
+   "kind": "rsvp",
+   "label": "RSVP"
+  },
+  {
+   "kind": "checkin",
+   "label": "Check-in"
+  },
+  {
+   "kind": "bookmark",
+   "label": "Bookmark"
+  },
+  {
+   "kind": "release",
+   "label": "Release"
+  },
+  {
+   "kind": "digest",
+   "label": "Digest"
+  }
+ ],
+ "read_more": "webstead://docs/theme-author-guide describes the fields of posts, pages and h-cards."
+}

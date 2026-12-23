@@ -1,0 +1,208 @@
+/// Checks for a theme as a set of files, before any of it is stored. Every problem is reported at
+/// once, with the file and line where there is one, so that a client can fix them in one pass.
+namespace ichor
+
+pub const META: str = "theme.json"
+
+priv const TEXT_SUFFIXES: [str; 9] = [".html", ".htm", ".txt", ".xml", ".md", ".css", ".js", ".json", ".svg"]
+priv const MORE_SUFFIXES: [str; 7] = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".woff2", ".ico"]
+priv const SETTING_TYPES: [str; 7] = ["string", "text", "boolean", "number", "color", "color_alpha", "select"]
+/// `widgets` is only accepted, not offered: it was retired, and older themes still load it.
+priv const ALLOWED_LIBRARIES: str = "author, cache, i18n, l10n, static, theme, tz"
+
+pub const MAX_FILES: u64 = 300
+pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024
+pub const MAX_TOTAL_BYTES: u64 = 25 * 1024 * 1024
+priv const MAX_PATH_LENGTH: u64 = 200
+priv const MAX_TEMPLATE_BYTES: u64 = 256 * 1024
+
+pub struct Issue {
+    code: str
+    message: str
+    hint: str = ""
+    field: str = ""
+    line: u64 = 0
+}
+
+pub struct FileEntry {
+    path: str
+    sha256: str
+    size: u64
+}
+
+pub fn is_template(path: str) -> bool { path.starts_with("templates/") }
+
+/// Whether a file's text is kept in the revision's bundle.
+pub fn is_bundled(path: str) -> bool { is_template(path) || path == META }
+
+/// Checks that a path is safe and somewhere themes may use.
+pub fn path_issue(path: str) -> Option<Issue> {
+    let safe = path.len() > 0 && !path.contains("\\")
+    let hidden = false
+    for c in path.chars() { if c < 32 || (c >= 127 && c < 161) || c == 0x2028 || c == 0x2029 { safe = false } }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." { safe = false }
+        if part.starts_with(".") { hidden = true }
+    }
+    if !safe { return .Some(Issue { code: "unsafe_path", message: "Unsafe theme path: ${quoted(path)}.", field: path.clone() }) }
+    if dtl.chars(path).len() > MAX_PATH_LENGTH { return .Some(Issue { code: "path_too_long", message: "$path is longer than $MAX_PATH_LENGTH characters.", field: path.clone() }) }
+    if hidden { return .Some(Issue { code: "hidden_path", message: "$path has a name starting with a dot.", field: path.clone() }) }
+    if path != META && !is_template(path) && !path.starts_with("static/") {
+        return .Some(Issue { code: "path_location", message: "$path must be theme.json or be under templates/ or static/.", field: path.clone() })
+    }
+    let allowed: Vec<str> = []
+    for s in TEXT_SUFFIXES { allowed.push(s.clone()) }
+    if !is_template(path) { for s in MORE_SUFFIXES { allowed.push(s.clone()) } }
+    let name: str = path.split("/")[path.split("/").len() - 1].lower()
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    if allowed.contains(dtl.sub(name, dot, name.len())) { return .None }
+    .Some(Issue { code: "suffix", message: "$path must end in one of: ${std.text.join(allowed, ", ")}.", field: path.clone() })
+}
+
+pub fn size_issues(files: Vec<FileEntry>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    if files.len() > MAX_FILES { out.push(Issue { code: "too_many_files", message: "The theme has ${files.len()} files. The limit is $MAX_FILES." }) }
+    let total: u64 = 0
+    for f in files {
+        let limit = if is_bundled(f.path) { MAX_TEMPLATE_BYTES } else { MAX_FILE_BYTES }
+        if f.size > limit { out.push(Issue { code: "file_too_large", message: "${f.path} is ${f.size} bytes. The limit is $limit.", field: f.path.clone() }) }
+        total += f.size
+    }
+    if total > MAX_TOTAL_BYTES { out.push(Issue { code: "theme_too_large", message: "The theme is $total bytes. The limit is $MAX_TOTAL_BYTES." }) }
+    out
+}
+
+pub fn structure_issues(files: Vec<FileEntry>) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    let paths: Map<str, bool> = Map.new()
+    let templates = false
+    let statics = false
+    for f in files {
+        paths.insert(f.path.clone(), true)
+        if is_template(f.path) { templates = true }
+        if f.path.starts_with("static/") { statics = true }
+    }
+    for f in files {
+        for i in 0..f.path.len() {
+            if f.path.byte(i) != '/' { continue }
+            let parent = dtl.sub(f.path, 0, i)
+            if paths.contains(parent) { out.push(Issue { code: "path_conflict", message: "${f.path} can't exist because $parent is a file.", field: f.path.clone() }) }
+        }
+    }
+    if !paths.contains(META) { out.push(Issue { code: "missing_meta", message: "theme.json is missing.", hint: "Include theme.json at the root of the theme.", field: META }) }
+    if !templates { out.push(Issue { code: "missing_templates", message: "Theme must include at least one file in templates/." }) }
+    if !statics { out.push(Issue { code: "missing_static", message: "Theme must include at least one file in static/." }) }
+    out
+}
+
+/// What is wrong with a theme.json.
+pub fn metadata_issues(source: str, slug: str) -> Vec<Issue> {
+    let parsed = std.json.Value.parse(source) catch {
+        _ => return [Issue { code: "invalid_meta", message: "theme.json is not valid JSON.", hint: "Ensure theme.json contains a valid JSON object.", field: META }]
+    }
+    let h = dtl.Heap.new()
+    let m = h.from_json(parsed)
+    let .Dict(id) = m else { return [Issue { code: "invalid_meta", message: "theme.json must contain a JSON object.", field: META }] }
+    if h.dicts[id].len() == 0 { return [Issue { code: "empty_meta", message: "theme.json is empty.", field: META }] }
+    let out: Vec<Issue> = []
+    if !true_at(h, m, "label") && !true_at(h, m, "name") { out.push(Issue { code: "missing_label", message: "theme.json must include a 'label' or 'name'.", field: "label" }) }
+    let version = h.get(m, "version") ?? dtl.Value.None
+    if !(version is .None) && !version.is_text() { out.push(Issue { code: "invalid_version", message: "theme.json version must be a string if provided.", field: "version" }) }
+    let settings = h.get(m, "settings") ?? dtl.Value.None
+    let fields = h.get(settings, "fields") ?? dtl.Value.None
+    if !(settings is .None) && !(settings is .Dict(_)) { out.push(Issue { code: "invalid_settings", message: "theme.json settings must be a JSON object if provided.", field: "settings" }) }
+    if fields is .Dict(all) {
+        for name in h.dicts[all].keys() {
+            let field = h.get(fields, name) ?? dtl.Value.None
+            if !(field is .Dict(_)) {
+                out.push(Issue { code: "invalid_settings_field", message: "Theme setting definitions must be JSON objects.", field: "settings.fields.$name" })
+                continue
+            }
+            let kind: str = if h.get(field, "type") is .Some(k) { h.str_of(k) } else { "string" }
+            let known = false
+            for t in SETTING_TYPES { if t == kind { known = true } }
+            if !known { out.push(Issue { code: "invalid_settings_field", message: "Theme setting type is not supported.", field: "settings.fields.$name.type" }) }
+            let choices = h.get(field, "choices") ?? dtl.Value.None
+            if kind == "select" && !(choices is .None) && !(choices is .List(_)) {
+                out.push(Issue { code: "invalid_settings_field", message: "Theme setting choices must be a list when provided.", field: "settings.fields.$name.choices" })
+            }
+        }
+    } else if !(fields is .None) {
+        out.push(Issue { code: "invalid_settings_fields", message: "theme.json settings.fields must be a JSON object if provided.", field: "settings.fields" })
+    }
+    let declared = h.get(m, "slug") ?? dtl.Value.None
+    if !(declared is .None) && dtl.slugify(h.show(declared)) != dtl.slugify(slug) {
+        out.push(Issue { code: "slug_mismatch_expected", message: "theme.json has slug ${h.repr(declared)}, but this theme is '$slug'.", field: "slug" })
+    }
+    out
+}
+
+/// Whether a template exists outside the theme.
+priv fn site_has(name: str) -> bool { ichor.builtin.site_template(name).is_some() || ichor.builtin.theme_file("templates/$name").is_some() }
+
+/// Refuses {% load %} of anything a theme may not use.
+priv fn library_issues(path: str, source: str) -> Vec<Issue> {
+    let out: Vec<Issue> = []
+    for t in dtl.lex(source) {
+        if t.kind != dtl.TokenKind.Block { continue }
+        let words = dtl.words_of(t.text)
+        if words.len() == 0 || words[0] != "load" { continue }
+        // {% load a b from library %} loads one library; otherwise each word is one.
+        let from_one = words.len() >= 4 && words[words.len() - 2] == "from"
+        let blocked: Vec<str> = []
+        for i in 1..words.len() {
+            if from_one && i + 1 < words.len() { continue }
+            let known = false
+            for l in dtl.LIBRARIES { if l == words[i] { known = true } }
+            if !known && !blocked.contains(words[i]) { blocked.push(words[i].clone()) }
+        }
+        if blocked.len() == 0 { continue }
+        blocked.sort()
+        out.push(Issue { code: "blocked_library", message: "$path line ${t.line} loads ${std.text.join(blocked, ", ")}, which isn't allowed. Use only: $ALLOWED_LIBRARIES.", field: path.clone(), line: t.line })
+    }
+    out
+}
+
+/// Compiles every template, and checks that what it extends or includes exists. Only names written
+/// as plain strings can be checked.
+pub fn template_issues(files: Map<str, str>) -> Vec<Issue> {
+    let paths: Vec<str> = []
+    for p in files.keys() { if is_template(p) { paths.push(p.clone()) } }
+    paths.sort()
+    let out: Vec<Issue> = []
+    for p in paths { for i in library_issues(p, files.lookup(p) ?? "") { out.push(i.clone()) } }
+    if out.len() > 0 { return out }
+
+    let parents: Map<str, str> = Map.new()
+    for p in paths {
+        let name = dtl.sub(p, 10, p.len())
+        let t = dtl.parse(name, 0, files.lookup(p) ?? "") catch {
+            dtl.Error { message, line, .. } => {
+                let where_: str = if line > 0 { "$p line $line" } else { p.clone() }
+                out.push(Issue { code: "template_syntax", message: "${where_} doesn't compile: $message", field: p.clone(), line })
+                continue
+            }
+        }
+        if t.extends is .Some(e) { parents.insert(name.clone(), e.name.clone()) }
+        for r in t.includes {
+            if files.contains("templates/${r.name}") || site_has(r.name) { continue }
+            out.push(Issue { code: "missing_template", message: "$p includes '${r.name}', which is neither in the theme nor in the site's own templates.", field: p.clone(), line: r.line })
+        }
+    }
+    for p in paths {
+        // Follow the chain the way rendering does: a theme template is used once, and after that
+        // the name means the site's one.
+        let used: Vec<str> = [dtl.sub(p, 10, p.len())]
+        let current = used[0].clone()
+        while parents.lookup(current) is .Some(parent) {
+            if files.contains("templates/$parent") && !used.contains(parent) {
+                used.push(parent.clone())
+                current = parent
+                continue
+            }
+            if !site_has(parent) { out.push(Issue { code: "missing_parent", message: "$p extends '$parent', which is neither in the theme nor in the site's own templates.", field: p.clone() }) }
+            break
+        }
+    }
+    out
+}
