@@ -9,9 +9,9 @@ pub struct Filled {
     problems: Vec<(str, str)> = []
 }
 
-priv fn Filled.of(f: Filled, name: str) -> str { field(f.values, name) }
+pub fn Filled.of(f: Filled, name: str) -> str { field(f.values, name) }
 
-priv fn Filled.bad(mut f: Filled, name: str, why: str) { f.problems.push((name.clone(), why.clone())) }
+pub fn Filled.bad(mut f: Filled, name: str, why: str) { f.problems.push((name.clone(), why.clone())) }
 
 /// A moment from a form, which has no zone of its own and means the site's.
 pub fn Ctx.moment(c: Ctx, given: str) -> Option<dtl.DateTime> {
@@ -154,7 +154,7 @@ priv fn photos_json(owner: str, id: i64) -> str needs { Db } fails { artery.Bind
 }
 
 /// Pictures sent with the form itself, as happens without scripts: each with the kind it is.
-priv fn sent_photos(sent: Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
+pub fn sent_photos(sent: Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     let out: Vec<(Vec<u8>, str)> = []
     for u in sent.files {
         if u.field != "photos" { continue }
@@ -545,7 +545,7 @@ priv fn number_off(slug: str, digits: u64) -> str {
 }
 
 /// A field with its value, which some templates look at.
-priv fn show_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, widget: str) {
+pub fn show_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, widget: str) {
     form_field(mut c, form, name, label, widget, f.problems)
     if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "value", f.of(name)) }
 }

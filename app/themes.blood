@@ -1,0 +1,250 @@
+/// The themes page: what is live, what is waiting, and the way back. Changing a theme happens over
+/// MCP or by uploading a zip, and always ends up in a draft.
+namespace ichor
+
+const THEMES: str = "/admin/site/themes/"
+
+/// Everything under /admin/site/themes/.
+pub fn themes_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    if at.len() == 2 { return .Some(if req.method == "POST" { change_theme(req)? } else { theme_list(req, "")? }) }
+    let last = at[at.len() - 1].clone()
+    if req.method == "POST" || !last.ends_with(".zip") || at.len() > 4 { return .None }
+    let name = dtl.sub(last, 0, last.len() - 4)
+    if at.len() == 3 { return if name == BUILTIN { .Some(zipped(BUILTIN, BUILTIN, builtin_files())) } else { .None } }
+    let theme = stored_themes(at[2])?
+    if theme.len() == 0 { return .None }
+    let id = std.num.parse_i64(name) ?? 0
+    let found: Option<Revision> = .None
+    for r in published_revisions(theme[0].id, 0)? { if r.id == id { found = .Some(r.clone()) } }
+    let newest = theme[0].latest()
+    if newest.id == id { found = .Some(newest) }
+    let .Some(r) = found else { return .None }
+    let files: Vec<Packed> = []
+    let ok = true
+    try {
+        for f in r.files { files.push(Packed { name: "${at[2]}/${f.path}", bytes: read_file(r, f.path)? }) }
+    } catch {
+        Refused { .. } => { ok = false }
+        _ => ?
+    }
+    if !ok { return .Some(cant(req, [], THEMES, "That version can't be read from storage. Trying again later may work.")) }
+    .Some(zipped("${at[2]}-${if r.number > 0 { "${r.number}" } else { "draft" }}", at[2], files))
+}
+
+priv fn builtin_files() -> Vec<Packed> {
+    let out: Vec<Packed> = []
+    for f in files_of(ichor.builtin.manifest()) { if ichor.builtin.theme_file(f.path) is .Some(s) { out.push(Packed { name: "$BUILTIN/${f.path}", bytes: std.bytes.of_str(s) }) } }
+    out
+}
+
+priv fn zipped(name: str, slug: str, files: Vec<Packed>) -> artery.Response {
+    let res = artery.Response.text(200, "")
+    res.body = std.bytes.Bytes.from_vec(zip(files))
+    res.headers.set("content-type", "application/zip")
+    res.headers.set("content-disposition", "attachment; filename=\"$name.zip\"")
+    res.headers.set("cache-control", "private, no-store")
+    res
+}
+
+/// A link that shows the site with a revision, for a week. 0 is the built-in theme.
+priv fn preview_of(c: Ctx, revision: i64) -> str { "/?theme_preview=${seal(c.secret, "theme:$revision", c.r.now.seconds() + 7 * 86400)}" }
+
+priv fn revision_value(mut c: Ctx, r: Revision) -> dtl.Value {
+    let d = c.r.heap.dict()
+    c.r.heap.set(d, "pk", dtl.Value.Int(r.id))
+    c.r.heap.set(d, "number", dtl.Value.Int(r.number))
+    set_text(mut c.r.heap, d, "note", r.note.clone())
+    for x in [("created_at", r.created_at.clone()), ("published_at", r.published_at.clone())] {
+        if dtl.DateTime.parse(x.1) is .Some(at) { c.r.heap.set(d, x.0, dtl.Value.Date(c.r.heap.local(at))) }
+        c.set_ago(d, x.0)
+    }
+    d
+}
+
+priv fn theme_row(mut c: Ctx, theme: Stored, active: str) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let row = c.r.heap.dict()
+    let about = c.r.heap.dict()
+    set_text(mut c.r.heap, about, "slug", theme.slug.clone())
+    set_text(mut c.r.heap, about, "label", label_of(theme.slug, theme.latest().metadata))
+    c.r.heap.set(row, "theme", about)
+    c.r.heap.set(row, "active", dtl.Value.Bool(theme.slug == active))
+    if theme.published is .Some(p) {
+        let d = revision_value(mut c, p)
+        c.r.heap.set(row, "published", d)
+        set_text(mut c.r.heap, row, "published_preview", preview_of(c, p.id))
+    }
+    if theme.draft is .Some(p) {
+        let d = revision_value(mut c, p)
+        c.r.heap.set(row, "draft", d)
+        set_text(mut c.r.heap, row, "draft_preview", preview_of(c, p.id))
+        let found = diff(theme.published, p)
+        let changes: Vec<str> = []
+        for x in [("added", found.added.clone()), ("changed", found.changed.clone()), ("deleted", found.deleted.clone())] { if x.1.len() > 0 { changes.push("[${quoted(x.0)},${text_array(x.1)}]") } }
+        let list = from_json(mut c.r.heap, array(changes))
+        c.r.heap.set(row, "changes", list)
+    }
+    let revisions: Vec<dtl.Value> = []
+    for r in published_revisions(theme.id, 0)? {
+        let item = c.r.heap.dict()
+        let d = revision_value(mut c, r)
+        c.r.heap.set(item, "revision", d)
+        set_text(mut c.r.heap, item, "preview", preview_of(c, r.id))
+        revisions.push(item)
+    }
+    let list = c.r.heap.list(move revisions)
+    c.r.heap.set(row, "revisions", list)
+    row
+}
+
+/// `theme`: the one on the site, for the Site page. None is the built-in one.
+pub fn live_theme(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    c.set_none(["theme"])
+    let active = active_slug()?
+    for t in stored_themes(active)? {
+        let row = theme_row(mut c, t, active)?
+        c.r.set("theme", row)
+    }
+}
+
+priv fn theme_list(req: artery.Request, problem: str) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let active = active_slug()?
+    let first: Vec<dtl.Value> = []
+    let rest: Vec<dtl.Value> = []
+    let shown = active == BUILTIN
+    for t in stored_themes("")? {
+        if t.slug == active && t.published.is_some() { shown = true }
+        let row = theme_row(mut c, t, active)?
+        if t.slug == active { first.push(row) } else { rest.push(row) }
+    }
+    for r in rest { first.push(r) }
+    set_list(mut c, "themes", move first)
+    let builtin = c.r.heap.dict()
+    set_text(mut c.r.heap, builtin, "slug", BUILTIN.clone())
+    set_text(mut c.r.heap, builtin, "label", label_of(BUILTIN, builtin_theme().metadata))
+    c.r.set("builtin", builtin)
+    c.r.set("builtin_active", dtl.Value.Bool(active == BUILTIN))
+    c.set_text("builtin_preview", preview_of(c, 0))
+    c.set_text("missing_theme", if shown { "" } else { active.clone() })
+    c.set_text("active_slug", active)
+    let form = c.r.heap.dict()
+    form_field(mut c, form, "archive", "Archive", "<input type=\"file\" name=\"archive\" accept=\".zip\" required id=\"id_archive\">", if problem.len() > 0 { [("archive", problem.clone())] } else { [] })
+    c.r.set("upload_form", form)
+    show(req, mut c, "site_admin/site/themes.html", THEMES)?
+}
+
+/// A problem of the theme store in words for a person.
+priv fn in_words(issues: Vec<Issue>) -> str {
+    let out: Vec<str> = []
+    for i in issues { if out.len() < 5 { out.push(i.message.clone()) } }
+    if issues.len() > 5 { out.push("And ${issues.len() - 5} more.") }
+    std.text.join(out, " ")
+}
+
+priv fn change_theme(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let sent = read_form(req)
+    let action = field(sent.fields, "action")
+    let problem: str = ""
+    let text: str = ""
+    try { text = if action == "upload" { take_zip(sent)? } else { do_change(action, sent.fields)? } } catch {
+        Refused { message } => { problem = message.clone() }
+        Invalid { issues } => { problem = in_words(issues) }
+        _ => ?
+    }
+    if problem.len() == 0 { return done(req, [], THEMES, Outcome { text }) }
+    if action == "upload" { return theme_list(req, problem)? }
+    cant(req, [], THEMES, "Nothing changed. $problem")
+}
+
+/// The id that the page showed, so that a button does what its label said or nothing.
+priv fn shown_id(form: Vec<(str, str)>, name: str) -> i64 fails { Refused } {
+    let id = std.num.parse_i64(field(form, name)) ?? 0
+    if id < 1 { fail Refused { message: "The form is incomplete. Reload the page and try again." } }
+    id
+}
+
+const MEANWHILE: str = "It changed in the meantime. Check the page and try again."
+
+priv fn do_change(action: str, form: Vec<(str, str)>) -> str needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    let slug = field(form, "slug")
+    let active = active_slug()?
+    // The question said whether the live site would change.
+    if action != "discard" && field(form, "active") != active { fail Refused { message: "The active theme changed in the meantime. Check the page and try again." } }
+    if action == "activate" && slug == BUILTIN {
+        activate_builtin()?
+        return "The built-in theme is live now."
+    }
+    let theme = find_theme(slug)?
+    let live: str = if slug == active { " It is live now." } else { "" }
+    match action {
+        "activate" => {
+            let going: i64 = if theme.published is .Some(p) { p.id } else { theme.latest().id }
+            if going != shown_id(form, "revision")? { fail Refused { message: MEANWHILE } }
+            activate(theme)?
+            "$slug is live now."
+        }
+        "publish" => {
+            let .Some(d) = theme.draft else { fail Refused { message: MEANWHILE } }
+            if d.id != shown_id(form, "revision")? { fail Refused { message: MEANWHILE } }
+            publish(theme, d, "")?
+            let number: i64 = if find_theme(slug)?.published is .Some(p) { p.number } else { 0 }
+            "Published $slug as version $number.$live"
+        }
+        "revert" => {
+            let .Some(p) = theme.published else { fail Refused { message: MEANWHILE } }
+            if p.id != shown_id(form, "published")? { fail Refused { message: MEANWHILE } }
+            let number = shown_id(form, "number")?
+            let target = published_revisions(theme.id, number)?
+            if target.len() == 0 { fail Refused { message: "There is no version $number of $slug." } }
+            revert(theme, p, target[0], "")?
+            "$slug is back to version $number.$live"
+        }
+        "discard" => {
+            let .Some(d) = theme.draft else { fail Refused { message: MEANWHILE } }
+            if d.id != shown_id(form, "revision")? { fail Refused { message: MEANWHILE } }
+            discard_draft(theme)?
+            "Discarded the draft of $slug."
+        }
+        _ => fail Refused { message: "Choose what to do." },
+    }
+}
+
+/// Whether a file of an archive could be part of a theme. Hidden files aren't.
+priv fn of_a_theme(name: str) -> bool {
+    let base = dtl.sub(name, ((try name.rfind("/")).ok() ?? 0), name.len())
+    (name == META || name.ends_with("/$META") || name.contains("templates/") || name.contains("static/")) && !base.starts_with("/.") && !base.starts_with(".") && !name.starts_with("__MACOSX/")
+}
+
+/// Reads a theme out of a zip into a draft. Files that a theme doesn't have are skipped.
+priv fn take_zip(sent: Form) -> str needs { Db, Files } fails { artery.BindingError, Refused, Invalid } {
+    let archive: Vec<u8> = []
+    for u in sent.files { if u.field == "archive" { archive = u.bytes.clone() } }
+    if archive.len() == 0 { fail Refused { message: "Choose a zip first." } }
+    let all: Vec<Packed> = []
+    match unzip(archive, MAX_FILES + 50, MAX_FILE_BYTES, MAX_TOTAL_BYTES, { name => of_a_theme(name) }) {
+        .Ok(files) => { all = files.clone() }
+        .Err(why) => fail Refused { message: why },
+    }
+    // A zip often has everything in one folder.
+    let folders: Vec<str> = []
+    for f in all { if f.name.ends_with("/$META") && f.name.split("/").len() == 2 { folders.push(dtl.sub(f.name, 0, f.name.len() - META.len())) } }
+    let root: str = ""
+    let metadata: str = ""
+    for f in all { if f.name == META { metadata = lossy_text(f.bytes) } }
+    if metadata.len() == 0 && folders.len() == 1 { root = folders[0].clone() }
+    let written: Vec<Written> = []
+    for f in all {
+        if !f.name.starts_with(root) { continue }
+        let path = dtl.sub(f.name, root.len(), f.name.len())
+        if path != META && !path.starts_with("templates/") && !path.starts_with("static/") { continue }
+        if path == META { metadata = lossy_text(f.bytes) }
+        written.push(Written { path, bytes: f.bytes.clone() })
+    }
+    let h = dtl.Heap.new()
+    let about = from_json(mut h, metadata)
+    let slug = text_at(h, about, "slug")
+    if slug.len() == 0 { fail Refused { message: "The zip needs a theme.json that has a \"slug\", which says which theme it is." } }
+    let note: str = "Uploaded as a zip"
+    if stored_themes(slug)?.len() > 0 { let _ = save(slug, Changes { written, replace: true, note })? } else { create(slug, label_of(slug, metadata), Source {}, written, note)? }
+    "Uploaded $slug as a draft. Preview it, then publish or activate it."
+}

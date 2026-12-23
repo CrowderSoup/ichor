@@ -45,7 +45,7 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
         "trash" => .Some(trash_list(req)?),
         "files" => content_files(req, one, two, n)?,
-        "site" => if one == "sections" { .Some(section_list(req)?) } else { .None },
+        "site" => site_section(req, at)?,
         _ => .None,
     }
     if found is .Some(res) { return res }

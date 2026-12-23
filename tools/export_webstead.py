@@ -129,7 +129,8 @@ class Export:
         self.themes()
         self.table("hcards", (
             {name: getattr(h, name) for name in ("id", "user_id", "name", "nickname", "given_name", "family_name", "uid", "org_name", "job_title", "role",
-                                                 "locality", "region", "country_name")} | {"note": text(h.note)} for h in every("HCard")))
+                                                 "locality", "region", "country_name")} | {"note": text(h.note), "bday": day(h.bday), "anniversary": day(h.anniversary)} for h in every("HCard")))
+        self.table("hcard_emails", ({"id": e.pk, "hcard_id": e.hcard_id, "value": e.value} for e in every("HCardEmail")))
         self.table("hcard_urls", ({"id": u.pk, "hcard_id": u.hcard_id, "value": u.value, "kind": u.kind} for u in every("HCardUrl")))
         self.table("hcard_photos", (
             {"id": p.pk, "hcard_id": p.hcard_id, "file_id": p.asset_id, "value": text(p.value), "sort_order": p.sort_order} for p in every("HCardPhoto")))
@@ -208,7 +209,8 @@ class Export:
             "robots_txt": s.robots_txt, "main_menu_id": s.main_menu_id, "footer_menu_id": s.footer_menu_id, "comments_enabled": int(s.comments_enabled),
             "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units, "time_zone": settings.TIME_ZONE,
             "trusted_domains": dump([d.strip().lower() for d in settings.WEBMENTION_TRUSTED_DOMAINS if d.strip()]),
-            "clock_changes": dump(clock_changes(settings.TIME_ZONE)), "admin_sections": dump(s.admin_sections or {})}])
+            "clock_changes": dump(clock_changes(settings.TIME_ZONE)), "admin_sections": dump(s.admin_sections or {}),
+            "show_social_replies": int(s.show_social_replies), "analytics_retention_days": s.analytics_retention_days}])
         self.table("collector_states", (
             {"name": c.name, "cursor": dump(c.cursor or {}), "last_success_at": moment(c.last_success_at), "last_error_at": moment(c.last_error_at),
              "last_error": c.last_error} for c in every("CollectorState")))

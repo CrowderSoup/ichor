@@ -1,0 +1,117 @@
+/// Zip archives, in memory: enough to take a theme in and hand one out.
+namespace ichor
+
+pub struct Packed {
+    name: str
+    bytes: Vec<u8>
+}
+
+priv fn u16_at(b: Vec<u8>, at: u64) -> u64 { b[at].to_u64() | (b[at + 1].to_u64() << 8) }
+
+priv fn u32_at(b: Vec<u8>, at: u64) -> u64 { u16_at(b, at) | (u16_at(b, at + 2) << 16) }
+
+const BROKEN: str = "The zip can't be read."
+
+/// The files of an archive that `wanted` says yes to, or what is wrong with it. Sizes are counted as
+/// the data is unpacked, whatever the archive says.
+pub fn unzip(b: Vec<u8>, most_files: u64, most_each: u64, most_all: u64, wanted: (str) -> bool) -> Result<Vec<Packed>, str> {
+    let n = b.len()
+    if n < 22 { return .Err(BROKEN) }
+    // The directory's own record is at the end, before a comment.
+    let end = n - 22
+    while u32_at(b, end) != 0x06054b50 { if end == 0 || n - end > 65557 { return .Err(BROKEN) } else { end -= 1 } }
+    let count = u16_at(b, end + 10)
+    let at = u32_at(b, end + 16)
+    let out: Vec<Packed> = []
+    let total: u64 = 0
+    for _ in 0..count {
+        if at + 46 > n || u32_at(b, at) != 0x02014b50 { return .Err(BROKEN) }
+        let size = u32_at(b, at + 20)
+        let name_len = u16_at(b, at + 28)
+        let local = u32_at(b, at + 42)
+        if at + 46 + name_len > n || local + 30 > n || u32_at(b, local) != 0x04034b50 { return .Err(BROKEN) }
+        let name = lossy_text(b[at + 46..at + 46 + name_len].to_vec())
+        let flags = u16_at(b, at + 8)
+        let method = u16_at(b, at + 10)
+        let crc = u32_at(b, at + 16)
+        at += 46 + name_len + u16_at(b, at + 30) + u16_at(b, at + 32)
+        if name.ends_with("/") || !wanted(name) { continue }
+        if out.len() >= most_files { return .Err("There can be at most $most_files files.") }
+        if flags & 1 != 0 { return .Err("$name is encrypted.") }
+        let from = local + 30 + u16_at(b, local + 26) + u16_at(b, local + 28)
+        if from + size > n { return .Err(BROKEN) }
+        let bytes: Vec<u8> = []
+        if method == 0 { bytes = b[from..from + size].to_vec() } else if method == 8 {
+            let got = (try std.compress.deflate.inflate_raw(b[from..from + size], most_each)).ok()
+            if got is .Some(x) { bytes = x.clone() } else { return .Err("$name is damaged, or too large.") }
+        } else { return .Err("$name is packed in a way this site can't read.") }
+        total += bytes.len()
+        if bytes.len() > most_each || total > most_all { return .Err("$name is too large, or makes it all too large.") }
+        if std.hash.crc32(bytes.view_of()).to_u64() != crc { return .Err("$name is damaged.") }
+        out.push(Packed { name, bytes: move bytes })
+    }
+    .Ok(out)
+}
+
+priv fn put16(mut b: Vec<u8>, x: u64) {
+    b.push((x & 255).to_u8())
+    b.push(((x >> 8) & 255).to_u8())
+}
+
+priv fn put32(mut b: Vec<u8>, x: u64) {
+    put16(mut b, x & 65535)
+    put16(mut b, (x >> 16) & 65535)
+}
+
+pub fn zip(files: Vec<Packed>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let directory: Vec<u8> = []
+    for f in files {
+        let name = std.bytes.of_str(f.name)
+        let packed = std.compress.deflate.deflate(f.bytes.view_of())
+        let at = out.len()
+        // What both records say: version, flags (names are UTF-8), method, the first day of 1980, checksum, sizes, length of the name.
+        let about: Vec<u8> = []
+        for x in [20u64, 0x0800, 8, 0, 0x0021] { put16(mut about, x) }
+        put32(mut about, std.hash.crc32(f.bytes.view_of()).to_u64())
+        put32(mut about, packed.len())
+        put32(mut about, f.bytes.len())
+        put16(mut about, name.len())
+        put16(mut about, 0)
+        put32(mut out, 0x04034b50)
+        for x in about { out.push(x) }
+        for x in name { out.push(x) }
+        for x in packed { out.push(x) }
+        put32(mut directory, 0x02014b50)
+        put16(mut directory, 20)
+        for x in about { directory.push(x) }
+        for _ in 0..3u64 { put16(mut directory, 0) }
+        put32(mut directory, 0)
+        put32(mut directory, at)
+        for x in name { directory.push(x) }
+    }
+    let start = out.len()
+    for x in directory { out.push(x) }
+    put32(mut out, 0x06054b50)
+    put32(mut out, 0)
+    put16(mut out, files.len())
+    put16(mut out, files.len())
+    put32(mut out, directory.len())
+    put32(mut out, start)
+    put16(mut out, 0)
+    out
+}
+
+test "what goes in comes out" {
+    let text: str = ""
+    for i in 0..500 { text.push("line $i of a template\n") }
+    let packed = zip([Packed { name: "t/theme.json", bytes: std.bytes.of_str("{}") }, Packed { name: "t/café.html", bytes: std.bytes.of_str(text) }, Packed { name: "t/no", bytes: [] }])
+    match unzip(packed, 5, 100000, 100000, { name => !name.ends_with("no") }) {
+        .Ok(files) => { assert files.len() == 2 && files[1].name == "t/café.html" && lossy_text(files[1].bytes) == text }
+        .Err(_) => { assert false }
+    }
+    assert unzip(packed, 1, 100000, 100000, { _ => true }) is .Err(_)
+    assert unzip(packed, 5, 100, 100000, { _ => true }) is .Err(_)
+    assert unzip(packed, 5, 100000, 100, { _ => true }) is .Err(_)
+    assert unzip(std.bytes.of_str("not a zip at all, just some text"), 5, 100, 100, { _ => true }) is .Err(_)
+}

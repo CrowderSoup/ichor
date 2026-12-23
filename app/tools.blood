@@ -117,13 +117,13 @@ priv fn summarize_theme(mut o: Obj, slug: str, metadata: str, active: str) {
 }
 
 /// Which files differ between two revisions, sorted.
-priv struct Diff {
+pub struct Diff {
     added: Vec<str> = []
     changed: Vec<str> = []
     deleted: Vec<str> = []
 }
 
-priv fn diff(before: Option<Revision>, after: Revision) -> Diff {
+pub fn diff(before: Option<Revision>, after: Revision) -> Diff {
     let d = Diff {}
     let old: Map<str, str> = Map.new()
     if before is .Some(b) { for f in b.files { old.insert(f.path.clone(), f.sha256.clone()) } }

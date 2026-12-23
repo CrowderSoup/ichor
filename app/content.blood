@@ -2,7 +2,7 @@
 namespace ichor
 
 /// The query without `page`, for links to other pages of a list.
-priv fn other_query(c: Ctx) -> str {
+pub fn other_query(c: Ctx) -> str {
     let kept: Vec<(str, str)> = []
     for p in c.params { if p.0 != "page" { kept.push((p.0.clone(), p.1.clone())) } }
     query_of(kept)
