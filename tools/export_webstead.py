@@ -18,9 +18,10 @@ import mimetypes
 import os
 import re
 import sys
-from datetime import timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo
 
 # Django's models, once main() or the caller has set Django up.
 M = {}
@@ -39,14 +40,35 @@ def dump(value):
     return json.dumps(value, ensure_ascii=False)
 
 
+def clock_changes(name):
+    """When a time zone's clocks change until 2100: [[seconds since 1970, minutes east of UTC from then on], ..]."""
+    zone = ZoneInfo(name)
+
+    def offset(hour):
+        return int(datetime.fromtimestamp(hour * 3600, zone).utcoffset().total_seconds() // 60)
+
+    changes = [[-(1 << 40), offset(0)]]
+    for start in range(0, 130 * 366 * 24, 24 * 7):
+        low, high = start, start + 24 * 7
+        while offset(high) != changes[-1][1]:
+            a, b = low, high  # clocks change on a UTC hour; find it between them
+            while b - a > 1:
+                middle = (a + b) // 2
+                a, b = (middle, b) if offset(middle) == changes[-1][1] else (a, middle)
+            changes.append([b * 3600, offset(b)])
+            low = b
+    return [] if changes == [[-(1 << 40), 0]] else changes
+
+
 class Export:
-    def __init__(self, out, media_urls=()):
+    def __init__(self, out, media_urls=(), links=False):
         from django.conf import settings
         from django.core.files.storage import default_storage
 
         self.out = Path(out)
         (self.out / "files").mkdir(parents=True)
         self.storage = default_storage
+        self.links = links
         self.tables = []
         self.files = {}
         self.media = {}  # the storage's key -> the content type
@@ -81,6 +103,7 @@ class Export:
     # The site ------------------------------------------------------------------
 
     def rows(self):
+        from django.conf import settings
         from django.contrib.contenttypes.models import ContentType
 
         text = self.text
@@ -158,7 +181,8 @@ class Export:
             "id": 1, "title": s.title, "tagline": s.tagline, "site_url": s.site_url, "home_page_id": s.home_page_id, "home_feed_mode": s.home_feed_mode,
             "home_feed_redirect": int(s.home_feed_redirect), "favicon_id": s.favicon_id, "site_author_id": s.site_author_id, "active_theme": s.active_theme,
             "robots_txt": s.robots_txt, "main_menu_id": s.main_menu_id, "footer_menu_id": s.footer_menu_id, "comments_enabled": int(s.comments_enabled),
-            "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units}])
+            "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units, "time_zone": settings.TIME_ZONE,
+            "clock_changes": dump(clock_changes(settings.TIME_ZONE))}])
 
     def themes(self):
         """Every revision. A template's text goes in the revision's bundle, other files by checksum."""
@@ -199,6 +223,11 @@ class Export:
         self.table("theme_revisions", revisions)
 
     def uploads(self):
+        if self.links:
+            found = {key: {"url": self.storage.url(key), "content_type": kind} for key, kind in sorted(self.media.items())}
+            (self.out / "uploads.json").write_text(json.dumps(found, indent=1))
+            print(f"{len(found):7} uploads to fetch")
+            return
         for key, content_type in sorted(self.media.items()):
             try:
                 with self.storage.open(key, "rb") as f:
@@ -235,7 +264,7 @@ class Export:
             print("\nNot exported, since Ichor has no place for them yet:\n  " + "\n  ".join(left))
 
 
-def export(out, media_urls=()):
+def export(out, media_urls=(), links=False):
     """Exports from the webstead that Django is set up for."""
     from django.apps import apps
     from django.db import connection, transaction
@@ -245,7 +274,7 @@ def export(out, media_urls=()):
         if connection.vendor == "postgresql":
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        Export(out, media_urls).write()
+        Export(out, media_urls, links).write()
 
 
 def main():
@@ -253,6 +282,7 @@ def main():
     parser.add_argument("--webstead", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path, help="a folder that doesn't exist yet")
     parser.add_argument("--media-url", action="append", default=[], help="another address that uploads had, ending in /; can be repeated")
+    parser.add_argument("--links", action="store_true", help="list the uploads' public addresses for fetch_uploads.py instead of copying them")
     options = parser.parse_args()
     if options.out.exists():
         sys.exit(f"{options.out} already exists.")
@@ -262,7 +292,7 @@ def main():
     import django
 
     django.setup()
-    export(options.out, options.media_url)
+    export(options.out, options.media_url, options.links)
 
 
 if __name__ == "__main__":

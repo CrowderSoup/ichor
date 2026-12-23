@@ -55,7 +55,7 @@ pub fn from_row(mut h: dtl.Heap, row: artery.Row) -> dtl.Value {
             .Real { value } => dtl.Value.Float(value),
             .Text { value } => {
                 if kind == "__json" { from_json(mut h, value) }
-                else if kind == "__at" { if dtl.DateTime.parse(value) is .Some(at) { dtl.Value.Date(at) } else { dtl.Value.None } }
+                else if kind == "__at" { if dtl.DateTime.parse(value) is .Some(at) { dtl.Value.Date(h.local(at)) } else { dtl.Value.None } }
                 else { h.text(value.clone()) }
             }
             _ => dtl.Value.None,

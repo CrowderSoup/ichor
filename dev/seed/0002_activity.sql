@@ -118,3 +118,6 @@ INSERT INTO goals (id, title, slug, note, mode, target, unit, year, starts_on, e
 INSERT INTO goal_items (goal_id, title, creator, date, url) VALUES (1, 'A Book', 'A. Writer', '2026-03-04', ''), (1, 'Undated & odd', '', NULL, 'https://example.com/b'),
   (1, 'Three', 'C', '2026-05-01', ''), (1, 'Four', 'D', '2026-06-01', ''), (1, 'Five', '', '2026-07-01', ''), (1, 'Six', '', '2026-07-01', ''), (1, 'Seven', '', '2026-07-09', '');
 INSERT INTO goal_posts (goal_id, post_id, declined) VALUES (3, 2, 0), (3, 22, 1);
+UPDATE site SET time_zone = 'America/Denver', clock_changes = '[[-1099511627776, -420], [1710061200, -360], [1730620800, -420], [1741510800, -360], [1762070400, -420], [1772960400, -360], [1793520000, -420], [1805014800, -360], [1825574400, -420], [1836464400, -360], [1857024000, -420], [1867914000, -360], [1888473600, -420], [1899363600, -360], [1919923200, -420], [1930813200, -360]]';
+-- An evening run: the next day already in UTC, but not in Denver.
+UPDATE activities SET started_at = substr(started_at, 1, 10) || 'T02:30:00.000+00:00' WHERE id = (SELECT MAX(id) FROM activities);

@@ -125,7 +125,16 @@ pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files } fails { artery.
         if theme.is_none() && !row.is_null("revision_id") { problem = "The theme ${row.text("slug")} can't be read from storage, so the built-in one is showing." }
     }
     let r = dtl.Render.new(at)
+    let changes = from_json(mut r.heap, row.text("clock_changes"))
+    let clock: Vec<(i64, i32)> = []
+    for i in 0..r.heap.list_len(changes) {
+        let x = r.heap.at(changes, i)
+        if r.heap.at(x, 0) is .Int(from) { if r.heap.at(x, 1) is .Int(offset) { clock.push((from, offset.to_i32())) } }
+    }
+    r.heap.clock = move clock
+    r.now = r.heap.local(at)
     let settings = from_row(mut r.heap, row)
+    r.heap.set(settings, "clock_changes", dtl.Value.None)
     r.heap.set(settings, "secret", dtl.Value.None)
     let c = Ctx {
         r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret, now, settings, previewing, problem

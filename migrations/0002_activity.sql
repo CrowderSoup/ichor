@@ -8,6 +8,11 @@ ALTER TABLE projects ADD COLUMN repo_id TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX projects_repo_name ON projects (forge, lower(repo_name)) WHERE repo_name <> '';
 CREATE UNIQUE INDEX projects_repo_id ON projects (forge, repo_id) WHERE repo_id <> '';
 
+-- The zone that days begin and end in, and its clock changes: [[seconds since 1970, minutes east of
+-- UTC from then on], ..]. Without any it is UTC.
+ALTER TABLE site ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'UTC';
+ALTER TABLE site ADD COLUMN clock_changes TEXT NOT NULL DEFAULT '[]';
+
 -- When a post's mentions were sent, so that they are sent once. Null until it is live.
 ALTER TABLE posts ADD COLUMN went_live_at TEXT;
 

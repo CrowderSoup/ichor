@@ -43,6 +43,13 @@ Django templates, edited over MCP while the site is up.
     python tools/export_webstead.py --webstead ../webstead --out export   # where webstead's environment is
     node tools/load.mjs export                                            # with `npm run dev` stopped
 
+When webstead's uploads are public, `--links` lists their addresses instead of copying them, and
+`python3 tools/fetch_uploads.py export` downloads them afterwards.
+
+The site keeps webstead's time zone, with its clock changes until 2100. Markdown is CommonMark, which
+differs a little from webstead's Python-Markdown: lists nest at two spaces, a list can follow a line
+of text directly, and `#tag` is not a heading.
+
 The export only reads. It takes posts, pages, projects, themes with their revisions, uploads, goals
 and settings, and lists what it leaves behind, such as comments and webmentions. It has drafts,
 private projects and email addresses in it, so keep it to yourself; git ignores `export*/`. Loading

@@ -40,7 +40,7 @@ work = tempfile.mkdtemp(prefix="ichor-compare-")
 from cryptography.fernet import Fernet  # noqa: E402
 
 os.environ.update(
-    SECRET_KEY="x", FIELD_ENCRYPTION_KEY=Fernet.generate_key().decode(), DEBUG="1", DB_ENGINE="django.db.backends.sqlite3", DB_NAME=f"{work}/db.sqlite3",
+    SECRET_KEY="x", TIME_ZONE="America/Denver", FIELD_ENCRYPTION_KEY=Fernet.generate_key().decode(), DEBUG="1", DB_ENGINE="django.db.backends.sqlite3", DB_NAME=f"{work}/db.sqlite3",
     AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x", AWS_STORAGE_BUCKET_NAME="x", AWS_S3_ENDPOINT_URL="http://localhost", AWS_S3_REGION_NAME="x",
 )
 FILES = "django.core.files.storage.FileSystemStorage"

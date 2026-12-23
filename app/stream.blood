@@ -29,7 +29,7 @@ pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Binding
     let listed: Vec<str> = if by_name { picked.clone() } else if everything { visible.clone() } else { main.clone() }
     for k in picked { if !main.contains(k) { everything = true } }
 
-    let entries = entries_of(listed, tags)?
+    let entries = entries_of(c, listed, tags)?
     let count = entries.len().to_i64()
     let last = std.num.max((count + PER_PAGE - 1) / PER_PAGE, 1)
     let number = page_number(c, last)
@@ -51,7 +51,7 @@ pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Binding
     for i in from..until {
         let e = c.r.heap.dict()
         set_text(mut c.r.heap, e, "kind", entries[i].kind.clone())
-        if dtl.DateTime.parse(entries[i].at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(at)) }
+        if dtl.DateTime.parse(entries[i].at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(c.r.heap.local(at))) }
         let post = dtl.Value.None
         let week = dtl.Value.None
         if entries[i].kind == "activity" {
@@ -65,7 +65,7 @@ pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Binding
         if post is .None && week is .None { continue }
         c.r.heap.set(e, "post", post)
         c.r.heap.set(e, "week", week)
-        let its = group_label(day_in(entries[i].at), day_in(c.now))
+        let its = group_label(c.day(entries[i].at), c.today())
         if its != label && group.len() > 0 { groups.push(group_of(mut c.r.heap, label, std.mem.take(mut group))) }
         label = its
         group.push(e)
@@ -110,7 +110,7 @@ pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Binding
 }
 
 /// Everything listed, newest first, with one entry for each week of activities.
-priv fn entries_of(kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { artery.BindingError } {
+priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { artery.BindingError } {
     let out: Vec<Entry> = []
     if kinds.len() == 0 { return out }
     let l = listing(kinds, tags)
@@ -125,7 +125,7 @@ priv fn entries_of(kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } f
         let at = row.text("published_on")
         if kind == "activity" {
             if !row.is_null("started_at") { at = row.text("started_at") }
-            let week = monday(day_in(at))
+            let week = monday(c.day(at))
             if weeks.lookup(week) is .Some(i) {
                 out[i].ids.push(id)
                 if std.text.cmp(at, out[i].at) == Ordering.Greater { out[i].at = at }

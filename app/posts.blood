@@ -39,7 +39,7 @@ pub const POST: str = """
     SELECT p.id, p.id AS pk, p.title, p.title AS __str__, p.slug, p.kind, p.content, p.mf2 AS mf2__json, p.published_on AS published_on__at,
       p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, p.source, p.source_id, p.source_url, p.project_id, pr.is_public AS project_public__is,
       '/blog/post/' || p.slug || '/' AS get_absolute_url,
-      (SELECT json_group_array(json_object('id', t.id, 'tag', t.tag, '__str__', t.tag) ORDER BY t.tag)
+      (SELECT json_group_array(json_object('id', t.id, 'tag', t.tag, '__str__', t.tag) ORDER BY t.tag COLLATE NOCASE, t.tag DESC)
         FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id) AS tags__json,
       (SELECT json_group_array(json_object('id', a.id, 'role', a.role, 'sort_order', a.sort_order, 'asset', json_object('id', f.id, 'kind', f.kind,
           'alt_text', f.alt_text, 'caption', f.caption, 'file', json_object('url', '/media/' || f.key, 'name', f.key))) ORDER BY a.sort_order, a.id)

@@ -16,7 +16,88 @@ pub struct Rendered {
 pub fn markdown(source: str) -> str {
     let options = md.Options.commonmark()
     options.unsafe_html = true
-    md.to_html_with(source, options).trim()
+    let kept: Vec<str> = []
+    let html: str = md.to_html_with(set_aside(source, mut kept), options).trim()
+    for i in 0..kept.len() { html = html.replace(mark(i), kept[i]) }
+    html
+}
+
+const WRAPPERS: Vec<str> = ["div", "section", "article", "aside", "header", "footer", "main", "nav", "figure", "form", "fieldset", "table", "details", "ul", "ol", "dl", "blockquote"]
+
+priv fn mark(i: u64) -> str { "<!--ichor-html-$i-->" }
+
+/// CommonMark ends an HTML block at a blank line, which would make code of whatever is indented
+/// after it. As in Python-Markdown, an element that starts a line goes on to its closing tag.
+priv fn set_aside(source: str, mut kept: Vec<str>) -> str {
+    let out: str = ""
+    let start: u64 = 0
+    let at: u64 = 0
+    let fence: str = ""
+    while at < source.len() {
+        let end = (try source.find_from("\n", at)).ok() ?? source.len()
+        let line: str = dtl.sub(source, at, end).trim()
+        let next = std.num.min(end + 1, source.len())
+        if fence.len() > 0 {
+            if line.starts_with(fence) { fence = "" }
+        } else if line.starts_with("```") {
+            fence = "```"
+        } else if line.starts_with("~~~") {
+            fence = "~~~"
+        } else if source.byte(at) == '<' {
+            if element_end(source, at) is .Some(close) {
+                let element = dtl.sub(source, at, close)
+                if has_blank_line(element) {
+                    out.push(source[start..at])
+                    out.push("\n${mark(kept.len())}\n\n")
+                    kept.push(element)
+                    start = close
+                    at = close
+                    continue
+                }
+            }
+        }
+        at = next
+    }
+    out.push(source[start..source.len()])
+    out
+}
+
+priv fn has_blank_line(s: str) -> bool {
+    for line in s.split("\n") { if line.trim().len() == 0 { return true } }
+    false
+}
+
+/// Where the element that starts here ends, if it is a wrapper and is closed.
+priv fn element_end(s: str, at: u64) -> Option<u64> {
+    for name in WRAPPERS {
+        if !tag_at(s, at + 1, name) { continue }
+        let depth: i64 = 0
+        let i = at
+        while (try s.find_from("<", i)).ok() is .Some(open) {
+            if tag_at(s, open + 1, name) { depth += 1 }
+            else if open + 1 < s.len() && s.byte(open + 1) == '/' && tag_at(s, open + 2, name) {
+                depth -= 1
+                if depth == 0 {
+                    let .Some(close) = (try s.find_from(">", open)).ok() else { return .None }
+                    return .Some(close + 1)
+                }
+            }
+            i = open + 1
+        }
+        return .None
+    }
+    .None
+}
+
+priv fn tag_at(s: str, at: u64, name: str) -> bool {
+    let end = at + name.len()
+    if end >= s.len() { return false }
+    for i in 0..name.len() {
+        let b = s.byte(at + i)
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != name.byte(i) { return false }
+    }
+    let after = s.byte(end)
+    after == '>' || after == '/' || after == ' ' || after == '\n' || after == '\r' || after == '\t'
 }
 
 /// Markdown with an id on every heading. `prefix` keeps ids apart when a page shows several posts.

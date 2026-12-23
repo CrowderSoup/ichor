@@ -35,7 +35,20 @@ pub struct Heap {
     texts: Vec<str>
     lists: Vec<Vec<Value>>
     dicts: Vec<Map<str, Value>>
+    /// The clock changes of the time zone that times are shown in: seconds since 1970, and minutes
+    /// east of UTC from then on. None is UTC.
+    clock: Vec<(i64, i32)> = []
 }
+
+/// Minutes east of UTC at a moment.
+pub fn Heap.offset_at(h: Heap, seconds: i64) -> i32 {
+    let offset: i32 = 0
+    for x in h.clock { if x.0 <= seconds { offset = x.1 } }
+    offset
+}
+
+/// A time in the heap's time zone. A date, or a time without a zone, stays as it is.
+pub fn Heap.local(h: Heap, d: DateTime) -> DateTime { if d.aware && h.clock.len() > 0 { shift(d, h.offset_at(d.seconds())) } else { d } }
 
 pub fn Heap.new() -> Heap { Heap { texts: [], lists: [], dicts: [] } }
 
@@ -284,7 +297,7 @@ pub fn Heap.from_json(mut h: Heap, v: std.json.Value) -> Value {
         .Object { keys, values } => {
             if keys.len() == 1 && values.get(0) is .Str { value } {
                 if keys.get(0) == "$$date" {
-                    if DateTime.parse(value) is .Some(d) { return Value.Date(d) }
+                    if DateTime.parse(value) is .Some(d) { return Value.Date(h.local(d)) }
                 }
                 if keys.get(0) == "$$safe" { return h.safe(value.clone()) }
             }

@@ -60,8 +60,8 @@ pub fn home(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingEr
             set_list(mut c, "recent_posts", move found)
         }
         if c.loaded.uses("articles_this_year") {
-            let year = dtl.sub(c.now, 0, 4)
-            let n = count_where("$LIVE AND p.kind = 'article' AND p.published_on >= ?", [text(year)])?
+            let first = day_in("${dtl.sub(day_text(c.today()), 0, 4)}-01-01")
+            let n = count_where("$LIVE AND p.kind = 'article' AND p.published_on >= ?", [c.midnight(first)])?
             c.r.set("articles_this_year", dtl.Value.Int(n))
         }
     }
@@ -80,7 +80,7 @@ pub fn home(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingEr
     }
     if c.loaded.uses("project_cards") || c.loaded.uses("project_totals") {
         let cards = public_cards(mut c)?
-        let totals = totals_of(mut c.r.heap, cards, day_in(c.now))
+        let totals = totals_of(mut c.r.heap, cards, c.today())
         c.r.set("project_totals", totals)
         set_cards(mut c, "project_cards", cards)
     }
@@ -386,7 +386,7 @@ pub fn writing(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
     let year: str = ""
     let count: i64 = 0
     for row in Db.query("$titles WHERE $rest ORDER BY p.published_on DESC, p.id DESC", params)? {
-        let its = dtl.sub(row.text("published_on__at"), 0, 4)
+        let its = dtl.sub(day_text(c.day(row.text("published_on__at"))), 0, 4)
         if its != year && articles.len() > 0 { years.push(year_of(mut c, year, std.mem.take(mut articles))) }
         year = its
         articles.push(post_of(mut c, row))
@@ -403,7 +403,7 @@ pub fn writing(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
 
     let tags: Vec<dtl.Value> = []
     let most: i64 = 0
-    for row in Db.query("SELECT t.tag, COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id JOIN post_tags pt ON pt.post_id = p.id JOIN tags t ON t.id = pt.tag_id WHERE $base AND t.tag <> 'start-here' GROUP BY t.id ORDER BY n DESC, t.tag", [])? {
+    for row in Db.query("SELECT t.tag, COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id JOIN post_tags pt ON pt.post_id = p.id JOIN tags t ON t.id = pt.tag_id WHERE $base AND t.tag <> 'start-here' GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC", [])? {
         let n = row.int("n")
         if most == 0 { most = n }
         let d = c.r.heap.dict()
@@ -458,7 +458,7 @@ pub fn feed(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingEr
     attach_interactions(mut c, found)?
     let title: str = dtl.escape_xml("${c.setting("title")} posts")
     let self_url: str = dtl.escape_xml("${c.origin}${c.path}${c.query}")
-    let newest: str = if found.len() > 0 { rfc_date(c, found[0]) } else { dtl.format_date(c.r.now, "r") ?? "" }
+    let newest: str = if found.len() > 0 { rfc_date(c, found[0]) } else { dtl.format_date(dtl.shift(c.r.now, 0), "r") ?? "" }
     let out: str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel><title>$title</title><link>${c.absolute(c.posts_index())}</link>${element("description", c.setting("tagline"))}<atom:link href=\"$self_url\" rel=\"self\"/><language>en-us</language><lastBuildDate>$newest</lastBuildDate>"
     for p in found {
         let url = c.absolute(text_at(c.r.heap, p, "get_absolute_url"))
@@ -473,8 +473,9 @@ pub fn feed(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingEr
 
 priv fn element(name: str, text: str) -> str { if text.len() == 0 { "<$name/>" } else { "<$name>${dtl.escape_xml(text)}</$name>" } }
 
+/// A feed's times are in UTC.
 priv fn rfc_date(c: Ctx, p: dtl.Value) -> str {
-    if c.r.heap.get(p, "published_on") is .Some(.Date(d)) { dtl.format_date(d, "r") ?? "" } else { "" }
+    if c.r.heap.get(p, "published_on") is .Some(.Date(d)) { dtl.format_date(dtl.shift(d, 0), "r") ?? "" } else { "" }
 }
 
 priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error } {
@@ -509,7 +510,9 @@ priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error }
     c.r.set("interaction", if shown { r } else { dtl.Value.None })
     set_list(mut c, "media_items", move media)
     c.set_text("track_url", track)
-    provide { dtl.Site.Ichor } { c.loaded.library.render(mut c.r, "blog/feed_item.html")? }
+    // Uploads in the text have no host, and a feed reader wouldn't know which.
+    let html = provide { dtl.Site.Ichor } { c.loaded.library.render(mut c.r, "blog/feed_item.html")? }
+    html.replace("=\"/media/", "=\"${c.origin}/media/")
 }
 
 pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
@@ -543,7 +546,7 @@ pub fn suggest_tags(c: Ctx) -> artery.Response needs { Db } fails { artery.Bindi
     let q: str = c.param("q").trim()
     let names: Vec<str> = []
     if q.len() > 0 {
-        for row in Db.query("SELECT t.tag, COUNT(pt.post_id) AS n FROM tags t LEFT JOIN post_tags pt ON pt.tag_id = t.id WHERE instr(lower(t.tag), lower(?)) > 0 GROUP BY t.id ORDER BY n DESC, t.tag LIMIT 8", [text(q)])? { names.push(row.text("tag")) }
+        for row in Db.query("SELECT t.tag, COUNT(pt.post_id) AS n FROM tags t LEFT JOIN post_tags pt ON pt.tag_id = t.id WHERE instr(lower(t.tag), lower(?)) > 0 GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC LIMIT 8", [text(q)])? { names.push(row.text("tag")) }
     }
     let shown: Vec<str> = []
     for n in names { shown.push(dtl.json_string(n)) }

@@ -96,3 +96,21 @@ test "activity types as words" {
     assert type_label("", 3) == "activities"
     assert type_label("Randonnée", 1) == "randonnée"
 }
+
+test "a time is shown in the site's zone" {
+    let h = dtl.Heap.new()
+    h.clock = [(0 - 1000000, 0 - 420), (1772960400, 0 - 360), (1793520000, 0 - 420)]
+    let at = h.local(dtl.DateTime.parse("2026-12-23T06:59:00.000+00:00") ?? date_of(0))
+    assert dtl.iso(at, "T") == "2026-12-22T23:59:00-07:00"
+    assert day_text(day_of(at)) == "2026-12-22"
+    assert dtl.iso(h.local(dtl.DateTime.parse("2026-07-01T06:00:00Z") ?? date_of(0)), "T") == "2026-07-01T00:00:00-06:00"
+    assert dtl.iso(h.local(date_of(0)), "T") == "1970-01-01"
+}
+
+test "raw HTML goes on past blank lines, to its closing tag" {
+    let raw = "<div class=\"a\">\n  <div>é</div>\n\n    <p>*x*</p>\n\n</div>"
+    assert markdown("*a*\n\n$raw\n\n*b*") == "<p><em>a</em></p>\n$raw\n<p><em>b</em></p>"
+    // Not in code, and not when it is never closed.
+    assert markdown("```\n<div>\n\n</div>\n```") == "<pre><code>&lt;div&gt;\n\n&lt;/div&gt;\n</code></pre>"
+    assert markdown("<div>\n\n*x*") == "<div>\n<p><em>x</em></p>"
+}

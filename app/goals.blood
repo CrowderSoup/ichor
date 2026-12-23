@@ -6,7 +6,7 @@ namespace ichor
 
 /// Sets `goals`: those that have begun, and among goals for a year only the newest year's.
 pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
-    let today = day_text(day_in(c.now))
+    let today = day_text(c.today())
     let year = std.num.parse_i64(dtl.sub(today, 0, 4)) ?? 0
     let rows = Db.query("""
         SELECT id, title, title AS __str__, slug, note, mode, target, unit, year, metric, tag_id, kinds, activity_types,
@@ -24,9 +24,9 @@ pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
 priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { artery.BindingError } {
     let mode = row.text("mode")
     let id = int(row.int("id"))
-    let start = text(dtl.sub(row.text("start__at"), 0, 10))
+    let start = c.midnight(day_in(row.text("start__at")))
     // The last day counts, and every time on it sorts before the next day.
-    let end = text(day_text(day_in(row.text("end__at")) + 1))
+    let end = c.midnight(day_in(row.text("end__at")) + 1)
     let goal = from_row(mut c.r.heap, row)
     let target = dtl.number(c.r.heap, c.r.heap.get(goal, "target") ?? dtl.Value.None) ?? 1.0
     c.r.heap.set(goal, "target", number_value(target))
@@ -43,14 +43,21 @@ priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { 
             else { "(p.id IN (SELECT post_id FROM goal_posts WHERE goal_id = ? AND declined = 0) OR (p.id IN (SELECT post_id FROM post_tags WHERE tag_id = ?) AND $in_period))" }
         let params: Vec<artery.Value> = if mode == "post_kinds" { [text(row.text("kinds")), start, end] } else { [id, int(if row.is_null("tag_id") { 0 } else { row.int("tag_id") }), start, end] }
         found = Db.query("""
-            SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, substr(p.published_on, 1, 10) AS date__at, '' AS creator, '' AS detail
+            SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, p.published_on AS date__at, '' AS creator, '' AS detail
             FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND $rest ORDER BY p.published_on DESC, p.id DESC
             """, params)?
     }
     let items: Vec<dtl.Value> = []
-    for x in found { items.push(from_row(mut c.r.heap, x)) }
+    for x in found { items.push(item_of(mut c.r.heap, x)) }
     let count = items.len().to_f64()
     finish_goal(mut c.r.heap, d, count, target, row.text("unit"), grouped(count, 0), plain_number(target), count * 100.0 / target, move items)
+    d
+}
+
+/// Something that counts. Its date has no time.
+priv fn item_of(mut h: dtl.Heap, row: artery.Row) -> dtl.Value {
+    let d = from_row(mut h, row)
+    if h.get(d, "date") is .Some(.Date(at)) { h.set(d, "date", dtl.Value.Date(date_of(day_of(at)))) }
     d
 }
 
@@ -91,7 +98,7 @@ priv fn best(mut c: Ctx, row: artery.Row, d: dtl.Value, target: f64, start: arte
     }
     let types = row.text("activity_types")
     let found = Db.query("""
-        SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, substr(a.started_at, 1, 10) AS date__at, '' AS creator, CAST($column AS REAL) AS value
+        SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, a.started_at AS date__at, '' AS creator, CAST($column AS REAL) AS value
         FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN projects pr ON pr.id = p.project_id
         WHERE $LIVE AND $column > 0 AND a.started_at >= ? AND a.started_at < ? AND (? = '[]' OR a.activity_type IN (SELECT value FROM json_each(?)))
         ORDER BY $column DESC, a.started_at DESC, a.id DESC LIMIT 1
@@ -99,7 +106,7 @@ priv fn best(mut c: Ctx, row: artery.Row, d: dtl.Value, target: f64, start: arte
     let value: f64 = 0.0
     let items: Vec<dtl.Value> = []
     if found.len() > 0 {
-        let item = from_row(mut c.r.heap, found[0])
+        let item = item_of(mut c.r.heap, found[0])
         value = dtl.number(c.r.heap, c.r.heap.get(item, "value") ?? dtl.Value.None) ?? 0.0
         let shown = metric_text(value, metric, units)
         set_text(mut c.r.heap, item, "detail", "${shown.0} ${shown.1}".trim())

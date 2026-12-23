@@ -4,6 +4,8 @@ namespace ichor
 
 const SPARKLINE_WEEKS: i64 = 14
 const RECENT_WEEKS: i64 = 26
+/// A commit's time to the minute. Which day that is depends on the site's time zone.
+const MINUTE: str = "substr(authored_at, 1, 16) || ':00+00:00'"
 const TIMELINE_PAGE: i64 = 20
 
 /// A project's card, and the numbers that totals add up.
@@ -37,9 +39,9 @@ pub fn public_cards(mut c: Ctx) -> Vec<Card> needs { Db } fails { artery.Binding
 
 /// The cards of public projects, in the owner's order.
 priv fn cards_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Card> needs { Db } fails { artery.BindingError } {
-    let this_week = monday(day_in(c.now))
+    let this_week = monday(c.today())
     let first = this_week - 7 * (SPARKLINE_WEEKS - 1)
-    let given: Vec<artery.Value> = [text(day_text(this_week - 7 * (RECENT_WEEKS - 1)))]
+    let given: Vec<artery.Value> = [c.midnight(this_week - 7 * (RECENT_WEEKS - 1))]
     for p in params { given.push(p.clone()) }
     let rows = Db.query("""
         SELECT pr.id, pr.family, $PROJECT AS project__json,
@@ -55,11 +57,11 @@ priv fn cards_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Car
     let cards: Vec<Card> = []
     if rows.len() == 0 { return cards }
     let weekly: Map<i64, Vec<i64>> = Map.new()
-    let counted = Db.query("SELECT project_id, substr(authored_at, 1, 10) AS day, COUNT(*) AS n FROM commits WHERE authored_at >= ? AND authored_at < ? GROUP BY 1, 2", [text(day_text(first)), text(day_text(day_in(c.now) + 1))])?
+    let counted = Db.query("SELECT project_id, $MINUTE AS at, COUNT(*) AS n FROM commits WHERE authored_at >= ? AND authored_at < ? GROUP BY 1, 2", [c.midnight(first), c.midnight(c.today() + 1)])?
     for row in counted {
         let id = row.int("project_id")
         let weeks: Vec<i64> = weekly.lookup(id) ?? zeros(SPARKLINE_WEEKS)
-        let i = ((day_in(row.text("day")) - first) / 7).to_u64()
+        let i = ((c.day(row.text("at")) - first) / 7).to_u64()
         weeks[i] = weeks[i] + row.int("n")
         weekly.insert(id, move weeks)
     }
@@ -140,7 +142,7 @@ pub fn projects(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindi
     let featured: Vec<dtl.Value> = []
     for x in cards { if true_at(c.r.heap, x.project, "featured") { featured.push(x.value) } }
     set_list(mut c, "featured", move featured)
-    let totals = totals_of(mut c.r.heap, cards, day_in(c.now))
+    let totals = totals_of(mut c.r.heap, cards, c.today())
     c.r.set("project_totals", totals)
     set_cards(mut c, "project_cards", cards)
     let hidden = Db.query("SELECT COUNT(*) AS n FROM projects WHERE is_public = 0", [])?
@@ -189,15 +191,17 @@ pub fn project(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { ar
 
 /// Commits per day in 26 weeks of 7 days, the last of which can be in the future.
 priv fn heatmap(mut c: Ctx, id: i64) -> dtl.Value needs { Db } fails { artery.BindingError } {
-    let today = day_in(c.now)
+    let today = c.today()
     let first = monday(today) - 7 * (RECENT_WEEKS - 1)
     let counts: Map<i64, i64> = Map.new()
     let most: i64 = 0
     let sum: i64 = 0
-    for row in Db.query("SELECT substr(authored_at, 1, 10) AS day, COUNT(*) AS n FROM commits WHERE project_id = ? AND authored_at >= ? AND authored_at < ? GROUP BY 1", [int(id), text(day_text(first)), text(day_text(today + 1))])? {
+    for row in Db.query("SELECT $MINUTE AS at, COUNT(*) AS n FROM commits WHERE project_id = ? AND authored_at >= ? AND authored_at < ? GROUP BY 1", [int(id), c.midnight(first), c.midnight(today + 1)])? {
         let n = row.int("n")
-        counts.insert(day_in(row.text("day")), n)
-        most = std.num.max(most, n)
+        let day = c.day(row.text("at"))
+        let so_far = (counts.lookup(day) ?? 0) + n
+        counts.insert(day, so_far)
+        most = std.num.max(most, so_far)
         sum += n
     }
     let weeks: Vec<dtl.Value> = []
@@ -266,8 +270,8 @@ priv fn timeline(mut c: Ctx, id: i64) needs { Db } fails { artery.BindingError }
             weeks.insert("${row.int("post_id")}", week)
             commits.insert(week, [])
             spans.push("k.authored_at >= ? AND k.authored_at < ?")
-            given.push(text(day_text(week)))
-            given.push(text(day_text(week + 7)))
+            given.push(c.midnight(week))
+            given.push(c.midnight(week + 7))
         }
         if spans.len() > 0 {
             for k in commits_where(mut c, "k.project_id = ? AND (${std.text.join(spans, " OR ")}) ORDER BY k.authored_at, k.id", given)? {

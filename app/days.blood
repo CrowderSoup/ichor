@@ -1,9 +1,26 @@
-/// Days, weeks and numbers as text. A day is its number since 1970 in UTC, and weeks start on Monday.
+/// Days, weeks and numbers as text. A day is its number since 1970, and weeks start on Monday.
 namespace ichor
 
-pub fn day_of(at: dtl.DateTime) -> i64 { std.i64.div_floor(at.seconds(), 86400) }
+/// The day on the calendar of the time's own zone.
+pub fn day_of(at: dtl.DateTime) -> i64 { std.i64.div_floor(at.seconds() + at.offset.to_i64() * 60, 86400) }
 
-/// The day of a date or a time as the database writes it.
+/// The day of a time as the database writes it, on the site's calendar.
+pub fn Ctx.day(c: Ctx, s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { day_of(c.r.heap.local(at)) } else { 0 } }
+
+pub fn Ctx.today(c: Ctx) -> i64 { c.day(c.now) }
+
+/// When a day begins on the site's calendar, as the database writes it.
+pub fn Ctx.midnight(c: Ctx, day: i64) -> artery.Value {
+    let at = day * 86400
+    // The offset at that moment, which is found by first going by the one nearby.
+    let near = at - c.r.heap.offset_at(at).to_i64() * 60
+    let utc = at - c.r.heap.offset_at(near).to_i64() * 60
+    let days = std.i64.div_floor(utc, 86400)
+    let rest = utc - days * 86400
+    text("${day_text(days)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}:00.000+00:00")
+}
+
+/// The day of a date as the database writes it.
 pub fn day_in(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { day_of(at) } else { 0 } }
 
 /// 1970 began on a Thursday.

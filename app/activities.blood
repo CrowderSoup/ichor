@@ -37,6 +37,7 @@ pub struct Totals {
 pub fn activity_in(h: dtl.Heap, post: dtl.Value) -> Activity {
     let s = h.get(post, "stored") ?? dtl.Value.None
     let at = dtl.DateTime.parse(text_at(h, s, "started_at"))
+    if at is .Some(utc) { at = .Some(h.local(utc)) }
     if at.is_none() { if h.get(post, "published_on") is .Some(.Date(d)) { at = .Some(d) } }
     let kind = text_at(h, s, "type")
     if s is .None { kind = text_at(h, h.get(post, "activity") ?? dtl.Value.None, "activity_type") }
@@ -173,8 +174,8 @@ pub fn summary(mut h: dtl.Heap, all: Vec<Activity>, t: Totals, parts: Vec<Totals
 
 /// This month's runs, walks and hikes, with a bar for each week. None if there are none.
 pub fn on_foot(mut c: Ctx) -> dtl.Value needs { Db } fails { artery.BindingError } {
-    let today = date_of(day_in(c.now))
-    let start = day_in("${dtl.sub(c.now, 0, 7)}-01")
+    let today = date_of(c.today())
+    let start = c.today() - today.day.to_i64() + 1
     let next = if today.month == 12 { "${today.year + 1}-01-01" } else { "${today.year}-${dtl.pad(today.month.to_i64() + 1, 2)}-01" }
     let end = day_in(next) - 1
     let rows = Db.query("""
@@ -182,7 +183,7 @@ pub fn on_foot(mut c: Ctx) -> dtl.Value needs { Db } fails { artery.BindingError
         FROM activities w JOIN posts p ON p.id = w.post_id LEFT JOIN projects pr ON pr.id = p.project_id
         WHERE $LIVE AND w.started_at >= ? AND w.started_at < ? AND w.activity_type IN ('Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike', 'Snowshoe')
         ORDER BY w.started_at DESC, w.id DESC
-        """, [text(day_text(start)), text(next)])?
+        """, [c.midnight(start), c.midnight(end + 1)])?
     if rows.len() == 0 { return dtl.Value.None }
     let all: Vec<Activity> = []
     for row in rows {
