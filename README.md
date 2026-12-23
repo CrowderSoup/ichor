@@ -25,8 +25,7 @@ Django templates, edited over MCP while the site is up.
 
 - Signing in, the admin, IndieAuth, Micropub, webmentions, comments. Nothing but themes can be
   edited except in the database. MCP takes tokens from the `tokens` table, by their sha256.
-- Collecting from Mastodon, Strava, GitHub and Forgejo, analytics, the other MCP tools and an
-  importer from webstead.
+- Collecting from Mastodon, Strava, GitHub and Forgejo, analytics and the other MCP tools.
 - MCP rate limits and the request log.
 - Time zones other than UTC. `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't.
 - Theme files that no revision uses any more are never deleted from storage.
@@ -39,6 +38,16 @@ Django templates, edited over MCP while the site is up.
 
 `local-dev-token` is the MCP token of the local database.
 
+## Bringing a webstead over
+
+    python tools/export_webstead.py --webstead ../webstead --out export   # where webstead's environment is
+    node tools/load.mjs export                                            # with `npm run dev` stopped
+
+The export only reads. It takes posts, pages, projects, themes with their revisions, uploads, goals
+and settings, and lists what it leaves behind, such as comments and webmentions. It has drafts,
+private projects and email addresses in it, so keep it to yourself; git ignores `export*/`. Loading
+replaces the content of the local Ichor. There is no loader for a deployed one yet.
+
 ## Checking it
 
     npm test                        # the parts that need no database
@@ -46,7 +55,8 @@ Django templates, edited over MCP while the site is up.
     python tools/compare_pages.py --webstead ../webstead     # whole pages, against webstead's
     python tools/compare_django.py --webstead ../webstead    # templates, against Django's
 
-The last two need a Python with webstead's dependencies.
+The last two need a Python with webstead's dependencies. `compare_pages.py --export` and `--live`
+check the importer the same way.
 
 ## Where things are
 

@@ -8,6 +8,9 @@ ALTER TABLE projects ADD COLUMN repo_id TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX projects_repo_name ON projects (forge, lower(repo_name)) WHERE repo_name <> '';
 CREATE UNIQUE INDEX projects_repo_id ON projects (forge, repo_id) WHERE repo_id <> '';
 
+-- When a post's mentions were sent, so that they are sent once. Null until it is live.
+ALTER TABLE posts ADD COLUMN went_live_at TEXT;
+
 -- Both directions are stored, so one lookup finds them.
 CREATE TABLE related_projects (
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, other_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

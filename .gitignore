@@ -4,3 +4,5 @@ build/
 .blood/
 .cloudflare/
 .wrangler/
+export*/
+__pycache__/

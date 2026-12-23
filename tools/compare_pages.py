@@ -8,6 +8,9 @@ has only dev/seed:
 
 It loads the seed into a throwaway sqlite database. With --theme, that theme must also be in Ichor;
 it is previewed there and made active in webstead.
+
+To check the importer, --export DIR writes that webstead site to a folder instead of comparing.
+Load it with tools/load.mjs, then compare with --live: whatever theme is active in Ichor.
 """
 import argparse
 import difflib
@@ -27,6 +30,8 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--webstead", required=True, type=Path)
 parser.add_argument("--ichor", default="http://localhost:8787")
 parser.add_argument("--theme", type=Path)
+parser.add_argument("--export", type=Path)
+parser.add_argument("--live", action="store_true")
 parser.add_argument("--lines", type=int, default=20)
 options = parser.parse_args()
 ROOT = Path(__file__).resolve().parent.parent
@@ -127,9 +132,26 @@ if options.theme:
     found = {p.relative_to(options.theme).as_posix(): p.read_bytes() for p in options.theme.rglob("*") if p.is_file()}
     theme_store.create_theme(slug, slug, {p: b for p, b in found.items() if p == "theme.json" or p.startswith(("templates/", "static/"))})
     theme_store.activate(slug)
+    if options.export:
+        theme_store.save_draft(models["Theme"].objects.get(slug=slug), {"static/draft.css": b"/* a draft */"})
+if options.theme and not (options.live or options.export):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_theme", "arguments": {"slug": slug}}}).encode()
     ask = urllib.request.Request(options.ichor + "/mcp", body, {"Authorization": "Bearer local-dev-token"})
     token = json.load(urllib.request.urlopen(ask))["result"]["structuredContent"]["preview_url"].split("?")[1]
+
+if options.export:
+    from django.core.files.base import ContentFile
+    from django.core.files.storage import default_storage
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from export_webstead import export
+
+    old = "https://old.example/bucket/"
+    default_storage.save("seed/logo.png", ContentFile(b"a logo"))
+    default_storage.save("seed/only in text.jpg", ContentFile(b"a picture"))
+    models["Post"].objects.filter(pk=9).update(content=f"![x]({old}seed/only%20in%20text.jpg) and {old}seed/gone.jpg")
+    export(options.export, [old])
+    sys.exit()
 
 PATHS = """/ /blog/ /blog/?tag=blood /blog/?kind=like,reply /blog/?kind=activity,release /blog/?kind=article&tag=web&page=9 /writing/
 /writing/?q=words+first /writing/?tag=blood /writing/?project=ichor /writing/?project=secret /now/ /about/ /page/now/ /page/colophon/
