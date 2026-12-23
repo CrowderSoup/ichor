@@ -56,7 +56,9 @@ class Other(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"])).decode()
         got.append((self.path, dict(urllib.parse.parse_qsl(body))))
         if self.path in answers:
-            return self.reply(200, answers[self.path], "application/json")
+            answer = answers[self.path]
+            body, headers = answer if isinstance(answer, tuple) else (answer, {})
+            return self.reply(200, body, "application/json", **headers)
         self.reply(202 if "slow" in self.path else 201)
 
     def log_message(self, *a):

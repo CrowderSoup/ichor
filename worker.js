@@ -7,7 +7,8 @@ const MAX_BYTES = 2_000_000;
 const TIMEOUT = 10_000;
 const HOPS = 5;
 const send = globalThis.fetch;
-let allowLocal = false;
+/** Only for checks: where every request goes instead, so that none leaves this machine. */
+let pretend = "";
 
 async function start(response) {
 	const chunks = [];
@@ -33,8 +34,9 @@ globalThis.fetch = async (input, init = {}) => {
 	const headers = new Headers(init.headers);
 	const signal = AbortSignal.timeout(TIMEOUT);
 	for (let hop = 0; hop <= HOPS; hop++) {
-		if (!allowLocal && !isPublic(url)) throw new Error("refused: not a public address");
-		const response = await send(url, { method, headers, body, redirect: "manual", signal });
+		const here = pretend && url.origin === pretend;
+		if (!here && !isPublic(url)) throw new Error("refused: not a public address");
+		const response = await send(pretend && !here ? `${pretend}/${url.hostname}${url.pathname}` : url, { method, headers, body, redirect: "manual", signal });
 		const to = response.headers.get("location");
 		if ([301, 302, 303, 307, 308].includes(response.status) && to) {
 			await response.body?.cancel();
@@ -74,7 +76,7 @@ async function work(env, ctx, { most, spare = false }) {
 
 export default {
 	async fetch(request, env, ctx) {
-		allowLocal = env.ALLOW_LOCAL === "1";
+		pretend = env.PRETEND ?? "";
 		if (new URL(request.url).pathname.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
 		const response = await app.fetch(request, env, ctx);
 		if (!response.headers.has("x-ichor-work")) return response;
@@ -84,7 +86,7 @@ export default {
 		return out;
 	},
 	async scheduled(_event, env, ctx) {
-		allowLocal = env.ALLOW_LOCAL === "1";
+		pretend = env.PRETEND ?? "";
 		await work(env, ctx, { most: 20, spare: true });
 	},
 };

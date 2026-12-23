@@ -1,0 +1,148 @@
+/// The comment form on a post's page. Turnstile keeps programs out, Akismet looks at the text, and
+/// then the owner decides.
+namespace ichor
+
+pub struct CommentForm {
+    name: str = ""
+    email: str = ""
+    url: str = ""
+    content: str = ""
+    /// What is wrong with a field, or with "" for the whole.
+    problems: Vec<(str, str)> = []
+}
+
+priv struct Keys {
+    turnstile_site: str
+    turnstile: str
+    akismet: str
+}
+
+priv fn keys() -> Keys needs { artery.Vars } {
+    Keys { turnstile_site: artery.Vars.get("TURNSTILE_SITE_KEY") ?? "", turnstile: artery.Vars.get("TURNSTILE_SECRET_KEY") ?? "", akismet: artery.Vars.get("AKISMET_API_KEY") ?? "" }
+}
+
+priv fn Keys.ready(k: Keys) -> bool { k.turnstile_site.len() > 0 && k.turnstile.len() > 0 && k.akismet.len() > 0 }
+
+/// Gives a post's page its form, as Django would have made it.
+pub fn show_form(mut c: Ctx, form: CommentForm) needs { artery.Vars } {
+    let k = keys()
+    let on = true_at(c.r.heap, c.settings, "comments_enabled")
+    c.r.set("comments_enabled", dtl.Value.Bool(on))
+    c.r.set("comments_configured", dtl.Value.Bool(on && k.ready()))
+    c.r.set("comments_debug", dtl.Value.Bool(false))
+    c.set_text("turnstile_site_key", k.turnstile_site.clone())
+    c.set_none(["comment_form"])
+    if !on || (!k.ready() && form.problems.len() == 0) { return }
+    let out = c.r.heap.dict()
+    let fields: [(str, str, str, str, bool); 4] = [
+        ("author_name", "Name", "text", form.name.clone(), true), ("author_email", "Email", "email", form.email.clone(), false), ("author_url", "Website", "url", form.url.clone(), false), ("content", "Comment", "", form.content.clone(), true),
+    ]
+    let whole: str = ""
+    for p in form.problems { if p.0.len() == 0 { whole.push("<li>${dtl.escape(p.1)}</li>") } }
+    for f in fields {
+        let name = f.0.clone()
+        let problems: str = ""
+        for p in form.problems { if p.0 == name { problems.push("<li>${dtl.escape(p.1)}</li>") } }
+        let wrong = problems.len() > 0
+        let required: str = if f.4 { " required" } else { "" }
+        let aria: str = if wrong { " aria-invalid=\"true\" aria-describedby=\"id_${name}_error\"" } else { "" }
+        let most: str = match name { "author_name" => " maxlength=\"255\"", "author_email" => " maxlength=\"320\"", _ => "" }
+        let value: str = if f.3.len() > 0 { " value=\"${dtl.escape(f.3)}\"" } else { "" }
+        let widget: str = if name == "content" {
+            "<textarea name=\"content\" cols=\"40\" rows=\"10\" class=\"comment-field\"$required$aria id=\"id_content\">\n${dtl.escape(f.3)}</textarea>"
+        } else { "<input type=\"${f.2}\" name=\"$name\"$value$most class=\"comment-field\"$required$aria id=\"id_$name\">" }
+        let d = c.r.heap.dict()
+        let shown = c.r.heap.safe(widget)
+        c.r.heap.set(d, "__str__", shown)
+        let list = c.r.heap.safe(if wrong { "<ul class=\"errorlist\" id=\"id_${name}_error\">$problems</ul>" } else { "" })
+        c.r.heap.set(d, "errors", list)
+        set_text(mut c.r.heap, d, "id_for_label", "id_$name")
+        set_text(mut c.r.heap, d, "label", f.1.clone())
+        set_text(mut c.r.heap, d, "name", name.clone())
+        let field = c.r.heap.dict()
+        c.r.heap.set(field, "required", dtl.Value.Bool(f.4))
+        c.r.heap.set(d, "field", field)
+        c.r.heap.set(out, name, d)
+    }
+    let all = c.r.heap.safe(if whole.len() > 0 { "<ul class=\"errorlist nonfield\">$whole</ul>" } else { "" })
+    c.r.heap.set(out, "non_field_errors", all)
+    c.r.set("comment_form", out)
+}
+
+priv fn is_email(s: str) -> bool {
+    let at = (try s.rfind("@")).ok() ?? s.len()
+    if at == 0 || at == s.len() || s.len() > 320 { return false }
+    let host = dtl.sub(s, at + 1, s.len())
+    for i in 0..s.len() { if s.byte(i) <= 32 || s.byte(i) == '<' || s.byte(i) == '>' || s.byte(i) == '"' { return false } }
+    host.contains(".") && !host.starts_with(".") && !host.ends_with(".") && !dtl.sub(s, 0, at).contains("@")
+}
+
+/// An address someone typed, with `http://` where it has nothing, or nothing if it is none.
+priv fn typed_url(s: str) -> Option<str> {
+    let full: str = if s.contains("://") { s.clone() } else { "http://$s" }
+    for i in 0..full.len() { if full.byte(i) <= 32 || full.byte(i) == '"' || full.byte(i) == '<' || full.byte(i) == '>' { return .None } }
+    let host = html.split_url(full).host()
+    if !html.is_web(full) || full.len() > 2000 || !host.contains(".") || host.starts_with(".") || host.contains(":") { return .None }
+    .Some(full)
+}
+
+pub fn read_comment(sent: Vec<(str, str)>) -> CommentForm {
+    let f = CommentForm { name: field(sent, "author_name").trim(), email: field(sent, "author_email").trim(), url: field(sent, "author_url").trim(), content: field(sent, "content").trim() }
+    if f.name.len() == 0 { f.problems.push(("author_name", "This field is required.")) }
+    if dtl.chars(f.name).len() > 255 { f.problems.push(("author_name", "Ensure this value has at most 255 characters.")) }
+    if f.email.len() > 0 && !is_email(f.email) { f.problems.push(("author_email", "Enter a valid email address.")) }
+    if f.url.len() > 0 { if typed_url(f.url) is .Some(u) { f.url = u } else { f.problems.push(("author_url", "Enter a valid URL.")) } }
+    if f.content.len() == 0 { f.problems.push(("content", "This field is required.")) }
+    if f.content.len() > 60000 { f.problems.push(("content", "This is too long.")) }
+    f
+}
+
+pub fn comment(req: artery.Request, slug: str) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+    if !is_own_form(req) { return forbidden() }
+    let c = open_site(req)?
+    let live = Db.query("SELECT p.id FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.slug = ? AND $LIVE", [text(slug)])?
+    if live.len() == 0 || !true_at(c.r.heap, c.settings, "comments_enabled") { return not_found(mut c)? }
+    let sent = form_of(req)
+    let f = read_comment(sent)
+    let k = keys()
+    let ip = req.header("cf-connecting-ip") ?? ""
+    if !k.ready() { f.problems.push(("", "Comments are enabled but missing spam protection keys.")) }
+    if f.problems.len() == 0 {
+        let answer = field(sent, "cf-turnstile-response")
+        if answer.len() == 0 { f.problems.push(("", "Please complete the Turnstile challenge.")) } else {
+            let r = post_form("https://challenges.cloudflare.com/turnstile/v0/siteverify", [("secret", k.turnstile.clone()), ("response", answer), ("remoteip", ip.clone())])
+            let h = dtl.Heap.new()
+            let ok = r.status == 200 && true_at(h, from_json(mut h, r.body), "success")
+            if !ok { f.problems.push(("", "Turnstile verification failed. Please try again.")) }
+        }
+    }
+    if f.problems.len() > 0 { return post_page(mut c, slug, f)? }
+    let agent = req.header("user-agent") ?? ""
+    let referrer = req.header("referer") ?? ""
+    if !html.is_web(referrer) || referrer.len() > 2000 { referrer = "" }
+    let verdict = post_form("https://${k.akismet}.rest.akismet.com/1.1/comment-check", [
+        ("blog", "${c.origin}/"), ("user_ip", ip.clone()), ("user_agent", agent.clone()), ("referrer", referrer.clone()), ("permalink", "${c.origin}/blog/post/$slug/"), ("comment_type", "comment"),
+        ("comment_author", f.name.clone()), ("comment_author_email", f.email.clone()), ("comment_author_url", f.url.clone()), ("comment_content", f.content.clone()), ("comment_date_gmt", c.now.clone()),
+    ])
+    if verdict.status != 200 {
+        f.problems.push(("", "Unable to verify comment content right now. Please try again later."))
+        return post_page(mut c, slug, f)?
+    }
+    let said: str = verdict.body.trim().lower()
+    let spam = said == "true"
+    // A wrong key is said with a 200 as well.
+    let class: str = if !spam && said != "false" { "error" } else if (verdict.headers.get("x-akismet-pro-tip") ?? "").lower() == "discard" { "discard" } else if spam { "spam" } else { "ham" }
+    let _ = Db.run("INSERT INTO comments (post_id, author_name, author_email, author_url, content, created_at, ip_address, user_agent, referrer, status, akismet_classification, akismet_submit_hash) VALUES (?, ?, ?, ?, ?, $NOW, ?, ?, ?, ?, ?, ?)",
+        [int(live[0].int("id")), text(f.name), text(f.email), text(f.url), text(f.content), text(ip), text(agent), text(referrer), text(if spam { "spam" } else { "pending" }), text(class), text(verdict.headers.get("x-akismet-guid") ?? "")])?
+    let res = moved(302, "/blog/post/$slug/#comments")
+    set_cookie(req, mut res, "ichor_said", "comment", 300)
+    res
+}
+
+/// Says what the last request did, once.
+pub fn say_thanks(req: artery.Request, mut c: Ctx) -> bool needs { artery.RequestData } {
+    if get_cookie(req, "ichor_said") != "comment" { return false }
+    let m = c.r.heap.text("Thanks! Your comment is awaiting moderation.")
+    set_list(mut c, "messages", [m])
+    true
+}

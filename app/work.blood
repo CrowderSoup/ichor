@@ -31,6 +31,7 @@ pub struct Reply {
     bytes: Vec<u8>
     content_type: str
     link: str
+    headers: artery.Headers
     url: str
     /// Why there is no answer. `refused` is one that asking again won't change.
     problem: str
@@ -40,12 +41,12 @@ pub struct Reply {
 pub fn ask(req: artery.Request) -> Reply needs { artery.Fetch } {
     let given = artery.Request { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
     given.headers.set("user-agent", AGENT)
-    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", url: req.url.clone(), problem: "", refused: false }
+    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", headers: artery.Headers.new(), url: req.url.clone(), problem: "", refused: false }
     try {
         let res = artery.Fetch.send(given)?
         let url = res.headers.get("x-ichor-url") ?? req.url.clone()
         let kind = res.headers.get("content-type") ?? ""
-        Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", url, problem: "", refused: false }
+        Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", headers: res.headers.clone(), url, problem: "", refused: false }
     } catch {
         artery.BindingError { reason, .. } => {
             none.problem = reason.clone()

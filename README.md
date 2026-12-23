@@ -19,12 +19,18 @@ Django templates, edited over MCP while the site is up.
 - MCP at `/mcp`: webstead's eleven theme tools, with the same schemas and messages.
 - Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
   `/about/`, tags, redirects, RSS, sitemap, robots, favicon and uploads. Commits, versions,
-  activities and goals are shown when they are in the database.
+  activities and goals are shown when they are in the database, and so are webmentions, comments and
+  reactions. What a like or a reply is about is asked for once, in the background, and kept.
+- Signing in at `/admin/login/` with the owner's key. IndieAuth gives apps and MCP clients their
+  tokens, and visitors can sign in with their own site.
+- Micropub, with uploads. Every change to a post keeps what was there before.
+- Webmentions, both ways. **Sending is off** until `site.sends_webmentions` is 1.
+- The comment form, when `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY` are set.
 
 ## What doesn't yet
 
-- Signing in, the admin, IndieAuth, Micropub, webmentions, comments. Nothing but themes can be
-  edited except in the database. MCP takes tokens from the `tokens` table, by their sha256.
+- The admin. Until then, comments and webmentions are moderated in the database.
+- Undoing a change to a post. What it takes is stored.
 - Collecting from Mastodon, Strava, GitHub and Forgejo, analytics and the other MCP tools.
 - MCP rate limits and the request log.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
@@ -36,7 +42,13 @@ Django templates, edited over MCP while the site is up.
     npm run dev:db      # makes a local database with a small site in it
     npm run dev         # http://localhost:8787
 
-`local-dev-token` is the MCP token of the local database.
+In the local database, `local-dev-token` is an MCP token and `local-owner-key` the owner's key.
+`npm run owner-key` makes a real key. It is long and random because a Worker has no time to hash a
+password slowly.
+
+`worker.js` wraps Artery's Worker. It runs background work after a response and once a minute, and
+every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`
+doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
 
 ## Bringing a webstead over
 
@@ -51,7 +63,7 @@ differs a little from webstead's Python-Markdown: lists nest at two spaces, a li
 of text directly, and `#tag` is not a heading.
 
 The export only reads. It takes posts, pages, projects, themes with their revisions, uploads, goals
-and settings, and lists what it leaves behind, such as comments and webmentions. It has drafts,
+settings, comments, webmentions and reactions, and lists what it leaves behind. It has drafts,
 private projects and email addresses in it, so keep it to yourself; git ignores `export*/`. Loading
 replaces the content of the local Ichor. There is no loader for a deployed one yet.
 
@@ -59,10 +71,16 @@ replaces the content of the local Ichor. There is no loader for a deployed one y
 
     npm test                        # the parts that need no database
     python3 dev/check_mcp.py        # a theme's whole life over MCP, against `npm run dev`
+
+    npm run dev:pretend             # sends every request for another site to the checks instead
+    python3 dev/check_sign_in.py    # also check_micropub.py, check_background.py and check_comments.py
+
     python tools/compare_pages.py --webstead ../webstead     # whole pages, against webstead's
     python tools/compare_django.py --webstead ../webstead    # templates, against Django's
+    python tools/compare_pages_elsewhere.py --webstead ../webstead   # microformats, against mf2py
+    python tools/compare_markdown.py                         # HTML to Markdown, against markdownify
 
-The last two need a Python with webstead's dependencies. `compare_pages.py --export` and `--live`
+Those that compare need a Python with webstead's dependencies. `compare_pages.py --export` and `--live`
 check the importer the same way.
 
 ## Where things are

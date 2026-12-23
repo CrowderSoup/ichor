@@ -221,7 +221,9 @@ priv fn display(r: Render, v: Value) -> str {
         .Float(x) => plain_float(x),
         _ => r.heap.show(v),
     }
-    if r.autoescape && !(v is .Safe(_)) { escape(s) } else { s }
+    // An object can have a text that is HTML, like a form's field.
+    let own = r.heap.get(v, "__str__") ?? v
+    if r.autoescape && !(own is .Safe(_)) { escape(s) } else { s }
 }
 
 priv fn save_or_show(mut r: Render, save: str, move s: str, mut out: str) {

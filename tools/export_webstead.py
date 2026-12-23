@@ -207,6 +207,7 @@ class Export:
             "home_feed_redirect": int(s.home_feed_redirect), "favicon_id": s.favicon_id, "site_author_id": s.site_author_id, "active_theme": s.active_theme,
             "robots_txt": s.robots_txt, "main_menu_id": s.main_menu_id, "footer_menu_id": s.footer_menu_id, "comments_enabled": int(s.comments_enabled),
             "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units, "time_zone": settings.TIME_ZONE,
+            "trusted_domains": dump([d.strip().lower() for d in settings.WEBMENTION_TRUSTED_DOMAINS if d.strip()]),
             "clock_changes": dump(clock_changes(settings.TIME_ZONE))}])
 
     def themes(self):

@@ -20,7 +20,7 @@ pub service ichor.App {
     fn mcp_upload(req: artery.Request, signed: str) -> artery.Response
 }
 
-pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, artery.Fetch } {
+pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
     fn home(req: artery.Request) -> artery.Response { answer(req) }
     fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else if is_account(req.path()) { answer_account(req) } else { answer(req) } }
     fn mcp_post(req: artery.Request) -> artery.Response { mcp(req) }
@@ -29,7 +29,7 @@ pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, arter
 }
 
 /// Answers a GET. What fails becomes a 500 with the reason in the Worker's log, never on the page.
-priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } {
+priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } {
     try { route(req)? } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
         artery.BindingError { binding, reason } => broken("$binding: $reason"),
@@ -40,14 +40,14 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
 priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") }
 
 /// Answers those, and every POST except to /mcp.
-priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } {
+priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
     try { route_account(req)? } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
         artery.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
-priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     match req.path() {
         "/indieauth/authorize" => return authorize(req)?,
@@ -67,6 +67,10 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/.well-known/oauth-protected-resource" => { if !posted { return resource_metadata(req, true)? } }
         "/.well-known/oauth-protected-resource/mcp" => { if !posted { return resource_metadata(req, false)? } }
         _ => {}
+    }
+    if posted {
+        if one_part(req.path(), "/blog/post/", "/comment/") is .Some(slug) { return comment(req, slug)? }
+        if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
     }
     if posted { artery.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
 }
@@ -91,7 +95,7 @@ priv fn cached(content_type: str, body: str, seconds: u64) -> artery.Response {
     res
 }
 
-priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let path = req.path()
     if path == "/healthz" { return artery.Response.text(200, "ok") }
     if path == "/microsub" || path.starts_with("/microsub/") { return artery.Response.text(410, "Microsub is no longer available on this site.\n") }
@@ -136,8 +140,8 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         if one_part(path, "/projects/", "").is_some() { return moved(302, "$path/${c.query}") }
     }
     if one_part(path, "/page/", "/") is .Some(slug) { return page(mut c, slug)? }
-    if one_part(path, "/blog/post/", "/") is .Some(slug) { return post(mut c, slug)? }
-    if one_part(path, "/blog/post/", "") is .Some(slug) { return post(mut c, slug)? }
+    if one_part(path, "/blog/post/", "/") is .Some(slug) { return a_post(req, mut c, slug)? }
+    if one_part(path, "/blog/post/", "") is .Some(slug) { return a_post(req, mut c, slug)? }
     if one_part(path, "/blog/tag/", "") is .Some(tag) {
         let rows = Db.query("SELECT 1 AS n FROM tags WHERE tag = ?", [text(tag)])?
         if rows.len() > 0 { return moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") }
@@ -145,6 +149,25 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     // Django adds a missing last slash when that address exists.
     if path == "/blog" || one_part(path, "/page/", "").is_some() { return moved(301, "$path/") }
     not_found(mut c)?
+}
+
+priv fn a_post(req: artery.Request, mut c: Ctx, slug: str) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+    let said = say_thanks(req, mut c)
+    let res = post_page(mut c, slug, CommentForm {})?
+    if said {
+        set_cookie(req, mut res, "ichor_said", "", 0)
+        res.headers.set("cache-control", "private, no-store")
+    }
+    res
+}
+
+/// The owner's button on a post.
+priv fn trash(req: artery.Request, slug: str) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    if !is_own_form(req) { return forbidden() }
+    if !is_owner(req)? { return artery.Response.text(401, "") }
+    let .Some(d) = post_to_change(slug)? else { return artery.Response.not_found() }
+    d.set_deleted(Actor { source: "admin" }, true)?
+    moved(302, open_site(req)?.posts_index())
 }
 
 /// The one path segment between two texts.

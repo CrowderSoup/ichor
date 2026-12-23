@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check Micropub: writing, changing and asking for posts, and uploads.
 
-    ICHOR_ALLOW_LOCAL=1 npm run dev       (in another terminal, after npm run dev:db)
+    npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_micropub.py [http://localhost:8787]
 """
 import hashlib

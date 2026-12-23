@@ -217,7 +217,8 @@ pub fn moved(status: u16, to: str) -> artery.Response {
     res
 }
 
-pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+/// `form` is a comment that couldn't be taken, to be put right.
+pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response needs { Db, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let rows = Db.query("$POST WHERE p.slug = ? AND $LIVE", [text(slug)])?
     let live = rows.len() > 0
     if !live {
@@ -241,7 +242,7 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     for name in ["activity_photos", "checkin_photos"] { c.r.set(name, c.r.heap.get(it, name) ?? none) }
     let project = c.r.heap.get(it, "public_project") ?? dtl.Value.None
     c.r.set("project", project)
-    c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me", "comment_form"])
+    c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me"])
     if c.visitor.len() > 0 { c.set_text("indieauth_me", c.visitor.clone()) }
     c.r.set("release", c.r.heap.get(it, "forge_release") ?? dtl.Value.None)
     if kind == "activity" {
@@ -272,10 +273,7 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     c.set_text("indieauth_login_url", "/indieauth/login?next=${dtl.quote(url, "")}")
     c.set_text("webmention_target", c.absolute(url))
     c.set_text("webmention_next", url.clone())
-    c.r.set("comments_enabled", dtl.Value.Bool(true_at(c.r.heap, c.settings, "comments_enabled")))
-    c.r.set("comments_configured", dtl.Value.Bool(false))
-    c.r.set("comments_debug", dtl.Value.Bool(false))
-    c.set_text("turnstile_site_key", "")
+    show_form(mut c, form)
     let image = first_image(c.r.heap, c.r.heap.get(it, if kind == "activity" || kind == "checkin" { "photos" } else { "attachments" }) ?? none)
     if image.0.len() == 0 { image = first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? none) }
     let summary = dtl.truncate_with(text_at(c.r.heap, it, "summary"), 200, "...")

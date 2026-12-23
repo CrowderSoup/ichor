@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check signing in, IndieAuth and visitors' logins, with a pretend app and a pretend visitor's site.
 
-    ICHOR_ALLOW_LOCAL=1 npm run dev       (in another terminal, after npm run dev:db)
+    npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_sign_in.py [http://localhost:8787]
 """
 import base64

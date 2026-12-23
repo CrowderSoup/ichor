@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check webmentions, both ways, and the rest of the background work, against a pretend other site.
 
-    ICHOR_ALLOW_LOCAL=1 npm run dev       (in another terminal, after npm run dev:db)
+    npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_background.py [http://localhost:8787]
 
 It needs dev/seed and changes the local database, which it reads as a file. Nothing here leaves this

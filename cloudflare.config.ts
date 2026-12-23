@@ -12,8 +12,18 @@ export default defineConfig({
 		env: {
 			DB: bindings.d1({ name: "ichor", id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
 			FILES: bindings.r2({ name: "ichor-files" }),
-			// Lets a test's own server on localhost be reached. Never set it on a real site.
-			...(process.env.ICHOR_ALLOW_LOCAL ? { ALLOW_LOCAL: bindings.text(process.env.ICHOR_ALLOW_LOCAL) } : {}),
+			// Comments need this and two secrets, which are set on the Worker and never here:
+			// TURNSTILE_SECRET_KEY and AKISMET_API_KEY.
+			...(process.env.TURNSTILE_SITE_KEY ? { TURNSTILE_SITE_KEY: bindings.text(process.env.TURNSTILE_SITE_KEY) } : {}),
+			// Only for checks: a server on this machine that stands in for every other site.
+			...(process.env.ICHOR_PRETEND
+				? {
+						PRETEND: bindings.text(process.env.ICHOR_PRETEND),
+						TURNSTILE_SITE_KEY: bindings.text("site-key"),
+						TURNSTILE_SECRET_KEY: bindings.text("turnstile-secret"),
+						AKISMET_API_KEY: bindings.text("akismet-key"),
+					}
+				: {}),
 		},
 	},
 });
