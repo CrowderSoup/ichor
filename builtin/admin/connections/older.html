@@ -1,0 +1,20 @@
+{% extends "site_admin/base.html" %}
+{% block title %}Older posts{% endblock %}
+{% block content %}
+<header class="wb-head"><h1>Older posts</h1><p>Only what you post after connecting is copied by itself. Here you can bring in what came before, each dated when you posted it.</p></header>
+<div class="wb-stack wb-narrow">
+{% for network in networks %}
+<section class="wb-card"><h2>{{ network.label }}</h2>
+{% if network.stage == "look" %}<p>Counting. {{ network.count|intcomma }} so far.</p><p class="wb-muted wb-small wb-note">Nothing is added yet. Reload this page in a minute.</p>
+{% elif network.stage == "take" %}<p>Reading your older posts.</p><p class="wb-muted wb-small wb-note">They show up on your site once all of them are read, oldest first. You can leave this page.</p>
+{% elif network.waiting %}<p>{{ network.waiting|intcomma }} post{{ network.waiting|pluralize }} still to add.</p><p class="wb-muted wb-small wb-note">You can leave this page.</p>
+{% elif network.stage == "found" and network.count %}<p><b>{{ network.count|intcomma }} post{{ network.count|pluralize }}</b> that {{ network.count|pluralize:"isn't,aren't" }} here yet, since {{ network.oldest|date:"F j, Y" }}.</p>
+<p class="wb-muted wb-small wb-note">Threads become one post, and one that is on both networks is added once, so you may get fewer. Their pictures come too, and likes and replies follow over the next hours. Nobody is told about them.</p>
+<div class="wb-top"><form method="post" action="/admin/connections/older/take/" onsubmit="return confirm('Add them to your site?')">{% csrf_token %}<input type="hidden" name="network" value="{{ network.name }}"><button class="wb-btn wb-hot">Bring them in</button></form><form method="post" action="/admin/connections/older/forget/">{% csrf_token %}<input type="hidden" name="network" value="{{ network.name }}"><button class="wb-btn wb-ghost">Leave them</button></form></div>
+{% else %}{% if network.stage == "found" %}<p>Everything is here already.</p>{% endif %}{% if network.problem %}<p><span class="wb-pill wb-warn">Failed</span> {{ network.problem }}</p>{% endif %}
+<form method="post" action="/admin/connections/older/look/" class="wb-stack">{% csrf_token %}<input type="hidden" name="network" value="{{ network.name }}"><label class="wb-field"><span>Since</span><input type="date" name="since"></label><p class="wb-muted wb-small">Leave it empty for everything.</p><div><button class="wb-btn">Look for older posts</button></div></form>
+{% endif %}</section>
+{% empty %}<section class="wb-card"><p>Neither Mastodon nor Bluesky is connected. <a class="wb-link" href="/admin/connections/">Connections →</a></p></section>
+{% endfor %}
+</div>
+{% endblock %}

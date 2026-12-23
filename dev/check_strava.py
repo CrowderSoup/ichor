@@ -229,7 +229,7 @@ strava.add(7, name="<i>Older</i>", start_date="2025-06-01T08:00:00Z", start_date
 strava.activities["4"]["start_date"] = "2026-01-14T08:00:00Z"
 page = http_(IMPORT, headers=owner)[1]
 check("it lists activities", "&lt;i&gt;Older&lt;/i&gt;" in page and "5.0 km" in page and "2025-06-01" in page and page.count("here already") == 6, (page.count("here already"), page[-4000:]))
-check("between two days", "Older" not in http_(IMPORT + "?after=2026-01-01", headers=owner)[1] and "Older" in http_(IMPORT + "?before=2026-01-01&page=0", headers=owner)[1])
+check("between two days", ";Older&lt;" not in http_(IMPORT + "?after=2026-01-01", headers=owner)[1] and ";Older&lt;" in http_(IMPORT + "?before=2026-01-01&page=0", headers=owner)[1])
 check("nonsense is no day", http_(IMPORT + "?after=2026-99-99&before=x&page=x", headers=owner)[0] == 200)
 strava.fail = {"/athlete/": 500}
 page = html.unescape(http_(IMPORT, headers=owner)[1])

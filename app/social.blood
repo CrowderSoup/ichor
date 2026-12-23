@@ -316,6 +316,8 @@ struct Progress {
     page: str = ""
     pages: i64 = 0
     since: str = ""
+    /// Whether it goes back to posts from before the network was connected.
+    older: bool = false
     /// An hour before the run began. The next one looks at that hour again, for posts that show up late.
     overlap: str = ""
     /// The picture to go on from: its post's row and its place.
@@ -334,13 +336,14 @@ priv fn progress_of(json: str) -> Progress {
     let gone: Vec<str> = []
     for x in list_at(h, d, "missing") { missing.push(h.str_of(x)) }
     for x in list_at(h, d, "gone") { gone.push(h.str_of(x)) }
-    Progress { stage: text_at(h, d, "stage"), page: text_at(h, d, "page"), pages: number_at(h, d, "pages"), since: text_at(h, d, "since"), overlap: text_at(h, d, "overlap"), link: number_at(h, d, "link"), place: number_at(h, d, "place"), missing, gone, failed: text_at(h, d, "failed"), count: number_at(h, d, "count") }
+    Progress { stage: text_at(h, d, "stage"), page: text_at(h, d, "page"), pages: number_at(h, d, "pages"), since: text_at(h, d, "since"), older: true_at(h, d, "older"), overlap: text_at(h, d, "overlap"), link: number_at(h, d, "link"), place: number_at(h, d, "place"), missing, gone, failed: text_at(h, d, "failed"), count: number_at(h, d, "count") }
 }
 
-priv fn Progress.more(p: Progress) -> Step {
+pub fn Progress.more(p: Progress) -> Step {
     let o = Obj.new()
     for x in [("stage", p.stage.clone()), ("page", p.page.clone()), ("since", p.since.clone()), ("overlap", p.overlap.clone()), ("failed", p.failed.clone())] { if x.1.len() > 0 { o.text(x.0, x.1) } }
     for x in [("pages", p.pages), ("link", p.link), ("place", p.place), ("count", p.count)] { if x.1 > 0 { o.int(x.0, x.1) } }
+    if p.older { o.bool("older", true) }
     if p.missing.len() > 0 { o.raw("missing", text_array(p.missing)) }
     if p.gone.len() > 0 { o.raw("gone", text_array(p.gone)) }
     .More { progress: o.done() }
@@ -400,6 +403,11 @@ priv fn social_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, ar
         p.stage = "pages"
         p.since = moment_text(text_at(c.h, c.d, "since"))
         p.overlap = now[0].text("overlap")
+        let back = asked_for_older(name)?
+        if back.len() > 0 {
+            p.older = true
+            if back < p.since { p.since = back }
+        }
     }
     if p.stage == "pages" {
         match n.posts(p.page, now[0].text("now")) {
@@ -411,10 +419,11 @@ priv fn social_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, ar
                 p.pages += 1
                 sort_page(n, mut p, got.0)?
                 let old = if got.0.len() == 0 { true } else { got.0[got.0.len() - 1].published_on < p.since }
-                if old || got.1.len() == 0 || p.pages >= MOST_PAGES {
+                if old || got.1.len() == 0 || p.pages >= (if p.older { MOST_OLD_PAGES } else { MOST_PAGES }) {
                     // Everything is in line, so the next run can begin where this one did.
                     if p.overlap > p.since { set_text(mut c.h, c.d, "since", p.overlap.clone()) }
                     c.keep()?
+                    if p.older { forget_older(name)? }
                     p.stage = "posts"
                 } else { p.page = got.1 }
             }

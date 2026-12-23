@@ -70,7 +70,8 @@ pub fn account(network: str) -> Option<Account> needs { Db, artery.Vars } fails 
 /// Forgets an account, and what went wrong with it.
 pub fn forget_account(network: str) needs { Db } fails { artery.BindingError } {
     let _ = Db.run("DELETE FROM accounts WHERE network = ?", [text(network)])?
-    let _ = Db.run("DELETE FROM jobs WHERE kind = 'social' AND key = ?1 OR kind = ?1", [text(network)])?
+    let _ = Db.run("DELETE FROM jobs WHERE kind IN ('social', 'social-look') AND key = ?1 OR kind = ?1", [text(network)])?
+    forget_older(network)?
     let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(network)])?
 }
 

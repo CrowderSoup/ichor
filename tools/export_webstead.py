@@ -152,6 +152,9 @@ class Export:
         self.table("attachments", (
             {"id": a.pk, "owner_type": owners[a.content_type_id], "owner_id": a.object_id, "file_id": a.asset_id, "role": a.role, "sort_order": a.sort_order}
             for a in every("Attachment") if a.content_type_id in owners))
+        self.table("post_revisions", (
+            {"id": r.pk, "post_id": r.post_id, "created_at": moment(r.created_at), "action": r.action, "summary": r.change_summary,
+             "snapshot": r.snapshot and text(dump(r.snapshot)), "source": r.actor_source, "client_id": r.client_id} for r in every("PostRevision")))
         self.table("commits", (
             {"id": k.pk, "project_id": k.project_id, "sha": k.sha, "subject": k.subject, "authored_at": moment(k.authored_at), "url": k.url}
             for k in every("ForgeCommit")))
@@ -294,7 +297,7 @@ class Export:
 
     def left_behind(self):
         """What webstead has that Ichor has no place for yet."""
-        ours = set("""User File Menu MenuItem Page Redirect Theme ThemeRevision HCard HCardUrl HCardEmail HCardPhoto Project Post Tag Attachment ForgeCommit ForgeRelease
+        ours = set("""User File Menu MenuItem Page Redirect Theme ThemeRevision HCard HCardUrl HCardEmail HCardPhoto Project Post PostRevision Tag Attachment ForgeCommit ForgeRelease
             CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse CollectorState HiddenRepo SkippedWriteUp Visit UserAgentIgnore UserAgentFalsePositive UserAgentBotRule SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
         out = []
         for name, model in sorted(M.items()):

@@ -842,6 +842,62 @@ skeets.posts[at_uri("1")]["replyCount"] = 0
 run("bluesky")
 same("a deleted reply goes with what is below it", {r["kind"] for r in responses()}, {"like"})
 
+# --- What was posted before connecting
+OLDER = "/admin/connections/older/"
+
+
+def ask(what, **fields):
+    s, body, _ = http_(OLDER + what + "/", {"network": "mastodon", **fields}, {**owner, "Accept": "application/json"})
+    for _ in range(12):
+        db.execute("UPDATE jobs SET next_try_at = ?", (when(),))
+        http_("/cdn-cgi/local/scheduled")
+        if not one("SELECT 1 FROM jobs WHERE kind LIKE 'social%'"):
+            break
+    return s, body
+
+
+def older():
+    return html.unescape(http_(OLDER, headers=owner)[1])
+
+
+fresh()
+db.execute("INSERT INTO collector_states (name, last_success_at) VALUES ('bluesky', ?) ON CONFLICT DO UPDATE SET last_success_at = excluded.last_success_at", (when(-999),))
+toots.page_size = 3
+for i in range(1, 11):
+    toots.add(i, f"<p>Old {i}</p>", 1440 * 3 * (140 - i))
+toots.reply(11, 10, text="<p>And more</p>", minutes_ago=1440 * 390 - 5)
+toots.add(12, "<p>Not mine to keep</p>", 1440 * 200, visibility="private")
+toots.like(4, "ann")
+toots.add(20, "<p>New</p>", 10)
+run()
+same("only the new one comes by itself", contents(), ["New"])
+check("the page offers to look", "Look for older posts" in older() and "Look for them" in ask("take")[1])
+s, body = ask("look")
+page = older()
+check("they are counted", s == 200 and "11 posts" in page and "Bring them in" in page and len(posts()) == 1, page[-3000:])
+ask("forget")
+check("and can be left", "Look for older posts" in older() and len(posts()) == 1)
+check("a date is a date", ask("look", since="then")[0] == 400)
+ask("look", since=when(1440 * (3 * 133 + 1))[:10])
+check("since a day", "5 posts" in older(), older()[-3000:])
+toots.fail["statuses"] = 403
+ask("look")
+check("what went wrong is said", "403" in older() and "secret" not in older(), older()[-3000:])
+toots.fail.clear()
+ask("look")
+ask("take")
+fine()
+found = posts()
+same("all of them, a thread as one", [p["content"] for p in found], [f"Old {i}" for i in range(1, 10)] + ["Old 10\n\nAnd more", "New"])
+check("dated as they were", found[0]["published_on"][:10] == when(1440 * 3 * 139)[:10], found[0]["published_on"])
+same("with their likes", [r["handle"] for r in responses()], ["@ann@far.example"])
+toots.add(21, "<p>Newer</p>")
+run()
+check("then it goes on as before", len(posts()) == 12 and "Look for older posts" in older())
+ask("look")
+check("nothing is left", "Everything is here already" in older(), older()[-2000:])
+check("another site can't ask", http_(OLDER + "look/", {"network": "mastodon"}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
+
 # --- By the clock, on request, and the end of it
 fresh()
 toots.add(1)

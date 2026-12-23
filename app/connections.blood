@@ -39,6 +39,10 @@ pub fn connections_section(req: artery.Request, at: Vec<str>) -> Option<artery.R
                 return .Some(done(req, form_of(req), STRAVA_PAGE, Outcome { text: "Disconnected Strava. What was copied stays." }))
             }
         }
+        "older" => {
+            if n == 2 && !posted { return .Some(older_page(req)?) }
+            if n == 3 && posted { return older_act(req, what)? }
+        }
         "mastodon" => {
             if n == 2 && !posted { return .Some(mastodon_page(req)?) }
             if n == 3 && posted && what == "disconnect" {
@@ -123,6 +127,7 @@ priv fn overview(req: artery.Request) -> artery.Response needs { Db, Files, arte
         if f.on { on.push(d) } else { off.push(d) }
     }
     let social = Db.query("SELECT 1 AS x FROM accounts WHERE network = 'mastodon' OR auto_post = 1 LIMIT 1", [])?
+    c.r.set("has_older", dtl.Value.Bool(count("FROM accounts WHERE network = 'mastodon'", [])? > 0 || bluesky_handle().len() > 0))
     c.r.set("can_check", dtl.Value.Bool(social.len() > 0 || bluesky_handle().len() > 0))
     set_list(mut c, "sources", move on)
     set_list(mut c, "more_sources", move off)

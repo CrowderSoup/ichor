@@ -1,0 +1,111 @@
+/// Posts from before Mastodon or Bluesky was connected. The collector leaves those alone, because
+/// there can be thousands: the owner has them counted first, and then says whether to bring them in.
+///
+/// Counting is a job of its own that only reads. Bringing them in is an ordinary run of the collector that
+/// begins further back, so threads, copies and pictures are treated the same. Where it stands is
+/// the cursor of the collector state `<network>-older`.
+namespace ichor
+
+/// Pages of posts read at most when going back. That is twenty thousand posts.
+const MOST_OLD_PAGES: i64 = 500
+const OLDER_PAGE: str = "/admin/connections/older/"
+
+/// Counts the posts on one page that aren't here yet.
+priv fn count_older(job: artery.Row) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let name = job.text("key")
+    let c = cursor_of("$name-older")?
+    let .Some(n) = network(name)? else { return .Done }
+    if text_at(c.h, c.d, "stage") != "look" { return .Done }
+    let known = cursor_of(name)?
+    let trouble = n.find(text_at(known.h, known.d, "handle"), text_at(known.h, known.d, "did"))
+    let p = progress_of(job.text("progress"))
+    if trouble.is_none() {
+        match n.posts(p.page, Db.query("SELECT $NOW AS now", [])?[0].text("now")) {
+            .Err(t) => { trouble = .Some(t) }
+            .Ok(got) => {
+                let since = text_at(c.h, c.d, "since")
+                let ids: Vec<str> = []
+                let ended = got.0.len() == 0
+                for r in got.0 {
+                    if r.published_on < since { ended = true } else if !r.skip { ids.push(r.remote_id.clone()) }
+                }
+                let new = Db.query("SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?1)", [text(name), text(text_array(ids))])?
+                c.h.set(c.d, "count", dtl.Value.Int(number_at(c.h, c.d, "count") + new.len().to_i64()))
+                for r in got.0 { for id in new { if id.text("value") == r.remote_id { set_text(mut c.h, c.d, "oldest", earlier(text_at(c.h, c.d, "oldest"), r.published_on)) } } }
+                p.pages += 1
+                if ended || got.1.len() == 0 || p.pages >= MOST_OLD_PAGES { set_text(mut c.h, c.d, "stage", "found") }
+                c.keep()?
+                if text_at(c.h, c.d, "stage") == "found" { return .Done }
+                p.page = got.1
+                return p.more()
+            }
+        }
+    }
+    if trouble is .Some(t) {
+        if t.again && job.int("tries") < 3 { return .Stuck { trouble: Trouble { why: t.why, again: true } } }
+        set_text(mut c.h, c.d, "stage", "")
+        set_text(mut c.h, c.d, "problem", t.why)
+        c.keep()?
+    }
+    .Done
+}
+
+/// From when on a run of the collector brings posts in, if the owner asked for older ones.
+priv fn asked_for_older(name: str) -> str needs { Db } fails { artery.BindingError } {
+    let c = cursor_of("$name-older")?
+    if text_at(c.h, c.d, "stage") == "take" { text_at(c.h, c.d, "since") } else { "" }
+}
+
+pub fn forget_older(name: str) needs { Db } fails { artery.BindingError } { let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text("$name-older")])? }
+
+priv fn older_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let all: Vec<dtl.Value> = []
+    for x in [("mastodon", "Mastodon"), ("bluesky", "Bluesky")] {
+        if network(x.0)?.is_none() { continue }
+        let its = cursor_of("${x.0}-older")?
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "name", x.0.clone())
+        set_text(mut c.r.heap, d, "label", x.1.clone())
+        for key in ["stage", "problem"] { set_text(mut c.r.heap, d, key, text_at(its.h, its.d, key)) }
+        c.r.heap.set(d, "count", dtl.Value.Int(number_at(its.h, its.d, "count")))
+        c.r.heap.set(d, "waiting", dtl.Value.Int(count("FROM social_waiting WHERE network = ?", [text(x.0)])?))
+        if dtl.DateTime.parse(text_at(its.h, its.d, "oldest")) is .Some(at) { c.r.heap.set(d, "oldest", dtl.Value.Date(at)) }
+        all.push(d)
+    }
+    set_list(mut c, "networks", move all)
+    show(req, mut c, "site_admin/connections/older.html", OLDER_PAGE)?
+}
+
+priv fn older_act(req: artery.Request, what: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let form = form_of(req)
+    let name = field(form, "network")
+    if network(name)?.is_none() { return .Some(cant(req, form, OLDER_PAGE, "That isn't connected.")) }
+    let c = cursor_of("$name-older")?
+    match what {
+        "look" => {
+            let day: str = field(form, "since").trim()
+            if day.len() > 0 && !is_day(day) { return .Some(cant(req, form, OLDER_PAGE, "Enter a date, or leave it empty for everything.")) }
+            let site = open_site(req)?
+            c.d = c.h.dict()
+            set_text(mut c.h, c.d, "stage", "look")
+            set_text(mut c.h, c.d, "since", if day.len() > 0 { moment(site.r.heap, day_in(day), 0) } else { "1970-01-01T00:00:00.000+00:00" })
+            c.keep()?
+            add_job("social-look", name, "{}")?
+            .Some(with_work(done(req, form, OLDER_PAGE, Outcome { text: "Counting. Nothing is added yet." })))
+        }
+        "take" => {
+            if text_at(c.h, c.d, "stage") != "found" { return .Some(cant(req, form, OLDER_PAGE, "Look for them first.")) }
+            set_text(mut c.h, c.d, "stage", "take")
+            c.keep()?
+            // A run that is under way goes on, and the next one goes back.
+            let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) VALUES ('social', ?, $NOW)", [text(name)])?
+            .Some(with_work(done(req, form, OLDER_PAGE, Outcome { text: "Bringing them in. You can leave this page." })))
+        }
+        "forget" => {
+            forget_older(name)?
+            .Some(done(req, form, OLDER_PAGE, Outcome { text: "Left where they are." }))
+        }
+        _ => .None,
+    }
+}

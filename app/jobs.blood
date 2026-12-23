@@ -28,7 +28,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
     let id = int(job.int("id"))
     let kind = job.text("kind")
     // The social collectors note how each of their parts went by themselves.
-    let own = kind == "social"
+    let own = kind == "social" || kind == "social-look"
     let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else if own { job.text("key") } else { kind.clone() }
     if job.int("tries") > MOST_JOB_TRIES {
         went_wrong(state, "It stopped halfway every time, so it was given up.")?
@@ -39,6 +39,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
         "forge-event" => forge_event(job.text("data"))?,
         "forge-history" => history_step(job)?,
         "social" => social_step(job)?,
+        "social-look" => count_older(job)?,
         "strava" => strava_step(job)?,
         "forge-digests" => {
             let clock = site_clock()?
@@ -54,7 +55,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
         }
         .More { progress } => { let _ = Db.run("UPDATE jobs SET progress = ?, tries = 0, next_try_at = $NOW WHERE id = ?", [text(progress), id])? }
         .Stuck { trouble } => {
-            went_wrong(state, trouble.why)?
+            if kind != "social-look" { went_wrong(state, trouble.why)? }
             let tries = job.int("tries")
             if trouble.again && tries < MOST_JOB_TRIES {
                 // A minute, then four times as long each time; a history can wait longer.

@@ -1,6 +1,11 @@
 import { bindings, defineConfig } from "cf/config";
 
-// `cf dev` simulates both bindings locally. A deploy needs a real D1 database id.
+// `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. DEPLOY.md has the whole of it.
+
+// Secrets are only named here. Their values go along with `artery deploy --secrets-file`.
+const secrets = (process.env.ICHOR_SECRETS ?? "").split(/[\s,]+/).filter(Boolean);
+const domains = (process.env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
+
 export default defineConfig({
 	worker: {
 		name: "ichor",
@@ -8,6 +13,9 @@ export default defineConfig({
 		// build/ is written by `artery build`: the JS shim plus build/app.wasm.
 		// worker.js adds background work to it.
 		entrypoint: "./worker.js",
+		// Without a domain it is only at its workers.dev address, and with one it is only there.
+		...(domains.length ? { domains } : {}),
+		workersDev: domains.length === 0,
 		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
 		env: {
 			DB: bindings.d1({ name: "ichor", id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
@@ -25,6 +33,7 @@ export default defineConfig({
 			...(process.env.MCP_RATE_LIMIT ? { MCP_RATE_LIMIT: bindings.text(process.env.MCP_RATE_LIMIT) } : {}),
 			// Your own app on strava.com/settings/api. Secret: STRAVA_CLIENT_SECRET.
 			...(process.env.STRAVA_CLIENT_ID ? { STRAVA_CLIENT_ID: bindings.text(process.env.STRAVA_CLIENT_ID) } : {}),
+			...Object.fromEntries(secrets.map((name) => [name, bindings.secret()])),
 			// Only for checks: a server on this machine that stands in for every other site.
 			...(process.env.ICHOR_PRETEND
 				? {

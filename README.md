@@ -31,6 +31,7 @@ Django templates, edited over MCP while the site is up.
   `FORGEJO_WEBHOOK_SECRET` and `FORGEJO_URL`, and add a webhook for `/collect/forge` with the same secret.
 - Posts from Mastodon and Bluesky, with their pictures, likes and replies, every ten minutes. Threads become one
   post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
+  Posts from before that are counted first, and brought in if you say so.
   Connect Mastodon in the admin; for Bluesky, set `BLUESKY_HANDLE`.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
@@ -49,7 +50,6 @@ Django templates, edited over MCP while the site is up.
 
 ## What doesn't yet
 
-- Bringing in posts from before a Mastodon or Bluesky account was connected.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
 - Theme files that no revision uses any more are never deleted from storage.
 
@@ -79,10 +79,14 @@ The site keeps webstead's time zone, with its clock changes until 2100. Markdown
 differs a little from webstead's Python-Markdown: lists nest at two spaces, a list can follow a line
 of text directly, and `#tag` is not a heading.
 
-The export only reads. It takes posts, pages, projects, themes with their revisions, uploads, goals
+The export only reads. It takes posts with their history, pages, projects, themes with their revisions, uploads, goals
 settings, comments, webmentions and reactions, and lists what it leaves behind. It has drafts,
 private projects and email addresses in it, so keep it to yourself; git ignores `export*/`. Loading
-replaces the content of the local Ichor. There is no loader for a deployed one yet.
+replaces the content of the local Ichor.
+
+## Putting it online
+
+[DEPLOY.md](DEPLOY.md) has the steps, from an empty Cloudflare account to moving the domain.
 
 ## Checking it
 

@@ -115,14 +115,14 @@ const PLACES: [(str, str, bool); 8] = [
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 21] = [
+const TABS: [(str, str, str, bool); 22] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
     ("projects", "Projects", "/admin/projects/", false), ("goals", "Goals", "/admin/goals/", false),
     ("numbers", "Numbers", "/admin/numbers/", false), ("numbers", "Bots", "/admin/numbers/bots/", true),
     ("connections", "Connections", "/admin/connections/", false), ("connections", "Webmentions", "/admin/connections/webmentions/", true),
     ("connections", "Apps and agents", "/admin/connections/apps/", true), ("connections", "Mastodon", "/admin/connections/mastodon/", true),
-    ("connections", "Strava", "/admin/connections/strava/", true), ("connections", "What agents did", "/admin/connections/agents/", true),
+    ("connections", "Strava", "/admin/connections/strava/", true), ("connections", "Older posts", "/admin/connections/older/", true), ("connections", "What agents did", "/admin/connections/agents/", true),
     ("connections", "Failed requests", "/admin/connections/requests/", true),
     ("site", "Site", "/admin/site/", false), ("site", "Themes", "/admin/site/themes/", true), ("site", "Redirects", "/admin/site/redirects/", true), ("site", "Sections", "/admin/site/sections/", true),
 ]
