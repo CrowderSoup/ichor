@@ -35,7 +35,7 @@
     <details class="wb-note"{% if site.home_page.errors or site.home_feed_mode.errors %} open{% endif %}><summary class="wb-link">The homepage</summary><div class="wb-fields wb-note">{% include "site_admin/_field.html" with field=site.home_page %}{% include "site_admin/_field.html" with field=site.home_feed_mode %}<label class="wb-check wb-wide">{{ site.home_feed_redirect }} <span>{{ site.home_feed_redirect.label }}, when all your posts are there</span></label></div></details>
   </section>
   <section class="wb-card" id="theme"><div class="wb-top"><h2>Theme</h2><a class="wb-link" href="{% url 'site_admin:theme_settings' %}">All themes, or upload one →</a></div>
-    {% if theme %}{% include "site_admin/site/_theme.html" with row=theme active_slug=theme.theme.slug %}{% else %}<p class="wb-muted">The built-in theme.</p>{% endif %}
+    {% if live_theme %}{% include "site_admin/site/_theme.html" with row=live_theme active_slug=live_theme.theme.slug %}{% else %}<p class="wb-muted">The built-in theme.</p>{% endif %}
     <p class="wb-muted wb-small wb-note">To change it, ask Claude or upload a zip. Changes wait as a draft until you publish.</p>
   </section>
   <section class="wb-card" id="comments"><h2>Comments</h2>

@@ -203,7 +203,7 @@ pub fn filter_shape(name: str) -> Option<ArgShape> {
     match name {
         "addslashes" | "capfirst" | "escape" | "escapejs" | "escapeseq" | "filesizeformat" | "first" | "force_escape"
         | "iriencode" | "last" | "length" | "linebreaks" | "linebreaksbr" | "linenumbers" | "phone2numeric" | "pprint" | "random" | "unordered_list" | "lower" | "make_list" | "safe"
-        | "safeseq" | "slugify" | "striptags" | "title" | "upper" | "urlize" | "wordcount" => .Some(ArgShape.No),
+        | "safeseq" | "slugify" | "striptags" | "title" | "upper" | "urlize" | "wordcount" | "intcomma" | "ordinal" | "apnumber" => .Some(ArgShape.No),
         "add" | "center" | "cut" | "default" | "default_if_none" | "dictsort" | "dictsortreversed" | "divisibleby"
         | "get_digit" | "join" | "ljust" | "rjust" | "slice" | "truncatechars" | "truncatewords" | "truncatechars_html" | "truncatewords_html" | "stringformat" | "urlizetrunc"
         | "wordwrap" => .Some(ArgShape.Yes),

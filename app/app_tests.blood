@@ -114,3 +114,31 @@ test "raw HTML goes on past blank lines, to its closing tag" {
     assert markdown("```\n<div>\n\n</div>\n```") == "<pre><code>&lt;div&gt;\n\n&lt;/div&gt;\n</code></pre>"
     assert markdown("<div>\n\n*x*") == "<div>\n<p><em>x</em></p>"
 }
+
+test "patterns find what Python's do" {
+    let texts: Vec<str> = ["Googlebot/2.1", "my BOT here", "robots", "http.rb/5", "x http.rb/5", "aab", "aac", "xyzyz", "xyz", "xyzyzyzyz", "d-]", "a-x", "e-w", "abcd", "abbcd", "acd", "foo xfoo", "foo", "aaaaaaaaa", "color red", "colour  ", "z", "aaz", "a{x}", "a.*.", "dÉ", "dé", "a\nc", "abc\n", "", "Go-http-client/1.1", "scanner", "SCAN;"]
+    let all: Vec<(str, str)> = [("(?i)\\b(bot|spider|http\\.rb|go-http-client|scan)\\b", "010110000000000000000000000000101"), ("a+b*c?$$", "000001100000000000100000000010000"), ("^x(yz){2,3}$$", "000000010000000000000000000000000"), ("[^a-c\\d]-[\\]x-z]", "000000000010000000000000000000000"), ("(?:ab|a)(bc|c)d", "000000000000011100000000000000000"), ("\\Bfoo", "000000000000000010000000000000000"), ("(a*)*b", "101111000000011000000000000010000"), ("colou?r\\s\\w+", "000000000000000000010000000000000"), ("", "111111111111111111111111111111111"), ("a{,2}z", "000000011100000000000110000000000"), ("a{x}", "000000000000000000000001000000000"), ("x|", "111111111111111111111111111111111"), ("\\.\\*[.*]", "000000000000000000000000100000000"), ("(?i)[A-F]é", "000000000000000000000000011000000"), ("a.c", "000000100000010000000000000010000")]
+    for x in all {
+        let p = Pattern.read(x.0) catch { _ => Pattern.none() }
+        let hits: str = "${x.0} "
+        for i in 0..texts.len() { hits.push(if p.is_in(texts[i]) { "1" } else { "0" }) }
+        assert hits == "${x.0} ${x.1}"
+    }
+    // Python's own takes ages over this one.
+    let slow = Pattern.read("(a*)*b") catch { _ => Pattern.none() }
+    assert !slow.is_in("a".repeat(500))
+}
+
+test "a bad pattern is refused" {
+    let all: Vec<str> = ["(", "a)", "[a", "*a", "a**", "a{3,1}", "\\", "(?=a)", "\\1", "[b-a]", "(?i:a)", "(a{999}){999}"]
+    for x in all { assert (try Pattern.read(x)).ok().is_none() }
+}
+
+test "tables" {
+    assert markdown("| Name | Value |\n| --- | ---: |\n| Wren | 0.2ms |\n") == "<table>\n<thead>\n<tr>\n<th>Name</th>\n<th style=\"text-align: right;\">Value</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>Wren</td>\n<td style=\"text-align: right;\">0.2ms</td>\n</tr>\n</tbody>\n</table>"
+}
+
+test "the first picture" {
+    assert first_picture(markdown("```md\n![no](https://cdn.example/code.png)\n```\n\n<img src=\"data:image/png;base64,AAAA\" alt=\"inline\">\n\n<img src=\"/media/hero.jpg\" alt=\"Hero shot\">\n")) == ("/media/hero.jpg", "Hero shot")
+    assert first_picture("Just text") == ("", "")
+}

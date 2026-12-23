@@ -54,7 +54,8 @@ pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     let projects: Vec<dtl.Value> = []
     for row in Db.query("SELECT slug, name, is_public AS is_public__is FROM projects ORDER BY name", [])? { projects.push(from_row(mut c.r.heap, row)) }
     set_list(mut c, "projects", move projects)
-    c.set_none(["visits"])
+    let visits = visitors_today(c)?
+    c.r.set("visits", visits)
     show(req, mut c, "site_admin/today/index.html", "/admin/")?
 }
 

@@ -61,7 +61,7 @@ pub struct Template {
 }
 
 /// The libraries `{% load %}` accepts. Their tags work without it too.
-pub const LIBRARIES: [str; 8] = ["static", "i18n", "l10n", "tz", "cache", "author", "theme", "widgets"]
+pub const LIBRARIES: [str; 9] = ["static", "i18n", "l10n", "tz", "cache", "author", "theme", "widgets", "humanize"]
 
 /// How deep tags can nest. It keeps a hostile template from overflowing the stack.
 priv const MAX_DEPTH: u64 = 60

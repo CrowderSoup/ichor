@@ -24,6 +24,8 @@ priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
     if (try small.find("<body")).ok() is .Some(i) { at = ((try small.find_from(">", i)).ok() ?? i) + 1 }
     let res = html(status, "${dtl.sub(body, 0, at)}$banner${dtl.sub(body, at, body.len())}")
     res.headers.set("x-robots-tag", "noindex, nofollow")
+    // worker.js takes this as not to count it as a visit.
+    res.headers.set("x-ichor-uncounted", "1")
     res.headers.set("cache-control", "private, no-store")
     res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
     res
@@ -276,6 +278,7 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response ne
     show_form(mut c, form)
     let image = first_image(c.r.heap, c.r.heap.get(it, if kind == "activity" || kind == "checkin" { "photos" } else { "attachments" }) ?? none)
     if image.0.len() == 0 { image = first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? none) }
+    if image.0.len() == 0 { image = first_picture(c.r.heap.show(c.r.heap.get(it, "html") ?? none)) }
     let summary = dtl.truncate_with(text_at(c.r.heap, it, "summary"), 200, "...")
     let long = kind == "article" || kind == "release" || kind == "digest"
     c.open_graph(text_at(c.r.heap, it, "title"), summary, image.0, image.1, url, if long { "article" } else { "website" })
@@ -315,6 +318,7 @@ priv fn page_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> dtl.Valu
 priv fn page_context(mut c: Ctx, it: dtl.Value, title: str, url: str) {
     let name: str = if it is .None { title.clone() } else { text_at(c.r.heap, it, "title") }
     let image = first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? dtl.Value.None)
+    if image.0.len() == 0 { image = first_picture(text_at(c.r.heap, it, "html")) }
     c.r.set("page", it)
     c.open_graph(name, summarize(text_at(c.r.heap, it, "content"), 200), image.0, image.1, url, "article")
 }

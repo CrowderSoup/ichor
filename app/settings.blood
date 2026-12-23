@@ -44,7 +44,7 @@ const BASICS: [(str, str, str); 13] = [
     ("title", "Site name", ""), ("tagline", "Tagline", ""), ("site_url", "Address", "Used for links in feeds and messages to other sites."), ("activity_units", "Distances", ""), ("favicon", "Site icon", "Any image in Media."),
     ("site_author", "Whose site it is", "Their card is shown to visitors and other sites."), ("home_page", "Page to show on the homepage", ""), ("home_feed_mode", "All your posts are at", "A theme with a stream page decides this itself."),
     ("home_feed_redirect", "Send /blog/ to the homepage", ""), ("comments_enabled", "Comments", ""), ("show_social_replies", "Show Mastodon and Bluesky replies", ""),
-    ("analytics_retention_days", "Keep visits for (days)", "Older ones are deleted every night. 0 keeps them all."), ("robots_txt", "robots.txt", "Tells crawlers what to leave alone."),
+    ("analytics_retention_days", "Keep visits for (days)", "Older ones are deleted. 0 keeps them all."), ("robots_txt", "robots.txt", "Tells crawlers what to leave alone."),
 ]
 
 /// The owner's card, or 0 when there is none yet.
@@ -348,20 +348,23 @@ priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> arte
     set_list(mut c, "other_menus", move others)
     destinations(mut c)?
     live_theme(mut c)?
-    // What people asked for and didn't find is known once visits are.
-    c.set_empty(["missing"])
+    missing_pages(mut c, 5)?
     show(req, mut c, "site_admin/site/index.html", "/admin/site/")?
 }
 
 /// Every address on the site that a redirect or a menu could lead to, with its name.
-pub fn destinations(mut c: Ctx) needs { Db } fails { artery.BindingError } {
-    let all = c.r.heap.dict()
+pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
     let known: Vec<(str, str)> = [("/", "Home")]
     for name in THEME_PAGES { if c.is_on(name) { known.push(("/$name/", dtl.title(name))) } }
     for row in Db.query("SELECT slug, title FROM pages ORDER BY title", [])? { known.push((c.page_url(row.text("slug")), row.text("title"))) }
     for row in Db.query("SELECT DISTINCT url FROM menu_items WHERE url LIKE '/%'", [])? { known.push((row.text("url"), "")) }
     for row in Db.query("SELECT p.slug, p.title FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE ORDER BY p.published_on DESC", [])? { known.push(("/blog/post/${row.text("slug")}/", row.text("title"))) }
-    for x in known { if c.r.heap.get(all, x.0).is_none() { set_text(mut c.r.heap, all, x.0, x.1.clone()) } }
+    known
+}
+
+pub fn destinations(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    let all = c.r.heap.dict()
+    for x in known_places(c)? { if c.r.heap.get(all, x.0).is_none() { set_text(mut c.r.heap, all, x.0, x.1.clone()) } }
     c.r.set("destinations", all)
 }
 
@@ -534,7 +537,7 @@ priv fn redirect_list(req: artery.Request, id: i64) -> Option<artery.Response> n
     c.r.set("page", page)
     c.set_text("query", query)
     c.set_text("pages_query", other_query(c))
-    c.set_empty(["missing"])
+    missing_pages(mut c, 20)?
     destinations(mut c)?
     .Some(show(req, mut c, "site_admin/site/redirects.html", REDIRECTS)?)
 }

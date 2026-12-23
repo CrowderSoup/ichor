@@ -1,0 +1,327 @@
+/// Numbers: which pages people read, and how they found them.
+namespace ichor
+
+const LONGEST: i64 = 365
+const ROWS: i64 = 6
+
+/// Addresses that answer, but that nobody reads.
+const READ: str = """
+    path NOT GLOB '/blog/feed*' AND path NOT GLOB '/blog/tags/*' AND path NOT GLOB '/indieauth*' AND path NOT GLOB '/micropub*' AND path NOT GLOB '/microsub*' AND path NOT GLOB '/webmention*'
+    AND path NOT GLOB '/.well-known*' AND path NOT GLOB '/robots.txt*' AND path NOT GLOB '/sitemap*' AND path NOT GLOB '/healthz*' AND path NOT GLOB '/favicon*' AND path NOT GLOB '/llms.txt*'
+    AND path NOT GLOB '/static/*' AND path NOT GLOB '/media/*' AND path NOT GLOB '/mastodon/*' AND path NOT GLOB '/strava/*' AND path NOT GLOB '/webhooks/*' AND path NOT GLOB '/collect/*'
+    AND path NOT GLOB '*/comment' AND path NOT GLOB '*/comment/' AND path NOT GLOB '*/delete' AND path NOT GLOB '*/delete/'
+    """
+
+const SEARCHES: [str; 10] = ["google", "bing", "duckduckgo", "yahoo", "ecosia", "startpage", "qwant", "kagi", "baidu", "yandex"]
+const NAMES_OF_SITES: [(str, str); 14] = [
+    ("t.co", "X"), ("x.com", "X"), ("twitter.com", "X"), ("bsky.app", "Bluesky"), ("go.bsky.app", "Bluesky"), ("news.ycombinator.com", "Hacker News"), ("reddit.com", "Reddit"), ("out.reddit.com", "Reddit"),
+    ("facebook.com", "Facebook"), ("l.facebook.com", "Facebook"), ("instagram.com", "Instagram"), ("l.instagram.com", "Instagram"), ("linkedin.com", "LinkedIn"), ("github.com", "GitHub"),
+]
+
+/// The day of `started_at` on the site's calendar, in SQL, for times since a moment.
+pub fn day_sql(h: dtl.Heap, since: i64) -> str {
+    let out: str = "date(started_at, CASE"
+    let i = h.clock.len()
+    while i > 0 {
+        i -= 1
+        if h.clock[i].0 <= since { break }
+        let day = std.i64.div_floor(h.clock[i].0, 86400)
+        let rest = h.clock[i].0 - day * 86400
+        out.push(" WHEN started_at >= '${day_text(day)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}' THEN '${signed(h.clock[i].1.to_i64())} minutes'")
+    }
+    if out.ends_with("CASE") { return "date(started_at, '${signed(h.offset_at(since).to_i64())} minutes')" }
+    "$out ELSE '${signed(h.offset_at(since).to_i64())} minutes' END)"
+}
+
+priv fn signed(n: i64) -> str { if n < 0 { "$n" } else { "+$n" } }
+
+/// What people call the site that sent a visitor.
+pub fn called(host: str) -> str {
+    let h: str = host.lower()
+    if h.starts_with("www.") { h = dtl.sub(h, 4, h.len()) }
+    for s in SEARCHES { if h.starts_with("$s.") || h.contains(".$s.") { return "Search" } }
+    for s in NAMES_OF_SITES { if s.0 == h { return s.1.clone() } }
+    h
+}
+
+/// Counts under names, the most first.
+priv fn add_to(mut all: Vec<(str, i64)>, name: str, n: i64) {
+    for i in 0..all.len() {
+        if all[i].0 == name {
+            all[i].1 += n
+            return
+        }
+    }
+    all.push((name.clone(), n))
+}
+
+priv fn bars_of(mut c: Ctx, rows: Vec<(str, i64)>, labels: Vec<(str, str)>) -> dtl.Value {
+    let out: Vec<dtl.Value> = []
+    for i in 0..rows.len() {
+        if i.to_i64() >= ROWS { break }
+        let d = c.r.heap.dict()
+        let label = rows[i].0.clone()
+        for l in labels { if l.0 == rows[i].0 { label = l.1.clone() } }
+        set_text(mut c.r.heap, d, "key", rows[i].0.clone())
+        set_text(mut c.r.heap, d, "label", label)
+        c.r.heap.set(d, "count", dtl.Value.Int(rows[i].1))
+        c.r.heap.set(d, "width", dtl.Value.Int(percent(rows[i].1, rows[0].1)))
+        out.push(d)
+    }
+    c.r.heap.list(move out)
+}
+
+priv fn percent(n: i64, of: i64) -> i64 { if of == 0 { 0 } else { dtl.round_even(n.to_f64() / of.to_f64() * 100.0) } }
+
+/// What each address is called, or the address itself.
+pub fn titles(c: Ctx, paths: Vec<str>) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+    let out: Vec<(str, str)> = [("/", "Home"), ("/blog/", "All posts")]
+    for name in THEME_PAGES { out.push(("/$name/", dtl.title(name))) }
+    let wanted: Vec<str> = []
+    for p in paths { wanted.push(quoted(p)) }
+    for row in Db.query("""
+        WITH wanted AS (SELECT value AS path FROM json_each(?))
+        SELECT w.path, p.title AS name FROM wanted w JOIN posts p ON w.path = '/blog/post/' || p.slug || '/'
+        UNION ALL SELECT w.path, g.title FROM wanted w JOIN pages g ON w.path = '/page/' || g.slug || '/'
+        UNION ALL SELECT w.path, r.name FROM wanted w JOIN projects r ON w.path = '/projects/' || r.slug || '/'
+        """, [text(array(wanted))])? { if row.text("name").len() > 0 { out.push((row.text("path"), row.text("name"))) } }
+    out
+}
+
+pub fn numbers(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let kept = std.num.parse_i64(c.r.heap.show(c.r.heap.get(c.settings, "analytics_retention_days") ?? dtl.Value.None)) ?? 90
+    let longest = if kept <= 0 || kept > LONGEST { LONGEST } else { kept }
+    let spans: Vec<i64> = []
+    for n in [7i64, 30] { if n < longest { spans.push(n) } }
+    spans.push(longest)
+    let days = spans[if spans.len() > 1 { 1 } else { 0 }]
+    let choices: Vec<dtl.Value> = []
+    for n in spans {
+        if c.param("days") == "$n" { days = n }
+        let label = c.r.heap.text(if n == LONGEST { "Year" } else { "$n days" })
+        choices.push(c.r.heap.list([dtl.Value.Int(n), label]))
+    }
+    set_list(mut c, "choices", move choices)
+    c.r.set("days", dtl.Value.Int(days))
+
+    let until = c.today()
+    let since = until - days + 1
+    let before = since - days
+    let first_day = moment(c.r.heap, before, 0)
+    let at = (dtl.DateTime.parse(first_day) ?? date_of(before)).seconds()
+    // One look at the visits, since there can be hundreds of thousands.
+    let found = Db.query("""
+        WITH v AS MATERIALIZED (
+          SELECT ${day_sql(c.r.heap, at)} AS day, rtrim(path, '/') || '/' AS path, referrer, country, COUNT(*) AS n FROM visits
+          WHERE started_at >= ?1 AND is_bot = 0 AND (status = 200 OR status IS NULL) AND $UNTRACKED AND $READ GROUP BY 1, 2, 3, 4),
+        r AS (SELECT CASE WHEN instr(referrer, '//') > 0 THEN substr(referrer, instr(referrer, '//') + 2) ELSE referrer END AS rest, n FROM v WHERE day >= ?2),
+        hosts AS (SELECT CASE WHEN instr(rest, '/') > 0 THEN substr(rest, 1, instr(rest, '/') - 1) ELSE rest END AS host, SUM(n) AS n FROM r GROUP BY 1)
+        SELECT 'day' AS what, day AS name, SUM(n) AS n FROM v GROUP BY day
+        UNION ALL SELECT 'path', path, n FROM (SELECT path, SUM(n) AS n FROM v WHERE day >= ?2 GROUP BY path ORDER BY 2 DESC, 1 LIMIT $ROWS)
+        UNION ALL SELECT 'country', country, n FROM (SELECT country, SUM(n) AS n FROM v WHERE day >= ?2 AND country <> '' GROUP BY country ORDER BY 2 DESC, 1 LIMIT $ROWS)
+        UNION ALL SELECT 'host', host, n FROM (SELECT host, n FROM hosts ORDER BY n DESC LIMIT 500)
+        """, [text(first_day), text(day_text(since))])?
+
+    let counts: Vec<i64> = Vec.filled(days.to_u64(), 0)
+    let earlier: i64 = 0
+    let total: i64 = 0
+    let paths: Vec<(str, i64)> = []
+    let countries: Vec<(str, i64)> = []
+    let sources: Vec<(str, i64)> = []
+    let own: Vec<str> = [called(host_of(c.origin)), called(host_of(c.setting("site_url")))]
+    for row in found {
+        let n = row.int("n")
+        let name = row.text("name")
+        match row.text("what") {
+            "day" => {
+                let day = day_in(name) - since
+                if day < 0 { earlier += n } else if day < days {
+                    counts[day.to_u64()] += n
+                    total += n
+                }
+            }
+            "path" => paths.push((name, n)),
+            "country" => countries.push((name, n)),
+            _ => {
+                if name.len() == 0 {
+                    add_to(mut sources, "Directly", n)
+                    continue
+                }
+                let host = html.split_url("https://$name/").host()
+                let source = called(host)
+                if host.len() > 0 && !name.contains("[") && html.is_web("https://$name/") && !own.contains(source) { add_to(mut sources, source, n) }
+            }
+        }
+    }
+    sources.sort_by({ a, b => b.1.cmp(a.1) })
+
+    let report = c.r.heap.dict()
+    c.r.heap.set(report, "total", dtl.Value.Int(total))
+    c.r.heap.set(report, "since", dtl.Value.Date(date_of(since)))
+    c.r.heap.set(report, "until", dtl.Value.Date(date_of(until)))
+    // Against as many days before, if those are still kept.
+    let first = Db.query("SELECT COALESCE(MIN(started_at), '') AS at, (SELECT COUNT(*) FROM visits WHERE started_at >= ? AND is_bot = 1) AS bots FROM visits", [c.midnight(since)])?
+    c.r.heap.set(report, "bots", dtl.Value.Int(first[0].int("bots")))
+    c.r.heap.set(report, "change", dtl.Value.None)
+    if earlier > 0 && first[0].text("at").len() > 0 && c.day(first[0].text("at")) <= before { c.r.heap.set(report, "change", dtl.Value.Int(percent(total - earlier, earlier))) }
+
+    // A bar for each day, or for each week when that would be too many.
+    let step: u64 = if days > 60 { 7 } else { 1 }
+    let groups: Vec<i64> = []
+    let i: u64 = 0
+    while i < counts.len() {
+        let sum: i64 = 0
+        for k in i..std.num.min(i + step, counts.len()) { sum += counts[k] }
+        groups.push(sum)
+        i += step
+    }
+    let top: i64 = 0
+    for g in groups { top = std.num.max(top, g) }
+    let bars: Vec<dtl.Value> = []
+    for k in 0..groups.len() {
+        let d = c.r.heap.dict()
+        let from = since + (k * step).to_i64()
+        c.r.heap.set(d, "since", dtl.Value.Date(date_of(from)))
+        c.r.heap.set(d, "until", dtl.Value.Date(date_of(std.num.min(from + step.to_i64() - 1, until))))
+        c.r.heap.set(d, "count", dtl.Value.Int(groups[k]))
+        c.r.heap.set(d, "height", dtl.Value.Int(percent(groups[k], top)))
+        bars.push(d)
+    }
+    let list = c.r.heap.list(move bars)
+    c.r.heap.set(report, "bars", list)
+
+    // A day that stands out, and what people came for.
+    let best: u64 = 0
+    for k in 0..counts.len() { if counts[k] > counts[best] { best = k } }
+    let sorted = counts.clone()
+    sorted.sort()
+    let middle = sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]
+    c.r.heap.set(report, "peak", dtl.Value.None)
+    if counts[best] >= 20 && counts[best] >= middle {
+        let day = since + best.to_i64()
+        let most = Db.query("SELECT rtrim(path, '/') || '/' AS path FROM visits WHERE started_at >= ? AND started_at < ? AND is_bot = 0 AND (status = 200 OR status IS NULL) AND $UNTRACKED AND $READ GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1", [c.midnight(day), c.midnight(day + 1)])?
+        if most.len() > 0 {
+            let path = most[0].text("path")
+            let name = path.clone()
+            for t in titles(c, [path.clone()])? { if t.0 == path { name = t.1.clone() } }
+            let d = c.r.heap.dict()
+            c.r.heap.set(d, "day", dtl.Value.Date(date_of(day)))
+            c.r.heap.set(d, "count", dtl.Value.Int(counts[best]))
+            set_text(mut c.r.heap, d, "page", name)
+            c.r.heap.set(report, "peak", d)
+        }
+    }
+    let keys: Vec<str> = []
+    for p in paths { keys.push(p.0.clone()) }
+    let labels = titles(c, keys)?
+    for x in [("pages", paths.clone(), labels), ("sources", sources.clone(), []), ("countries", countries.clone(), [])] {
+        let v = bars_of(mut c, x.1, x.2)
+        c.r.heap.set(report, x.0, v)
+    }
+    c.r.set("report", report)
+    show(req, mut c, "site_admin/numbers/index.html", "/admin/numbers/")?
+}
+
+/// People who came today, or None when nobody did.
+pub fn visitors_today(c: Ctx) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let n = Db.query("SELECT COUNT(DISTINCT visitor) AS n FROM visits WHERE started_at >= ? AND is_bot = 0 AND $UNTRACKED", [c.midnight(c.today())])?[0].int("n")
+    if n > 0 { dtl.Value.Int(n) } else { dtl.Value.None }
+}
+
+/// Addresses that crashed lately.
+pub fn broken_pages(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+    let out: Vec<dtl.Value> = []
+    for row in Db.query("SELECT path, COUNT(*) AS count FROM visits WHERE started_at >= ${days_ago(1)} AND status >= 500 GROUP BY path ORDER BY 2 DESC, 1 LIMIT 5", [])? { out.push(from_row(mut c.r.heap, row)) }
+    out
+}
+
+// --- Pages people asked for that aren't there -----------------------------------------------
+
+/// Where pages have lived, here or on the kind of blog a site moves from. Scanners try every other
+/// word there is, so anything else has to match a page by name.
+const PAGE_LIKE: str = "(?i)^/(page|blog|posts?|articles?|notes|projects|tags?|categor(y|ies)|(19|20)\\d\\d)/[\\w/%-]+(\\.html?)?$$"
+const FEED_LIKE: str = "^/([\\w-]+/)?(feed|rss|atom|index)(\\.xml|\\.rss|/)?$$"
+
+priv fn without_slash(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' { end -= 1 }
+    dtl.sub(s, 0, end)
+}
+
+/// The last part of an address, without `.html`.
+priv fn name_in(path: str) -> str {
+    let p = without_slash(path)
+    let name: str = dtl.sub(p, ((try p.rfind("/")).ok() ?? 0) + 1, p.len()).lower()
+    for end in [".html", ".htm"] { if name.ends_with(end) { return dtl.sub(name, 0, name.len() - end.len()) } }
+    name
+}
+
+/// Addresses that several people asked for and that look like a page of this site, the most wanted
+/// first, each with a guess at where it went.
+pub fn missing_pages(mut c: Ctx, limit: u64) needs { Db } fails { artery.BindingError } {
+    let wanted = Db.query("SELECT path, COUNT(*) AS count, COUNT(DISTINCT visitor) AS people FROM visits WHERE started_at >= ${days_ago(30)} AND status = 404 AND is_bot = 0 AND $UNTRACKED GROUP BY path HAVING people >= 2 ORDER BY people DESC, count DESC, path LIMIT 1000", [])?
+    let rows: Vec<dtl.Value> = []
+    if wanted.len() > 0 {
+        let known: Vec<(str, str)> = []
+        let works: Map<str, bool> = Map.new()
+        for place in known_places(c)? {
+            let url = place.0.clone()
+            works.insert(without_slash(url), true)
+            if url.starts_with("/") && url != "/" { known.push((name_in(url), url)) }
+        }
+        for row in Db.query("SELECT from_path FROM redirects", [])? { works.insert(without_slash(row.text("from_path")), true) }
+        let page_like = Pattern.read(PAGE_LIKE) catch { _ => return }
+        let feed_like = Pattern.read(FEED_LIKE) catch { _ => return }
+        for row in wanted {
+            if rows.len() >= limit { break }
+            let path = row.text("path")
+            if works.contains(without_slash(path)) { continue }
+            let like = page_like.is_in(path)
+            let guess: str = if feed_like.is_in(path) { "/blog/feed/" } else { nearest(name_in(path), known, like) }
+            if guess.len() == 0 && !like { continue }
+            let d = from_row(mut c.r.heap, row)
+            set_text(mut c.r.heap, d, "guess", guess)
+            rows.push(d)
+        }
+    }
+    set_list(mut c, "missing", move rows)
+}
+
+/// The address whose name is this one, or with `close` nearly this one.
+priv fn nearest(name: str, known: Vec<(str, str)>, close: bool) -> str {
+    for k in known { if k.0 == name { return k.1.clone() } }
+    if !close || name.len() > 200 { return "" }
+    let a = dtl.chars(name)
+    let best: u64 = 0
+    let best_of: u64 = 1
+    let found: str = ""
+    for k in known {
+        let b = dtl.chars(k.0)
+        let all = a.len() + b.len()
+        // Two texts are alike by twice what they share, over the length of both: 0.8 is enough.
+        if std.num.min(a.len(), b.len()) * 20 < all * 8 || !may_share(a, b, all) { continue }
+        let shared = letters_shared(a, 0, a.len(), b, 0, b.len())
+        if shared * 20 >= all * 8 && shared * best_of > best * all {
+            best = shared
+            best_of = all
+            found = k.1.clone()
+        }
+    }
+    found
+}
+
+/// Whether two texts have enough letters in common in any order, which is quick to see.
+priv fn may_share(a: Vec<u32>, b: Vec<u32>, all: u64) -> bool {
+    let n: Vec<i64> = Vec.filled(128, 0)
+    for x in a { n[(x % 128).to_u64()] += 1 }
+    let same: u64 = 0
+    for x in b {
+        let i = (x % 128).to_u64()
+        if n[i] > 0 {
+            n[i] -= 1
+            same += 1
+        }
+    }
+    same * 20 >= all * 8
+}

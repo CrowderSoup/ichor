@@ -3,10 +3,13 @@
 //     node tools/load.mjs export
 //
 // It replaces the content that is there: posts, pages, projects, themes and settings. Tokens stay.
-// The rows go in as one transaction, after the files, so a failure leaves the old content.
+// The rows go in as one transaction, after the files, so a failure leaves the old content. Visits
+// follow in pieces, since there can be hundreds of thousands.
 // Stop `npm run dev` first, since both would write to the same files.
+import { createReadStream, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 const folder = process.argv[2];
@@ -63,6 +66,8 @@ try {
 		db.prepare("UPDATE site SET home_page_id = NULL, favicon_id = NULL, site_author_id = NULL, main_menu_id = NULL, footer_menu_id = NULL"),
 		db.prepare("UPDATE themes SET published_revision_id = NULL, draft_revision_id = NULL"),
 	];
+	const visits = join(folder, "visits.jsonl");
+	if (existsSync(visits)) statements.unshift(db.prepare("DELETE FROM visits"));
 	for (const { name } of [...tables].reverse()) if (name !== "site") statements.push(db.prepare(`DELETE FROM ${name}`));
 	for (const table of tables) {
 		if (table.name === "site") {
@@ -93,6 +98,23 @@ try {
 	for (const { name, rows } of tables) {
 		const n = await db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).first("n");
 		if (n !== rows.length) throw new Error(`${name} has ${n} rows and the export ${rows.length}`);
+	}
+	if (existsSync(visits)) {
+		const sql = `INSERT INTO visits (path, referrer, agent_id, visitor, country, status, is_bot, started_at)
+			SELECT ${[...Array(8).keys()].map((i) => `json_extract(value, '$[${i}]')`).join(", ")} FROM json_each(?)`;
+		let lines = [];
+		let n = 0;
+		const put = async () => {
+			if (lines.length) await db.prepare(sql).bind(`[${lines.join(",")}]`).run();
+			n += lines.length;
+			lines = [];
+		};
+		for await (const line of createInterface({ input: createReadStream(visits) })) {
+			lines.push(line);
+			if (lines.length === 2000) await put();
+		}
+		await put();
+		console.log(`Loaded ${n} visits.`);
 	}
 	console.log(`Loaded ${tables.reduce((n, t) => n + t.rows.length, 0)} rows and ${Object.keys(files).length} files.`);
 } finally {

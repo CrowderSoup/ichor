@@ -70,6 +70,8 @@ priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, art
         SELECT r.post_id, r.source, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id
         WHERE r.action = 'create' AND r.post_id IN (SELECT value FROM json_each(?))
         """, [text(array(ids))])?
+    // How often each was opened.
+    let views = Db.query("SELECT p.id, COUNT(*) AS n FROM posts p JOIN visits v ON v.path = '/blog/post/' || p.slug || '/' WHERE p.id IN (SELECT value FROM json_each(?)) AND v.is_bot = 0 GROUP BY p.id", [text(array(ids))])?
     let rows: Vec<dtl.Value> = []
     for p in found {
         let from: str = if text_at(c.r.heap, p, "source") != "manual" { text_at(c.r.heap, p, "get_source_display") } else { "You" }
@@ -80,6 +82,7 @@ priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, art
         let d = c.r.heap.dict()
         c.r.heap.set(d, "post", p)
         set_text(mut c.r.heap, d, "from", from)
+        for v in views { if v.int("id") == id_of(c, p) { c.r.heap.set(d, "views", dtl.Value.Int(v.int("n"))) } }
         rows.push(d)
     }
     set_list(mut c, "rows", move rows)

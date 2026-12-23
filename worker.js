@@ -78,15 +78,47 @@ async function work(env, ctx, { most, spare = false }) {
 	}
 }
 
+// Files and what machines call, which nobody reads. The admin isn't counted either.
+const UNCOUNTED = ["/admin", "/analytics", "/mcp", "/strava/webhook", "/collect/", "/static/", "/media/", "/theme-files/", "/healthz", "/cdn-cgi/"];
+
+/** Tells the app that someone came by. What goes wrong with that is only logged: the page is out. */
+async function visited(request, path, status, env, ctx) {
+	try {
+		const headers = request.headers;
+		try {
+			path = decodeURIComponent(path);
+		} catch {}
+		const body = JSON.stringify({
+			path,
+			status,
+			referrer: headers.get("referer") ?? "",
+			agent: headers.get("user-agent") ?? "",
+			address: headers.get("cf-connecting-ip") ?? "",
+			country: request.cf?.country ?? "",
+		});
+		await app.fetch(new Request("https://ichor.internal/_ichor/visit", { method: "POST", body }), env, ctx);
+	} catch (error) {
+		console.error("visit not counted:", error);
+	}
+}
+
 export default {
 	async fetch(request, env, ctx) {
 		pretend = env.PRETEND ?? "";
-		if (new URL(request.url).pathname.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
+		const path = new URL(request.url).pathname;
+		if (path.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
 		const response = await app.fetch(request, env, ctx);
-		if (!response.headers.has("x-ichor-work")) return response;
-		ctx.waitUntil(work(env, ctx, { most: 10 }));
+		const uncounted = response.headers.has("x-ichor-uncounted");
+		// The page that a redirect leads to is the visit.
+		if (!uncounted && (response.status < 300 || response.status >= 400) && !UNCOUNTED.some((start) => path.startsWith(start))) {
+			ctx.waitUntil(visited(request, path, response.status, env, ctx));
+		}
+		const more = response.headers.has("x-ichor-work");
+		if (!uncounted && !more) return response;
+		if (more) ctx.waitUntil(work(env, ctx, { most: 10 }));
 		const out = new Response(response.body, response);
 		out.headers.delete("x-ichor-work");
+		out.headers.delete("x-ichor-uncounted");
 		return out;
 	},
 	async scheduled(_event, env, ctx) {

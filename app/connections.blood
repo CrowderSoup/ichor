@@ -145,7 +145,8 @@ priv fn overview(req: artery.Request) -> artery.Response needs { Db, Files, arte
         problems.push(d)
     }
     set_list(mut c, "problems", move problems)
-    c.set_empty(["broken_pages"])
+    let crashed = broken_pages(mut c)?
+    set_list(mut c, "broken_pages", move crashed)
     let hidden: Vec<dtl.Value> = []
     for row in Db.query("SELECT $PROJECT AS project__json FROM hidden_repos x JOIN projects pr ON pr.id = x.project_id WHERE pr.is_public = 1", [])? { hidden.push(from_row(mut c.r.heap, row)) }
     set_list(mut c, "hidden_repos", move hidden)

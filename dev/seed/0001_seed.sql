@@ -6,13 +6,13 @@ UPDATE site SET title = 'Ichor', tagline = 'What the gods bleed', site_author_id
 INSERT INTO hcards (id, user_id, name, note, locality) VALUES (1, 1, 'Avery Example', 'I write *things*.', 'Somewhere');
 INSERT INTO hcard_urls (hcard_id, value, kind) VALUES (1, 'https://example.com/@avery', 'profile'), (1, 'avery@example.com', 'email');
 INSERT INTO pages (title, slug, author_id, content, published_on) VALUES
-  ('Colophon', 'colophon', 1, '## Made of' || char(10) || char(10) || 'Blood, Artery and D1.', '2026-01-02T03:04:05.000+00:00'),
+  ('Colophon', 'colophon', 1, '## Made of' || char(10) || char(10) || 'Blood, Artery and D1.' || char(10) || char(10) || '## Parts' || char(10) || '' || char(10) || '| Part | For | `a|b` |' || char(10) || '|:-----|:---:|------:|' || char(10) || '| Blood | *the* language | 1 |' || char(10) || '| [D1](https://d1.example/) | rows \| more | <b>2</b> |' || char(10) || '| short |' || char(10) || '| # not a heading | - nor a list | 1. nor this |' || char(10) || '' || char(10) || 'a | b' || char(10) || '--|--' || char(10) || 'x & y | "z"' || char(10) || '' || char(10) || '| One |' || char(10) || '|-----|' || char(10) || '| `c` |' || char(10) || '' || char(10) || 'not | a table' || char(10) || 'here' || char(10) || '' || char(10) || '![A jar](/static/jar.png)', '2026-01-02T03:04:05.000+00:00'),
   ('Now', 'now', 1, 'Writing a site in **Blood**.', '2026-12-01T00:00:00.000+00:00');
 INSERT INTO projects (id, name, slug, is_public, description, stack, color) VALUES
   (1, 'Ichor', 'ichor', 1, 'A site in Blood.', '["blood","sql"]', '#b8860b'), (2, 'Secret', 'secret', 0, 'Hidden.', '[]', '');
 INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on, like_of, in_reply_to, project_id, source, source_id, source_url) VALUES
   (1, 'Hello from Blood', 'hello-from-blood', 'article', 1, 'First words, with `code` & <em>HTML</em>.' || char(10) || char(10) || '## Why' || char(10) || char(10) || 'Because.' || char(10) || char(10) || '## Why' || char(10) || char(10) || '```python' || char(10) || 'print("$5 {{ not a tag }}")' || char(10) || '```', '{}', '2026-12-20T15:04:05.000+00:00', '', '', 1, 'manual', '', ''),
-  (2, 'An older one', 'an-older-one', 'article', 1, 'Older — but café ☕.', '{}', '2025-06-01T08:00:00.000+00:00', '', '', NULL, 'manual', '', ''),
+  (2, 'An older one', 'an-older-one', 'article', 1, 'Older — but café ☕.' || char(10) || char(10) || '![Broth](https://cdn.example/broth.jpg)' || char(10) || char(10) || '| a | b |' || char(10) || '|---|---|' || char(10) || '| 1 | 2 |', '{}', '2025-06-01T08:00:00.000+00:00', '', '', NULL, 'manual', '', ''),
   (3, '', 'a-note', 'note', 1, 'Just a note.', '{}', '2026-12-21T09:30:00.000+00:00', '', '', NULL, 'mastodon', '77', 'https://example.social/77'),
   (4, 'Liked', 'a-like', 'like', 1, 'Liked /blog/post/hello-from-blood/', '{}', '2026-12-19T09:30:00.000+00:00', '/blog/post/hello-from-blood/', '', NULL, 'manual', '', ''),
   (5, 'A reply', 'a-reply', 'reply', 1, 'I agree.', '{}', '2026-12-18T09:30:00.000+00:00', '', 'https://example.org/post', NULL, 'manual', '', ''),

@@ -98,11 +98,11 @@ priv fn theme_row(mut c: Ctx, theme: Stored, active: str) -> dtl.Value needs { D
 
 /// `theme`: the one on the site, for the Site page. None is the built-in one.
 pub fn live_theme(mut c: Ctx) needs { Db } fails { artery.BindingError } {
-    c.set_none(["theme"])
+    c.set_none(["live_theme"])
     let active = active_slug()?
     for t in stored_themes(active)? {
         let row = theme_row(mut c, t, active)?
-        c.r.set("theme", row)
+        c.r.set("live_theme", row)
     }
 }
 

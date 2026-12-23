@@ -1,0 +1,269 @@
+/// Regular expressions, for the rule that tells bots from people. Python's syntax, without looking
+/// around and back references, which nothing here can take long with: a pattern is walked in step
+/// with the text once, however it is written.
+namespace ichor
+
+pub struct Pattern { priv steps: Vec<Move>, priv any_case: bool }
+
+/// What a pattern can't be, in words for whoever wrote it.
+pub struct BadPattern { why: str }
+
+@derive(Copy, Eq)
+priv enum Op { One, Fork, Jump, Start, End, Edge, NotEdge, Found }
+
+/// Fork goes on at both `a` and `b` steps from here, and Jump at `a`.
+priv struct Move {
+    op: Op
+    a: i64 = 0
+    b: i64 = 0
+    /// The letters that One takes, or with `not` the ones it doesn't.
+    set: Vec<(u32, u32)> = []
+    not: bool = false
+}
+
+const MOST_STEPS: u64 = 4000
+
+priv struct Reader { s: Vec<u32>, i: u64, depth: u64 }
+
+priv fn no_pattern(why: str) -> BadPattern { BadPattern { why: why.clone() } }
+
+pub fn Pattern.read(s: str) -> Pattern fails { BadPattern } {
+    let any_case = false
+    let rest: str = s.clone()
+    if s.starts_with("(?i)") {
+        any_case = true
+        rest = dtl.sub(s, 4, s.len())
+    }
+    let p = Reader { s: dtl.chars(rest), i: 0, depth: 0 }
+    let steps = either(mut p)?
+    if p.i < p.s.len() { fail no_pattern("there is a ) without its (") }
+    steps.push(Move { op: .Found })
+    Pattern { steps, any_case }
+}
+
+/// Finds nothing.
+pub fn Pattern.none() -> Pattern { Pattern { steps: [Move { op: .One }], any_case: false } }
+
+priv fn add_copy(mut out: Vec<Move>, steps: Vec<Move>) {
+    for x in steps { out.push(Move { op: x.op, a: x.a, b: x.b, set: x.set.clone(), not: x.not }) }
+}
+
+priv fn Reader.peek(p: Reader) -> u32 { if p.i < p.s.len() { p.s[p.i] } else { 0 } }
+
+priv fn either(mut p: Reader) -> Vec<Move> fails { BadPattern } {
+    p.depth += 1
+    if p.depth > 50 { fail no_pattern("it has too many brackets in brackets") }
+    let left = sequence(mut p)?
+    while p.i < p.s.len() && p.peek() == '|' {
+        p.i += 1
+        let right = sequence(mut p)?
+        let out: Vec<Move> = [Move { op: .Fork, a: 1, b: left.len().to_i64() + 2 }]
+        add_copy(mut out, left)
+        out.push(Move { op: .Jump, a: right.len().to_i64() + 1 })
+        add_copy(mut out, right)
+        left = out
+    }
+    p.depth -= 1
+    left
+}
+
+priv fn sequence(mut p: Reader) -> Vec<Move> fails { BadPattern } {
+    let out: Vec<Move> = []
+    while p.i < p.s.len() && p.peek() != '|' && p.peek() != ')' {
+        let one = piece(mut p)?
+        let from = p.i
+        let counts = how_often(mut p)?
+        let most = counts.1
+        if p.i > from {
+            // Whether it takes as much or as little as it can makes no difference to whether it is there.
+            if p.peek() == '?' { p.i += 1 }
+            if p.peek() == '*' || p.peek() == '+' { fail no_pattern("there is a ${dtl.sub("*+", if p.peek() == '*' { 0 } else { 1 }, if p.peek() == '*' { 1 } else { 2 })} with nothing to repeat") }
+        }
+        if (one.len() + 1).to_i64() * std.num.max(counts.0, most) > MOST_STEPS.to_i64() { fail no_pattern("it is too long") }
+        for _ in 0..counts.0 { add_copy(mut out, one) }
+        let n = one.len().to_i64()
+        if most < 0 {
+            out.push(Move { op: .Fork, a: 1, b: n + 2 })
+            add_copy(mut out, one)
+            out.push(Move { op: .Jump, a: 0 - n - 1 })
+        } else {
+            for _ in counts.0..most {
+                out.push(Move { op: .Fork, a: 1, b: n + 1 })
+                add_copy(mut out, one)
+            }
+        }
+        if out.len() > MOST_STEPS { fail no_pattern("it is too long") }
+    }
+    out
+}
+
+/// How often the last piece can be there: from, and to, or -1 without an end.
+priv fn how_often(mut p: Reader) -> (i64, i64) fails { BadPattern } {
+    let c = p.peek()
+    if c == '*' || c == '+' || c == '?' {
+        p.i += 1
+        return (if c == '+' { 1 } else { 0 }, if c == '?' { 1 } else { -1 })
+    }
+    if c != '{' { return (1, 1) }
+    // {2}, {2,}, {,3} or {2,3}. Anything else is just a brace.
+    let i = p.i + 1
+    let low: str = ""
+    let high: str = ""
+    let comma = false
+    while i < p.s.len() && p.s[i] != '}' {
+        let d = p.s[i]
+        if d == ',' && !comma { comma = true } else if d >= '0' && d <= '9' { if comma { high.push_scalar(d) } else { low.push_scalar(d) } } else { return (1, 1) }
+        i += 1
+    }
+    if i >= p.s.len() || (low.len() == 0 && !comma) { return (1, 1) }
+    if low.len() > 4 || high.len() > 4 { fail no_pattern("it repeats something too often") }
+    let from = std.num.parse_i64(low) ?? 0
+    let to = if !comma { from } else { std.num.parse_i64(high) ?? -1 }
+    if to >= 0 && to < from { fail no_pattern("{$low,$high} has its smaller number last") }
+    p.i = i + 1
+    (from, to)
+}
+
+priv fn piece(mut p: Reader) -> Vec<Move> fails { BadPattern } {
+    let c = p.peek()
+    p.i += 1
+    if c == '(' {
+        if p.peek() == '?' {
+            if p.i + 1 < p.s.len() && p.s[p.i + 1] == ':' { p.i += 2 } else { fail no_pattern("(? can only be followed by a colon here, or by i) at the very start") }
+        }
+        let inner = either(mut p)?
+        if p.peek() != ')' || p.i >= p.s.len() { fail no_pattern("there is a ( without its )") }
+        p.i += 1
+        return inner
+    }
+    if c == '*' || c == '+' || c == '?' { fail no_pattern("it has nothing to repeat before a *, + or ?") }
+    if c == '^' { return [Move { op: .Start }] }
+    if c == '$' { return [Move { op: .End }] }
+    if c == '.' { return [Move { op: .One, set: [(10, 10)], not: true }] }
+    if c == '[' { return [bracket(mut p)?] }
+    if c == '\\' {
+        if p.i >= p.s.len() { fail no_pattern("it ends with a backslash") }
+        let e = p.peek()
+        if e == 'b' || e == 'B' {
+            p.i += 1
+            return [Move { op: if e == 'b' { Op.Edge } else { Op.NotEdge } }]
+        }
+        let k = class_of(mut p)?
+        return [Move { op: .One, set: k.0.clone(), not: k.1 }]
+    }
+    [Move { op: .One, set: [(c, c)] }]
+}
+
+/// What follows a backslash, as letters, and whether it means all others.
+priv fn class_of(mut p: Reader) -> (Vec<(u32, u32)>, bool) fails { BadPattern } {
+    let e = p.peek()
+    p.i += 1
+    let one: u32 = e
+    if e == 'd' || e == 'D' { return ([('0', '9')], e == 'D') }
+    // Every letter beyond ASCII counts as one of a word.
+    if e == 'w' || e == 'W' { return ([('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_'), (170, 0x10FFFF)], e == 'W') }
+    if e == 's' || e == 'S' { return ([(9, 13), (28, 32), (0x85, 0x85), (0xA0, 0xA0), (0x2000, 0x200A), (0x2028, 0x2029), (0x3000, 0x3000)], e == 'S') }
+    if e == 'n' { one = 10 } else if e == 't' { one = 9 } else if e == 'r' { one = 13 } else if (e >= 'a' && e <= 'z') || (e >= 'A' && e <= 'Z') || (e >= '0' && e <= '9') {
+        let shown: str = "\\"
+        shown.push_scalar(e)
+        fail no_pattern("$shown isn't supported")
+    }
+    ([(one, one)], false)
+}
+
+priv fn bracket(mut p: Reader) -> Move fails { BadPattern } {
+    let set: Vec<(u32, u32)> = []
+    let not = p.peek() == '^'
+    if not { p.i += 1 }
+    let first = true
+    while true {
+        if p.i >= p.s.len() { fail no_pattern("there is a [ without its ]") }
+        let c = p.peek()
+        p.i += 1
+        if c == ']' && !first { break }
+        first = false
+        if c == '\\' {
+            if p.i >= p.s.len() { fail no_pattern("there is a [ without its ]") }
+            if p.peek() == 'b' { fail no_pattern("\\b can't be in [ ]") }
+            let k = class_of(mut p)?
+            if k.1 { fail no_pattern("\\D, \\W and \\S can't be in [ ]") }
+            if k.0.len() != 1 || k.0[0].0 != k.0[0].1 {
+                for x in k.0 { set.push(x) }
+                continue
+            }
+            c = k.0[0].0
+        }
+        let end = c
+        if p.peek() == '-' && p.i + 1 < p.s.len() && p.s[p.i + 1] != ']' {
+            p.i += 1
+            end = p.peek()
+            p.i += 1
+            if end == '\\' {
+                let k = class_of(mut p)?
+                if k.0.len() != 1 || k.0[0].0 != k.0[0].1 { fail no_pattern("a range in [ ] ends with more than one letter") }
+                end = k.0[0].0
+            }
+            if end < c { fail no_pattern("a range in [ ] is backwards") }
+        }
+        set.push((c, end))
+    }
+    Move { op: .One, set, not }
+}
+
+priv fn other_case(c: u32) -> u32 { if c >= 'a' && c <= 'z' { c - 32 } else if c >= 'A' && c <= 'Z' { c + 32 } else if c >= 224 && c <= 254 && c != 247 { c - 32 } else if c >= 192 && c <= 222 && c != 215 { c + 32 } else { c } }
+
+priv fn in_set(set: Vec<(u32, u32)>, c: u32) -> bool {
+    for x in set { if c >= x.0 && c <= x.1 { return true } }
+    false
+}
+
+priv fn in_word(s: Vec<u32>, at: i64) -> bool {
+    if at < 0 || at >= s.len().to_i64() { return false }
+    let c = s[at.to_u64()]
+    c == '_' || c >= 170 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// Whether the pattern is anywhere in the text.
+pub fn Pattern.is_in(p: Pattern, text: str) -> bool {
+    let s = dtl.chars(text)
+    // The step after which each step was last looked at.
+    let seen: Vec<u64> = Vec.filled(p.steps.len(), 0)
+    let now: Vec<u64> = []
+    for i in 0..s.len() + 1 {
+        now.push(0)
+        let next: Vec<u64> = []
+        while (try now.pop()).ok() is .Some(at) {
+            if seen[at] == i + 1 { continue }
+            seen[at] = i + 1
+            let step = p.steps[at]
+            let here = i.to_i64()
+            let edge = in_word(s, here - 1) != in_word(s, here)
+            let on = match step.op {
+                .Found => return true,
+                .Fork => {
+                    now.push((at.to_i64() + step.b).to_u64())
+                    now.push((at.to_i64() + step.a).to_u64())
+                    false
+                }
+                .Jump => {
+                    now.push((at.to_i64() + step.a).to_u64())
+                    false
+                }
+                .Start => i == 0,
+                .End => i == s.len() || (i + 1 == s.len() && s[i] == 10),
+                .Edge => edge,
+                .NotEdge => !edge,
+                .One => {
+                    if i < s.len() {
+                        let has = in_set(step.set, s[i]) || (p.any_case && in_set(step.set, other_case(s[i])))
+                        if has != step.not { next.push(at + 1) }
+                    }
+                    false
+                }
+            }
+            if on { now.push(at + 1) }
+        }
+        now = next
+    }
+    false
+}

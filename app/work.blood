@@ -11,7 +11,7 @@ const AGENT: str = "Mozilla/5.0 (compatible; Ichor)"
 /// Does one piece. Says "more" if there may be others.
 pub fn work(req: artery.Request) -> artery.Response needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let spare = req.query("spare") == .Some("1")
-    let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || job_one(spare)? || ask_one(spare)?
+    let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || job_one(spare)? || ask_one(spare)? || (spare && forget_visits()?)
     artery.Response.text(200, if did { "more" } else { "done" })
 }
 

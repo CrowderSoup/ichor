@@ -1,0 +1,176 @@
+/// Visits: noting them down once a page is out, and which are really bots.
+namespace ichor
+
+const BOTS: str = "/admin/numbers/bots/"
+
+/// Never counted: the admin, and what machines call.
+const UNTRACKED: str = "path NOT GLOB '/admin*' AND path NOT GLOB '/analytics*' AND path NOT GLOB '/mcp*' AND path NOT GLOB '/strava/webhook*'"
+
+const COMMON_BOTS: str = "(?i)(bot|spider|crawl|slurp|fetcher|feed|rss|archive|curl|wget|python-|httpx|go-http-client|okhttp|java/|libwww|scrapy|headless|mastodon|misskey|akkoma|friendica|gptbot|claude|perplexity|monitor|preview)"
+
+/// Most of a name that is looked at.
+const MOST_OF_NAME: i64 = 512
+
+/// Whether the rule takes a name for a bot. One that can't be read takes none.
+pub fn is_bot(rule: str, name: str) -> bool {
+    if rule.len() == 0 || name.len() == 0 { return false }
+    let p = Pattern.read(rule) catch { _ => return false }
+    p.is_in(dtl.truncate_with(name, MOST_OF_NAME, ""))
+}
+
+/// Notes one visit. worker.js tells of each once its page is out: path, status, referrer, agent, address and country.
+pub fn note_visit(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let h = dtl.Heap.new()
+    let v = from_json(mut h, req.text())
+    let path = text_at(h, v, "path")
+    let name = dtl.truncate_with(text_at(h, v, "agent"), MOST_OF_NAME, "")
+    let done = artery.Response.text(200, "ok")
+    if path.len() == 0 { return done }
+    let known = Db.query("SELECT s.secret, iif(s.filters_bots, s.bot_rule, '') AS rule, COALESCE(a.id, 0) AS agent, COALESCE(a.standing, '') AS standing FROM site s LEFT JOIN agents a ON a.name = ?", [text(name)])?
+    if known.len() == 0 || known[0].text("standing") == "ignored" { return done }
+    let bot = known[0].text("standing") != "trusted" && is_bot(known[0].text("rule"), name)
+    let agent = known[0].int("agent")
+    if agent == 0 { agent = Db.query("INSERT INTO agents (name) VALUES (?) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id", [text(name)])?[0].int("id") }
+    let address = text_at(h, v, "address")
+    let visitor: str = if address.len() == 0 { "" } else { dtl.sub(sha256_hex(std.bytes.of_str("visitor:${known[0].text("secret")}:$address")), 0, 16) }
+    let country = text_at(h, v, "country")
+    let _ = Db.run("INSERT INTO visits (path, referrer, agent_id, visitor, country, status, is_bot, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, $NOW)", [
+        text(dtl.truncate_with(path, 512, "")), text(dtl.truncate_with(text_at(h, v, "referrer"), 1000, "")), int(agent), text(visitor), text(if country.len() == 2 { country } else { "" }), int(number_at(h, v, "status")), int(if bot { 1 } else { 0 }),
+    ])?
+    done
+}
+
+/// Deletes visits that are older than the owner wants. Whether there may be more.
+pub fn forget_visits() -> bool needs { Db } fails { artery.BindingError } {
+    let gone = Db.run("DELETE FROM visits WHERE id IN (SELECT v.id FROM visits v, site s WHERE s.analytics_retention_days > 0 AND v.started_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-' || s.analytics_retention_days || ' days') ORDER BY v.started_at LIMIT 2000)", [])?.changes
+    // Names that nobody has any more go too, unless something was decided about them.
+    if gone > 0 && gone < 2000 { let _ = Db.run("DELETE FROM agents WHERE standing = '' AND NOT EXISTS (SELECT 1 FROM visits WHERE agent_id = agents.id)", [])? }
+    gone >= 2000
+}
+
+// --- The Bots page --------------------------------------------------------------------------
+
+const SHOW: [(str, str); 4] = [("flagged", "filtered out"), ("counted", "counted as people"), ("ignored", "never recorded"), ("trusted", "always counted")]
+
+/// Browsers and bots by what they call themselves. A POST saves or tries the rule.
+priv fn bot_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let now = Db.query("SELECT bot_rule, iif(filters_bots, 'on', '') AS filters_bots FROM site", [])?
+    let rule = now[0].text("bot_rule")
+    let f = Filled { values: [("enabled", now[0].text("filters_bots")), ("pattern", if rule.len() > 0 { rule } else { COMMON_BOTS.clone() })] }
+    let tried: str = ""
+    c.set_none(["result"])
+    if req.method == "POST" {
+        let given = form_of(req)
+        f.values = [("enabled", field(given, "enabled")), ("pattern", field(given, "pattern").trim())]
+        tried = field(given, "try").trim()
+        let pattern = f.of("pattern")
+        if pattern.len() == 0 { if f.of("enabled").len() > 0 { f.bad("pattern", "Say what to look for, or turn the filter off.") } }
+        else {
+            let why: str = try { let _ = Pattern.read(pattern)?; "" } catch { BadPattern { why } => why.clone() }
+            if why.len() > 0 { f.bad("pattern", "That isn't a regular expression this site can use: $why.") }
+        }
+        if f.problems.len() == 0 {
+            if field(given, "action") != "try" {
+                let _ = Db.run("UPDATE site SET bot_rule = ?, filters_bots = ?", [text(pattern), int(if f.of("enabled").len() > 0 { 1 } else { 0 })])?
+                return done(req, given, BOTS, Outcome { text: "Saved. It applies to visits from now on." })
+            }
+            c.r.set("result", dtl.Value.Bool(is_bot(pattern, tried)))
+        }
+    }
+    c.set_text("tried", tried)
+    let form = c.r.heap.dict()
+    show_field(mut c, form, f, "enabled", "", checkbox("enabled", f.of("enabled").len() > 0, ""))
+    show_field(mut c, form, f, "pattern", "Regular expression", text_area("pattern", f.of("pattern"), " rows=\"4\" class=\"wb-code\""))
+    c.r.set("form", form)
+
+    let show_: str = "flagged"
+    let choices: Vec<dtl.Value> = []
+    for x in SHOW {
+        if c.param("show") == x.0 { show_ = x.0.clone() }
+        choices.push(pair_of(mut c, x.0, x.1))
+    }
+    set_list(mut c, "choices", move choices)
+    c.set_text("show", show_.clone())
+    let query: str = c.param("q").trim()
+    c.set_text("query", query.clone())
+    let like = text(if query.len() > 0 { like_of(query) } else { "" })
+    let named: str = "(?1 = '' OR a.name LIKE ?1 ESCAPE '\\')"
+    let decided = show_ == "ignored" || show_ == "trusted"
+    let from: str = if decided { "FROM agents a WHERE a.standing = '$show_' AND $named" } else { "FROM visits v JOIN agents a ON a.id = v.agent_id WHERE v.started_at >= ${days_ago(30)} AND v.is_bot = ${if show_ == "flagged" { "1" } else { "0" }} AND $UNTRACKED AND a.name <> '' AND $named" }
+    let total = Db.query("SELECT COUNT(DISTINCT a.id) AS n $from", [like.clone()])?[0].int("n")
+    let last = std.num.max(1i64, (total + 49) / 50)
+    let number = page_number(c, last)
+    let rest: str = if decided { "SELECT a.name AS user_agent, 0 AS count $from ORDER BY a.decided_at DESC, a.id DESC" } else { "SELECT a.name AS user_agent, COUNT(*) AS count $from GROUP BY a.id ORDER BY count DESC, a.name" }
+    let rows: Vec<dtl.Value> = []
+    for row in Db.query("$rest LIMIT 50 OFFSET ${(number - 1) * 50}", [like])? { rows.push(from_row(mut c.r.heap, row)) }
+    let page = page_of(mut c, move rows, number, last, total, 50)
+    c.r.set("page", page)
+    c.set_text("pages_query", other_query(c))
+    show(req, mut c, "site_admin/numbers/bots.html", BOTS)?
+}
+
+/// A time some days ago, in SQL.
+pub fn days_ago(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$n days')" }
+
+pub fn pair_of(mut c: Ctx, one: str, two: str) -> dtl.Value {
+    let a = c.r.heap.text(one.clone())
+    let b = c.r.heap.text(two.clone())
+    c.r.heap.list([a, b])
+}
+
+/// Does one thing with every name that was ticked.
+priv fn bot_action(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let names: Vec<str> = []
+    for x in all_of(form, "user_agent") { if x.len() > 0 && !names.contains(quoted(x)) { names.push(quoted(x)) } }
+    if names.len() == 0 { return cant(req, form, BOTS, "Tick at least one first.") }
+    let all = text(array(names))
+    let theirs: str = "(SELECT id FROM agents WHERE name IN (SELECT value FROM json_each(?1)))"
+    let one = names.len() == 1
+    let count: str = "${names.len()} user agent${if one { "" } else { "s" }}"
+    let said: str = match field(form, "action") {
+        "ignore" => {
+            let _ = Db.run("INSERT INTO agents (name, standing, decided_at) SELECT value, 'ignored', $NOW FROM json_each(?1) WHERE 1 ON CONFLICT (name) DO UPDATE SET standing = 'ignored', decided_at = excluded.decided_at", [all.clone()])?
+            let gone = Db.run("DELETE FROM visits WHERE agent_id IN $theirs", [all])?.changes
+            "$count won't be recorded any more. Deleted $gone visit${if gone == 1 { "" } else { "s" }}."
+        }
+        "unignore" => {
+            let _ = Db.run("UPDATE agents SET standing = '', decided_at = NULL WHERE standing = 'ignored' AND id IN $theirs", [all])?
+            "$count will be recorded again."
+        }
+        "trust" => {
+            let _ = Db.run("INSERT INTO agents (name, standing, decided_at) SELECT value, 'trusted', $NOW FROM json_each(?1) WHERE 1 ON CONFLICT (name) DO UPDATE SET standing = 'trusted', decided_at = excluded.decided_at", [all.clone()])?
+            let _ = Db.run("UPDATE visits SET is_bot = 0 WHERE is_bot = 1 AND agent_id IN $theirs", [all])?
+            "$count always count${if one { "s" } else { "" }} as people now."
+        }
+        "untrust" => {
+            let rule = Db.query("SELECT iif(filters_bots, bot_rule, '') AS rule FROM site", [])?[0].text("rule")
+            for row in Db.query("UPDATE agents SET standing = '', decided_at = NULL WHERE standing = 'trusted' AND id IN $theirs RETURNING id, name", [all])? {
+                if is_bot(rule, row.text("name")) { let _ = Db.run("UPDATE visits SET is_bot = 1 WHERE agent_id = ?", [int(row.int("id"))])? }
+            }
+            "The rule decides about $count again."
+        }
+        _ => return cant(req, form, BOTS, "Nothing was changed."),
+    }
+    done(req, form, BOTS, Outcome { text: said })
+}
+
+/// Everything that is never recorded, one on each line.
+priv fn ignored_export() -> artery.Response needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT COALESCE(group_concat(name, char(10) ORDER BY name), '') AS names FROM agents WHERE standing = 'ignored'", [])?
+    let res = artery.Response.text(200, rows[0].text("names"))
+    res.headers.set("content-disposition", "attachment; filename=\"ignored-user-agents.txt\"")
+    res.headers.set("cache-control", "private, no-store")
+    res
+}
+
+pub fn numbers_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    if at.len() == 1 { return if posted { .None } else { .Some(numbers(req)?) } }
+    if at[1] != "bots" { return .None }
+    if at.len() == 2 { return .Some(bot_list(req)?) }
+    if at.len() == 3 && at[2] == "change" && posted { return .Some(bot_action(req)?) }
+    if at.len() == 3 && at[2] == "ignored.txt" && !posted { return .Some(ignored_export()?) }
+    .None
+}

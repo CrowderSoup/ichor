@@ -64,6 +64,7 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/admin/login/" => return login(req)?,
         "/admin/logout/" => return logout(req)?,
         "/_ichor/work" => { if posted { return work(req)? } }
+        "/_ichor/visit" => { if posted { return note_visit(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
         "/collect/forge" => { if posted { return forge_hook(req)? } }
         "/mastodon/auth/start/" | "/mastodon/auth/callback/" => return mastodon_auth(req)?,

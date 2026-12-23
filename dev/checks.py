@@ -108,6 +108,9 @@ class Stay(urllib.request.HTTPRedirectHandler):
 
 
 opener = urllib.request.build_opener(Stay)
+# Not recorded as visits, so that nothing else writes to the database while a check does.
+AGENT = "ichor-checks"
+opener.addheaders = [("User-Agent", AGENT)]
 
 
 def http_(path, form=None, headers=None, method=None):
@@ -154,6 +157,7 @@ def cron():
 
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
 db = database()
+db.execute("INSERT INTO agents (name, standing) VALUES (?, 'ignored') ON CONFLICT DO UPDATE SET standing = 'ignored'", (AGENT,))
 db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")
 db.execute("INSERT OR IGNORE INTO link_targets (url) SELECT value FROM posts, json_each(json_array(like_of, repost_of, in_reply_to, bookmark_of)) WHERE value LIKE 'http%'")
 db.execute("UPDATE link_targets SET next_try_at = NULL")

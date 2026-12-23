@@ -211,6 +211,8 @@ def ichor(path):
 
 def plain(text):
     """What is the same on both apart from where each keeps things."""
+    # Python-Markdown writes a picture's alt first.
+    text = re.sub(r'(<|&lt;)img alt="([^"]*)" src="([^"]*)"', r'\1img src="\3" alt="\2"', text)
     text = text.replace("http://testserver", "HOST").replace(options.ichor, "HOST")
     text = re.sub(r"(/theme-files/\d+/static/|/media/theme-revisions/[^\"' ]*?/static/)", "THEME/", text)
     if token:

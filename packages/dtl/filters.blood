@@ -39,6 +39,20 @@ priv fn escaped(h: Heap, v: Value) -> str {
     if v is .Safe(_) { s } else { escape(s) }
 }
 
+/// `1234567.5` as `1,234,567.5`: a comma after every third digit before the point.
+priv fn with_commas(s: str) -> str {
+    let from: u64 = if s.starts_with("-") { 1 } else { 0 }
+    let end = from
+    while end < s.len() && s.byte(end) >= '0' && s.byte(end) <= '9' { end += 1 }
+    let out: str = sub(s, 0, from)
+    for i in from..end {
+        if i > from && (end - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out.push(s[end..s.len()])
+    out
+}
+
 pub fn apply(mut r: Render, name: str, v: Value, arg: Option<Value>) -> Value fails { Error } {
     let given: Value = arg ?? Value.None
     let safe = v is .Safe(_)
@@ -59,6 +73,17 @@ pub fn apply(mut r: Render, name: str, v: Value, arg: Option<Value>) -> Value fa
         "slice" => return slice(mut r, v, given),
         "join" => return join(mut r, v, given),
         "dictsort" | "dictsortreversed" => return sort_by_path(mut r, v, r.heap.show(given), name == "dictsortreversed"),
+        "intcomma" => return r.heap.text(with_commas(r.heap.show(v))),
+        "ordinal" | "apnumber" => {
+            let .Some(n) = int_of(r.heap, v) else { return v }
+            if n < 0 && name == "ordinal" { return r.heap.text("$n") }
+            if name == "apnumber" {
+                let words: [str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+                return if n >= 0 && n < 10 { r.heap.text(words[n.to_u64()].clone()) } else { r.heap.text("$n") }
+            }
+            let end: str = if n % 100 >= 11 && n % 100 <= 13 { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }
+            return r.heap.safe("$n$end")
+        }
         "pluralize" => return pluralize(mut r, v, arg),
         "yesno" => return yesno(mut r, v, arg),
         "divisibleby" => {

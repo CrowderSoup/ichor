@@ -34,6 +34,9 @@ Django templates, edited over MCP while the site is up.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
   500 meters at both ends, and where an activity began and ended isn't kept or shown, which webstead does.
+- Numbers: what people read, how they found it, and which visitors are bots. Visits are noted once a page is out. There
+  is no cookie and no script, and an address is only kept as a number made from it with the site's secret. Countries
+  come from Cloudflare. No other site is asked anything about a visitor, which webstead does.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - Most of the admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, goals, connections, and the writer,
@@ -46,7 +49,7 @@ Django templates, edited over MCP while the site is up.
 ## What doesn't yet
 
 - The last of the admin: numbers.
-- Analytics and the other MCP tools.
+- The other MCP tools.
 - Bringing in posts from before a Mastodon or Bluesky account was connected.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
 - Theme files that no revision uses any more are never deleted from storage.
