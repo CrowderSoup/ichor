@@ -47,7 +47,8 @@ not be allowed to deploy. `unset CLOUDFLARE_API_TOKEN` first, in that shell.
    registrar before changing nameservers. Nothing visible changes, and it can settle for a day.
 10. On the old site, turn off Strava's webhook: Strava allows one for each app.
 11. Export again, and load that as in step 6. Don't post between this and the next step.
-12. Delete the site's own A record, set `ICHOR_DOMAINS` in `deploy.env`, load it again, and `npx artery deploy --secrets-file secrets.json`.
+12. Set `ICHOR_DOMAINS` in `deploy.env` and load it again. Then delete the site's own A record and straight away
+    `npx artery deploy --secrets-file secrets.json`: the deploy refuses while that record is there, and the site is gone without it.
     Cloudflare makes the new record and the certificate.
 13. In the admin: set the site's address on the Site page, connect Mastodon and Strava, and turn on Strava's webhook. Under
     Connections, turn on telling sites that you link to them, when you want that. Older posts from Mastodon and Bluesky
