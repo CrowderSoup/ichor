@@ -38,7 +38,13 @@ pub fn projects_section(req: artery.Request, at: Vec<str>) -> Option<artery.Resp
         "visibility" => {
             let on = field(form, "public") == "1"
             let _ = Db.run("UPDATE projects SET is_public = ? WHERE id = ?", [int(if on { 1 } else { 0 }), int(id)])?
-            .Some(done(req, form, here, Outcome { text: if on { "$name is public now." } else { "$name is private now. Nobody else can see it." } }))
+            if !on {
+                forget_private_project(id)?
+                return .Some(done(req, form, here, Outcome { text: "$name is private now. Nobody else can see it." }))
+            }
+            let more = collect_history(id)?
+            let res = done(req, form, here, Outcome { text: "$name is public now.$more" })
+            .Some(if more.len() > 0 { with_work(res) } else { res })
         }
         "logo" => {
             if rows[0].text("repo_name").len() == 0 { return .None }
@@ -221,7 +227,9 @@ priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> 
         SELECT ?1, id FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2)) UNION ALL SELECT id, ?1 FROM projects WHERE id <> ?1 AND id IN (SELECT value FROM json_each(?2))
         """, [int(id), text(array(related))])?
     let public = rows.len() > 0 && rows[0].int("is_public") == 1
-    .Some(done(req, [], "$PROJECT_HOME$address/", Outcome { text: "Saved $name. It is ${if public { "public" } else { "private" }}." }))
+    let more: str = if touched { collect_history(id)? } else { "" }
+    let res = done(req, [], "$PROJECT_HOME$address/", Outcome { text: "Saved $name. It is ${if public { "public" } else { "private" }}.$more" })
+    .Some(if more.len() > 0 { with_work(res) } else { res })
 }
 
 pub fn is_color(s: str) -> bool {

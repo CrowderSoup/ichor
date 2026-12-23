@@ -1,0 +1,69 @@
+/// Work that takes many steps, or may have to wait: what a webhook said, a repo's whole history, the
+/// weekly digests. Each step is small, because a Worker may only do so much at once, and safe to
+/// do again.
+namespace ichor
+
+const MOST_JOB_TRIES: i64 = 6
+
+/// How a step went: the job is done, or there is more to do from `progress` on, or it didn't work.
+pub enum Step {
+    Done
+    More { progress: str }
+    Stuck { trouble: Trouble }
+}
+
+/// Puts a job in line. One with the same key starts over.
+pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES (?, ?, ?, $NOW)", [text(kind), text(key), text(data)])?
+}
+
+/// Does one step of the job that has waited longest. With time to `spare`, looks at the clock too.
+priv fn job_one(spare: bool) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    if spare { digests_when_due()? }
+    let .Some(job) = take("jobs", "id", "1")? else { return false }
+    let id = int(job.int("id"))
+    let kind = job.text("kind")
+    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else { kind.clone() }
+    if job.int("tries") > MOST_JOB_TRIES {
+        went_wrong(state, "It stopped halfway every time, so it was given up.")?
+        let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
+        return true
+    }
+    let step = match kind {
+        "forge-event" => forge_event(job.text("data"))?,
+        "forge-history" => history_step(job)?,
+        "forge-digests" => {
+            let clock = site_clock()?
+            let _ = write_digests(clock.0, last_finished_week(clock.0, clock.1))?
+            Step.Done
+        }
+        _ => Step.Done,
+    }
+    match step {
+        .Done => {
+            went_well(state)?
+            let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
+        }
+        .More { progress } => { let _ = Db.run("UPDATE jobs SET progress = ?, tries = 0, next_try_at = $NOW WHERE id = ?", [text(progress), id])? }
+        .Stuck { trouble } => {
+            went_wrong(state, trouble.why)?
+            let tries = job.int("tries")
+            if trouble.again && tries < MOST_JOB_TRIES {
+                // A minute, then four times as long each time; a history can wait longer.
+                let wait: i64 = if kind == "forge-history" { 10 } else { 1 }
+                for _ in 1..tries { wait *= if kind == "forge-history" { 2 } else { 4 } }
+                let _ = Db.run("UPDATE jobs SET next_try_at = ${in_minutes(wait)} WHERE id = ?", [id])?
+            } else { let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])? }
+        }
+    }
+    true
+}
+
+/// How a collector's last run went, for the admin.
+pub fn went_well(name: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("INSERT INTO collector_states (name, last_success_at) VALUES (?, $NOW) ON CONFLICT DO UPDATE SET last_success_at = excluded.last_success_at, last_error = ''", [text(name)])?
+}
+
+pub fn went_wrong(name: str, why: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("INSERT INTO collector_states (name, last_error, last_error_at) VALUES (?, ?, $NOW) ON CONFLICT DO UPDATE SET last_error = excluded.last_error, last_error_at = excluded.last_error_at", [text(name), text(dtl.truncate_with(why, 1000, ""))])?
+}

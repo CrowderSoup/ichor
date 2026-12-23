@@ -10,14 +10,31 @@ pub fn Ctx.day(c: Ctx, s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { 
 pub fn Ctx.today(c: Ctx) -> i64 { c.day(c.now) }
 
 /// When a day begins on the site's calendar, as the database writes it.
-pub fn Ctx.midnight(c: Ctx, day: i64) -> artery.Value {
-    let at = day * 86400
+pub fn Ctx.midnight(c: Ctx, day: i64) -> artery.Value { text(moment(c.r.heap, day, 0)) }
+
+/// So many seconds into a day on the calendar of the site's clock, as the database writes it.
+pub fn moment(h: dtl.Heap, day: i64, seconds: i64) -> str {
+    let at = day * 86400 + seconds
     // The offset at that moment, which is found by first going by the one nearby.
-    let near = at - c.r.heap.offset_at(at).to_i64() * 60
-    let utc = at - c.r.heap.offset_at(near).to_i64() * 60
+    let near = at - h.offset_at(at).to_i64() * 60
+    let utc = at - h.offset_at(near).to_i64() * 60
     let days = std.i64.div_floor(utc, 86400)
     let rest = utc - days * 86400
-    text("${day_text(days)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}:00.000+00:00")
+    "${day_text(days)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}:${dtl.pad(rest % 60, 2)}.000+00:00"
+}
+
+/// A heap that knows the site's clock, for work without a page, and this moment.
+pub fn site_clock() -> (dtl.Heap, str) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT clock_changes, $NOW AS now FROM site", [])?
+    let h = dtl.Heap.new()
+    let changes = from_json(mut h, rows[0].text("clock_changes"))
+    let clock: Vec<(i64, i32)> = []
+    for i in 0..h.list_len(changes) {
+        let x = h.at(changes, i)
+        if h.at(x, 0) is .Int(from) { if h.at(x, 1) is .Int(offset) { clock.push((from, offset.to_i32())) } }
+    }
+    h.clock = move clock
+    (h, rows[0].text("now"))
 }
 
 /// The day of a date as the database writes it.

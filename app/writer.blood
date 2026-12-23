@@ -783,23 +783,6 @@ priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) ->
 
 // --- Material -------------------------------------------------------------------------------
 
-/// One line of plain text so that it reads the same inside Markdown.
-pub fn escape_markdown(s: str) -> str {
-    let line: str = std.text.join(dtl.words_of(s), " ")
-    let out: str = ""
-    let digits: u64 = 0
-    while digits < line.len() && line.byte(digits) >= '0' && line.byte(digits) <= '9' { digits += 1 }
-    let i: u64 = 0
-    for b in line.chars() {
-        // What would open a heading, quote or list.
-        let opens = i == 0 && (b == '#' || b == '+' || b == '>' || b == '-') || i == digits && i > 0 && (b == '.' || b == ')')
-        if opens || b == '\\' || b == '`' || b == '*' || b == '_' || b == '[' || b == ']' { out.push("\\") }
-        if b == '&' { out.push("&amp;") } else if b == '<' { out.push("&lt;") } else { out.push_scalar(b) }
-        i += 1
-    }
-    out
-}
-
 test "commit subjects in Markdown" {
     assert escape_markdown("Fix *all*  the <b> & [x]") == "Fix \\*all\\* the &lt;b> &amp; \\[x\\]"
     assert escape_markdown("1. first") == "1\\. first" && escape_markdown("- x") == "\\- x" && escape_markdown("v1.2") == "v1.2" && escape_markdown("café ☕") == "café ☕"

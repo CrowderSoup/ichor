@@ -1,0 +1,557 @@
+/// What comes in from GitHub and Forgejo by itself: commits, releases and version tags of public
+/// projects. Webhooks bring what is new, and reading a whole history brings the rest.
+namespace ichor
+
+const MOST_HOOK_BYTES: u64 = 5242880
+/// GitHub puts at most this many commits in one push event.
+const MOST_IN_PUSH: u64 = 2048
+
+// --- Webhooks ------------------------------------------------------------------------------------
+
+/// POST /collect/forge. Whether a project uses it isn't told, nor whether this site knows that forge.
+/// The signature is looked at before anything else, and that asks nothing of the database.
+pub fn forge_hook(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if req.body.len() > MOST_HOOK_BYTES { return artery.Response.text(413, "The payload is too large.") }
+    // Forgejo sends GitHub's headers as well as its own.
+    let event = req.header("x-forgejo-event") ?? req.header("x-gitea-event") ?? ""
+    let own = event.len() > 0
+    if !own { event = req.header("x-github-event") ?? "" }
+    let forge: str = if own { "forgejo" } else { "github" }
+    let signature: str = if own { req.header("x-forgejo-signature") ?? req.header("x-gitea-signature") ?? "" } else { req.header("x-hub-signature-256") ?? "" }
+    if !own { signature = if signature.starts_with("sha256=") { dtl.sub(signature, 7, signature.len()) } else { "" } }
+    let secret = artery.Vars.get(if own { "FORGEJO_WEBHOOK_SECRET" } else { "GITHUB_WEBHOOK_SECRET" }) ?? ""
+    let expected: str = ""
+    std.enc.push_hex_in(mut expected, std.crypto.hmac_sha256(secret, req.body.clone()), 32, .Lower)
+    if secret.len() == 0 || !std.crypto.ct_eq(expected, signature) { return artery.Response.text(403, "The signature doesn't match.") }
+    // GitHub's default is a form; its delivery log shows this answer.
+    if !(req.header("content-type") ?? "").lower().starts_with("application/json") { return artery.Response.text(415, "Set the webhook's content type to application/json.") }
+    let h = dtl.Heap.new()
+    let payload = from_json(mut h, lossy_text(req.body.clone()))
+    if !(payload is .Dict(_)) { return artery.Response.text(400, "The payload isn't a JSON object.") }
+    if h.get(payload, "repository") is .Some(.Dict(_)) {
+        let random = Db.query("SELECT lower(hex(randomblob(12))) AS key", [])?
+        add_job("forge-event", "$forge:${random[0].text("key")}", reduced(mut h, forge, event, payload))?
+    }
+    with_work(private_json(202, "{\"ok\": true}"))
+}
+
+/// Only the named members of a dict.
+priv fn only(mut h: dtl.Heap, from: dtl.Value, names: Vec<str>) -> dtl.Value {
+    let out = h.dict()
+    for n in names { if h.get(from, n) is .Some(v) { h.set(out, n, v) } }
+    out
+}
+
+/// What an event says that matters here, as small as it can be.
+priv fn reduced(mut h: dtl.Heap, forge: str, event: str, payload: dtl.Value) -> str {
+    let out = h.dict()
+    set_text(mut h, out, "forge", forge.clone())
+    let repo = only(mut h, h.get(payload, "repository") ?? dtl.Value.None, ["id", "full_name", "html_url", "default_branch", "private", "internal", "visibility"])
+    h.set(out, "repository", repo)
+    if event == "push" {
+        let push = only(mut h, payload, ["ref", "before", "after", "forced", "total_commits"])
+        let commits: Vec<dtl.Value> = []
+        let all = h.get(payload, "commits") ?? dtl.Value.None
+        if all is .List(_) { for i in 0..h.list_len(all) { commits.push(reduced_commit(mut h, h.at(all, i))) } }
+        let list = h.list(move commits)
+        h.set(push, "commits", list)
+        // The commit that a pushed tag points to.
+        if h.get(payload, "head_commit") is .Some(c) {
+            let head = reduced_commit(mut h, c)
+            h.set(push, "head_commit", head)
+        }
+        h.set(out, "push", push)
+    } else if event == "release" {
+        if h.get(payload, "release") is .Some(.Dict(id)) {
+            let release = only(mut h, dtl.Value.Dict(id), ["id", "tag_name", "name", "body", "html_url", "draft", "prerelease", "created_at", "published_at"])
+            h.set(out, "release", release)
+            let action = text_at(h, payload, "action")
+            h.set(out, "gone", dtl.Value.Bool(action == "deleted" || action == "unpublished"))
+        }
+    }
+    dtl.json_text(h, out)
+}
+
+priv fn reduced_commit(mut h: dtl.Heap, c: dtl.Value) -> dtl.Value {
+    let out = only(mut h, c, ["id", "timestamp", "url"])
+    set_text(mut h, out, "message", subject_line(text_at(h, c, "message")))
+    if h.get(c, "author") is .Some(a) {
+        let author = only(mut h, a, ["date"])
+        h.set(out, "author", author)
+    }
+    out
+}
+
+/// Works through one event. Doing it twice, or in another order, comes to the same.
+priv fn forge_event(data: str) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let h = dtl.Heap.new()
+    let event = from_json(mut h, data)
+    let forge = text_at(h, event, "forge")
+    let repo = repo_facts(h, h.get(event, "repository") ?? dtl.Value.None)
+    let .Some(p) = collectable_project(forge, repo)? else { return .Done }
+    if h.get(event, "release") is .Some(r) { return release_event(p, repo, release_facts(h, r), true_at(h, event, "gone"))? }
+    let .Some(push) = h.get(event, "push") else { return .Done }
+    let ref = text_at(h, push, "ref")
+    let before = sha_of(text_at(h, push, "before"))
+    let after = sha_of(text_at(h, push, "after"))
+    if ref.starts_with("refs/tags/") {
+        let tag = clean_text(dtl.sub(ref, 10, ref.len()), 255)
+        if after.len() == 0 { let _ = Db.run("DELETE FROM releases WHERE project_id = ? AND tag = ? AND release_id = ''", [int(p.id), text(tag)])? }
+        else if hook_commit(h, h.get(push, "head_commit") ?? dtl.Value.None) is .Some(c) { record_tag(p, tag, c.sha, c.at, repo.url)? }
+        return .Done
+    }
+    if after.len() == 0 || ref != "refs/heads/${p.branch}" { return .Done }
+
+    // What came with the event is kept first, so a forge that can't be reached costs only the rest.
+    let commits: Vec<Commit> = []
+    let all = h.get(push, "commits") ?? dtl.Value.None
+    for i in 0..h.list_len(all) { if hook_commit(h, h.at(all, i)) is .Some(c) { commits.push(c) } }
+    let came = commits.len()
+    store_commits(p.id, commits, false, 0)?
+    let missing = if h.get(push, "total_commits") is .Some(.Int(total)) { came.to_i64() < total } else { came >= MOST_IN_PUSH }
+    if missing && before.len() == 0 {
+        // A first push. Reading the history brings all of it.
+        let _ = collect_history(p.id)?
+        return .Done
+    }
+    // Forgejo doesn't say whether a push was forced, so ask it if possible.
+    let forced = if h.get(push, "forced") is .Some(.Bool(b)) { b } else { forge == "forgejo" && forgejo_url().len() > 0 }
+    if !missing && !(forced && before.len() > 0) { return .Done }
+    let .Some(f) = forge_for(forge) else { return .Stuck { trouble: Trouble { why: NO_FORGEJO } } }
+    if missing {
+        match compared(f, p.repo, before, after) {
+            .Ok(found) => store_commits(p.id, found, true, 0)?,
+            .Err(t) => return .Stuck { trouble: t },
+        }
+    }
+    if forced && before.len() > 0 {
+        // Compared with the branch as it is now and not with this push, so that an old event that
+        // arrives again can't remove commits that have come back.
+        match compared(f, p.repo, p.branch, before) {
+            .Ok(dropped) => {
+                let shas: Vec<str> = []
+                for c in dropped { shas.push(c.sha.clone()) }
+                let _ = Db.run("DELETE FROM commits WHERE project_id = ? AND sha IN (SELECT value FROM json_each(?))", [int(p.id), text(text_array(shas))])?
+            }
+            .Err(t) => return .Stuck { trouble: t },
+        }
+    }
+    .Done
+}
+
+// --- Projects and their repos ------------------------------------------------------------------------
+
+pub struct RepoFacts {
+    id: str
+    name: str
+    url: str
+    branch: str
+    private: bool
+}
+
+priv fn repo_facts(h: dtl.Heap, d: dtl.Value) -> RepoFacts {
+    // Only a clear "public" counts as public.
+    let open = h.get(d, "private") is .Some(.Bool(false))
+    let seen = text_at(h, d, "visibility")
+    let id: str = if h.get(d, "id") is .Some(.Int(n)) { "$n" } else { "" }
+    RepoFacts { id, name: clean_text(text_at(h, d, "full_name"), 255), url: safe_url(text_at(h, d, "html_url")), branch: clean_text(text_at(h, d, "default_branch"), 255), private: !open || true_at(h, d, "internal") || seen.len() > 0 && seen != "public" }
+}
+
+/// A public project that things are collected for.
+pub struct Collectable {
+    id: i64
+    name: str
+    slug: str
+    forge: str
+    repo: str
+    repo_id: str
+    branch: str
+}
+
+/// The public project of a public repo. Learns the repo's id, name and branch, and remembers which
+/// public projects have a repo that turned private.
+///
+/// The forge's own id survives a new name, so it wins. A name whose project has another id is a
+/// different repo that took over an old name.
+priv fn collectable_project(forge: str, r: RepoFacts) -> Option<Collectable> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("""
+        SELECT id, name, slug, repo_name, repo_id, default_branch, is_public FROM projects
+        WHERE forge = ?1 AND ((repo_id = ?2 AND ?2 <> '') OR (lower(repo_name) = lower(?3) AND ?3 <> '' AND (repo_id = '' OR ?2 = ''))) ORDER BY repo_id = ?2 DESC LIMIT 1
+        """, [text(forge), text(r.id), text(r.name)])?
+    if rows.len() == 0 { return .None }
+    let row = rows[0]
+    let id = row.int("id")
+    let p = Collectable { id, name: row.text("name"), slug: row.text("slug"), forge: forge.clone(), repo: row.text("repo_name"), repo_id: if r.id.len() > 0 { r.id.clone() } else { row.text("repo_id") }, branch: row.text("default_branch") }
+    if r.name.len() > 0 && r.name != p.repo {
+        if Db.query("SELECT 1 AS n FROM projects WHERE forge = ? AND lower(repo_name) = lower(?) AND id <> ?", [text(forge), text(r.name), int(id)])?.len() == 0 { p.repo = r.name.clone() }
+    }
+    let collected = row.int("is_public") == 1 && !r.private
+    if collected && r.branch.len() > 0 { p.branch = r.branch.clone() }
+    if p.repo != row.text("repo_name") || p.repo_id != row.text("repo_id") || p.branch != row.text("default_branch") {
+        let _ = Db.run("UPDATE projects SET repo_id = ?, repo_name = ?, default_branch = ? WHERE id = ?", [text(p.repo_id), text(p.repo), text(p.branch), int(id)])?
+    }
+    if row.int("is_public") == 0 { return .None }
+    if r.private {
+        let _ = Db.run("INSERT OR IGNORE INTO hidden_repos (project_id, noticed_at) VALUES (?, $NOW)", [int(id)])?
+        return .None
+    }
+    let _ = Db.run("DELETE FROM hidden_repos WHERE project_id = ?", [int(id)])?
+    .Some(p)
+}
+
+/// Has a public project's whole history read. What to tell the owner about it, or "".
+pub fn collect_history(project: i64) -> str needs { Db } fails { artery.BindingError } {
+    if Db.query("SELECT 1 AS n FROM projects WHERE id = ? AND is_public = 1 AND forge <> '' AND repo_name <> ''", [int(project)])?.len() == 0 { return "" }
+    add_job("forge-history", "$project", "{}")?
+    " Its commits and releases will show up in a few minutes."
+}
+
+// --- Commits -------------------------------------------------------------------------------------------
+
+pub struct Commit {
+    sha: str
+    subject: str
+    at: str
+    url: str
+}
+
+/// A commit's id, or "" for anything else, such as the zeros that stand for "nothing".
+priv fn sha_of(s: str) -> str {
+    if s.len() != 40 && s.len() != 64 { return "" }
+    let zeros = true
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return "" }
+        if b != '0' { zeros = false }
+    }
+    if zeros { "" } else { s.clone() }
+}
+
+/// The first line of a commit message.
+priv fn subject_line(message: str) -> str { dtl.truncate_with(clean_text(message, 2000).trim().split("\n")[0].trim(), 255, "") }
+
+priv fn commit_of(sha: str, message: str, at: str, url: str) -> Option<Commit> {
+    if sha_of(sha).len() == 0 || safe_date(at).len() == 0 { return .None }
+    .Some(Commit { sha: sha.clone(), subject: subject_line(message), at: at.clone(), url: safe_url(url) })
+}
+
+priv fn hook_commit(h: dtl.Heap, c: dtl.Value) -> Option<Commit> {
+    let at = text_at(h, h.get(c, "author") ?? dtl.Value.None, "date")
+    commit_of(text_at(h, c, "id"), text_at(h, c, "message"), if at.len() > 0 { at } else { text_at(h, c, "timestamp") }, text_at(h, c, "url"))
+}
+
+priv fn api_commit(h: dtl.Heap, item: dtl.Value) -> Option<Commit> {
+    let c = h.get(item, "commit") ?? dtl.Value.None
+    commit_of(text_at(h, item, "sha"), text_at(h, c, "message"), text_at(h, h.get(c, "author") ?? dtl.Value.None, "date"), text_at(h, item, "html_url"))
+}
+
+/// Adds commits. `update` corrects those already here, for which only the API is trusted: a webhook
+/// doesn't always say which of a commit's dates it sends.
+priv fn store_commits(project: i64, commits: Vec<Commit>, update: bool, seen_in: i64) needs { Db } fails { artery.BindingError } {
+    let out: Vec<str> = []
+    for c in commits {
+        let o = Obj.new()
+        o.text("sha", c.sha)
+        o.text("subject", c.subject)
+        o.text("at", c.at)
+        o.text("url", c.url)
+        out.push(o.done())
+    }
+    if out.len() == 0 { return }
+    let clash: str = if update { "DO UPDATE SET subject = excluded.subject, authored_at = excluded.authored_at, url = excluded.url, seen_in = MAX(seen_in, excluded.seen_in)" } else { "DO NOTHING" }
+    let _ = Db.run("""
+        INSERT INTO commits (project_id, sha, subject, authored_at, url, seen_in)
+        SELECT ?1, value ->> 'sha', value ->> 'subject', strftime('%Y-%m-%dT%H:%M:%f+00:00', value ->> 'at'), value ->> 'url', ?3 FROM json_each(?2) WHERE strftime('%s', value ->> 'at') IS NOT NULL
+        ON CONFLICT (project_id, sha) $clash
+        """, [int(project), text(array(out)), int(seen_in)])?
+}
+
+/// The commits that lead to `head` but not to `base`.
+priv fn compared(f: Forge, repo: str, base: str, head: str) -> Result<Vec<Commit>, Trouble> needs { artery.Fetch } {
+    let github = f.label == "GitHub"
+    let out: Vec<Commit> = []
+    for page in 1..21u64 {
+        let h = dtl.Heap.new()
+        let query: str = if github { "per_page=100&page=$page" } else { "verification=false&files=false" }
+        match f.read(mut h, "/repos/$repo/compare/${dtl.quote(base, "/")}...${dtl.quote(head, "/")}?$query") {
+            .Err(t) => return .Err(t),
+            .Ok(v) => {
+                let items = h.get(v, "commits") ?? dtl.Value.None
+                let n = if items is .List(_) { h.list_len(items) } else { 0 }
+                for i in 0..n { if api_commit(h, h.at(items, i)) is .Some(c) { out.push(c) } }
+                if !github || n < 100 { return .Ok(out) }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+// --- Releases and version tags -------------------------------------------------------------------------
+
+/// A release or prerelease that is published becomes a post. A version tag without one is only
+/// remembered as the latest version: it has nothing to say. Other tags are nothing.
+pub struct ReleaseFacts {
+    /// "" if the rest can't be used.
+    id: str
+    tag: str
+    name: str
+    body: str
+    url: str
+    draft: bool
+    prerelease: bool
+    /// "" if it never was.
+    at: str
+}
+
+priv fn release_facts(h: dtl.Heap, d: dtl.Value) -> ReleaseFacts {
+    let tag: str = clean_text(text_at(h, d, "tag_name"), 255).trim()
+    let id: str = if h.get(d, "id") is .Some(.Int(n)) { "$n" } else { "" }
+    let at = safe_date(text_at(h, d, "published_at"))
+    if at.len() == 0 { at = safe_date(text_at(h, d, "created_at")) }
+    ReleaseFacts {
+        id: if tag.len() == 0 || tag.contains("\n") { "" } else { id }, tag, name: clean_text(text_at(h, d, "name"), 255).trim(), body: text_at(h, d, "body"), url: safe_url(text_at(h, d, "html_url")),
+        draft: true_at(h, d, "draft"), prerelease: true_at(h, d, "prerelease"), at
+    }
+}
+
+/// What follows the numbers of a version tag such as v1.2 or 1.2.0-rc1, or nothing for other tags.
+pub fn version_suffix(tag: str) -> Option<str> {
+    let i: u64 = if tag.starts_with("v") || tag.starts_with("V") { 1 } else { 0 }
+    let parts: u64 = 0
+    while parts < 4 {
+        let from = if parts > 0 { i + 1 } else { i }
+        if parts > 0 && !(i < tag.len() && tag.byte(i) == '.') { break }
+        let end = from
+        while end < tag.len() && tag.byte(end) >= '0' && tag.byte(end) <= '9' { end += 1 }
+        if end == from { break }
+        i = end
+        parts += 1
+    }
+    if parts < 2 { return .None }
+    let rest = dtl.sub(tag, i, tag.len())
+    for k in 0..rest.len() {
+        let b = rest.byte(k)
+        let letter = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !letter && b != '.' && b != '+' && b != '-' || !letter && k == 1 && !((rest.byte(0) >= '0' && rest.byte(0) <= '9') || (rest.byte(0) >= 'A' && rest.byte(0) <= 'z')) { return .None }
+    }
+    if rest == "." || rest == "-" || rest == "+" { return .None }
+    .Some(rest)
+}
+
+priv fn is_early(suffix: str) -> bool {
+    let s: str = suffix.lower()
+    if s.starts_with("-") { return true }
+    if s.starts_with(".") || s.starts_with("_") { s = dtl.sub(s, 1, s.len()) }
+    for x in ["a", "b", "c", "rc", "dev", "pre"] { if s.starts_with(x) { return true } }
+    false
+}
+
+priv fn tag_url(repo: str, tag: str) -> str { if repo.len() > 0 { safe_url("$repo/releases/tag/${dtl.quote(tag, "/")}") } else { "" } }
+
+/// The repo's id and the tag, so that one version has one post even if the release is deleted and
+/// made again, or the project is.
+priv fn version_id(p: Collectable, tag: str) -> str { dtl.truncate_with("${if p.repo_id.len() > 0 { p.repo_id } else { p.repo }}:$tag", 255, "") }
+
+/// Remembers a tag, with the date of the commit it is on.
+priv fn record_tag(p: Collectable, tag: str, sha: str, at: str, repo_url: str) needs { Db } fails { artery.BindingError } {
+    let suffix = version_suffix(tag)
+    let time: str = "strftime('%Y-%m-%dT%H:%M:%f+00:00', ?4)"
+    let early: i64 = if suffix is .Some(s) { if is_early(s) { 1 } else { 0 } } else { 0 }
+    let given: Vec<artery.Value> = [int(p.id), text(tag), text(sha), text(at), int(early), text(tag_url(repo_url, tag))]
+    if suffix.is_some() {
+        let _ = Db.run("INSERT INTO releases (project_id, tag, sha, tagged_at, released_at, prerelease, url) VALUES (?1, ?2, ?3, $time, $time, ?5, ?6) ON CONFLICT (project_id, tag) DO UPDATE SET sha = excluded.sha, tagged_at = excluded.tagged_at, released_at = iif(release_id = '', excluded.released_at, released_at), prerelease = iif(release_id = '', excluded.prerelease, prerelease)", given)?
+        return
+    }
+    // Not a version, unless a release made it one.
+    given.truncate(4)
+    let _ = Db.run("UPDATE releases SET sha = ?3, tagged_at = $time WHERE project_id = ?1 AND tag = ?2", given)?
+}
+
+/// Events are hints. The release is read again from the forge if possible, so that late or repeated
+/// ones can't bring back old text or a deleted release.
+priv fn release_event(p: Collectable, repo: RepoFacts, told: ReleaseFacts, was_gone: bool) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    if told.id.len() == 0 { return .Done }
+    let r = told.clone()
+    let gone = was_gone
+    if forge_for(p.forge) is .Some(f) {
+        let h = dtl.Heap.new()
+        match f.read(mut h, "/repos/${p.repo}/releases/${told.id}") {
+            .Ok(v) => {
+                let now = release_facts(h, v)
+                if now.id.len() > 0 {
+                    r = now
+                    gone = r.draft
+                }
+            }
+            .Err(t) => {
+                // Deleted, unless the forge is only slow to show a new one. For other trouble, go by the event.
+                if t.missing && !gone {
+                    let known = Db.query("SELECT source_id FROM releases WHERE project_id = ? AND tag = ? AND source_id <> ''", [int(p.id), text(told.tag)])?
+                    gone = is_withdrawn(p.forge, if known.len() > 0 { known[0].text("source_id") } else { version_id(p, told.tag) })?
+                }
+            }
+        }
+    }
+    if gone { remove_release(p, r.id)? } else { record_release(p, r, repo.url)? }
+    .Done
+}
+
+/// Keeps a release and writes its post.
+priv fn record_release(p: Collectable, r: ReleaseFacts, repo_url: str) needs { Db } fails { artery.BindingError } {
+    if r.id.len() == 0 || r.draft || r.at.len() == 0 { return }
+    let id = int(p.id)
+    // By its id, which survives another tag, or by its tag.
+    let mine = Db.query("SELECT id, source_id FROM releases WHERE project_id = ? AND (release_id = ? OR tag = ?) ORDER BY release_id = ? DESC LIMIT 1", [id.clone(), text(r.id), text(r.tag), text(r.id)])?
+    let row: i64 = if mine.len() > 0 { mine[0].int("id") } else { 0 }
+    let source_id: str = if row > 0 { mine[0].text("source_id") } else { "" }
+    if source_id.len() == 0 {
+        source_id = version_id(p, r.tag)
+        // Another release had this tag, and has since moved to a different one.
+        if Db.query("SELECT 1 AS n FROM releases WHERE project_id = ? AND source_id = ? AND id <> ?", [id.clone(), text(source_id), int(row)])?.len() > 0 { source_id = "$source_id#${r.id}" }
+    }
+    let url: str = if r.url.len() > 0 { r.url.clone() } else { tag_url(repo_url, r.tag) }
+    let made = collect_post(Found {
+        source: p.forge.clone(), source_id: source_id.clone(), kind: "release", title: "${p.name} ${r.tag}", content: release_notes(p, r), published_on: r.at.clone(), source_url: url.clone(), project: p.id
+        slug: "${p.slug} ${r.tag}".replace(".", "-")
+    })?
+    let post = if made.1 > 0 { int(made.1) } else { artery.Value.Null }
+    let given: Vec<artery.Value> = [id, int(row), text(r.tag), text(r.id), int(if r.prerelease { 1 } else { 0 }), text(url), text(r.at), text(source_id), post]
+    if row == 0 {
+        let _ = Db.run("INSERT INTO releases (project_id, tag, release_id, prerelease, url, released_at, source_id, post_id) SELECT ?1, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%f+00:00', ?7), ?8, ?9 WHERE ?2 = 0", given)?
+        return
+    }
+    // It may have moved to a tag that was known on its own. There is one version per tag.
+    let other = Db.query("DELETE FROM releases WHERE project_id = ? AND tag = ? AND id <> ? RETURNING sha, tagged_at", [int(p.id), text(r.tag), int(row)])?
+    if other.len() > 0 { let _ = Db.run("UPDATE releases SET sha = ?, tagged_at = ? WHERE id = ?", [text(other[0].text("sha")), if other[0].is_null("tagged_at") { artery.Value.Null } else { text(other[0].text("tagged_at")) }, int(row)])? }
+    let _ = Db.run("UPDATE releases SET tag = ?3, release_id = ?4, prerelease = ?5, url = ?6, released_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?7), source_id = ?8, post_id = ?9 WHERE id = ?2 AND project_id = ?1", given)?
+}
+
+priv fn release_notes(p: Collectable, r: ReleaseFacts) -> str {
+    let notes = safe_markdown(r.body, 100000)
+    let name: str = r.name.lower()
+    if name.starts_with(p.name.lower()) { name = dtl.sub(name, p.name.lower().len(), name.len()) }
+    let tag: str = r.tag.lower()
+    while tag.starts_with("v") { tag = dtl.sub(tag, 1, tag.len()) }
+    // Most releases are named after the tag, which the title has already.
+    if r.name.len() > 0 && name.trim_bytes({ b => b == ' ' || b == 'v' }) != tag { notes = "**${escape_markdown(r.name)}**\n\n$notes".trim() }
+    if notes.len() > 0 { notes } else { "Released ${escape_markdown(r.tag)}." }
+}
+
+/// A release that is gone, or a draft again. A version tag stays known.
+priv fn remove_release(p: Collectable, id: str) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, tag, source_id FROM releases WHERE project_id = ? AND release_id = ?", [int(p.id), text(id)])?
+    if rows.len() == 0 { return }
+    let _ = withdraw_post(p.forge, rows[0].text("source_id"))?
+    let _ = Db.run(if version_suffix(rows[0].text("tag")).is_some() { "UPDATE releases SET release_id = '' WHERE id = ?" } else { "DELETE FROM releases WHERE id = ?" }, [int(rows[0].int("id"))])?
+}
+
+// --- A whole history -----------------------------------------------------------------------------------
+
+/// Tags whose commit has to be asked for, at most, in one step.
+const MOST_LOOKUPS: u64 = 15
+
+/// One page of a repo's commits, then of its releases, then of its tags. `progress` is
+/// {stage, page, newest, url, from}.
+priv fn history_step(job: artery.Row) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let project = std.num.parse_i64(job.text("key")) ?? 0
+    let rows = Db.query("SELECT id, name, slug, forge, repo_name, repo_id, default_branch, (SELECT COALESCE(MAX(id), 0) FROM commits WHERE project_id = p.id) AS newest FROM projects p WHERE id = ? AND is_public = 1 AND repo_name <> ''", [int(project)])?
+    if rows.len() == 0 { return .Done }
+    let row = rows[0]
+    let p = Collectable { id: project, name: row.text("name"), slug: row.text("slug"), forge: row.text("forge"), repo: row.text("repo_name"), repo_id: row.text("repo_id"), branch: row.text("default_branch") }
+    let .Some(f) = forge_for(p.forge) else { return .Stuck { trouble: Trouble { why: NO_FORGEJO } } }
+    let h = dtl.Heap.new()
+    let progress = from_json(mut h, job.text("progress"))
+    let stage = text_at(h, progress, "stage")
+    if stage.len() == 0 {
+        match f.read(mut h, "/repos/${p.repo}") {
+            .Err(t) => return .Stuck { trouble: t },
+            .Ok(v) => {
+                let repo = repo_facts(h, v)
+                let found = collectable_project(p.forge, repo)?
+                if repo.private { return .Stuck { trouble: Trouble { why: "The repo of ${p.name} is private, so nothing was collected." } } }
+                let same = if found is .Some(x) { x.id == p.id } else { false }
+                if !same { return .Stuck { trouble: Trouble { why: "The repo name of ${p.name} now belongs to a different repo." } } }
+                return .More { progress: at_stage("commits", 1, row.int("newest"), repo.url, 0) }
+            }
+        }
+    }
+    let page: i64 = if h.get(progress, "page") is .Some(.Int(n)) { n } else { 1 }
+    let newest: i64 = if h.get(progress, "newest") is .Some(.Int(n)) { n } else { 0 }
+    let from: i64 = if h.get(progress, "from") is .Some(.Int(n)) { n } else { 0 }
+    let url = text_at(h, progress, "url")
+    let github = p.forge == "github"
+    // Each release is a post to write, so there are fewer on a page.
+    let size: u64 = if stage == "releases" { 10 } else if github { 100 } else { 50 }
+    let query: str = "${if github { "per_page" } else { "limit" }}=$size&page=$page"
+    if stage == "commits" { query = "sha=${dtl.quote(p.branch, "")}${if github { "" } else { "&stat=false&verification=false&files=false" }}&$query" }
+    let items: dtl.Value = dtl.Value.None
+    match f.read(mut h, "/repos/${p.repo}/$stage?$query") {
+        .Err(t) => return .Stuck { trouble: t },
+        .Ok(v) => { items = v }
+    }
+    if !(items is .List(_)) { return .Stuck { trouble: Trouble { why: "${f.label} sent an unexpected answer." } } }
+    let n = h.list_len(items)
+    // A server may allow fewer on a page than were asked for, but GitHub is known.
+    let last = n == 0 || github && n < size || page >= 1000
+
+    if stage == "commits" {
+        let commits: Vec<Commit> = []
+        for i in 0..n { if api_commit(h, h.at(items, i)) is .Some(c) { commits.push(c) } }
+        store_commits(p.id, commits, true, job.int("id"))?
+        if !last { return .More { progress: at_stage(stage, page + 1, newest, url, 0) } }
+        // Those that this didn't see have left the branch, except what a webhook added meanwhile.
+        let _ = Db.run("DELETE FROM commits WHERE project_id = ?1 AND id <= ?2 AND seen_in <> ?3 AND EXISTS (SELECT 1 FROM commits WHERE project_id = ?1 AND seen_in = ?3)", [int(p.id), int(newest), int(job.int("id"))])?
+        return .More { progress: at_stage("releases", 1, 0, url, 0) }
+    }
+    if stage == "releases" {
+        for i in 0..n { record_release(p, release_facts(h, h.at(items, i)), url)? }
+        return .More { progress: if last { at_stage("tags", 1, 0, url, 0) } else { at_stage(stage, page + 1, 0, url, 0) } }
+    }
+
+    let known = Db.query("SELECT tag, sha, tagged_at IS NOT NULL AS dated FROM releases WHERE project_id = ?", [int(p.id)])?
+    let asked: u64 = 0
+    for i in from.to_u64()..n {
+        let item = h.at(items, i)
+        let c = h.get(item, "commit") ?? dtl.Value.None
+        let tag = clean_text(text_at(h, item, "name"), 255)
+        let sha = sha_of(text_at(h, c, "sha"))
+        if tag.len() == 0 || sha.len() == 0 { continue }
+        let here = false
+        let same = false
+        for k in known {
+            if k.text("tag") != tag { continue }
+            here = true
+            same = k.text("sha") == sha && k.int("dated") == 1
+        }
+        if same || !here && version_suffix(tag).is_none() { continue }
+        if asked >= MOST_LOOKUPS { return .More { progress: at_stage(stage, page, 0, url, i.to_i64()) } }
+        asked += 1
+        // Forgejo says when the commit was made. Otherwise it may be here, or can be asked for.
+        let at = safe_date(text_at(h, c, "created"))
+        if at.len() == 0 { for k in Db.query("SELECT authored_at FROM commits WHERE project_id = ? AND sha = ?", [int(p.id), text(sha)])? { at = k.text("authored_at") } }
+        if at.len() == 0 {
+            match f.read(mut h, if github { "/repos/${p.repo}/commits/$sha" } else { "/repos/${p.repo}/git/commits/$sha?stat=false&verification=false&files=false" }) {
+                .Ok(v) => { if api_commit(h, v) is .Some(found) { at = found.at.clone() } }
+                .Err(t) => { if t.again { return .Stuck { trouble: t } } }
+            }
+        }
+        if at.len() > 0 { record_tag(p, tag, sha, at, url)? }
+    }
+    if last { .Done } else { .More { progress: at_stage(stage, page + 1, 0, url, 0) } }
+}
+
+priv fn at_stage(stage: str, page: i64, newest: i64, url: str, from: i64) -> str {
+    let o = Obj.new()
+    o.text("stage", stage)
+    o.int("page", page)
+    o.int("newest", newest)
+    o.text("url", url)
+    o.int("from", from)
+    o.done()
+}
+
+test "which tags are versions" {
+    for x in ["v1.2", "1.2.3", "v2.0.0-rc.1", "2026.12.1", "v1.0b2", "1.2.3.4.5", "V1.0+build"] { assert version_suffix(x).is_some() }
+    for x in ["latest", "v1", "deploy-2026-12-01", "20261201", "v1.2-", "v1.2..x", "v1.2 x", "", "v"] { assert version_suffix(x).is_none() }
+    for x in ["v2.0.0-rc.1", "v1.0b2", "1.0.dev3"] { assert is_early(version_suffix(x) ?? "") }
+    assert !is_early(version_suffix("v1.0+build") ?? "")
+}

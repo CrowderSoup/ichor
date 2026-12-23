@@ -394,7 +394,7 @@ priv fn pattern(name: str, count: u64) -> Option<str> {
         "strava_webhook" => "/strava/webhook/",
         "mcp-protected-resource" => "/.well-known/oauth-protected-resource/mcp",
         "mcp-protected-resource-root" => "/.well-known/oauth-protected-resource",
-        "forge_webhook" => "/hooks/forge/",
+        "forge_webhook" => "/collect/forge",
         "site_admin:login" => "/admin/login/",
         "site_admin:logout" => "/admin/logout/",
         "site_admin:admin_bar" => "/admin/bar/",

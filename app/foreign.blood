@@ -1,0 +1,329 @@
+/// Text from elsewhere, made safe to store as a post. Posts are shown with the HTML that is in them,
+/// because their author is trusted. Other people aren't.
+namespace ichor
+
+/// Text without control characters, cut to a length. Newlines and tabs stay.
+pub fn clean_text(s: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in dtl.normalize_newlines(s).chars() {
+        if n >= most { break }
+        if c < 32 && c != '\n' && c != '\t' || c >= 127 && c < 160 || c == 0x2028 || c == 0x2029 { continue }
+        out.push_scalar(c)
+        n += 1
+    }
+    out
+}
+
+/// An address that is safe to link to, or "".
+pub fn safe_url(s: str) -> str {
+    if s.len() == 0 || s.len() > 2000 || !html.is_web(s) || html.split_url(s).netloc.contains("@") { return "" }
+    for c in s.chars() { if c <= 32 || c >= 127 && c < 160 || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`' || c == '\\' || c == 0x2028 || c == 0x2029 || std.text.is_whitespace(c) { return "" } }
+    s.clone()
+}
+
+/// A moment with a time zone that can be true, or "".
+pub fn safe_date(s: str) -> str { if dtl.DateTime.parse(s) is .Some(at) { if at.aware && at.year > 1970 && at.year < 2200 { return s.clone() } }; "" }
+
+// --- Plain text inside Markdown --------------------------------------------------------------
+
+/// One line of plain text, so that it reads the same inside Markdown.
+pub fn escape_markdown(s: str) -> str { escape_line_start(escape_inline(std.text.join(dtl.words_of(s), " "))) }
+
+/// For a piece of a line.
+pub fn escape_inline(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' { out.push("\\") }
+        if c == '&' { out.push("&amp;") } else if c == '<' { out.push("&lt;") } else { out.push_scalar(c) }
+    }
+    out
+}
+
+/// Stops a line from opening a heading, a quote or a list.
+pub fn escape_line_start(line: str) -> str {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && n < line.len() && (line.byte(n) == '.' || line.byte(n) == ')') { return "${dtl.sub(line, 0, n)}\\${dtl.sub(line, n, line.len())}" }
+    for mark in ["#", "+", ">", "-", "~", "="] { if line.starts_with(mark) { return "\\$line" } }
+    line.clone()
+}
+
+/// A link to an address on the web, or only the text without one.
+pub fn markdown_link(label: str, url: str) -> str {
+    let shown = escape_markdown(label)
+    if safe_url(url).len() == 0 { return shown }
+    "[$shown](${url.replace("(", "%28").replace(")", "%29")})"
+}
+
+// --- Markdown ----------------------------------------------------------------------------------
+
+const PLAIN_TAGS: [str; 53] = ["a", "abbr", "b", "big", "blockquote", "br", "center", "code", "dd", "del", "details", "div", "dl", "dt", "em", "font", "h1", "h2", "h3", "h4", "h5", "h6",
+    "hr", "i", "img", "ins", "kbd", "li", "ol", "p", "picture", "pre", "s", "samp", "small", "source", "span", "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "tt", "u", "ul", "video"]
+
+/// Markdown that shows as harmless HTML. Its own HTML goes, pictures become links so that readers'
+/// browsers don't call other sites, and only links to the web stay links. What doesn't pass the
+/// check at the end is shown as plain text.
+pub fn safe_markdown(given: str, most: u64) -> str {
+    let source: str = clean_text(given, most).trim()
+    let out: str = ""
+    let prose: str = ""
+    let fence: str = ""
+    for line in source.split("\n") {
+        let text: str = line.trim()
+        if fence.len() > 0 {
+            out.push("$line\n")
+            if text.starts_with(fence) && text.trim_bytes({ b => b == '`' || b == '~' }).len() == 0 { fence = "" }
+            continue
+        }
+        let mark = fence_of(line)
+        if mark.len() > 0 {
+            out.push(clean_prose(prose))
+            prose = ""
+            fence = mark
+            out.push("$line\n")
+            continue
+        }
+        prose.push("$line\n")
+    }
+    out.push(clean_prose(prose))
+    let done: str = out.trim()
+    if is_harmless(done) { done } else { as_plain_text(source) }
+}
+
+/// The backquotes or tildes that open a block of code, or "".
+priv fn fence_of(line: str) -> str {
+    let at: u64 = 0
+    while at < line.len() && at < 3 && line.byte(at) == ' ' { at += 1 }
+    if at >= line.len() { return "" }
+    let b = line.byte(at)
+    if b != '`' && b != '~' { return "" }
+    let end = at
+    while end < line.len() && line.byte(end) == b { end += 1 }
+    if end - at < 3 || b == '`' && dtl.sub(line, end, line.len()).contains("`") { return "" }
+    dtl.sub(line, at, end)
+}
+
+priv fn clean_prose(given: str) -> str {
+    let s: str = ""
+    let at: u64 = 0
+    while (try given.find_from("<!--", at)).ok() is .Some(open) {
+        let .Some(close) = (try given.find_from("-->", open)).ok() else { break }
+        s.push(given[at..open])
+        at = close + 3
+    }
+    s.push(given[at..given.len()])
+
+    // Code in a line stays as it is: backquotes, something without any, and as many backquotes.
+    let out: str = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '`' {
+            i += 1
+            continue
+        }
+        let inside = i
+        while inside < s.len() && s.byte(inside) == '`' { inside += 1 }
+        let end = inside
+        while end < s.len() && s.byte(end) != '`' && s.byte(end) != '\n' { end += 1 }
+        let close = end
+        while close < s.len() && s.byte(close) == '`' { close += 1 }
+        if end > inside && close - end == inside - i {
+            out.push(clean_outside_code(dtl.sub(s, start, i)))
+            out.push(s[i..close])
+            start = close
+        }
+        i = if close > end { if start == close { close } else { end } } else { std.num.max(end, inside) }
+    }
+    out.push(clean_outside_code(dtl.sub(s, start, s.len())))
+    out
+}
+
+priv fn clean_outside_code(given: str) -> str {
+    let s = without_tags(given)
+    // A linked badge keeps the badge's text and the outer link.
+    s = without_badges(s).replace("![](", "[image](").replace("![", "[")
+    s = only_web_links(s)
+    let lines: Vec<str> = []
+    for line in s.split("\n") { lines.push(if is_other_definition(line) { "" } else { line.clone() }) }
+    link_addresses(std.text.join(lines, "\n"))
+}
+
+/// Takes the usual tags out, and makes text of every other `<`.
+priv fn without_tags(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while (try s.find_from("<", at)).ok() is .Some(open) {
+        out.push(s[at..open])
+        let next = (try s.find_from("<", open + 1)).ok() ?? s.len()
+        let close = (try s.find_from(">", open)).ok() ?? s.len()
+        if close < next {
+            let inside = dtl.sub(s, open + 1, close)
+            if inside.starts_with("http://") || inside.starts_with("https://") {
+                if dtl.words_of(inside).len() == 1 && !inside.contains(" ") && !inside.contains("\n") {
+                    out.push(inside)
+                    at = close + 1
+                    continue
+                }
+            }
+            let name: str = inside.lower()
+            if name.starts_with("/") { name = dtl.sub(name, 1, name.len()) }
+            if name.ends_with("/") { name = dtl.sub(name, 0, name.len() - 1) }
+            let end: u64 = 0
+            while end < name.len() && name.byte(end) != ' ' && name.byte(end) != '\n' && name.byte(end) != '\t' { end += 1 }
+            if PLAIN_TAGS.to_vec().contains(dtl.sub(name, 0, end)) {
+                at = close + 1
+                continue
+            }
+        }
+        out.push("&lt;")
+        at = open + 1
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// `[![text](picture)]` as `[text]`.
+priv fn without_badges(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while (try s.find_from("[![", at)).ok() is .Some(open) {
+        out.push(s[at..open])
+        let end = open + 3
+        while end < s.len() && s.byte(end) != '[' && s.byte(end) != ']' { end += 1 }
+        let close = end + 2
+        while close < s.len() && s.byte(close) != '(' && s.byte(close) != ')' { close += 1 }
+        if close + 1 < s.len() && std.text.matches_at(s, end, "](") && std.text.matches_at(s, close, ")]") {
+            out.push("[${dtl.sub(s, open + 3, end)}]")
+            at = close + 2
+        } else {
+            out.push("[![")
+            at = open + 3
+        }
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// `[text](elsewhere)` as `[text]`, unless it leads to the web.
+priv fn only_web_links(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while (try s.find_from("](", at)).ok() is .Some(open) {
+        out.push(s[at..open + 1])
+        at = open + 1
+        if std.text.matches_at(s, open + 2, "http://") || std.text.matches_at(s, open + 2, "https://") { continue }
+        let depth: i64 = 0
+        let i = open + 1
+        while i < s.len() {
+            if s.byte(i) == '(' { depth += 1 }
+            if s.byte(i) == ')' { depth -= 1 }
+            i += 1
+            if depth == 0 { break }
+        }
+        if depth == 0 { at = i }
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// `[name]: elsewhere`, a link's address given apart, which doesn't lead to the web.
+priv fn is_other_definition(line: str) -> bool {
+    let text: str = line.trim()
+    if !text.starts_with("[") { return false }
+    let end = (try text.find("]")).ok() ?? 0
+    if end < 2 || !std.text.matches_at(text, end, "]:") { return false }
+    let to: str = dtl.sub(text, end + 2, text.len()).trim()
+    !to.starts_with("http://") && !to.starts_with("https://")
+}
+
+priv fn ends_address(b: u8) -> bool { b <= ' ' || b == '<' || b == '>' || b == '(' || b == ')' || b == '[' || b == ']' || b == '`' || b == '*' || b == '"' || b == '\'' || b == '\\' }
+
+/// Makes links of addresses that stand on their own.
+priv fn link_addresses(s: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    while (try s.find_from("http", from)).ok() is .Some(open) {
+        from = open + 4
+        let head: u64 = if std.text.matches_at(s, open, "https://") { 8 } else if std.text.matches_at(s, open, "http://") { 7 } else { 0 }
+        if head == 0 { continue }
+        if open > 0 { if (word_byte(s.byte(open - 1)) || s.byte(open - 1) >= 'A' && s.byte(open - 1) <= 'Z') || "(<[\"'=:/".contains(dtl.sub(s, open - 1, open)) { continue } }
+        let end = open + head
+        while end < s.len() && !ends_address(s.byte(end)) { end += 1 }
+        while end > open + head && ".,;:!?_".contains(dtl.sub(s, end - 1, end)) { end -= 1 }
+        if end < open + head + 2 { continue }
+        out.push(s[at..open])
+        out.push("<${dtl.sub(s, open, end)}>")
+        at = end
+        from = end
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+priv fn as_plain_text(source: str) -> str {
+    let out: str = ""
+    let before: str = ""
+    for line in source.split("\n") {
+        let shown = escape_markdown(line)
+        if shown.len() == 0 {
+            if out.len() > 0 { before = "\n\n" }
+            continue
+        }
+        out.push("$before$shown")
+        before = "  \n"
+    }
+    out
+}
+
+const HARMLESS: [str; 19] = ["", "p", "br", "hr", "ul", "ol", "li", "strong", "em", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "code", "a"]
+
+/// Whether the page made of some Markdown has nothing but text, formatting and links to the web.
+priv fn is_harmless(source: str) -> bool {
+    let page = markdown(source)
+    if page.contains("<!") || page.contains("<?") { return false }
+    let doc = html.parse(page)
+    for i in 1..doc.nodes.len() {
+        let tag = doc.nodes[i].tag.clone()
+        if !HARMLESS.to_vec().contains(tag) { return false }
+        for a in doc.nodes[i].attrs {
+            let fine = tag == "a" && (a.0 == "title" || a.0 == "href" && safe_url(a.1).len() > 0) || tag == "code" && a.0 == "class" || tag == "ol" && a.0 == "start"
+            if !fine { return false }
+        }
+    }
+    true
+}
+
+test "hostile Markdown shows as nothing that acts" {
+    for bad in [
+        "<script>alert(1)</script>", "<<script>script>alert(1)<</script>/script>", "`a\n<img src=x onerror=alert(1)>\n`", "```\n</code></pre><script>alert(1)</script>",
+        "~~~\nx\n```\n<iframe src='https://x.example'></iframe>\n~~~", "[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1)) [z](data:text/html,x)", "[x](java&#115;cript:alert(1))",
+        "[x](\u{1}javascript:alert(1))", "[x][a]\n\n[a]: javascript:alert(1)", "[x][a]\n\n[a]:\n    javascript:alert(1)", "[x][a]\n\n> [a]: javascript:alert(1)", "<javascript:alert(1)>",
+        "![x](https://tracker.example/pixel.png)", "![x][i]\n\n[i]: https://tracker.example/pixel.png", "!\\[x](https://a.example/b.png)", "<a href=\"https://x.example\" onclick=\"alert(1)\">x</a>",
+        "- ```\n  <script>x</script>", "````\n```\n<script>x</script>\n````\n<script>y</script>", "```a`b\n<script>x</script>", "<div\n\nonclick=alert(1)>x</div>", "<!--\n<script>x</script>",
+        "[x](https://x.example \"a\\\" onclick=\\\"alert(1)\")", "<img src=x onerror=alert(1)//", "\\<img src=x onerror=alert(1)>", "    <img src=x onerror=alert(1)>", "<svg/onload=alert(1)>",
+    ] {
+        let page: str = markdown(safe_markdown(bad, 100000))
+        for x in ["<script", "<img", "<iframe", "<svg", "href=\"java", "href=\"data", "<div", "<!--"] { assert !page.contains(x) }
+        assert is_harmless(safe_markdown(bad, 100000))
+    }
+}
+
+test "ordinary release notes keep their formatting" {
+    let page: str = markdown(safe_markdown("<!-- Release notes generated by GitHub -->\n## What's Changed\n* **Faster** `Vec<T>` by @me in https://github.com/me/app/pull/1.\n* See [the docs](https://docs.example.org/a_(b)) and [`old`](../CHANGELOG.md)\n\n```html\n<b>hi</b>\n```\n<details><summary>More</summary>Text</details>\n\n[ref][r]\n\n[r]: https://ref.example.org/", 100000))
+    for x in ["Changed</h2>", "<strong>Faster</strong> <code>Vec&lt;T&gt;</code>", "<a href=\"https://github.com/me/app/pull/1\">", "<a href=\"https://docs.example.org/a_(b)\">the docs</a>", "&lt;b&gt;hi&lt;/b&gt;", "<a href=\"https://ref.example.org/\">ref</a>"] { assert page.contains(x) }
+    for x in ["generated by GitHub", "CHANGELOG.md", "summary"] { assert !page.contains(x) }
+    assert safe_markdown("a".repeat(500), 100).len() == 100
+}
+
+test "escaped text reads the same" {
+    for x in ["# 1 *a* _b_ `c` [d](https://x.example)", "1. x", "- <b>x</b> &amp; y", "![a](b)", "> q \\* z", "~~~ x", "=== y"] {
+        let shown: str = markdown(escape_markdown(x)).replace("<p>", "").replace("</p>", "")
+        assert dtl.unescape(shown) == x
+    }
+    assert markdown_link("a]b", "https://x.example/(1)") == "[a\\]b](https://x.example/%281%29)"
+    assert markdown_link("a", "javascript:alert(1)") == "a"
+}

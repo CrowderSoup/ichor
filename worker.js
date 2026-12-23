@@ -10,32 +10,36 @@ const send = globalThis.fetch;
 /** Only for checks: where every request goes instead, so that none leaves this machine. */
 let pretend = "";
 
-async function start(response) {
+async function start(response, most) {
 	const chunks = [];
 	let size = 0;
 	if (response.body) {
 		const reader = response.body.getReader();
-		while (size < MAX_BYTES) {
+		while (size < most) {
 			const { done, value } = await reader.read();
 			if (done) break;
-			chunks.push(value.subarray(0, MAX_BYTES - size));
+			chunks.push(value.subarray(0, most - size));
 			size += value.length;
 		}
-		if (size >= MAX_BYTES) reader.cancel().catch(() => {});
+		if (size >= most) reader.cancel().catch(() => {});
 	}
 	return new Uint8Array(await new Blob(chunks).arrayBuffer());
 }
 
 // Every request the app makes goes through here: public addresses only, at each redirect too, ten
-// seconds at most, and the first 2 MB. x-ichor-url says where it ended up.
+// seconds at most, and the first 2 MB unless x-ichor-most says otherwise. x-ichor-url says where it
+// ended up.
 globalThis.fetch = async (input, init = {}) => {
 	let url = new URL(input);
 	let { method = "GET", body } = init;
 	const headers = new Headers(init.headers);
+	const most = Number(headers.get("x-ichor-most")) || MAX_BYTES;
+	headers.delete("x-ichor-most");
 	const signal = AbortSignal.timeout(TIMEOUT);
 	for (let hop = 0; hop <= HOPS; hop++) {
 		const here = pretend && url.origin === pretend;
 		if (!here && !isPublic(url)) throw new Error("refused: not a public address");
+		if (pretend) headers.set("x-query", url.search);
 		const response = await send(pretend && !here ? `${pretend}/${url.hostname}${url.pathname}` : url, { method, headers, body, redirect: "manual", signal });
 		const to = response.headers.get("location");
 		if ([301, 302, 303, 307, 308].includes(response.status) && to) {
@@ -50,7 +54,7 @@ globalThis.fetch = async (input, init = {}) => {
 			url = next;
 			continue;
 		}
-		let bytes = await start(response);
+		let bytes = await start(response, most);
 		const out = new Headers(response.headers);
 		for (const name of ["content-encoding", "content-length", "set-cookie"]) out.delete(name);
 		const charset = /charset="?([\w-]+)/i.exec(out.get("content-type") ?? "")?.[1];

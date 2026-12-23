@@ -61,18 +61,34 @@ pub fn forge_for(name: str) -> Option<Forge> needs { artery.Vars } {
     .Some(Forge { label: "Forgejo", base: "$at/api/v1", auth: if token.len() > 0 { "token $token" } else { "" } })
 }
 
+/// Why there is no answer. `again` when asking later may help, `missing` when there is no such thing.
+pub struct Trouble {
+    why: str
+    again: bool = false
+    missing: bool = false
+}
+
 /// Asks the API. The answer goes on the heap; an error is why there is none.
 pub fn Forge.get(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, str> needs { artery.Fetch } {
+    match f.read(mut h, path) {
+        .Ok(v) => .Ok(v),
+        .Err(t) => .Err(t.why),
+    }
+}
+
+pub fn Forge.read(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, Trouble> needs { artery.Fetch } {
     let req = artery.Request { method: "GET", url: "${f.base}$path" }
     req.headers.set("accept", "application/json")
+    // A page of commits can be larger than anything else this site reads.
+    req.headers.set("x-ichor-most", "8000000")
     if f.auth.len() > 0 { req.headers.set("authorization", f.auth) }
     let page = ask(req)
-    if page.problem.len() > 0 { return .Err("Couldn't reach ${f.label}.") }
-    if page.status == 429 || page.status == 403 && page.headers.get("x-ratelimit-remaining") == .Some("0") { return .Err("${f.label}'s rate limit is used up. Try again later.") }
-    if page.status == 404 { return .Err("${f.label} has no such repository, commit or release, or it is private.") }
-    if page.status != 200 { return .Err("${f.label} answered with status ${page.status}.") }
+    if page.problem.len() > 0 { return .Err(Trouble { why: "Couldn't reach ${f.label}.", again: true }) }
+    if page.status == 429 || page.status == 403 && page.headers.get("x-ratelimit-remaining") == .Some("0") { return .Err(Trouble { why: "${f.label}'s rate limit is used up. Try again later.", again: true }) }
+    if page.status == 404 { return .Err(Trouble { why: "${f.label} has no such repository, commit or release, or it is private.", missing: true }) }
+    if page.status != 200 { return .Err(Trouble { why: "${f.label} answered with status ${page.status}.", again: page.status >= 500 }) }
     let v = from_json(mut h, page.body)
-    if v is .None { return .Err("${f.label} sent something that isn't JSON, or too much of it.") }
+    if v is .None { return .Err(Trouble { why: "${f.label} sent something that isn't JSON, or too much of it." }) }
     .Ok(v)
 }
 

@@ -14,8 +14,9 @@ if (!folder) {
 	console.error("Usage: node tools/load.mjs <folder>");
 	process.exit(2);
 }
-if (await fetch("http://localhost:8787/healthz").then(() => true, () => false)) {
-	console.error("Something is running on localhost:8787. Stop `npm run dev` first.");
+const port = process.env.PORT ?? 8787;
+if (await fetch(`http://localhost:${port}/healthz`).then(() => true, () => false)) {
+	console.error(`Something is running on localhost:${port}. Stop \`npm run dev\` first.`);
 	process.exit(1);
 }
 

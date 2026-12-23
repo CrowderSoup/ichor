@@ -41,7 +41,11 @@ class Other(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        # The Worker sends the query apart. A list that has no such page is at its end.
+        n = urllib.parse.parse_qs(self.headers.get("X-Query", "").lstrip("?")).get("page", ["1"])[0]
         page = pages.get(self.path)
+        if n != "1" and page is not None:
+            page = pages.get(f"{self.path}?page={n}", (200, b"[]", {"X-Kind": "json"}))
         if page is None:
             return self.reply(404)
         if isinstance(page, tuple):

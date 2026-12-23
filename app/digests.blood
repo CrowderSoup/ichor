@@ -1,0 +1,123 @@
+/// Weekly digests: one post per family of projects for a week's commits.
+///
+/// A project without a family gets one of its own. Weeks start on Monday on the site's calendar, and
+/// a digest is dated 7:00 on the Monday after. This runs every morning, so that a missed Monday is
+/// made up for, and late commits are added to last week's digest unless it was edited or deleted.
+///
+/// Only public projects are named, and one that turns private is taken out of the digests it is in.
+/// Commits that say nothing to a reader are left out and aren't counted.
+namespace ichor
+
+const DIGEST_TIME: i64 = 25200
+const MOST_SUBJECTS: u64 = 10
+
+/// The Monday of the newest week whose digest is due.
+pub fn last_finished_week(h: dtl.Heap, now: str) -> i64 {
+    let today: i64 = if dtl.DateTime.parse(now) is .Some(at) { day_of(h.local(at)) } else { 0 }
+    let week = monday(today) - 7
+    if moment(h, week + 7, DIGEST_TIME) <= now { week } else { week - 7 }
+}
+
+/// Puts the digests in line once a day, from seven in the morning.
+priv fn digests_when_due() needs { Db } fails { artery.BindingError } {
+    let clock = site_clock()?
+    let .Some(at) = dtl.DateTime.parse(clock.1) else { return }
+    let here = clock.0.local(at)
+    if here.hour.to_i64() * 3600 < DIGEST_TIME { return }
+    let _ = Db.run("""
+        INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'forge-digests', '', $NOW
+        WHERE EXISTS (SELECT 1 FROM commits) AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'forge-digests' AND MAX(COALESCE(last_success_at, ''), COALESCE(last_error_at, '')) >= ?)
+        """, [text(moment(clock.0, day_of(here), DIGEST_TIME))])?
+}
+
+/// The projects of one digest: ids, name of the first, its family, and a piece of text for each.
+priv struct Group {
+    key: str
+    projects: Vec<i64>
+    name: str
+    sections: Vec<str>
+}
+
+priv struct Week {
+    project: i64
+    name: str
+    family: str
+    lines: Vec<str>
+    count: u64
+}
+
+/// Writes or refreshes a week's digests. How each went.
+pub fn write_digests(h: dtl.Heap, week: i64) -> Vec<str> needs { Db } fails { artery.BindingError } {
+    let projects: Vec<Week> = []
+    for row in Db.query("""
+        SELECT k.sha, k.subject, k.url, k.project_id, pr.name, pr.family FROM commits k JOIN projects pr ON pr.id = k.project_id
+        WHERE pr.is_public = 1 AND NOT EXISTS (SELECT 1 FROM hidden_repos WHERE project_id = pr.id) AND k.authored_at >= ? AND k.authored_at < ?
+        ORDER BY pr.sort_order, pr.name COLLATE NOCASE, pr.id, k.authored_at, k.id
+        """, [text(moment(h, week, 0)), text(moment(h, week + 7, 0))])? {
+        if is_noise(row.text("subject")) { continue }
+        let id = row.int("project_id")
+        if projects.len() == 0 || projects[projects.len() - 1].project != id { projects.push(Week { project: id, name: row.text("name"), family: row.text("family"), lines: [], count: 0 }) }
+        let i = projects.len() - 1
+        projects[i].count += 1
+        if projects[i].count <= MOST_SUBJECTS { projects[i].lines.push("- ${escape_markdown(row.text("subject"))} (${markdown_link(dtl.sub(row.text("sha"), 0, 7), row.text("url"))})") }
+    }
+    // A project that changed its family since stays in the digest that it is already in.
+    let monday_text = day_text(week)
+    let there = Db.query("SELECT c.source_id, j.value AS project FROM collected_posts c, json_each(c.data, '$$.projects') j WHERE c.source = 'digest' AND substr(c.source_id, 1, 11) = ?", [text("$monday_text:")])?
+    let groups: Vec<Group> = []
+    for w in projects {
+        let key: str = "$monday_text:${if w.family.len() > 0 { w.family } else { "project-${w.project}" }}"
+        let elsewhere = false
+        let known = false
+        for t in there { if t.int("project") == w.project { if t.text("source_id") == key { known = true } else { elsewhere = true } } }
+        if elsewhere && !known { continue }
+        let lines = w.lines.clone()
+        if w.count > MOST_SUBJECTS { lines.push("- and ${w.count - MOST_SUBJECTS} more") }
+        let section: str = "### ${escape_markdown(w.name)}\n\n${w.count} commit${if w.count == 1 { "" } else { "s" }}\n\n${std.text.join(lines, "\n")}"
+        let found = false
+        for i in 0..groups.len() {
+            if groups[i].key != key { continue }
+            groups[i].projects.push(w.project)
+            groups[i].sections.push(section.clone())
+            found = true
+        }
+        if !found { groups.push(Group { key, projects: [w.project], name: if w.family.len() > 0 { family_label(w.family) } else { w.name.clone() }, sections: [section] }) }
+    }
+    let out: Vec<str> = []
+    let title: str = try { dtl.format_date(date_of(week), "F j, Y")? } catch { _ => monday_text.clone() }
+    for g in groups {
+        let ids: Vec<str> = []
+        for x in g.projects { ids.push("$x") }
+        let made = collect_post(Found {
+            source: "digest", source_id: g.key.clone(), kind: "digest", title: "${g.name}: week of $title", content: std.text.join(g.sections, "\n\n"), published_on: moment(h, week + 7, DIGEST_TIME)
+            project: if g.projects.len() == 1 { g.projects[0] } else { 0 }, slug: "${g.name} week of $monday_text", data: "{\"projects\":${array(ids)}}"
+        })?
+        out.push(made.0)
+    }
+    out
+}
+
+const NAMED_IN: str = "SELECT c.id, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE c.source = 'digest' AND p.project_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)"
+
+/// Takes a project that isn't public any more out of the digests that name it. Each is written again
+/// without it, or withdrawn if nothing is left. One that was edited here can't be, so it becomes a
+/// draft for the owner to look at. A digest about this project alone is hidden with the project.
+pub fn forget_private_project(id: i64) needs { Db } fails { artery.BindingError } {
+    let weeks: Vec<i64> = []
+    for row in Db.query(NAMED_IN, [int(id)])? {
+        let week = day_in(row.text("source_id").split(":")[0])
+        if !weeks.contains(week) { weeks.push(week) }
+    }
+    if weeks.len() == 0 { return }
+    let clock = site_clock()?
+    for w in weeks { let _ = write_digests(clock.0, w)? }
+    for row in Db.query(NAMED_IN, [int(id)])? {
+        if !withdraw_post("digest", row.text("source_id"))? {
+            if post_to_change(row.text("slug"))? is .Some(d) {
+                d.unpublish()
+                d.save(COLLECTOR, "status", "to draft: it names a project that is private now")?
+            }
+        }
+        let _ = Db.run("UPDATE collected_posts SET data = json_set(data, '$$.projects', (SELECT json_group_array(value) FROM json_each(data, '$$.projects') WHERE value <> ?)) WHERE id = ?", [int(id), int(row.int("id"))])?
+    }
+}

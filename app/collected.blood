@@ -1,0 +1,119 @@
+/// Posts that collectors write.
+///
+/// collected_posts remembers each of them for as long as the site exists, which gives these rules.
+/// Something is collected once: if its post was deleted here, it doesn't come back. And what the
+/// owner changed wins: once the title, text or project differs from what a collector last wrote,
+/// changes at the source are ignored, until the collected text is put back. Tags, date, status and
+/// address belong to the site and never follow the source.
+namespace ichor
+
+const COLLECTOR: Actor = Actor { source: "collector" }
+
+/// One thing on another service, as a post. `content` must already be safe Markdown.
+pub struct Found {
+    source: str
+    source_id: str
+    kind: str
+    title: str
+    content: str
+    /// Only for a new post, as are the kind, the slug and the tags.
+    published_on: str
+    source_url: str = ""
+    /// 0 for none.
+    project: i64 = 0
+    slug: str = ""
+    tags: Vec<str> = []
+    data: str = "{}"
+}
+
+/// What a collector wrote, as a hash. Webstead makes the same one, so its posts are known here.
+/// How lines end isn't an edit.
+pub fn fingerprint(title: str, content: str, project: i64) -> str {
+    let lines: Vec<str> = []
+    for line in dtl.normalize_newlines(content).trim().split("\n") { lines.push(right_trimmed(line)) }
+    sha256_hex(std.bytes.of_str("[${dtl.json_string(title.trim())}, ${dtl.json_string(std.text.join(lines, "\n"))}, ${if project > 0 { "$project" } else { "null" }}]"))
+}
+
+priv fn right_trimmed(s: str) -> str {
+    let trimmed: str = "|$s".trim()
+    dtl.sub(trimmed, 1, trimmed.len())
+}
+
+priv fn kept_json(f: Found, print: str, withdrawn: bool) -> str {
+    let o = Obj.new()
+    o.text("source", f.source)
+    o.text("source_id", f.source_id)
+    o.text("source_url", f.source_url)
+    o.text("fingerprint", print)
+    o.int("withdrawn", if withdrawn { 1 } else { 0 })
+    o.raw("data", f.data)
+    o.done()
+}
+
+const COLLECTED_POST: str = "SELECT c.id, c.post_id, c.fingerprint, c.withdrawn, c.data, p.slug, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, p.source_url FROM collected_posts c LEFT JOIN posts p ON p.id = c.post_id WHERE c.source = ? AND c.source_id = ?"
+
+priv fn is_edited(row: artery.Row) -> bool { fingerprint(row.text("title"), row.text("content"), row.int("project")) != row.text("fingerprint") }
+
+/// Makes the post, or has it follow its source: `created`, `updated`, `unchanged`, `edited here` or
+/// `deleted here`, and the post's id, 0 when it is gone.
+pub fn collect_post(f: Found) -> (str, i64) needs { Db } fails { artery.BindingError } {
+    let title: str = dtl.truncate_with(f.title, 512, "")
+    let wanted = fingerprint(title, f.content, f.project)
+    let rows = Db.query(COLLECTED_POST, [text(f.source), text(f.source_id)])?
+    if rows.len() == 0 || rows[0].text("fingerprint").len() == 0 && rows[0].is_null("post_id") {
+        let d = new_post(f.kind)?
+        d.put("title", title)
+        d.put("content", f.content)
+        d.publish_at(f.published_on)?
+        if f.project > 0 { d.h.set(d.state, "project", dtl.Value.Int(f.project)) }
+        d.set_tags(f.tags)
+        d.want_slug(f.slug)?
+        let kept = from_json(mut d.h, kept_json(f, wanted, false))
+        d.h.set(d.state, "collected", kept)
+        d.save(COLLECTOR, "create", "create ${f.kind} as published")?
+        return ("created", d.id)
+    }
+    let row = rows[0]
+    if row.is_null("post_id") { return ("deleted here", 0) }
+    let id = row.int("post_id")
+    let gone = row.int("deleted") == 1
+    if gone && row.int("withdrawn") == 0 { return ("deleted here", id) }
+    if is_edited(row) { return ("edited here", id) }
+    if !gone && wanted == row.text("fingerprint") { return ("unchanged", id) }
+    let .Some(d) = post_to_change(row.text("slug"))? else { return ("deleted here", 0) }
+    d.put("title", title)
+    d.put("content", f.content)
+    d.h.set(d.state, "project", if f.project > 0 { dtl.Value.Int(f.project) } else { dtl.Value.None })
+    d.h.set(d.state, "deleted", dtl.Value.Bool(false))
+    let kept = from_json(mut d.h, kept_json(f, wanted, false))
+    d.h.set(d.state, "collected", kept)
+    let action: str = if gone { "undelete" } else { "update" }
+    d.save(COLLECTOR, action, if gone { action } else { "update from ${f.source}" })?
+    ("updated", id)
+}
+
+/// Deletes the post of something that is gone at its source, unless it was edited here. That can be
+/// undone, and the post comes back if the source has it again. Says whether the post is gone.
+pub fn withdraw_post(source: str, source_id: str) -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query(COLLECTED_POST, [text(source), text(source_id)])?
+    if rows.len() == 0 { return true }
+    let row = rows[0]
+    if row.is_null("post_id") || row.int("deleted") == 1 { return true }
+    if is_edited(row) { return false }
+    let .Some(d) = post_to_change(row.text("slug"))? else { return true }
+    let f = Found { source: source.clone(), source_id: source_id.clone(), kind: "", title: "", content: "", published_on: "", source_url: row.text("source_url"), data: row.text("data") }
+    let kept = from_json(mut d.h, kept_json(f, row.text("fingerprint"), true))
+    d.h.set(d.state, "collected", kept)
+    d.set_deleted(COLLECTOR, true)?
+    true
+}
+
+pub fn is_withdrawn(source: str, source_id: str) -> bool needs { Db } fails { artery.BindingError } {
+    Db.query("SELECT 1 AS n FROM collected_posts WHERE source = ? AND source_id = ? AND withdrawn = 1", [text(source), text(source_id)])?.len() > 0
+}
+
+test "a fingerprint is the one webstead makes" {
+    // hashlib.sha256(json.dumps(["Caf\u00e9", "a\n\nb", 5]).encode()).hexdigest()
+    assert fingerprint(" Café", "a  \r\n\r\nb\n", 5) == "91c154415f0a1a16b3cc72b4f6d62145fa08ee86edb6fff20ddea0888c5ced84"
+    assert fingerprint("x", "", 0) == "96ca1188ff19dbabe32923a99841131e9e2c1e8d28262f6dbf4d668e3cbd9682"
+}
