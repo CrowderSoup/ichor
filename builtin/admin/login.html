@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    {% include "site_admin/_head.html" %}
+    <meta name="robots" content="noindex">
+    <title>Sign in · {{ settings.title }}</title>
+  </head>
+  <body>
+    <main class="wb-login">
+      <form method="post" class="wb-card wb-stack">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+        <img class="wb-for-light" src="{% static 'site_admin/logo.svg' %}" alt="Ichor"><img class="wb-for-dark" src="{% static 'site_admin/logo-dark.svg' %}" alt="Ichor">
+        <h1>Sign in</h1>
+        <p class="wb-muted">to look after {{ settings.title|default:"your site" }}</p>
+        {% if problem %}<ul class="errorlist" role="alert"><li>{{ problem }}</li></ul>{% endif %}
+        <div class="wb-field"><label class="wb-label" for="key">Owner key</label><input id="key" name="key" type="password" autocomplete="current-password" required autofocus></div>
+        <button class="wb-btn wb-hot">Sign in</button>
+      </form>
+    </main>
+  </body>
+</html>

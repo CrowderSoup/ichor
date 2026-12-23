@@ -208,7 +208,12 @@ class Export:
             "robots_txt": s.robots_txt, "main_menu_id": s.main_menu_id, "footer_menu_id": s.footer_menu_id, "comments_enabled": int(s.comments_enabled),
             "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units, "time_zone": settings.TIME_ZONE,
             "trusted_domains": dump([d.strip().lower() for d in settings.WEBMENTION_TRUSTED_DOMAINS if d.strip()]),
-            "clock_changes": dump(clock_changes(settings.TIME_ZONE))}])
+            "clock_changes": dump(clock_changes(settings.TIME_ZONE)), "admin_sections": dump(s.admin_sections or {})}])
+        self.table("collector_states", (
+            {"name": c.name, "cursor": dump(c.cursor or {}), "last_success_at": moment(c.last_success_at), "last_error_at": moment(c.last_error_at),
+             "last_error": c.last_error} for c in every("CollectorState")))
+        self.table("hidden_repos", ({"project_id": h.project_id, "noticed_at": moment(h.noticed_at)} for h in every("HiddenRepo")))
+        self.table("skipped_write_ups", ({"project_id": k.project_id, "through": day(k.through)} for k in every("SkippedWriteUp")))
 
     def themes(self):
         """Every revision. A template's text goes in the revision's bundle, other files by checksum."""
@@ -266,7 +271,7 @@ class Export:
     def left_behind(self):
         """What webstead has that Ichor has no place for yet."""
         ours = set("""User File Menu MenuItem Page Redirect Theme ThemeRevision HCard HCardUrl HCardPhoto Project Post Tag Attachment ForgeCommit ForgeRelease
-            CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
+            CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse CollectorState HiddenRepo SkippedWriteUp SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
         out = []
         for name, model in sorted(M.items()):
             if name not in ours and model._meta.managed and not model._meta.auto_created:

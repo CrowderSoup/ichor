@@ -169,9 +169,22 @@ pub fn image_extension(b: Vec<u8>) -> str {
 }
 
 /// Puts a picture with the uploads. Its row's id.
-pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { Db, Files } fails { artery.BindingError } {
-    let named = Db.query("SELECT 'uploads/image/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
+pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { Db, Files } fails { artery.BindingError } { store_file(bytes, "image", extension, alt)? }
+
+/// What the owner can put among the uploads besides pictures. Nothing here can run a script on the site.
+pub fn file_kind(name: str) -> (str, str) {
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
+    match end {
+        "mp4" | "webm" | "mov" | "m4v" => ("video", end),
+        "pdf" | "txt" | "csv" | "zip" | "gpx" | "epub" | "mp3" | "m4a" | "ogg" | "wav" => ("doc", end),
+        _ => ("", ""),
+    }
+}
+
+pub fn store_file(bytes: Vec<u8>, kind: str, extension: str, alt: str) -> i64 needs { Db, Files } fails { artery.BindingError } {
+    let named = Db.query("SELECT 'uploads/$kind/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
     let key: str = "${named[0].text("name")}.$extension"
     let _ = Files.put("media/$key", bytes, content_type(".$extension"))?
-    Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES ('image', ?, ?, $NOW)", [text(key), text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
+    Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, $NOW)", [text(kind), text(key), text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
 }

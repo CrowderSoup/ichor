@@ -1,0 +1,23 @@
+<aside class="wb-side">
+  <a class="wb-brand" href="{% url 'index' %}">
+    {% if settings.favicon %}<img src="{{ settings.favicon.file.url }}" alt="">{% else %}<span class="wb-brand-letter" aria-hidden="true">{{ settings.title|default:"S"|slice:":1" }}</span>{% endif %}
+    <span><b>{{ settings.title|default:"Site" }}</b><small>view site ↗</small></span>
+  </a>
+  <a class="wb-write" href="{% url 'site_admin:post_create' %}">Write <kbd>C</kbd></a>
+  <button type="button" class="wb-find" data-palette-open>Find or do… <kbd data-palette-key>Ctrl K</kbd></button>
+  <nav aria-label="Admin">
+    {% for place in nav.places %}
+      {% ifchanged place.below_line %}{% if place.below_line %}<div class="wb-line"></div>{% endif %}{% endifchanged %}
+      <a class="wb-nav" href="{{ place.url }}"{% if place == nav.current %} aria-current="page"{% endif %}>
+        {% include place.icon %}{{ place.label }}
+        {% if place.key == "inbox" %}<span class="wb-count" data-waiting data-waiting-badge title="To review"{% if not interactions_pending_count %} hidden{% endif %}>{{ interactions_pending_count }}</span>{% endif %}
+      </a>
+    {% endfor %}
+    {% if nav.hidden %}<a class="wb-nav wb-nav-more" href="{% url 'site_admin:section_list' %}">{% include "site_admin/icons/write.svg" %}Add a section</a>{% endif %}
+  </nav>
+  <div class="wb-foot">
+    <a href="{% url 'site_admin:site_settings' %}#you" class="wb-me">{% if admin_profile_photo_url %}<img src="{{ admin_profile_photo_url }}" alt="">{% else %}<span aria-hidden="true">{{ admin_profile_initials|default:"U" }}</span>{% endif %}<b>{{ admin_profile_display_name|default:request.user.get_username }}</b></a>
+    <button type="button" class="wb-quiet" data-admin-theme-toggle>Dark mode</button>
+    <form method="post" action="{% url 'site_admin:logout' %}">{% csrf_token %}<button type="submit" class="wb-quiet">Log out</button></form>
+  </div>
+</aside>

@@ -1,0 +1,35 @@
+{# Added to the top of the public site for staff. Themes can't be trusted to leave it alone, so it brings its own colours and resets. #}
+<style data-site-admin-bar-styles>
+  .site-admin-bar { all: initial; position: sticky; top: 0; z-index: 1000; display: flex; align-items: center; gap: 6px; box-sizing: border-box; width: 100vw; margin-left: calc(50% - 50vw); margin-right: calc(50% - 50vw); padding: 7px 14px; background: #161413; color: #f6f2ea; color-scheme: dark; font: 500 14px/1.4 "Space Grotesk", system-ui, sans-serif; }
+  .site-admin-bar :is(a, summary, button) { display: inline-flex; align-items: center; gap: 7px; box-sizing: border-box; margin: 0; border: 0; border-radius: 99px; background: none; box-shadow: none; padding: 6px 12px; color: #d4cbbb; font: inherit; letter-spacing: normal; text-decoration: none; text-transform: none; white-space: nowrap; cursor: pointer; }
+  .site-admin-bar :is(a, summary, button):hover { background: #35302a; color: #fff; }
+  .site-admin-bar :focus-visible { outline: 3px solid #f0b13d; outline-offset: 1px; }
+  .site-admin-bar .site-admin-bar__write { background: #f0b13d; color: #161413; }
+  .site-admin-bar .site-admin-bar__write:hover { background: #fde280; color: #161413; }
+  .site-admin-bar__badge { border-radius: 99px; background: #f0b13d; padding: 0 7px; color: #161413; font-size: 11px; }
+  .site-admin-bar__menu { position: relative; margin: 0 0 0 auto; border: 0; background: none; padding: 0; }
+  .site-admin-bar__menu > summary { list-style: none; }
+  .site-admin-bar__menu > summary::-webkit-details-marker { display: none; }
+  .site-admin-bar__avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #35302a; object-fit: cover; font-size: 11px; }
+  .site-admin-bar__panel { position: absolute; right: 0; top: calc(100% + 8px); display: grid; min-width: 190px; border: 1px solid #35302a; border-radius: 14px; background: #161413; padding: 6px; box-shadow: 0 16px 40px #0006; }
+  .site-admin-bar__panel form { display: grid; margin: 0; }
+  .site-admin-bar .site-admin-bar__panel :is(a, button) { border-radius: 9px; justify-content: flex-start; }
+  @media (max-width: 600px) { .site-admin-bar__name { display: none; } }
+</style>
+<div class="site-admin-bar" data-site-admin-bar role="region" aria-label="Site admin">
+  <a href="{% url 'site_admin:dashboard' %}">Today</a>
+  <a href="{% url 'site_admin:inbox' %}">Inbox{% if interactions_pending_count %} <span class="site-admin-bar__badge">{{ interactions_pending_count }}</span>{% endif %}</a>
+  <a href="{% url 'site_admin:post_create' %}" class="site-admin-bar__write">Write</a>
+  <details class="site-admin-bar__menu">
+    <summary aria-label="Account menu">
+      {% if admin_profile_photo_url %}<img class="site-admin-bar__avatar" src="{{ admin_profile_photo_url }}" alt="">{% else %}<span class="site-admin-bar__avatar" aria-hidden="true">{{ admin_profile_initials|default:"U" }}</span>{% endif %}
+      <span class="site-admin-bar__name">{{ admin_profile_display_name|default:request.user.get_username }}</span>
+    </summary>
+    <div class="site-admin-bar__panel">
+      <a href="{% url 'site_admin:post_list' %}">Content</a>
+      <a href="{% url 'site_admin:site_settings' %}">Site</a>
+      <a href="{% url 'site_admin:site_settings' %}#you">Your profile</a>
+      <form method="post" action="{% url 'site_admin:logout' %}">{% csrf_token %}<button type="submit">Log out</button></form>
+    </div>
+  </details>
+</div>

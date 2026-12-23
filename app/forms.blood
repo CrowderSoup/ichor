@@ -3,6 +3,8 @@ namespace ichor
 
 pub struct Upload {
     field: str
+    /// The name it had, and what the browser took it for.
+    name: str
     bytes: Vec<u8>
 }
 
@@ -72,9 +74,9 @@ pub fn read_form(req: artery.Request) -> Form needs { artery.RequestData } {
         for line in lossy_text(slice(body, at, head_end)).split("\r\n") {
             if !line.lower().starts_with("content-disposition:") { continue }
             let .Some(name) = header_part(line, "name") else { continue }
-            if header_part(line, "filename").is_some() {
+            if header_part(line, "filename") is .Some(file) {
                 // A file field that was left empty is sent too.
-                if end > from { form.files.push(Upload { field: name, bytes: slice(body, from, end) }) }
+                if end > from { form.files.push(Upload { field: name, name: file, bytes: slice(body, from, end) }) }
             } else { form.fields.push((name, lossy_text(slice(body, from, end)))) }
         }
         at = end + mark.len() + 2
@@ -88,4 +90,11 @@ pub fn form_of(req: artery.Request) -> Vec<(str, str)> needs { artery.RequestDat
 pub fn field(form: Vec<(str, str)>, name: str) -> str {
     for f in form { if f.0 == name { return f.1.clone() } }
     ""
+}
+
+/// Every value of a field, in order.
+pub fn all_of(form: Vec<(str, str)>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in form { if f.0 == name { out.push(f.1.clone()) } }
+    out
 }

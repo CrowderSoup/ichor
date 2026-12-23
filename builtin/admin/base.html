@@ -1,0 +1,37 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+  <head>
+    {% include "site_admin/_head.html" %}
+    <title>{% block title %}Admin{% endblock %} · {{ settings.title }}</title>
+    {% block head %}{% endblock %}
+  </head>
+  <body data-csrf="{{ csrf_token }}" data-write-url="{% url 'site_admin:post_create' %}">
+    {% block frame %}
+    <div class="wb-app">
+      {% include "site_admin/_sidebar.html" %}
+      <main class="wb-main">
+        {% if nav.tab.inner %}<p class="wb-below"><a class="wb-link" href="{{ nav.current.url }}">← {{ nav.current.label }}</a></p>
+        {% elif nav.current.shown_tabs|length > 1 %}
+          <nav class="wb-tabs" aria-label="{{ nav.current.label }}">
+            {% for tab in nav.current.shown_tabs %}<a href="{{ tab.url }}"{% if tab == nav.tab %} aria-current="page"{% endif %}>{{ tab.label }}</a>{% endfor %}
+          </nav>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+    {% include "site_admin/_tabbar.html" %}
+    {% endblock %}
+    {% include "site_admin/_palette.html" %}
+    <div id="site-admin-toast-stack" class="wb-toasts" role="status"></div>
+    <script id="site-admin-messages-data" type="application/json">
+      [
+        {% for message in messages %}
+          {"level":"{{ message.level_tag|default:'info'|escapejs }}","text":"{{ message|escapejs }}"}{% if not forloop.last %},{% endif %}
+        {% endfor %}
+      ]
+    </script>
+    <script src="{% admin_static 'site_admin/js/admin.js' %}"></script>
+    {% block body_end %}{% endblock %}
+  </body>
+</html>

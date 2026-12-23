@@ -1,0 +1,367 @@
+/// Lists of posts, pages and files, and what can be done to them there.
+namespace ichor
+
+/// The query without `page`, for links to other pages of a list.
+priv fn other_query(c: Ctx) -> str {
+    let kept: Vec<(str, str)> = []
+    for p in c.params { if p.0 != "page" { kept.push((p.0.clone(), p.1.clone())) } }
+    query_of(kept)
+}
+
+/// Where to go afterwards: the list they came from with its filters, or the plain list.
+pub fn back_to(req: artery.Request, given: str, home: str) -> str { if given.starts_with(home) && safe_next(req, given) == given { given.clone() } else { home.clone() } }
+
+priv fn count(sql: str, params: Vec<artery.Value>) -> i64 needs { Db } fails { artery.BindingError } { Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
+
+pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    if n == 1 { return if posted { .None } else { .Some(post_list(req)?) } }
+    if !posted { return .None }
+    match two {
+        "" => if one == "bulk" { return .Some(bulk(req)?) },
+        "trash" => return .Some(post_trash(req, one)?),
+        "delete-permanent" => return .Some(post_destroy(req, one)?),
+        _ => {}
+    }
+    .None
+}
+
+priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let status = c.param("status")
+    if status == "deleted" { return moved(302, "/admin/trash/") }
+    let kind = c.param("kind")
+    let query: str = c.param("q").trim()
+    let where_: str = "FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.deleted = 0"
+    where_.push(match status {
+        "draft" => " AND p.published_on IS NULL",
+        "scheduled" => " AND p.published_on > $NOW",
+        "published" => " AND p.published_on <= $NOW",
+        "mine" => " AND p.source = 'manual'",
+        "collected" => " AND p.source <> 'manual'",
+        _ => "",
+    })
+    let params: Vec<artery.Value> = []
+    if kind.len() > 0 && kind_label(kind) != kind {
+        where_.push(" AND p.kind = ?1")
+        params.push(text(kind))
+    }
+    if query.len() > 0 {
+        let mark: str = "?${params.len() + 1}"
+        where_.push(" AND (p.title LIKE $mark ESCAPE '\\' OR p.slug LIKE $mark ESCAPE '\\' OR p.content LIKE $mark ESCAPE '\\')")
+        params.push(text(like_of(query)))
+    }
+    let total = count(where_, params)?
+    let last = std.num.max(1i64, (total + 24) / 25)
+    let number = page_number(c, last)
+    // Drafts first: they're what's left to do.
+    let rest: str = "${dtl.sub(where_, (try where_.find("WHERE")).ok() ?? 0, where_.len())} ORDER BY p.published_on DESC NULLS FIRST, p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}"
+    let found = admin_posts(mut c, rest, params)?
+    let ids: Vec<str> = []
+    for p in found { ids.push("${id_of(c, p)}") }
+    let made = Db.query("""
+        SELECT r.post_id, r.source, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id
+        WHERE r.action = 'create' AND r.post_id IN (SELECT value FROM json_each(?))
+        """, [text(array(ids))])?
+    let rows: Vec<dtl.Value> = []
+    for p in found {
+        let from: str = if text_at(c.r.heap, p, "source") != "manual" { text_at(c.r.heap, p, "get_source_display") } else { "You" }
+        for m in made {
+            if from != "You" || id_of(c, p) != m.int("post_id") { continue }
+            if m.text("source") == "mcp" || m.text("source") == "micropub" { from = if !m.is_null("app") { m.text("app") } else if m.text("source") == "mcp" { "An agent" } else { "An app" } }
+        }
+        let d = c.r.heap.dict()
+        c.r.heap.set(d, "post", p)
+        set_text(mut c.r.heap, d, "from", from)
+        rows.push(d)
+    }
+    set_list(mut c, "rows", move rows)
+    let page = page_of(mut c, found, number, last, total, 25)
+    c.r.set("page", page)
+    let picks = from_json(mut c.r.heap, "{\"mine\":\"made by me\",\"collected\":\"came in on its own\",\"draft\":\"drafts\",\"scheduled\":\"scheduled\"}")
+    c.r.set("picks", picks)
+    let used: Vec<str> = []
+    for row in Db.query("SELECT DISTINCT kind FROM posts WHERE deleted = 0", [])? { used.push(row.text("kind")) }
+    let kinds: Vec<str> = []
+    for k in KINDS { if used.contains(k.0) { kinds.push(text_array([k.0.clone(), k.1.clone()])) } }
+    let list = from_json(mut c.r.heap, array(kinds))
+    c.r.set("kinds", list)
+    c.r.set("has_projects", dtl.Value.Bool(count("FROM projects", [])? > 0))
+    c.set_text("status", status)
+    c.set_text("kind", kind)
+    c.set_text("query", query)
+    c.set_text("pages_query", other_query(c))
+    show(req, mut c, "site_admin/content/posts.html", "/admin/posts/")?
+}
+
+/// The id of a post or a file.
+priv fn id_of(c: Ctx, d: dtl.Value) -> i64 { if c.r.heap.get(d, "pk") is .Some(.Int(id)) { id } else { 0 } }
+
+priv fn posts_count(n: u64) -> str { "$n post${if n == 1 { "" } else { "s" }}" }
+
+priv fn bulk(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let back = back_to(req, field(form, "next"), "/admin/posts/")
+    let ids: Vec<str> = []
+    for x in all_of(form, "post_ids") {
+        let id = std.num.parse_i64(x) ?? 0
+        if id > 0 { ids.push("$id") }
+    }
+    if ids.len() == 0 { return done(req, [], back, Outcome { text: "Select at least one post.", level: "warning" }) }
+    let action = field(form, "action")
+    if action != "draft" && action != "remove" && action != "restore" { return cant(req, [], back, "Choose what to do with them.") }
+    let which: str = match action { "draft" => "deleted = 0 AND published_on IS NOT NULL", "remove" => "deleted = 0", _ => "deleted = 1" }
+    let slugs = Db.query("SELECT slug FROM posts WHERE $which AND id IN (SELECT value FROM json_each(?))", [text(array(ids))])?
+    for row in slugs {
+        let .Some(d) = post_to_change(row.text("slug"))? else { continue }
+        if action == "draft" {
+            d.unpublish()
+            d.save(ADMIN, "status", "set status to draft")?
+        } else { d.set_deleted(ADMIN, action == "remove")? }
+    }
+    let n = posts_count(slugs.len())
+    done(req, [], back, Outcome { text: match action { "draft" => "$n now ${if slugs.len() == 1 { "a draft" } else { "drafts" }}.", "remove" => "Moved $n to the trash.", _ => "Put back $n." } })
+}
+
+/// Takes a post off the site, or with `restore` puts it back.
+priv fn post_trash(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let .Some(d) = post_to_change(slug)? else { return artery.Response.not_found() }
+    let restore = field(form, "restore").len() > 0
+    d.set_deleted(ADMIN, !restore)?
+    if restore { return with_work(done(req, form, "/admin/posts/", Outcome { text: "Put back." })) }
+    done(req, form, "/admin/posts/", Outcome { text: "Moved to the trash.", undo: "/admin/posts/$slug/trash/", undo_fields: [("restore", "1")] })
+}
+
+/// For good. Only from the trash, so it always takes two decisions.
+priv fn post_destroy(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let rows = Db.query("SELECT id, deleted FROM posts WHERE slug = ?", [text(slug)])?
+    if rows.len() == 0 { return artery.Response.not_found() }
+    if rows[0].int("deleted") == 0 { return cant(req, form, "/admin/posts/", "Move it to the trash first.") }
+    let _ = Db.run("DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ?", [int(rows[0].int("id"))])?
+    let _ = Db.run("DELETE FROM posts WHERE id = ?", [int(rows[0].int("id"))])?
+    done(req, form, "/admin/trash/", Outcome { text: "Deleted for good." })
+}
+
+pub fn trash_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let query: str = c.param("q").trim()
+    let rest: str = "WHERE p.deleted = 1 AND (?1 = '' OR p.title LIKE ?1 ESCAPE '\\' OR p.slug LIKE ?1 ESCAPE '\\' OR p.content LIKE ?1 ESCAPE '\\')"
+    let like = text(if query.len() > 0 { like_of(query) } else { "" })
+    let total = count("FROM posts p $rest", [like.clone()])?
+    let last = std.num.max(1i64, (total + 24) / 25)
+    let number = page_number(c, last)
+    let found = admin_posts(mut c, "$rest ORDER BY p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}", [like])?
+    let rows: Vec<dtl.Value> = []
+    for p in found {
+        let id = id_of(c, p)
+        let gone = Db.query("SELECT MAX(created_at) AS when__at FROM post_revisions WHERE post_id = ? AND action = 'delete'", [int(id)])?
+        let d = from_row(mut c.r.heap, gone[0])
+        c.r.heap.set(d, "post", p)
+        rows.push(d)
+    }
+    set_list(mut c, "rows", move rows)
+    let page = page_of(mut c, found, number, last, total, 25)
+    c.r.set("page", page)
+    c.set_text("query", query)
+    c.set_text("pages_query", other_query(c))
+    show(req, mut c, "site_admin/content/trash.html", "/admin/trash/")?
+}
+
+// --- Pages ----------------------------------------------------------------------------------
+
+/// Where a page is shown.
+pub fn Ctx.page_url(c: Ctx, slug: str) -> str { if c.has_moved(slug) { "/$slug/" } else { "/page/$slug/" } }
+
+pub fn page_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let query: str = c.param("q").trim()
+    let links = Db.query("SELECT rtrim(i.url, '/') AS url, i.menu_id = s.main_menu_id AS main FROM site s JOIN menu_items i ON i.menu_id IN (s.main_menu_id, s.footer_menu_id)", [])?
+    let rows: Vec<dtl.Value> = []
+    for row in Db.query("SELECT title, slug, updated_at AS updated_at__at, published_on AS published_on__at FROM pages WHERE ?1 = '' OR title LIKE ?1 ESCAPE '\\' OR slug LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\' ORDER BY title", [text(if query.len() > 0 { like_of(query) } else { "" })])? {
+        let slug = row.text("slug")
+        let url = c.page_url(slug)
+        let main = false
+        let footer = false
+        for l in links {
+            let to = l.text("url")
+            // A menu can still have a page's old address, which redirects.
+            for at in [dtl.sub(url, 0, url.len() - 1), "/page/$slug"] { if to == at || to == "${c.origin}$at" { if l.int("main") == 1 { main = true } else { footer = true } } }
+        }
+        let d = c.r.heap.dict()
+        let page = from_row(mut c.r.heap, row)
+        c.r.heap.set(d, "page", page)
+        set_text(mut c.r.heap, d, "url", url)
+        set_text(mut c.r.heap, d, "linked", if main && footer { "In the menu and In the footer" } else if main { "In the menu" } else if footer { "In the footer" } else { "" })
+        rows.push(d)
+    }
+    set_list(mut c, "rows", move rows)
+    c.set_text("query", query)
+    show(req, mut c, "site_admin/content/pages.html", "/admin/pages/")?
+}
+
+pub fn page_delete(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let _ = Db.run("DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?)", [text(slug)])?
+    if Db.run("DELETE FROM pages WHERE slug = ?", [text(slug)])?.changes == 0 { return artery.Response.not_found() }
+    done(req, [], "/admin/pages/", Outcome { text: "Page deleted." })
+}
+
+// --- Media ----------------------------------------------------------------------------------
+
+/// Texts that show uploads. Files are found in them by their key.
+const TEXTS: str = """
+    texts AS MATERIALIZED (
+      SELECT 'Post' AS label, title, '/admin/posts/' || slug || '/' AS url, content || mf2 AS body FROM posts WHERE content LIKE '%uploads/%' OR mf2 LIKE '%uploads/%'
+      UNION ALL SELECT 'Page', title, '/admin/pages/' || slug || '/', content FROM pages WHERE content LIKE '%uploads/%'
+      UNION ALL SELECT 'Project', name, '/admin/projects/' || slug || '/', description FROM projects WHERE description LIKE '%uploads/%')
+    """
+
+/// Whether nothing on the site shows file `f`.
+const UNUSED: str = """
+    f.id NOT IN (SELECT file_id FROM attachments) AND f.id NOT IN (SELECT file_id FROM hcard_photos WHERE file_id IS NOT NULL) AND f.id NOT IN (SELECT logo_id FROM projects WHERE logo_id IS NOT NULL)
+      AND f.id NOT IN (SELECT favicon_id FROM site WHERE favicon_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM texts WHERE instr(body, f.key) > 0)
+    """
+
+pub fn content_files(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    if n == 1 { return if posted { .None } else { .Some(file_list(req)?) } }
+    if one == "upload" { return if posted { .Some(file_create(req)?) } else { .None } }
+    let id = std.num.parse_i64(one) ?? 0
+    if n == 2 { return file_edit(req, id)? }
+    if posted && two == "delete" { return .Some(file_delete(req, id)?) }
+    .None
+}
+
+const FILE: str = """
+    f.id AS pk, f.kind, f.key, f.key AS __str__, f.alt_text, f.caption, f.created_at AS created_at__at, json_object('url', '/media/' || f.key, 'name', f.key) AS file__json,
+      CASE f.kind WHEN 'image' THEN 'Image' WHEN 'video' THEN 'Video' ELSE 'Document' END AS get_kind_display
+    """
+
+priv fn file_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let show_ = c.param("show")
+    if show_ != "undescribed" && show_ != "unused" { show_ = "" }
+    let kind = c.param("kind")
+    if kind != "image" && kind != "video" && kind != "doc" { kind = "" }
+    let query: str = c.param("q").trim()
+    let unused: Vec<str> = []
+    let unused_ids: Vec<dtl.Value> = []
+    for row in Db.query("WITH $TEXTS SELECT f.id FROM files f WHERE $UNUSED", [])? {
+        unused.push("${row.int("id")}")
+        unused_ids.push(dtl.Value.Int(row.int("id")))
+    }
+    let counts = Db.query("SELECT COUNT(*) AS \"all\", COALESCE(SUM(kind = 'image' AND alt_text = ''), 0) AS undescribed, ${unused.len()} AS unused, COUNT(DISTINCT kind) AS kinds FROM files", [])?
+    let d = from_row(mut c.r.heap, counts[0])
+    c.r.set("counts", d)
+    let which: str = match show_ { "undescribed" => "f.kind = 'image' AND f.alt_text = ''", "unused" => "f.id IN (SELECT value FROM json_each(?3))", _ => "1" }
+    let rest: str = "FROM files f WHERE $which AND (?1 = '' OR f.kind = ?1) AND (?2 = '' OR f.key LIKE ?2 ESCAPE '\\' OR f.alt_text LIKE ?2 ESCAPE '\\' OR f.caption LIKE ?2 ESCAPE '\\')"
+    let params: Vec<artery.Value> = [text(kind), text(if query.len() > 0 { like_of(query) } else { "" })]
+    if show_ == "unused" { params.push(text(array(unused))) }
+    let total = count(rest, params)?
+    let last = std.num.max(1i64, (total + 47) / 48)
+    let number = page_number(c, last)
+    let found: Vec<dtl.Value> = []
+    for row in Db.query("SELECT $FILE $rest ORDER BY f.created_at DESC, f.id DESC LIMIT 48 OFFSET ${(number - 1) * 48}", params)? { found.push(from_row(mut c.r.heap, row)) }
+    let page = page_of(mut c, move found, number, last, total, 48)
+    c.r.set("page", page)
+    set_list(mut c, "unused_ids", move unused_ids)
+    let kinds = from_json(mut c.r.heap, if counts[0].int("kinds") > 1 { "[[\"image\",\"images\"],[\"doc\",\"documents\"],[\"video\",\"videos\"]]" } else { "[]" })
+    c.r.set("kinds", kinds)
+    c.set_text("show", show_)
+    c.set_text("kind", kind)
+    c.set_text("query", query)
+    c.set_text("pages_query", other_query(c))
+    show(req, mut c, "site_admin/content/media.html", "/admin/files/")?
+}
+
+priv fn file_create(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let sent = read_form(req)
+    let home: str = "/admin/files/"
+    // All of them or none, so that trying again leaves no doubles.
+    let kinds: Vec<(str, str)> = []
+    for f in sent.files {
+        let image = image_extension(f.bytes)
+        let kind = if image.len() > 0 { ("image", image) } else { file_kind(f.name) }
+        if kind.0.len() == 0 { return cant(req, sent.fields, home, "${f.name} isn't a kind of file this site keeps.") }
+        kinds.push(kind)
+    }
+    if kinds.len() == 0 { return cant(req, sent.fields, home, "Choose a file first.") }
+    for i in 0..kinds.len() { let _ = store_file(sent.files[i].bytes, kinds[i].0, kinds[i].1, "")? }
+    done(req, sent.fields, home, Outcome { text: if kinds.len() == 1 { "Uploaded ${sent.files[0].name}." } else { "Uploaded ${kinds.len()} files." } })
+}
+
+/// Where a file is used: (what, title, admin address).
+priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { artery.BindingError } {
+    let out: Vec<(str, str, str)> = []
+    // Two queries, because D1 takes a UNION of five at most.
+    let attached = Db.query("""
+        SELECT 'Post' AS label, p.title, '/admin/posts/' || p.slug || '/' AS url FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.file_id = ?1
+        UNION ALL SELECT 'Page', p.title, '/admin/pages/' || p.slug || '/' FROM attachments a JOIN pages p ON p.id = a.owner_id WHERE a.owner_type = 'page' AND a.file_id = ?1
+        UNION ALL SELECT 'Profile photo', iif(h.name = '', 'Profile', h.name), '/admin/site/#you' FROM hcard_photos x JOIN hcards h ON h.id = x.hcard_id WHERE x.file_id = ?1
+        UNION ALL SELECT 'Project logo', name, '/admin/projects/' || slug || '/' FROM projects WHERE logo_id = ?1
+        UNION ALL SELECT 'Site icon', 'Settings', '/admin/site/' FROM site WHERE favicon_id = ?1
+        """, [int(id)])?
+    let shown = Db.query("WITH $TEXTS SELECT 'In the text of a ' || lower(label) AS label, title, url FROM texts WHERE instr(body, (SELECT key FROM files WHERE id = ?)) > 0", [int(id)])?
+    for row in attached { out.push((row.text("label"), row.text("title"), row.text("url"))) }
+    for row in shown { out.push((row.text("label"), row.text("title"), row.text("url"))) }
+    out
+}
+
+priv fn file_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let rows = Db.query("SELECT $FILE FROM files f WHERE f.id = ?", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let form: Vec<(str, str)> = if req.method == "POST" { form_of(req) } else { [] }
+    let back = back_to(req, if req.method == "POST" { field(form, "next") } else { c.param("next") }, "/admin/files/")
+    let alt = rows[0].text("alt_text")
+    let caption = rows[0].text("caption")
+    let problems: Vec<(str, str)> = []
+    if req.method == "POST" {
+        alt = field(form, "alt_text").trim()
+        if wants_json(req) {
+            // Just the description, from the list.
+            let _ = Db.run("UPDATE files SET alt_text = ? WHERE id = ?", [text(dtl.truncate_with(alt, 255, "")), int(id)])?
+            return .Some(done(req, form, back, Outcome { text: if alt.len() > 0 { "Described." } else { "Description removed." } }))
+        }
+        caption = field(form, "caption").trim()
+        if dtl.chars(alt).len() > 255 { problems.push(("alt_text", "Use at most 255 characters.")) } else {
+            let _ = Db.run("UPDATE files SET alt_text = ?, caption = ? WHERE id = ?", [text(alt), text(caption), int(id)])?
+            return .Some(done(req, [], back, Outcome { text: "Saved." }))
+        }
+    }
+    let f = c.r.heap.dict()
+    form_field(mut c, f, "alt_text", "Alt text", text_area("alt_text", alt, " rows=\"2\" maxlength=\"255\""), problems)
+    form_field(mut c, f, "caption", "Caption", text_area("caption", caption, " rows=\"2\""), problems)
+    c.r.set("form", f)
+    let asset = from_row(mut c.r.heap, rows[0])
+    c.r.set("asset", asset)
+    let key = rows[0].text("key")
+    c.set_text("name", dtl.sub(key, ((try key.rfind("/")).ok() ?? 0) + 1, key.len()))
+    c.set_text("back", back)
+    let uses: Vec<dtl.Value> = []
+    for u in uses_of(id)? {
+        let d = c.r.heap.dict()
+        for x in [("label", u.0.clone()), ("title", u.1.clone()), ("url", u.2.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
+        uses.push(d)
+    }
+    set_list(mut c, "uses", move uses)
+    .Some(show(req, mut c, "site_admin/content/file.html", "/admin/files/")?)
+}
+
+/// Deletes a file that nothing uses. Returns its key's name to say, or why not.
+pub fn drop_file(id: i64) -> Option<str> needs { Db, Files } fails { artery.BindingError } {
+    let uses = uses_of(id)?
+    if uses.len() > 0 { return .Some("${uses[0].0}: ${uses[0].1}") }
+    let rows = Db.query("DELETE FROM files WHERE id = ? RETURNING key", [int(id)])?
+    // Rows of older versions can share a file.
+    if rows.len() > 0 && count("FROM files WHERE key = ?", [text(rows[0].text("key"))])? == 0 { Files.delete("media/${rows[0].text("key")}")? }
+    .None
+}
+
+priv fn file_delete(req: artery.Request, id: i64) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    if count("FROM files WHERE id = ?", [int(id)])? == 0 { return artery.Response.not_found() }
+    if drop_file(id)? is .Some(why) { return cant(req, [], "/admin/files/$id/", "It's still used ($why), so it wasn't deleted.") }
+    done(req, [], back_to(req, field(form, "next"), "/admin/files/"), Outcome { text: "File deleted." })
+}

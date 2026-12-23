@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 128" width="380" height="128" role="img" aria-label="ichor">
+  <defs>
+    <linearGradient id="ichor-gold-l" x1="30" y1="12" x2="64" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE280"/>
+      <stop offset="46%" stop-color="#F0B13D"/>
+      <stop offset="100%" stop-color="#D56B30"/>
+    </linearGradient>
+    <linearGradient id="ichor-gold-r" x1="64" y1="12" x2="98" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EBAE3A"/>
+      <stop offset="52%" stop-color="#CA662A"/>
+      <stop offset="100%" stop-color="#8C3D1E"/>
+    </linearGradient>
+    <linearGradient id="ichor-sheen" x1="35" y1="64" x2="52" y2="105" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8DC" stop-opacity="0.62"/>
+      <stop offset="65%" stop-color="#FFF8DC" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFF8DC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ichor-dot" x1="132" y1="21" x2="141" y2="37" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCE07A"/>
+      <stop offset="55%" stop-color="#EA9B33"/>
+      <stop offset="100%" stop-color="#C45D28"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Golden Drop-Nib Mark -->
+  <g transform="translate(-8, 0)">
+    <path
+      d="M62.8 12.2 C52.5 29 25 56.5 25 80 C25 101.539 42.461 118 64.5 118 L64.5 77.5 L64 77.5 A7.5 7.5 0 0 1 62.2 62.72 L62.8 12.2 Z"
+      fill="url(#ichor-gold-l)"
+    />
+    <path
+      d="M65.2 12.2 C75.5 29 103 56.5 103 80 C103 101.539 85.539 118 64 118 L64 77.5 A7.5 7.5 0 0 0 65.8 62.72 L65.2 12.2 Z"
+      fill="url(#ichor-gold-r)"
+    />
+    <path
+      d="M35.5 78.5 C35.5 93.2 44.5 104.2 56.5 108 C47.2 102.6 41.2 92 41.2 79 C41.2 72.2 43.2 65.6 46.2 59.8 C39.5 65.8 35.5 72.2 35.5 78.5 Z"
+      fill="url(#ichor-sheen)"
+    />
+  </g>
+
+  <!-- Wordmark: ichor (pure vector geometry) -->
+  <g fill="none" stroke="#161413" stroke-width="10.4" stroke-linecap="butt" stroke-linejoin="round">
+    <!-- i stem -->
+    <path d="M132 45 V94"/>
+    <!-- c -->
+    <path d="M194.5 56.5 A21 19.5 0 1 0 194.5 82.5"/>
+    <!-- h -->
+    <path d="M217 22 V94"/>
+    <path d="M217 63.5 C217 53 225.5 49 234.5 49 C244 49 250.5 55 250.5 65 V94"/>
+    <!-- o -->
+    <ellipse cx="294" cy="69.5" rx="20.5" ry="19.5"/>
+    <!-- r -->
+    <path d="M337 45 V94"/>
+    <path d="M337 65 C337 54.5 344.5 49.2 355 49.2 L361 49.2"/>
+  </g>
+
+  <!-- Golden droplet tittle on the i -->
+  <path
+    d="M132 20.5 C132 20.5 138.2 28.2 138.2 32 C138.2 35.424 135.424 38.2 132 38.2 C128.576 38.2 125.8 35.424 125.8 32 C125.8 28.2 132 20.5 132 20.5 Z"
+    fill="url(#ichor-dot)"
+  />
+</svg>

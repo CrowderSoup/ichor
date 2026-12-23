@@ -68,6 +68,7 @@ pub fn load_theme(row: artery.Row) -> Option<Theme> needs { Files } {
 /// Where the site's own templates are among the layers: before the built-in theme's when another
 /// theme is active, and after them when it is the active one.
 priv fn source(t: Theme, layer: u64, name: str) -> Option<str> {
+    if name.starts_with("site_admin/") { return if layer == 0 { ichor.builtin.admin_template(dtl.sub(name, 11, name.len())) } else { .None } }
     if t.is_builtin() {
         return match layer {
             0 => ichor.builtin.theme_file("templates/$name"),

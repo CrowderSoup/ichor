@@ -37,7 +37,7 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
 }
 
 /// Addresses for signing in and for apps, which may have to ask other sites before they answer.
-priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") }
+priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") }
 
 /// Answers those, and every POST except to /mcp.
 priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
@@ -68,6 +68,8 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/.well-known/oauth-protected-resource/mcp" => { if !posted { return resource_metadata(req, false)? } }
         _ => {}
     }
+    if req.path() == "/admin" { return moved(302, "/admin/") }
+    if req.path().starts_with("/admin/") { return admin(req)? }
     if posted {
         if one_part(req.path(), "/blog/post/", "/comment/") is .Some(slug) { return comment(req, slug)? }
         if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
@@ -195,6 +197,18 @@ pub fn content_type(path: str) -> str {
         ".svg" => "image/svg+xml",
         ".gif" => "image/gif",
         ".woff2" => "font/woff2",
+        ".mp4" | ".m4v" => "video/mp4",
+        ".webm" => "video/webm",
+        ".mov" => "video/quicktime",
+        ".mp3" => "audio/mpeg",
+        ".m4a" => "audio/mp4",
+        ".ogg" => "audio/ogg",
+        ".wav" => "audio/wav",
+        ".pdf" => "application/pdf",
+        ".zip" => "application/zip",
+        ".epub" => "application/epub+zip",
+        ".csv" => "text/csv; charset=utf-8",
+        ".gpx" => "application/gpx+xml",
         ".ico" => "image/x-icon",
         _ => "application/octet-stream",
     }
