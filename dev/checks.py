@@ -89,7 +89,7 @@ def http_(path, form=None, headers=None, method=None):
     data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
     try:
         with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:
-            return r.status, r.read().decode(), r.headers
+            return r.status, r.read().decode(errors="replace"), r.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(), e.headers
 

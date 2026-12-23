@@ -39,7 +39,7 @@ priv fn find_bytes(all: Vec<u8>, what: str, from: u64) -> Option<u64> {
 priv fn slice(all: Vec<u8>, from: u64, to: u64) -> Vec<u8> { all[from..to].to_vec() }
 
 /// Bytes as text, with a mark for what is none.
-priv fn lossy_text(b: Vec<u8>) -> str { artery.Request { method: "GET", url: "", body: b.clone() }.text() }
+pub fn lossy_text(b: Vec<u8>) -> str { artery.Request { method: "GET", url: "", body: b.clone() }.text() }
 
 /// `name="photo"` of a header.
 priv fn header_part(line: str, name: str) -> Option<str> {

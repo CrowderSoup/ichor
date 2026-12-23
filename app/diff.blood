@@ -1,0 +1,193 @@
+/// What changed from one text to another, word by word.
+namespace ichor
+
+/// More changes than this, and it is shown as a new text.
+const MOST_CHANGES: i64 = 1200
+
+/// Words, and the space between them.
+priv fn tokens(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if i > from && dtl.is_space(s.byte(i)) != dtl.is_space(s.byte(i - 1)) {
+            out.push(dtl.sub(s, from, i))
+            from = i
+        }
+    }
+    if from < s.len() { out.push(dtl.sub(s, from, s.len())) }
+    out
+}
+
+const SAME: u8 = 0
+const GONE: u8 = 1
+const NEW: u8 = 2
+
+/// The shortest way from a to b (Myers): SAME, GONE or NEW for each step.
+priv fn steps(a: Vec<str>, b: Vec<str>) -> Vec<u8> {
+    let n = a.len().to_i64()
+    let m = b.len().to_i64()
+    // How far each diagonal got, after each number of changes. Diagonal k is at k + d.
+    let trail: Vec<Vec<i64>> = []
+    let out: Vec<u8> = []
+    let d: i64 = 0
+    let found = false
+    while d <= n + m && d <= MOST_CHANGES {
+        let row: Vec<i64> = []
+        let k = 0 - d
+        while k <= d {
+            let x: i64 = 0
+            if d > 0 && (k + d) % 2 == 0 {
+                let before = trail[(d - 1).to_u64()]
+                // Diagonal j of the row before is at j + d - 1.
+                let down: i64 = if k + 1 <= d - 1 { before[(k + d).to_u64()] } else { -1 }
+                let right: i64 = if k - 1 >= 1 - d { before[(k + d - 2).to_u64()] + 1 } else { -1 }
+                x = std.num.max(down, right)
+            }
+            if (k + d) % 2 == 0 {
+                while x < n && x - k < m && a[x.to_u64()] == b[(x - k).to_u64()] { x += 1 }
+                if k == n - m && x >= n { found = true }
+            }
+            row.push(x)
+            k += 1
+        }
+        trail.push(move row)
+        if found { break }
+        d += 1
+    }
+    if !found {
+        for _ in a { out.push(GONE) }
+        for _ in b { out.push(NEW) }
+        return out
+    }
+    let x = n
+    let y = m
+    while d > 0 {
+        let k = x - y
+        let before = trail[(d - 1).to_u64()]
+        let down: i64 = if k + 1 <= d - 1 { before[(k + d).to_u64()] } else { -1 }
+        let right: i64 = if k - 1 >= 1 - d { before[(k + d - 2).to_u64()] + 1 } else { -1 }
+        let start = std.num.max(down, right)
+        while x > start {
+            out.push(SAME)
+            x -= 1
+            y -= 1
+        }
+        if down >= right {
+            out.push(NEW)
+            y -= 1
+        } else {
+            out.push(GONE)
+            x -= 1
+        }
+        d -= 1
+    }
+    while x > 0 {
+        out.push(SAME)
+        x -= 1
+    }
+    let forward: Vec<u8> = []
+    for i in 0..out.len() { forward.push(out[out.len() - 1 - i]) }
+    forward
+}
+
+/// The parts of a text as ("same" | "gone" | "new" | "cut", text). Long stretches without a change are cut short.
+pub fn text_changes(before: str, after: str) -> Vec<(str, str)> {
+    let a = tokens(dtl.normalize_newlines(before))
+    let b = tokens(dtl.normalize_newlines(after))
+    // What both begin and end with is the same without looking further.
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let way: Vec<u8> = []
+    for _ in 0..head { way.push(SAME) }
+    for s in steps(a[head..a.len() - tail].to_vec(), b[head..b.len() - tail].to_vec()) { way.push(s) }
+    for _ in 0..tail { way.push(SAME) }
+
+    let out: Vec<(str, str)> = []
+    let gone: str = ""
+    let new: str = ""
+    let i: u64 = 0
+    let x: u64 = 0
+    let y: u64 = 0
+    while i < way.len() {
+        if way[i] == GONE {
+            gone.push(a[x])
+            x += 1
+            i += 1
+            continue
+        }
+        if way[i] == NEW {
+            new.push(b[y])
+            y += 1
+            i += 1
+            continue
+        }
+        let run: u64 = 0
+        while i + run < way.len() && way[i + run] == SAME { run += 1 }
+        let last = i + run == way.len()
+        if run == 1 && !last && gone.len() > 0 && new.len() > 0 && a[x].trim().len() == 0 {
+            // A space between two changed words belongs to the change.
+            gone.push(a[x])
+            new.push(a[x])
+        } else {
+            changed_part(mut out, mut gone, mut new)
+            if run > 60 {
+                if i > 0 { out.push(("same", joined(a, x, x + 24))) }
+                out.push(("cut", ""))
+                if !last { out.push(("same", joined(a, x + run - 24, x + run))) }
+            } else { out.push(("same", joined(a, x, x + run))) }
+        }
+        x += run
+        y += run
+        i += run
+    }
+    changed_part(mut out, mut gone, mut new)
+    out
+}
+
+priv fn joined(a: Vec<str>, from: u64, to: u64) -> str { std.text.join(a[from..to].to_vec(), "") }
+
+priv fn changed_part(mut out: Vec<(str, str)>, mut gone: str, mut new: str) {
+    if gone.len() > 0 { out.push(("gone", gone.clone())) }
+    if new.len() > 0 { out.push(("new", new.clone())) }
+    gone = ""
+    new = ""
+}
+
+priv fn shown(before: str, after: str) -> str {
+    let out: str = ""
+    for p in text_changes(before, after) { out.push(match p.0 { "gone" => "[-${p.1}]", "new" => "[+${p.1}]", "cut" => "…", _ => p.1.clone() }) }
+    out
+}
+
+test "words that changed" {
+    assert shown("one two", "one three") == "one [-two][+three]"
+    assert shown("", "a b") == "[+a b]"
+    assert shown("a b", "") == "[-a b]"
+    assert shown("a b c", "a c") == "a [-b ]c" || shown("a b c", "a c") == "a[- b] c"
+    assert shown("x a b y", "x c d y") == "x [-a b][+c d] y"
+    assert shown("a\r\nb", "a\nb") == "a\nb"
+}
+
+test "each way leads from one text to the other" {
+    let texts: Vec<str> = ["", "a", "a b c d e", "b c a e d", "the cat sat on the mat", "a cat sat on a mat, the end", "e d c b a", "a a a b a a", "b a b a b"]
+    for a in texts {
+        for b in texts {
+            let old: str = ""
+            let new: str = ""
+            for p in text_changes(a, b) {
+                if p.0 != "new" { old.push(p.1) }
+                if p.0 != "gone" { new.push(p.1) }
+            }
+            assert old == a && new == b
+        }
+    }
+}
+
+test "long stretches are cut" {
+    let words: str = ""
+    for i in 0..200 { words.push("$i ") }
+    let parts = text_changes("${words}old", "${words}new")
+    assert parts.len() == 4 && parts[0].0 == "cut" && parts[1].0 == "same" && parts[2].1 == "old" && parts[3].1 == "new"
+}

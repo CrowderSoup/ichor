@@ -16,9 +16,16 @@ priv fn count(sql: str, params: Vec<artery.Value>) -> i64 needs { Db } fails { a
 pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if n == 1 { return if posted { .None } else { .Some(post_list(req)?) } }
+    if n == 2 {
+        if one == "nearby-places" { return .Some(nearby_places(req)?) }
+        if posted && one == "bulk" { return .Some(bulk(req)?) }
+        if posted && one == "upload-photo" { return .Some(photo_upload(req)?) }
+        if posted && one == "delete-photo" { return .Some(photo_delete(req)?) }
+        return writer(req, if one == "new" { "" } else { one.clone() })?
+    }
+    if two == "history" { return if n == 3 && !posted { history(req, one)? } else if n == 4 && posted { go_back(req, one)? } else { .None } }
     if !posted { return .None }
     match two {
-        "" => if one == "bulk" { return .Some(bulk(req)?) },
         "trash" => return .Some(post_trash(req, one)?),
         "delete-permanent" => return .Some(post_destroy(req, one)?),
         _ => {}

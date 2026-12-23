@@ -158,6 +158,41 @@ pub fn Draft.remove_photos(mut d: Draft, urls: Vec<str>) needs { Db } fails { ar
     d.h.set(d.state, "attachments", list)
 }
 
+/// Takes files off by their ids, puts photos in the places given, and adds new ones: (id, place).
+pub fn Draft.arrange(mut d: Draft, removed: Vec<i64>, places: Vec<(i64, i64)>, added: Vec<(i64, i64)>) {
+    let left: Vec<dtl.Value> = []
+    let here: Vec<i64> = []
+    for a in d.photos() {
+        let id: i64 = if d.h.get(a, "asset_id") is .Some(.Int(n)) { n } else { 0 }
+        if removed.contains(id) { continue }
+        for p in places { if p.0 == id { d.h.set(a, "sort_order", dtl.Value.Int(p.1)) } }
+        if text_at(d.h, a, "role") == "photo" {
+            here.push(id)
+            // It can arrive twice, if the answer to a save got lost.
+            for p in added { if p.0 == id { d.h.set(a, "sort_order", dtl.Value.Int(p.1)) } }
+        }
+        left.push(a)
+    }
+    for p in added {
+        if here.contains(p.0) { continue }
+        here.push(p.0)
+        let made = d.h.dict()
+        d.h.set(made, "asset_id", dtl.Value.Int(p.0))
+        set_text(mut d.h, made, "role", "photo")
+        d.h.set(made, "sort_order", dtl.Value.Int(p.1))
+        left.push(made)
+    }
+    let list = d.h.list(move left)
+    d.h.set(d.state, "attachments", list)
+}
+
+/// The files with a role, by id.
+pub fn Draft.files(d: Draft, role: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for a in d.photos() { if text_at(d.h, a, "role") == role { if d.h.get(a, "asset_id") is .Some(.Int(n)) { out.push(n) } } }
+    out
+}
+
 priv fn Draft.file_ids(d: Draft) -> Vec<str> {
     let out: Vec<str> = []
     for a in d.photos() { if d.h.get(a, "asset_id") is .Some(.Int(n)) { out.push("$n") } }
@@ -215,6 +250,22 @@ pub fn Draft.save(mut d: Draft, who: Actor, action: str, summary: str) needs { D
     // A post that just became public is found by the background work. One that already was may link to more now.
     if !row[0].is_null("went_live_at") { queue_mentions(d.id)? }
     let _ = wonder_about([d.text("like_of"), d.text("repost_of"), d.text("in_reply_to"), d.text("bookmark_of")])?
+}
+
+/// Puts a post back the way it was before a change. Returns how many of its files are gone for good, or why it can't.
+pub fn Draft.go_back(mut d: Draft, who: Actor, revision: i64) -> Result<u64, str> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT snapshot FROM post_revisions WHERE id = ? AND post_id = ?", [int(revision), int(d.id)])?
+    if rows.len() == 0 { return .Err("that change belongs to a different post") }
+    if rows[0].is_null("snapshot") { return .Err("there is nothing before it") }
+    let before = from_json(mut d.h, rows[0].text("snapshot"))
+    if before is .None { return .Err("what was kept of it can't be read") }
+    d.state = before
+    let slug = d.text("slug")
+    if Db.query("SELECT 1 AS n FROM posts WHERE slug = ? AND id <> ?", [text(slug), int(d.id)])?.len() > 0 { return .Err("another post now uses the address $slug") }
+    let wanted = d.file_ids()
+    let left = Db.query("SELECT id FROM files WHERE id IN (SELECT value FROM json_each(?))", [text(array(wanted))])?.len()
+    d.save(who, "revert", "revert to before revision $revision")?
+    .Ok(wanted.len() - std.num.min(left, wanted.len()))
 }
 
 /// Puts a post in the trash, or takes it out.

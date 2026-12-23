@@ -40,8 +40,9 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "projects" => if posted && n == 3 && two == "skip-write-up" { .Some(skip_write_up(req, one)?) } else { .None },
+        "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
-        "pages" => if n == 1 { .Some(page_list(req)?) } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
+        "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
         "trash" => .Some(trash_list(req)?),
         "files" => content_files(req, one, two, n)?,
         "site" => if one == "sections" { .Some(section_list(req)?) } else { .None },
@@ -301,16 +302,19 @@ pub fn admin_posts(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dtl.
     out
 }
 
+/// Whether nobody chose this title: "Note: 1766400000".
+pub fn is_made_up(title: str, kind: str) -> bool {
+    let start: str = "${kind_label(kind)}: "
+    if !title.starts_with(start) || title.len() == start.len() { return false }
+    for i in start.len()..title.len() { if title.byte(i) < '0' || title.byte(i) > '9' { return false } }
+    true
+}
+
 /// A post's title, or the start of its text when nobody gave it one ("Note: 1766400000").
 pub fn admin_title(title: str, kind: str, content: str) -> str {
     let label = kind_label(kind)
     let t: str = title.trim()
-    let made_up = t.len() == 0
-    if t.starts_with("$label: ") {
-        made_up = true
-        for i in label.len() + 2..t.len() { if t.byte(i) < '0' || t.byte(i) > '9' { made_up = false } }
-    }
-    if !made_up { return t }
+    if t.len() > 0 && !is_made_up(t, kind) { return t }
     let words: str = content.trim().replace("\n", " ")
     if words.len() > 0 { dtl.truncate_chars(words, 72) } else { "Untitled ${label.lower()}" }
 }

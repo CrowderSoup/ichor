@@ -320,6 +320,8 @@ pub fn placement(c: Ctx, kind: str) -> str {
     }
 }
 
+pub fn placement_label(shown: str) -> str { match shown { "main_feed" => "Main feed", "stream_only" => "Stream only", _ => "Hidden" } }
+
 pub fn main_kinds(c: Ctx) -> Vec<str> {
     let out: Vec<str> = []
     for k in KINDS { if placement(c, k.0) == "main_feed" { out.push(k.0.clone()) } }

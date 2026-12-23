@@ -82,7 +82,7 @@ priv fn came_in(mut c: Ctx) needs { Db } fails { artery.BindingError } {
         let d = c.r.heap.dict()
         c.r.heap.set(d, "post", p)
         c.r.heap.set(d, "when", c.r.heap.get(p, "published_on") ?? dtl.Value.None)
-        set_text(mut c.r.heap, d, "shown", match shown { "main_feed" => "Main feed", "stream_only" => "Stream only", _ => "Hidden" })
+        set_text(mut c.r.heap, d, "shown", placement_label(shown))
         set_text(mut c.r.heap, d, "placement", shown)
         rows.push(Said { at: c.r.heap.show(c.r.heap.get(d, "when") ?? dtl.Value.None), d })
     }

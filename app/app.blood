@@ -60,6 +60,7 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/admin/login/" => return login(req)?,
         "/admin/logout/" => return logout(req)?,
         "/_ichor/work" => { if posted { return work(req)? } }
+        "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
         "/indieauth/callback" => { if !posted { return visitor_callback(req)? } }

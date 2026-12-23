@@ -25,9 +25,10 @@
 {% endblock %}
 {% block sheet %}
   <div data-for="like repost reply rsvp bookmark">
-    {% for field in form %}{% if field.name == "like_of" or field.name == "repost_of" or field.name == "in_reply_to" or field.name == "bookmark_of" %}
-      <label class="wb-field" data-for="{% if field.name == 'like_of' %}like{% elif field.name == 'repost_of' %}repost{% elif field.name == 'in_reply_to' %}reply rsvp{% else %}bookmark{% endif %}"><span>{% if field.name == "like_of" %}What do you like?{% elif field.name == "repost_of" %}What are you sharing?{% elif field.name == "in_reply_to" %}<span data-for="reply">What are you replying to?</span><span data-for="rsvp">Which event?</span>{% else %}What are you saving?{% endif %}</span>{{ field }}</label>
-    {% endif %}{% endfor %}
+    <label class="wb-field" data-for="like"><span>What do you like?</span>{{ form.like_of }}</label>
+    <label class="wb-field" data-for="repost"><span>What are you sharing?</span>{{ form.repost_of }}</label>
+    <label class="wb-field" data-for="reply rsvp"><span><span data-for="reply">What are you replying to?</span><span data-for="rsvp">Which event?</span></span>{{ form.in_reply_to }}</label>
+    <label class="wb-field" data-for="bookmark"><span>What are you saving?</span>{{ form.bookmark_of }}</label>
     <p class="wb-linked" data-linked hidden></p>
     <label class="wb-field" data-for="rsvp"><span>Are you going?</span>{{ form.rsvp_value }}</label>
   </div>

@@ -28,7 +28,8 @@ CREATE TRIGGER post_written INSTEAD OF INSERT ON post_writes
 BEGIN
   INSERT INTO post_revisions (post_id, created_at, action, summary, snapshot, source, token_id, client_id)
     SELECT s.id, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), NEW.action, substr(NEW.summary, 1, 255), s.state, NEW.source, NEW.token_id, NEW.client_id
-    FROM post_states s WHERE s.id = NEW.post_id;
+    -- Without an action the change shares the entry of the one before: the writer saves while someone types.
+    FROM post_states s WHERE s.id = NEW.post_id AND NEW.action <> '';
   UPDATE posts SET
     title = NEW.state ->> 'title', slug = NEW.state ->> 'slug', kind = NEW.state ->> 'kind', content = NEW.state ->> 'content', mf2 = NEW.state -> 'mf2',
     deleted = NEW.state ->> 'deleted', like_of = NEW.state ->> 'like_of', repost_of = NEW.state ->> 'repost_of', in_reply_to = NEW.state ->> 'in_reply_to',

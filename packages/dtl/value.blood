@@ -237,12 +237,17 @@ priv fn digits(s: str, from: u64, count: u64) -> Option<i64> {
     .Some(n)
 }
 
+priv fn days_in(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
 /// Reads `2026-12-22` or `2026-12-22T10:30:00.123456+00:00` (or a trailing Z).
 pub fn DateTime.parse(s: str) -> Option<DateTime> {
     let year = digits(s, 0, 4)?
     let month = digits(s, 5, 2)?
     let day = digits(s, 8, 2)?
-    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    if month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return .None }
     let d = DateTime { year: year.to_i32(), month: month.to_u8(), day: day.to_u8() }
     if s.len() == 10 { return .Some(d) }
     d.has_time = true
@@ -262,6 +267,7 @@ pub fn DateTime.parse(s: str) -> Option<DateTime> {
             at += 1
         }
     }
+    if d.hour > 23 || d.minute > 59 || d.second > 60 { return .None }
     if at < s.len() {
         d.aware = true
         if s.byte(at) != 'Z' {
