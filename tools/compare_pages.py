@@ -116,6 +116,19 @@ load("Goal", "goals", {"sort_order": "order"}, target=lambda x: Decimal(str(x)),
 load("GoalItem", "goal_items", date=day)
 for r in rows("goal_posts"):
     getattr(models["Goal"], "declined" if r["declined"] else "posts").through.objects.create(goal_id=r["goal_id"], post_id=r["post_id"])
+load("Webmention", "webmentions", {"kind": "mention_type", "incoming": "is_incoming", "post_id": "target_post_id"}, target=lambda x: x.replace("http://localhost:8787", "http://testserver"))
+load("Comment", "comments")
+load("SocialPost", "social_posts", published_on=moment, gone_at=moment, tags=json.loads, images=json.loads)
+load("SocialAuthor", "social_authors", {"avatar_key": "avatar"})
+load("SocialResponse", "social_responses", published_on=moment)
+for model, table in (("Webmention", "webmentions"), ("Comment", "comments"), ("SocialResponse", "social_responses")):  # loading stamped today's date
+    for r in rows(table):
+        models[model].objects.filter(pk=r["id"]).update(created_at=moment(r["created_at"]))
+# What other sites say, without asking them.
+from blog import views as blog_views  # noqa: E402
+
+known = {r["url"]: json.loads(r["data"]) if r["data"] else None for r in rows("link_targets")}
+blog_views.fetch_target_from_url = known.get
 owners = {name: models["ContentType"].objects.get_for_model(models[name.title()]) for name in ("post", "page")}
 for r in rows("attachments"):
     models["Attachment"].objects.create(id=r["id"], content_type=owners[r["owner_type"]], object_id=r["owner_id"], asset_id=r["file_id"], role=r["role"], sort_order=r["sort_order"])
@@ -164,7 +177,7 @@ PATHS = """/ /blog/ /blog/?tag=blood /blog/?kind=like,reply /blog/?kind=activity
 /projects/ /projects /projects/ichor/ /projects/ichor /projects/ichor/?show=releases /projects/ichor/?show=digests /projects/ichor/?show=posts&page=2
 /projects/ichor/?show=nope /projects/kettle/ /projects/attic/ /projects/notebook/ /projects/secret/ /projects/none/ /page/projects/ /now?x=1
 /blog/post/activity-0/ /blog/post/activity-3/ /blog/post/activity-by-hand/ /blog/post/a-party/ /blog/post/coming/ /blog/post/a-photo/ /blog/post/week-50/
-/blog/post/notes-on-the-kettle/ /blog/post/ichor-diary-3/""".split()
+/blog/post/notes-on-the-kettle/ /blog/post/ichor-diary-3/ /blog/post/like-elsewhere/ /blog/post/bookmark-elsewhere/""".split()
 
 
 class Stay(urllib.request.HTTPRedirectHandler):

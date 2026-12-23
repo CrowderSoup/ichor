@@ -174,6 +174,31 @@ class Export:
         self.table("goal_posts", (
             {"goal_id": r.goal_id, "post_id": r.post_id, "declined": declined}
             for declined, field in enumerate((M["Goal"].posts, M["Goal"].declined)) for r in field.through.objects.all()))
+        self.table("webmentions", (
+            {"id": w.pk, "source": w.source, "target": w.target, "kind": w.mention_type, "status": w.status, "incoming": int(w.is_incoming),
+             "post_id": w.target_post_id, "error": w.error, "created_at": moment(w.created_at), "updated_at": moment(w.updated_at)} for w in every("Webmention")))
+        self.table("comments", (
+            {"id": k.pk, "post_id": k.post_id, "author_name": k.author_name, "author_email": k.author_email or "", "author_url": k.author_url,
+             "content": k.content, "created_at": moment(k.created_at), "ip_address": k.ip_address or "", "user_agent": k.user_agent,
+             "referrer": k.referrer, "status": k.status, "akismet_classification": k.akismet_classification,
+             "akismet_submit_hash": k.akismet_submit_hash} for k in every("Comment")))
+        self.table("social_posts", (
+            {"id": p.pk, "network": p.network, "remote_id": p.remote_id, "url": p.url, "role": p.role, "post_id": p.post_id, "copy_of_id": p.copy_of_id,
+             "published_on": moment(p.published_on), "title": p.title, "content": p.content, "text": p.text, "tags": dump(p.tags), "images": dump(p.images),
+             "images_pending": int(p.images_pending), "gone_at": moment(p.gone_at), "counts": p.counts, "synced_at": moment(p.synced_at),
+             "next_sync_at": moment(p.next_sync_at), "created_at": moment(p.created_at)} for p in every("SocialPost").order_by("copy_of_id", "pk")))
+        authors = list(every("SocialAuthor"))
+        for a in authors:
+            if a.avatar:
+                self.media[a.avatar.name] = mimetypes.guess_type(a.avatar.name)[0] or "application/octet-stream"
+        self.table("social_authors", (
+            {"id": a.pk, "network": a.network, "remote_id": a.remote_id, "name": a.name, "handle": a.handle, "url": a.url, "avatar_url": a.avatar_url,
+             "avatar_key": a.avatar.name or "", "avatar_source": a.avatar_source, "avatar_tried_at": moment(a.avatar_tried_at)} for a in authors))
+        self.table("social_responses", (
+            {"id": r.pk, "post_id": r.post_id, "social_post_id": r.social_post_id, "network": r.network, "remote_id": r.remote_id, "kind": r.kind,
+             "author_id": r.author_id, "is_owner": int(r.is_owner), "content": r.content, "url": r.url, "published_on": moment(r.published_on),
+             "parent_id": r.parent_id, "status": r.status, "akismet_classification": r.akismet_classification, "created_at": moment(r.created_at)}
+            for r in every("SocialResponse")))
         s = M["SiteConfiguration"]._base_manager.first()
         if s is None:
             sys.exit("This webstead has no site configuration.")
@@ -240,7 +265,7 @@ class Export:
     def left_behind(self):
         """What webstead has that Ichor has no place for yet."""
         ours = set("""User File Menu MenuItem Page Redirect Theme ThemeRevision HCard HCardUrl HCardPhoto Project Post Tag Attachment ForgeCommit ForgeRelease
-            CollectedPost StravaActivity Goal GoalItem SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
+            CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
         out = []
         for name, model in sorted(M.items()):
             if name not in ours and model._meta.managed and not model._meta.auto_created:

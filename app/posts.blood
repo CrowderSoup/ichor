@@ -240,8 +240,7 @@ priv fn local_slug(url: str, origin: str) -> str {
     ""
 }
 
-/// Sets `post.interaction` on likes, replies and such. Only posts of this site have details, since
-/// other sites aren't asked yet.
+/// Sets `post.interaction` on likes, replies and such, with details of posts of this site.
 pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { artery.BindingError } {
     let slugs: Vec<str> = []
     for p in posts {
@@ -286,6 +285,24 @@ pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails
         c.r.heap.set(d, "target", target)
         c.r.heap.set(d, "show_content", dtl.Value.Bool(content.len() > 0 && (url.len() == 0 || content != stock)))
         c.r.heap.set(p, "interaction", d)
+    }
+}
+
+/// Adds what the pages elsewhere say about themselves, once they have been asked.
+pub fn ask_about(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { artery.BindingError } {
+    let waiting: Vec<(str, dtl.Value)> = []
+    let urls: Vec<str> = []
+    for p in posts {
+        let r = c.r.heap.get(p, "interaction") ?? dtl.Value.None
+        let url = text_at(c.r.heap, r, "target_url")
+        if url.len() == 0 || !((c.r.heap.get(r, "target") ?? dtl.Value.None) is .None) { continue }
+        urls.push(quoted(url))
+        waiting.push((url, r))
+    }
+    if urls.len() == 0 { return }
+    for row in Db.query("SELECT url, data FROM link_targets WHERE url IN (SELECT value FROM json_each(?)) AND data IS NOT NULL", [text(array(urls))])? {
+        let target = from_json(mut c.r.heap, row.text("data"))
+        for x in waiting { if x.0 == row.text("url") { c.r.heap.set(x.1, "target", target) } }
     }
 }
 

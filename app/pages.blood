@@ -134,6 +134,7 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     params.push(int((number - 1) * 10))
     let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC LIMIT 10 OFFSET ?", params)?
     attach_interactions(mut c, found)?
+    ask_about(mut c, found)?
     let has_activity = false
     for p in found { if text_at(c.r.heap, p, "kind") == "activity" { has_activity = true } }
     let page = page_of(mut c, move found, number, last, total, 10)
@@ -218,7 +219,10 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     let it = post_of(mut c, rows[0])
     let kind = text_at(c.r.heap, it, "kind")
     let is_one_of = kind == "like" || kind == "reply" || kind == "repost" || kind == "rsvp" || kind == "bookmark"
-    if is_one_of { attach_interactions(mut c, [it])? }
+    if is_one_of {
+        attach_interactions(mut c, [it])?
+        ask_about(mut c, [it])?
+    }
     c.r.set("post", it)
     for name in ["activity", "event_data", "rsvp_value", "checkin_data"] { c.r.set(name, c.r.heap.get(it, name) ?? dtl.Value.None) }
     let none = c.r.heap.list([])
@@ -231,15 +235,9 @@ pub fn post(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
         let numbers = stored_metrics(mut c, it)
         c.r.set("activity_metrics", numbers)
     }
-    c.set_empty(["project_write_ups", "webmention_replies", "webmention_likes", "webmention_reposts", "approved_comments"])
+    c.set_empty(["project_write_ups"])
     c.r.set("project_write_up_count", dtl.Value.Int(0))
-    c.r.set("webmention_total", dtl.Value.Int(0))
-    for name in ["post_responses", "social_responses"] {
-        let d = c.r.heap.dict()
-        for k in ["likes", "reposts", "replies", "copies"] { c.r.heap.set(d, k, none) }
-        for k in ["reply_count", "total"] { c.r.heap.set(d, k, dtl.Value.Int(0)) }
-        c.r.set(name, d)
-    }
+    if c.loaded.uses("responses") || c.loaded.uses("webmention_") || c.loaded.uses("approved_comments") { set_responses(mut c, rows[0].int("id"), "/blog/post/${rows[0].text("slug")}/")? }
 
     let id = rows[0].int("id")
     let at = rows[0].text("published_on__at")
