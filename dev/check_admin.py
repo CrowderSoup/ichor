@@ -65,6 +65,7 @@ check("another site can't press buttons", http_("/admin/posts/bulk/", {"action":
 body, headers = http_("/admin/", headers=owner)[1:]
 check("no frames, no caches", headers["X-Frame-Options"] == "DENY" and "no-store" in headers["Cache-Control"])
 check("the bar", 'class="site-admin-bar"' in get("/admin/bar/") and "Avery Example" in get("/admin/bar/"))
+check("the bar is no wider than the page, which 100vw is next to a scrollbar", "100vw" not in get("/admin/bar/"))
 check("no such screen", http_("/admin/nope/", headers=owner)[0] == 404)
 for link in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', body)):
     check(f"{link} is there", http_(link)[0] == 200)
