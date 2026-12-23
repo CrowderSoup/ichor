@@ -415,13 +415,15 @@ pub fn writer(req: artery.Request, slug: str) -> Option<artery.Response> needs {
     let more_photos = if auto { Vec<(Vec<u8>, str)>.new() } else { sent_photos(sent, mut f) }
     d.arrange(photos.removed, photos.places, photos.added)
 
+    // An activity can be out without a track, as one from a treadmill is. It isn't asked for one now.
+    let never_had = (before == "published" || before == "scheduled") && d.text("kind") == "activity" && d.files("gpx").len() == 0
     let track: Option<Upload> = .None
     if !auto { for u in sent.files { if u.field == "gpx_file" { track = .Some(Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } } }
     if track.is_some() || (!auto && f.of("gpx_remove") == "1") { d.arrange(d.files("gpx"), [], []) }
 
     // Drafts can be half finished.
     let out_by_default = action.len() == 0 && !auto && before != "published" && before != "scheduled" && f.of("published_on").trim().len() == 0
-    if !auto && action != "draft" && !out_by_default { check_complete(mut f, track.is_some() || d.files("gpx").len() > 0, more_photos.len() > 0 || d.files("photo").len() > 0) }
+    if !auto && action != "draft" && !out_by_default { check_complete(mut f, never_had || track.is_some() || d.files("gpx").len() > 0, more_photos.len() > 0 || d.files("photo").len() > 0) }
     let was_due = d.text("published_on")
     let due: str = if auto || !has_field(sent.fields, "published_on") { was_due.clone() } else { c.to_store(f.of("published_on"), was_due) }
     if action == "schedule" {

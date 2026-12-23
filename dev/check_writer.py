@@ -209,4 +209,10 @@ get("/admin/posts/nope/", 404)
 s, _, headers = http_("/admin/posts/hist/trash/", {"next": "/admin/posts/hist/"}, owner)
 check("in the trash", "Put it back" in get("/admin/posts/hist/"))
 check("and back", http_("/admin/posts/hist/trash/", {"restore": "1", "next": "/admin/posts/hist/"}, owner)[2]["Location"] == "/admin/posts/hist/" and not post("hist")["deleted"])
+
+# --- An activity that came without a track, as one from a treadmill does
+db.execute("INSERT INTO posts (title, slug, kind, content, mf2, published_on) VALUES ('Treadmill', 'treadmill', 'activity', '', ?, '2026-12-01T00:00:00.000+00:00')", (json.dumps({"activity": [{"type": ["h-activity"], "properties": {"name": ["Treadmill"], "activity-type": ["Run"]}}]}),))
+save("/admin/posts/treadmill/", 200, kind="activity", title="Treadmill", slug="treadmill", content="Sweaty", activity_type="Run", published_on="2026-11-30T17:00", publishing_action="save")
+check("it can still be edited", post("treadmill")["content"] == "Sweaty" and post("treadmill")["published_on"].startswith("2026-12-01"), post("treadmill"))
+check("a new one needs a track", "GPX" in str(save(NEW, 400, kind="activity", title="Run", activity_type="Run", publishing_action="publish")))
 done()
