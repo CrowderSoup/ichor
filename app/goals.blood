@@ -4,15 +4,20 @@
 /// one, count whatever their date: adding them to the goal is what makes them count.
 namespace ichor
 
+/// A goal with its first and last day.
+pub const GOAL: str = """
+    SELECT id, id AS pk, title, title AS __str__, slug, note, mode, target, unit, year, is_active AS is_active__is, starts_on AS starts_on__at, ends_on AS ends_on__at, metric, tag_id, kinds, activity_types,
+      CASE WHEN year IS NULL THEN starts_on ELSE printf('%04d-01-01', year) END AS start__at,
+      CASE WHEN year IS NULL THEN ends_on ELSE printf('%04d-12-31', year) END AS end__at
+    FROM goals
+    """
+
 /// Sets `goals`: those that have begun, and among goals for a year only the newest year's.
 pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     let today = day_text(c.today())
     let year = std.num.parse_i64(dtl.sub(today, 0, 4)) ?? 0
     let rows = Db.query("""
-        SELECT id, id AS pk, title, title AS __str__, slug, note, mode, target, unit, year, metric, tag_id, kinds, activity_types,
-          CASE WHEN year IS NULL THEN starts_on ELSE printf('%04d-01-01', year) END AS start__at,
-          CASE WHEN year IS NULL THEN ends_on ELSE printf('%04d-12-31', year) END AS end__at
-        FROM goals WHERE is_active = 1 AND (year <= ? OR starts_on <= ?)
+        $GOAL WHERE is_active = 1 AND (year <= ? OR starts_on <= ?)
           AND (year IS NULL OR year = (SELECT MAX(year) FROM goals WHERE is_active = 1 AND year <= ?))
         ORDER BY sort_order, title COLLATE NOCASE, id
         """, [int(year), text(today), int(year)])?

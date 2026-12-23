@@ -25,14 +25,17 @@ Django templates, edited over MCP while the site is up.
   tokens, and visitors can sign in with their own site.
 - Micropub, with uploads. Every change to a post keeps what was there before.
 - Webmentions, both ways. **Sending is off** until `site.sends_webmentions` is 1.
-- Most of the admin at `/admin/`: Today, the inbox, lists of posts, pages and media, and the writer,
+- Most of the admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
+  redirects, themes (with zips in and out), projects, goals, and the writer,
   which saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
-  lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused.
+  lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
+  a project's logo can be an SVG, and is served so that nothing in it runs.
+- Starting a project from its repo on GitHub, or on a Forgejo when `FORGEJO_URL` is set.
 - The comment form, when `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY` are set.
 
 ## What doesn't yet
 
-- The rest of the admin: site settings, themes, projects, goals, connections and numbers.
+- The last of the admin: connections and numbers.
 - Collecting from Mastodon, Strava, GitHub and Forgejo, analytics and the other MCP tools.
 - MCP rate limits and the request log.
 - `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.

@@ -109,7 +109,13 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         let .Some(body) = found else { return artery.Response.not_found() }
         return cached(content_type(name), body, 3600)
     }
-    if path.starts_with("/media/") { return Files.serve(req, artery.url_decode(dtl.sub(path, 1, path.len()), false))? }
+    if path.starts_with("/media/") {
+        let res = Files.serve(req, artery.url_decode(dtl.sub(path, 1, path.len()), false))?
+        res.headers.set("x-content-type-options", "nosniff")
+        // An SVG opened by itself is a page, and this one could have scripts in it.
+        if path.lower().ends_with(".svg") { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
+        return res
+    }
     if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
 
     let c = open_site(req)?

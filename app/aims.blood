@@ -1,0 +1,433 @@
+/// The Goals part of the admin. goals.blood does the counting.
+namespace ichor
+
+const GOALS_HOME: str = "/admin/goals/"
+const MODES: [(str, str); 4] = [("linked_posts", "Posts you pick"), ("post_kinds", "Every post of a kind"), ("items", "Things you log"), ("strava_best", "Your best on Strava")]
+const METRICS: [(str, str); 4] = [("", "---------"), ("distance", "Distance"), ("moving_time", "Moving time"), ("elevation", "Elevation gain")]
+const NEXT_YEAR_FROM: i64 = 11
+const SPORT_TYPES: str = "AlpineSki BackcountrySki Badminton Canoeing Crossfit EBikeRide Elliptical EMountainBikeRide Golf GravelRide Handcycle HighIntensityIntervalTraining Hike IceSkate InlineSkate Kayaking Kitesurf MountainBikeRide NordicSki Pickleball Pilates Racquetball Ride RockClimbing RollerSki Rowing Run Sail Skateboard Snowboard Snowshoe Soccer Squash StairStepper StandUpPaddling Surfing Swim TableTennis Tennis TrailRun Velomobile VirtualRide VirtualRow VirtualRun Walk WeightTraining Wheelchair Windsurf Workout Yoga"
+
+/// Everything under /admin/goals/.
+pub fn goals_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    if at.len() == 1 { return if posted { .None } else { .Some(goal_list(req)?) } }
+    if at.len() == 2 && at[1] == "new" { return goal_edit(req, 0)? }
+    if at.len() == 2 && at[1] == "start-year" { return if posted { .Some(goal_start_year(req)?) } else { .None } }
+    let id = std.num.parse_i64(at[1]) ?? 0
+    if id < 1 { return .None }
+    if at.len() == 2 { return goal_edit(req, id)? }
+    if !posted || at.len() != 3 { return .None }
+    match at[2] {
+        "log" => goal_log(req, id)?,
+        "count" => goal_count(req, id)?,
+        "delete" => {
+            if Db.run("DELETE FROM goals WHERE id = ?", [int(id)])?.changes == 0 { return .None }
+            .Some(done(req, form_of(req), GOALS_HOME, Outcome { text: "Goal deleted." }))
+        }
+        _ => .None,
+    }
+}
+
+priv fn how_it_counts(mode: str) -> str {
+    match mode {
+        "linked_posts" => "You pick which posts count",
+        "post_kinds" => "Counts your posts by itself",
+        "items" => "You log each one",
+        _ => "Your best on Strava, by itself",
+    }
+}
+
+priv fn goal_years() -> Vec<i64> needs { Db } fails { artery.BindingError } {
+    let out: Vec<i64> = []
+    for row in Db.query("SELECT DISTINCT year FROM goals WHERE year IS NOT NULL ORDER BY year DESC", [])? { out.push(row.int("year")) }
+    out
+}
+
+/// The year whose goals can start as a copy of the last ones, or 0.
+priv fn year_to_start(c: Ctx, years: Vec<i64>) -> i64 {
+    let today = date_of(c.today())
+    let year = today.year.to_i64() + if today.month.to_i64() >= NEXT_YEAR_FROM { 1 } else { 0 }
+    if years.contains(year) { return 0 }
+    for y in years { if y < year { return year } }
+    0
+}
+
+priv fn goal_card(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { artery.BindingError } {
+    let its = progress(mut c, row)?
+    let card = c.r.heap.dict()
+    let mode = row.text("mode")
+    c.r.heap.set(card, "progress", its)
+    let goal = c.r.heap.get(its, "goal") ?? dtl.Value.None
+    c.r.heap.set(card, "goal", goal)
+    set_text(mut c.r.heap, card, "how", how_it_counts(mode))
+    let today = c.today()
+    let start = day_in(row.text("start__at"))
+    let end = day_in(row.text("end__at"))
+    let togo: str = ""
+    let current = dtl.number(c.r.heap, c.r.heap.get(its, "current") ?? dtl.Value.None) ?? 0.0
+    let target = dtl.number(c.r.heap, c.r.heap.get(its, "target") ?? dtl.Value.None) ?? 0.0
+    if true_at(c.r.heap, its, "is_complete") { togo = "Done!" } else if start <= today && today <= end && mode != "strava_best" {
+        let days = end - today
+        togo = "${plain_number(target - current)} to go, ${if days == 0 { "last day" } else { "$days day${if days == 1 { "" } else { "s" }} left" }}"
+    }
+    set_text(mut c.r.heap, card, "togo", togo)
+    let might: Vec<dtl.Value> = []
+    if mode == "linked_posts" && start <= today && today <= end { might = might_count(mut c, row, its, std.num.max(start, today - 30))? }
+    let list = c.r.heap.list(move might)
+    c.r.heap.set(card, "might_count", list)
+    card
+}
+
+/// Recent live posts that sound like the goal: one for "hikes" gets posts with "hike" in the title
+/// or a tag, and hikes from Strava.
+priv fn might_count(mut c: Ctx, row: artery.Row, its: dtl.Value, since: i64) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+    let words = dtl.words_of(if row.text("unit").len() > 0 { row.text("unit") } else { row.text("title") })
+    if words.len() == 0 { return [] }
+    let word: str = words[words.len() - 1].lower()
+    if word.ends_with("s") { word = dtl.sub(word, 0, word.len() - 1) }
+    if word.len() < 3 { return [] }
+    let counted: Vec<str> = []
+    let items = c.r.heap.get(its, "items") ?? dtl.Value.None
+    for i in 0..c.r.heap.list_len(items) { if c.r.heap.get(c.r.heap.at(items, i), "id") is .Some(.Int(id)) { counted.push("$id") } }
+    admin_posts(mut c, """
+        WHERE $LIVE AND p.published_on >= ? AND p.id NOT IN (SELECT value FROM json_each(?)) AND p.id NOT IN (SELECT post_id FROM goal_posts WHERE goal_id = ? AND declined = 1)
+          AND (p.title LIKE ?4 ESCAPE '\\' OR p.id IN (SELECT x.post_id FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE t.tag LIKE ?4 ESCAPE '\\') OR p.id IN (SELECT post_id FROM activities WHERE lower(activity_type) = ?5))
+        ORDER BY p.published_on DESC LIMIT 3
+        """, [c.midnight(since), text(array(counted)), int(row.int("id")), text(like_of(word)), text(word)])?
+}
+
+priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let years = goal_years()?
+    let this = date_of(c.today()).year.to_i64()
+    let year: i64 = if years.len() > 0 { years[0] } else { this }
+    // The newest that has begun; they are newest first.
+    for i in 0..years.len() { if years[years.len() - 1 - i] <= this { year = years[years.len() - 1 - i] } }
+    let asked = std.num.parse_i64(c.param("year")) ?? 0
+    if years.contains(asked) { year = asked }
+    let cards: Vec<dtl.Value> = []
+    for row in Db.query("$GOAL WHERE year = ?1 OR (CAST(substr(starts_on, 1, 4) AS INTEGER) <= ?1 AND CAST(substr(ends_on, 1, 4) AS INTEGER) >= ?1) ORDER BY sort_order, title COLLATE NOCASE, id", [int(year)])? { cards.push(goal_card(mut c, row)?) }
+    set_list(mut c, "cards", move cards)
+    let all: Vec<str> = []
+    for y in years { all.push("$y") }
+    let list = from_json(mut c.r.heap, array(all))
+    c.r.set("years", list)
+    c.r.set("year", dtl.Value.Int(year))
+    c.r.set("upcoming", dtl.Value.Bool(year > this))
+    let start = year_to_start(c, years)
+    c.r.set("start_year", if start > 0 { dtl.Value.Int(start) } else { dtl.Value.None })
+    show(req, mut c, "site_admin/goals/index.html", GOALS_HOME)?
+}
+
+/// Copies the last year's goals into a new one, with nothing counted yet.
+priv fn goal_start_year(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let c = open_admin(req)?
+    let years = goal_years()?
+    let year = year_to_start(c, years)
+    if year == 0 { return cant(req, form_of(req), GOALS_HOME, "There's no new year to start.") }
+    let last: i64 = 0
+    for y in years { if y < year && y > last { last = y } }
+    for row in Db.query("SELECT id, title, slug FROM goals WHERE year = ? AND is_active = 1 ORDER BY sort_order, id", [int(last)])? {
+        let title: str = row.text("title").replace("$last", "$year")
+        let old = row.text("slug")
+        if old.ends_with("-$last") { old = dtl.sub(old, 0, old.len() - 5) }
+        let slug = free_goal_slug("${dtl.sub(old, 0, std.num.min(old.len(), 240))}-$year")?
+        let _ = Db.run("INSERT INTO goals (title, slug, note, mode, target, unit, year, tag_id, kinds, metric, activity_types, sort_order) SELECT ?, ?, note, mode, target, unit, ?, tag_id, kinds, metric, activity_types, sort_order FROM goals WHERE id = ?", [text(title), text(slug), int(year), int(row.int("id"))])?
+    }
+    let when: str = if year > date_of(c.today()).year.to_i64() { " They show on your site from January 1, $year." } else { "" }
+    done(req, [], "$GOALS_HOME?year=$year", Outcome { text: "Your $last goals are ready for $year. Change what you like.$when" })
+}
+
+priv fn free_goal_slug(wanted: str) -> str needs { Db } fails { artery.BindingError } {
+    let base = dtl.slugify(wanted)
+    base = dtl.sub(base, 0, std.num.min(base.len(), 245)).trim_bytes({ b => b == '-' })
+    if base.len() == 0 { base = "goal" }
+    let taken: Vec<str> = []
+    for row in Db.query("SELECT slug FROM goals", [])? { taken.push(row.text("slug")) }
+    if !taken.contains(base) { return base }
+    let n: i64 = 2
+    while taken.contains("$base-$n") { n += 1 }
+    "$base-$n"
+}
+
+/// "That's 3 of 12."
+priv fn tally(req: artery.Request, id: i64) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let c = open_admin(req)?
+    for row in Db.query("$GOAL WHERE id = ?", [int(id)])? {
+        let d = progress(mut c, row)?
+        return "That's ${text_at(c.r.heap, d, "current_display")} of ${text_at(c.r.heap, d, "target_display")}."
+    }
+    ""
+}
+
+/// Adds one thing done, or with `remove` takes it off again.
+priv fn goal_log(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    if Db.query("SELECT 1 AS n FROM goals WHERE id = ? AND mode = 'items'", [int(id)])?.len() == 0 { return .None }
+    let form = form_of(req)
+    let gone = std.num.parse_i64(field(form, "remove")) ?? 0
+    if gone > 0 {
+        let _ = Db.run("DELETE FROM goal_items WHERE id = ? AND goal_id = ?", [int(gone), int(id)])?
+        return .Some(done(req, form, GOALS_HOME, Outcome { text: "Taken off." }))
+    }
+    let title: str = dtl.truncate_with(field(form, "title").trim(), 512, "")
+    if title.len() == 0 { return .Some(cant(req, form, GOALS_HOME, "Give it a title first.")) }
+    let c = open_admin(req)?
+    let item = Db.run("INSERT INTO goal_items (goal_id, title, creator, date) VALUES (?, ?, ?, ?)", [int(id), text(title), text(dtl.truncate_with(field(form, "creator").trim(), 255, "")), text(day_text(c.today()))])?.last_row_id
+    .Some(done(req, form, GOALS_HOME, Outcome { text: "Logged. ${tally(req, id)?}", undo: "$GOALS_HOME$id/log/", undo_fields: [("remove", "$item")] }))
+}
+
+/// Says whether a post counts: `answer` is yes, no, or ask to be asked again.
+priv fn goal_count(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let post = std.num.parse_i64(field(form, "post")) ?? 0
+    let answer = field(form, "answer")
+    if !["yes", "no", "ask"].to_vec().contains(answer) { return .None }
+    if Db.query("SELECT 1 AS n FROM goals g, posts p WHERE g.id = ? AND g.mode = 'linked_posts' AND p.id = ?", [int(id), int(post)])?.len() == 0 { return .None }
+    let _ = Db.run("DELETE FROM goal_posts WHERE goal_id = ? AND post_id = ?", [int(id), int(post)])?
+    if answer == "ask" { return .Some(done(req, form, GOALS_HOME, Outcome { text: "Put back." })) }
+    let _ = Db.run("INSERT INTO goal_posts (goal_id, post_id, declined) VALUES (?, ?, ?)", [int(id), int(post), int(if answer == "no" { 1 } else { 0 })])?
+    .Some(done(req, form, GOALS_HOME, Outcome { text: if answer == "yes" { "Counted. ${tally(req, id)?}" } else { "Not counted." }, undo: "$GOALS_HOME$id/count/", undo_fields: [("post", "$post"), ("answer", "ask")] }))
+}
+
+// --- The form -------------------------------------------------------------------------------
+
+/// A stored target as it is typed: miles, km, feet, m or minutes for one from Strava.
+priv fn target_typed(x: f64, mode: str, metric: str, units: str) -> str { plain_number(if mode == "strava_best" { in_units(x, metric, units) } else { x }).replace(",", "") }
+
+priv fn target_stored(x: f64, mode: str, metric: str, units: str) -> f64 {
+    let v = x
+    if mode == "strava_best" {
+        if metric == "moving_time" { v = x * 60.0 } else if metric == "elevation" { if units != "metric" { v = x / FEET_PER_METER } } else { v = x * if units == "metric" { 1000.0 } else { METERS_PER_MILE } }
+    }
+    dtl.round_even(v * 1000.0).to_f64() / 1000.0
+}
+
+const GOAL_TEXTS: [str; 11] = ["title", "slug", "note", "mode", "unit", "year", "starts_on", "ends_on", "metric", "order", "is_active"]
+
+priv fn stored_goal(c: Ctx, id: i64) -> Option<Filled> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("""
+        SELECT title, slug, note, mode, unit, COALESCE(CAST(year AS TEXT), '') AS year, COALESCE(starts_on, '') AS starts_on, COALESCE(ends_on, '') AS ends_on, metric, CAST(sort_order AS TEXT) AS "order", iif(is_active, 'on', '') AS is_active,
+          target, kinds, activity_types, COALESCE((SELECT tag FROM tags WHERE id = tag_id), '') AS tag_text,
+          COALESCE((SELECT group_concat(p.slug, char(10)) FROM goal_posts x JOIN posts p ON p.id = x.post_id WHERE x.goal_id = goals.id AND x.declined = 0), '') AS posts_text
+        FROM goals WHERE id = ?
+        """, [int(id)])?
+    if rows.len() == 0 { return .None }
+    let f = Filled { values: [] }
+    let h = dtl.Heap.new()
+    for x in GOAL_TEXTS { f.values.push((x.clone(), rows[0].text(x))) }
+    for x in ["tag_text", "posts_text"] { f.values.push((x.clone(), rows[0].text(x))) }
+    let row = from_row(mut h, rows[0])
+    let target = dtl.number(h, h.get(row, "target") ?? dtl.Value.None)
+    f.values.push(("target", target_typed(target ?? 1.0, rows[0].text("mode"), rows[0].text("metric"), c.setting("activity_units"))))
+    let kinds = from_json(mut h, rows[0].text("kinds"))
+    for i in 0..h.list_len(kinds) { f.values.push(("kinds", h.str_of(h.at(kinds, i)))) }
+    let types: Vec<str> = []
+    let list = from_json(mut h, rows[0].text("activity_types"))
+    for i in 0..h.list_len(list) { types.push(h.str_of(h.at(list, i))) }
+    f.values.push(("activity_types", std.text.join(types, ", ")))
+    let items = Db.query("SELECT id, title, creator, COALESCE(date, '') AS date, url FROM goal_items WHERE goal_id = ? ORDER BY date DESC NULLS LAST, id DESC", [int(id)])?
+    for i in 0..items.len() {
+        f.values.push(("items-$i-id", "${items[i].int("id")}"))
+        for x in ["title", "creator", "date", "url"] { f.values.push(("items-$i-$x", items[i].text(x))) }
+    }
+    // One more, to add one.
+    f.values.push(("items-TOTAL_FORMS", "${items.len() + 1}"))
+    f.values.push(("items-INITIAL_FORMS", "${items.len()}"))
+    .Some(f)
+}
+
+priv fn is_day(s: str) -> bool { s.len() == 10 && dtl.DateTime.parse(s).is_some() }
+
+/// The types someone listed, as Strava spells them. One it doesn't have is a problem of the field.
+priv fn sport_types(mut f: Filled) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in f.of("activity_types").split(",") {
+        let name: str = given.trim()
+        if name.len() == 0 { continue }
+        let found: str = ""
+        for t in SPORT_TYPES.split(" ") { if t.lower() == name.lower() { found = t.clone() } }
+        if found.len() == 0 { f.bad("activity_types", "$name isn't a Strava sport type.") } else if !out.contains(found) { out.push(found) }
+    }
+    out
+}
+
+/// The posts someone listed by slug or address, as ids. The ones that don't exist are a problem of the field.
+priv fn posts_named(mut f: Filled) -> Vec<str> needs { Db } fails { artery.BindingError } {
+    let ids: Vec<str> = []
+    let missing: Vec<str> = []
+    for given in dtl.words_of(f.of("posts_text")) {
+        let path = html.split_url(given).path
+        while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
+        let parts = path.split("/")
+        let rows = Db.query("SELECT id FROM posts WHERE slug = ?", [text(parts[parts.len() - 1])])?
+        if rows.len() == 0 { missing.push(given.clone()) } else if !ids.contains("${rows[0].int("id")}") { ids.push("${rows[0].int("id")}") }
+    }
+    if missing.len() > 0 { f.bad("posts_text", "No post found for: ${std.text.join(missing, ", ")}") }
+    ids
+}
+
+priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let id = given
+    let c = open_admin(req)?
+    let units = c.setting("activity_units")
+    let stored = Filled { values: [("mode", "items"), ("year", "${date_of(c.today()).year}"), ("order", "0"), ("is_active", "on"), ("items-TOTAL_FORMS", "1"), ("items-INITIAL_FORMS", "0")] }
+    if id > 0 { if stored_goal(c, id)? is .Some(x) { stored = x } else { return .None } }
+    let name = stored.of("title")
+    if req.method != "POST" { return .Some(show_goal(req, mut c, id, name, stored)?) }
+
+    let f = Filled { values: [] }
+    for x in form_of(req) { f.values.push((x.0.clone(), if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
+    let mode = f.of("mode")
+    let metric = f.of("metric")
+    if f.of("title").len() == 0 { f.bad("title", "Say what you want to do.") }
+    if dtl.chars(f.of("title")).len() > 255 { f.bad("title", "Use at most 255 characters.") }
+    if dtl.chars(f.of("unit")).len() > 32 { f.bad("unit", "Use at most 32 characters.") }
+    let why = slug_problem(f.of("slug"))
+    if why.len() == 0 && f.of("slug").len() > 0 && Db.query("SELECT 1 AS n FROM goals WHERE slug = ? AND id <> ?", [text(f.of("slug")), int(id)])?.len() > 0 { why = "Another goal has this name." }
+    if why.len() > 0 { f.bad("slug", why) }
+    let known = false
+    for m in MODES { if m.0 == mode { known = true } }
+    if !known { f.bad("mode", "Choose how it counts.") }
+    let target = (try std.num.parse_f64(f.of("target"))).ok() ?? 0.0
+    if !(target >= 0.001 && target < 1000000000.0) { f.bad("target", "Enter a number above zero.") }
+    let year = std.num.parse_i64(f.of("year")) ?? 0
+    let first = f.of("starts_on")
+    let last = f.of("ends_on")
+    for x in ["starts_on", "ends_on"] { if f.of(x).len() > 0 && !is_day(f.of(x)) { f.bad(x, "Enter a valid date.") } }
+    if f.of("year").len() > 0 && (year < 1970 || year > 9998) { f.bad("year", "Enter a four-digit year.") }
+    let whole = f.of("year").len() > 0 && first.len() + last.len() == 0 || f.of("year").len() == 0 && first.len() > 0 && last >= first
+    if !whole { f.bad("__all__", "Set a year, or a start date and an end date that isn't before it.") }
+    let order = (try std.num.parse_i64(if f.of("order").len() > 0 { f.of("order") } else { "0" })).ok()
+    if order.is_none() { f.bad("order", "Enter a whole number.") }
+    let kinds = all_of(f.values, "kinds")
+    for k in kinds { if kind_label(k) == k { f.bad("kinds", "Choose from the list.") } }
+    if mode == "post_kinds" && kinds.len() == 0 { f.bad("kinds", "Pick at least one kind of post to count.") }
+    let measured = false
+    for m in METRICS { if m.0 == metric { measured = true } }
+    if !measured || mode == "strava_best" && metric.len() == 0 { f.bad("metric", "Pick what to measure.") }
+    let types = sport_types(mut f)
+    let posts = posts_named(mut f)?
+    let tag = dtl.slugify(f.of("tag_text"))
+    if f.of("tag_text").len() > 0 && tag.len() == 0 || tag.len() > 64 { f.bad("tag_text", "Enter a tag with letters or numbers, up to 64 of them.") }
+    let count = row_count(f, "items")
+    for i in 0..count {
+        if f.of("items-$i-DELETE").len() > 0 { continue }
+        let any = f.of("items-$i-id").len() > 0
+        for x in ["creator", "date", "url"] { if f.of("items-$i-$x").len() > 0 { any = true } }
+        if any && f.of("items-$i-title").len() == 0 { f.bad("items-$i-title", "Give it a title.") }
+        if dtl.chars(f.of("items-$i-title")).len() > 512 { f.bad("items-$i-title", "Use at most 512 characters.") }
+        if f.of("items-$i-date").len() > 0 && !is_day(f.of("items-$i-date")) { f.bad("items-$i-date", "Enter a valid date.") }
+        if f.of("items-$i-url").len() > 0 && !html.is_web(f.of("items-$i-url")) { f.bad("items-$i-url", "Enter a valid URL.") }
+    }
+    if f.problems.len() > 0 { return .Some(show_goal(req, mut c, id, name, f)?) }
+
+    let slug = if f.of("slug").len() > 0 { f.of("slug") } else { free_goal_slug(f.of("title"))? }
+    if tag.len() > 0 { let _ = Db.run("INSERT OR IGNORE INTO tags (tag) VALUES (?)", [text(tag)])? }
+    // The number on the form was rounded. If nobody touched it, the stored one stays.
+    let same = id > 0
+    for x in ["mode", "metric", "target"] { if f.of(x) != stored.of(x) { same = false } }
+    let exact = artery.Value.Real { value: target_stored(target, mode, metric, units) }
+    let values: Vec<artery.Value> = [text(f.of("title")), text(slug), text(f.of("note")), text(mode), exact, text(f.of("unit")), if year > 0 { int(year) } else { artery.Value.Null }, text(first), text(last), text(tag), text(text_array(kinds)), text(metric), text(text_array(types)), int(order ?? 0), flag(f, "is_active")]
+    if id == 0 {
+        id = Db.run("""
+            INSERT INTO goals (title, slug, note, mode, target, unit, year, starts_on, ends_on, tag_id, kinds, metric, activity_types, sort_order, is_active)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), (SELECT id FROM tags WHERE tag = ?), ?, ?, ?, ?, ?)
+            """, values)?.last_row_id
+    } else {
+        values.push(int(if same { 1 } else { 0 }))
+        values.push(int(id))
+        let _ = Db.run("""
+            UPDATE goals SET title = ?1, slug = ?2, note = ?3, mode = ?4, target = iif(?16, target, ?5), unit = ?6, year = ?7, starts_on = NULLIF(?8, ''), ends_on = NULLIF(?9, ''),
+              tag_id = (SELECT id FROM tags WHERE tag = ?10), kinds = ?11, metric = ?12, activity_types = ?13, sort_order = ?14, is_active = ?15 WHERE id = ?17
+            """, values)?
+    }
+    let picked = text(array(posts))
+    let _ = Db.run("DELETE FROM goal_posts WHERE goal_id = ? AND declined = 0 AND post_id NOT IN (SELECT value FROM json_each(?))", [int(id), picked.clone()])?
+    let _ = Db.run("INSERT OR IGNORE INTO goal_posts (goal_id, post_id, declined) SELECT ?, value, 0 FROM json_each(?)", [int(id), picked])?
+    for i in 0..count {
+        let item = std.num.parse_i64(f.of("items-$i-id")) ?? 0
+        let title = f.of("items-$i-title")
+        if f.of("items-$i-DELETE").len() > 0 { let _ = Db.run("DELETE FROM goal_items WHERE id = ? AND goal_id = ?", [int(item), int(id)])? }
+        else if title.len() > 0 {
+            let its: Vec<artery.Value> = [text(title), text(dtl.truncate_with(f.of("items-$i-creator"), 255, "")), text(f.of("items-$i-date")), text(f.of("items-$i-url")), int(id)]
+            if item > 0 { its.push(int(item)) }
+            let _ = Db.run(if item > 0 { "UPDATE goal_items SET title = ?, creator = ?, date = NULLIF(?, ''), url = ? WHERE goal_id = ? AND id = ?" } else { "INSERT INTO goal_items (title, creator, date, url, goal_id) VALUES (?, ?, NULLIF(?, ''), ?, ?)" }, its)?
+        }
+    }
+    .Some(done(req, [], "$GOALS_HOME$id/", Outcome { text: "Goal saved." }))
+}
+
+priv fn show_goal(req: artery.Request, mut c: Ctx, id: i64, name: str, f: Filled) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let metric = c.setting("activity_units") == "metric"
+    let form = c.r.heap.dict()
+    if f.problems.len() > 0 { show_problems(mut c, form, f) }
+    let general: str = ""
+    for p in f.problems { if p.0 == "__all__" { general.push("<li>${dtl.escape(p.1)}</li>") } }
+    let shown = c.r.heap.safe(if general.len() > 0 { "<ul class=\"errorlist nonfield\">$general</ul>" } else { "" })
+    c.r.heap.set(form, "non_field_errors", shown)
+    let hint: str = "The number is in ${if metric { "km" } else { "miles" }} for distance, minutes for moving time, ${if metric { "meters" } else { "feet" }} for elevation."
+    // (name, label, hint, widget)
+    let all: Vec<(str, str, str, str)> = [
+        ("title", "Title", "", input("text", "title", f.of("title"), " maxlength=\"255\" required")),
+        ("target", "Target", "", input("number", "target", f.of("target"), " step=\"any\" min=\"0\" required")),
+        ("unit", "Unit", "", input("text", "unit", f.of("unit"), " maxlength=\"32\"")),
+        ("metric", "Metric", hint, select("metric", f.of("metric"), list_of(METRICS))),
+        ("activity_types", "Activity types", "Strava sport types separated by commas, like Run, TrailRun. Blank means any.", input("text", "activity_types", f.of("activity_types"), " list=\"sport-type-options\"")),
+        ("tag_text", "Tag", "Live posts with this tag count when they were published in the goal's period.", input("text", "tag_text", f.of("tag_text"), " maxlength=\"64\"")),
+        ("posts_text", "Picked posts", "Post URLs or slugs, one per line. These count whatever their date.", text_area("posts_text", f.of("posts_text"), " rows=\"4\"")),
+        ("note", "Note", "", text_area("note", f.of("note"), " rows=\"2\"")),
+        ("year", "Year", "", input("number", "year", f.of("year"), " min=\"1970\" max=\"9998\"")),
+        ("starts_on", "Starts on", "", input("date", "starts_on", f.of("starts_on"), "")),
+        ("ends_on", "Ends on", "", input("date", "ends_on", f.of("ends_on"), "")),
+        ("order", "Order", "", input("number", "order", f.of("order"), "")),
+        ("slug", "Slug", "", input("text", "slug", f.of("slug"), " maxlength=\"255\"")),
+        ("is_active", "Is active", "", checkbox("is_active", f.of("is_active").len() > 0, "")),
+    ]
+    for x in all {
+        show_field(mut c, form, f, x.0, x.1, x.3)
+        if c.r.heap.get(form, x.0) is .Some(d) { set_text(mut c.r.heap, d, "help_text", x.2.clone()) }
+    }
+    choices_field(mut c, form, f, "mode", "Mode", "radio", list_of(MODES))
+    choices_field(mut c, form, f, "kinds", "Kinds of post", "checkbox", list_of(KINDS))
+    let instance = c.r.heap.dict()
+    set_text(mut c.r.heap, instance, "title", name.clone())
+    c.r.heap.set(form, "instance", instance)
+    c.r.set("form", form)
+
+    let rows: Vec<dtl.Value> = []
+    let bad: i64 = 0
+    for p in f.problems { if p.0.starts_with("items-") { bad += 1 } }
+    for i in 0..row_count(f, "items") {
+        let row = c.r.heap.dict()
+        let start: str = "items-$i"
+        let item = f.of("$start-id")
+        for x in [("title", "Title", "text", " maxlength=\"512\""), ("creator", "Creator", "text", " maxlength=\"255\""), ("date", "Date", "date", ""), ("url", "Link", "url", " placeholder=\"https://\"")] {
+            let full: str = "$start-${x.0}"
+            show_field(mut c, row, f, full, x.1, input(x.2, full, f.of(full), x.3))
+            if c.r.heap.get(row, full) is .Some(d) { c.r.heap.set(row, x.0, d) }
+        }
+        let hidden = c.r.heap.safe(input("hidden", "$start-id", item, ""))
+        c.r.heap.set(row, "id", hidden)
+        if item.len() > 0 {
+            let of = c.r.heap.dict()
+            set_text(mut c.r.heap, of, "pk", item)
+            c.r.heap.set(row, "instance", of)
+        }
+        let remove = c.r.heap.safe(checkbox("$start-DELETE", f.of("$start-DELETE").len() > 0, ""))
+        c.r.heap.set(row, "DELETE", remove)
+        rows.push(row)
+    }
+    let set = c.r.heap.dict()
+    let list = c.r.heap.list(move rows)
+    c.r.heap.set(set, "__iter__", list)
+    c.r.heap.set(set, "total_error_count", dtl.Value.Int(bad))
+    let counts = c.r.heap.safe("${input("hidden", "items-TOTAL_FORMS", "${row_count(f, "items")}", "")}${input("hidden", "items-INITIAL_FORMS", f.of("items-INITIAL_FORMS"), "")}")
+    c.r.heap.set(set, "management_form", counts)
+    c.r.set("formset", set)
+    c.r.set("goal_id", if id > 0 { dtl.Value.Int(id) } else { dtl.Value.None })
+    let types: Vec<str> = []
+    for t in SPORT_TYPES.split(" ") { types.push(t.clone()) }
+    let sports = from_json(mut c.r.heap, text_array(types))
+    c.r.set("sport_types", sports)
+    show(req, mut c, "site_admin/goals/edit.html", GOALS_HOME)?
+}

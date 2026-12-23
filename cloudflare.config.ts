@@ -15,6 +15,8 @@ export default defineConfig({
 			// Comments need this and two secrets, which are set on the Worker and never here:
 			// TURNSTILE_SECRET_KEY and AKISMET_API_KEY.
 			...(process.env.TURNSTILE_SITE_KEY ? { TURNSTILE_SITE_KEY: bindings.text(process.env.TURNSTILE_SITE_KEY) } : {}),
+			// Where your Forgejo is, for projects. FORGEJO_TOKEN and GITHUB_TOKEN are secrets for private repos and higher limits.
+			...(process.env.FORGEJO_URL ? { FORGEJO_URL: bindings.text(process.env.FORGEJO_URL) } : {}),
 			// Only for checks: a server on this machine that stands in for every other site.
 			...(process.env.ICHOR_PRETEND
 				? {
@@ -22,6 +24,8 @@ export default defineConfig({
 						TURNSTILE_SITE_KEY: bindings.text("site-key"),
 						TURNSTILE_SECRET_KEY: bindings.text("turnstile-secret"),
 						AKISMET_API_KEY: bindings.text("akismet-key"),
+						FORGEJO_URL: bindings.text("https://git.example.com"),
+						FORGEJO_TOKEN: bindings.text("forgejo-token"),
 					}
 				: {}),
 		},

@@ -1,0 +1,141 @@
+/// GitHub and Forgejo, read only. Both work without a token for public repos. What goes wrong is
+/// shown in the admin, so it never says more than which forge and why.
+namespace ichor
+
+pub struct Repo {
+    /// github, forgejo, or "" for a server this site can't read from.
+    forge: str
+    /// owner/name
+    name: str
+    url: str
+}
+
+/// What someone typed for a repo: an address, an SSH address, or owner/name, which means GitHub.
+pub fn parse_repo(typed: str, forgejo: str) -> Option<Repo> {
+    let s: str = typed.trim()
+    if s.ends_with("/") { s = dtl.sub(s, 0, s.len() - 1) }
+    if s.starts_with("git@") && s.contains(":") {
+        let colon = (try s.find(":")).ok() ?? 0
+        s = "https://${dtl.sub(s, 4, colon)}/${dtl.sub(s, colon + 1, s.len())}"
+    }
+    let parts = s.split("/")
+    if parts.len() == 2 && !parts[0].contains(".") { s = "https://github.com/$s" }
+    if !s.contains("://") { s = "https://$s" }
+    let u = html.split_url(s)
+    let host = u.host()
+    if (u.scheme != "http" && u.scheme != "https") || !host.contains(".") || u.netloc.contains("@") || dtl.words_of(s).len() != 1 { return .None }
+    let forge: str = if host == "github.com" || host == "www.github.com" { "github" } else if forgejo.len() > 0 && host == host_of(forgejo) { "forgejo" } else { "" }
+    if forge.len() == 0 { return .Some(Repo { forge, name: "", url: "${u.scheme}://${u.netloc}${u.path}" }) }
+    let names: Vec<str> = []
+    for x in u.path.split("/") { if x.len() > 0 { names.push(x.clone()) } }
+    if names.len() < 2 { return .None }
+    if names[1].ends_with(".git") { names[1] = dtl.sub(names[1], 0, names[1].len() - 4) }
+    for i in 0..2u64 {
+        if names[i].len() == 0 || names[i].starts_with("..") { return .None }
+        for b in std.bytes.of_str(names[i]) { if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-') { return .None } }
+    }
+    let name: str = "${names[0]}/${names[1]}"
+    .Some(Repo { forge, name, url: "https://${u.netloc}/$name" })
+}
+
+pub fn forgejo_url() -> str needs { artery.Vars } {
+    let s: str = artery.Vars.get("FORGEJO_URL") ?? ""
+    if s.ends_with("/") { dtl.sub(s, 0, s.len() - 1) } else { s }
+}
+
+pub struct Forge {
+    label: str
+    base: str
+    /// The Authorization header, or "".
+    auth: str
+}
+
+pub fn forge_for(name: str) -> Option<Forge> needs { artery.Vars } {
+    if name == "github" {
+        let token = artery.Vars.get("GITHUB_TOKEN") ?? ""
+        return .Some(Forge { label: "GitHub", base: "https://api.github.com", auth: if token.len() > 0 { "Bearer $token" } else { "" } })
+    }
+    let at = forgejo_url()
+    if name != "forgejo" || at.len() == 0 { return .None }
+    let token = artery.Vars.get("FORGEJO_TOKEN") ?? ""
+    .Some(Forge { label: "Forgejo", base: "$at/api/v1", auth: if token.len() > 0 { "token $token" } else { "" } })
+}
+
+/// Asks the API. The answer goes on the heap; an error is why there is none.
+pub fn Forge.get(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, str> needs { artery.Fetch } {
+    let req = artery.Request { method: "GET", url: "${f.base}$path" }
+    req.headers.set("accept", "application/json")
+    if f.auth.len() > 0 { req.headers.set("authorization", f.auth) }
+    let page = ask(req)
+    if page.problem.len() > 0 { return .Err("Couldn't reach ${f.label}.") }
+    if page.status == 429 || page.status == 403 && page.headers.get("x-ratelimit-remaining") == .Some("0") { return .Err("${f.label}'s rate limit is used up. Try again later.") }
+    if page.status == 404 { return .Err("${f.label} has no such repository, commit or release, or it is private.") }
+    if page.status != 200 { return .Err("${f.label} answered with status ${page.status}.") }
+    let v = from_json(mut h, page.body)
+    if v is .None { return .Err("${f.label} sent something that isn't JSON, or too much of it.") }
+    .Ok(v)
+}
+
+const MAX_LOGO: u64 = 1048576
+const LOGO_NAMES: [str; 3] = ["logo", "icon", "favicon"]
+const LOGO_TYPES: [str; 3] = ["svg", "png", "webp"]
+
+/// The kind of logo some bytes are, by what is in them, or "". An SVG is text with its element near the start.
+pub fn logo_extension(b: Vec<u8>) -> str {
+    let kind = image_extension(b)
+    if kind == "png" || kind == "webp" || kind == "jpg" { return kind }
+    if b.len() == 0 || kind.len() > 0 || find_bytes(b, "\0", 0).is_some() { return "" }
+    let start: str = lossy_text(b[0..std.num.min(b.len(), 4096)].to_vec()).trim()
+    if start.starts_with("<") && start.contains("<svg") && !start.lower().contains("<html") { "svg" } else { "" }
+}
+
+/// The logo in a repo: its bytes and kind, nothing when no file looks like one, or what went wrong.
+pub fn Forge.logo(f: Forge, repo: str, branch: str) -> Result<Option<(Vec<u8>, str)>, str> needs { artery.Fetch } {
+    let h = dtl.Heap.new()
+    let tree: dtl.Value = dtl.Value.None
+    match f.get(mut h, "/repos/$repo/git/trees/${dtl.quote(branch, "")}?recursive=1") {
+        .Ok(v) => { tree = h.get(v, "tree") ?? dtl.Value.None }
+        .Err(why) => return .Err(why),
+    }
+    // The best name wins, then the best type, then the one nearest the top.
+    let best: u64 = 1000000
+    let sha: str = ""
+    for i in 0..h.list_len(tree) {
+        let item = h.at(tree, i)
+        if text_at(h, item, "type") != "blob" { continue }
+        let path = text_at(h, item, "path").lower()
+        let steps = path.split("/")
+        for n in 0..3u64 { for t in 0..3u64 {
+            let score = n * 100000 + t * 10000 + std.num.min(steps.len(), 9999)
+            if steps[steps.len() - 1] != "${LOGO_NAMES[n]}.${LOGO_TYPES[t]}" || score >= best { continue }
+            if h.get(item, "size") is .Some(.Int(size)) { if size < 1 || size > MAX_LOGO.to_i64() { continue } }
+            best = score
+            sha = text_at(h, item, "sha")
+        } }
+    }
+    if sha.len() == 0 { return .Ok(.None) }
+    match f.get(mut h, "/repos/$repo/git/blobs/${dtl.quote(sha, "")}") {
+        .Ok(v) => {
+            let packed: str = text_at(h, v, "content").replace("\n", "").replace("\r", "")
+            let got = (try std.enc.base64_decode_vec(packed, .Standard)).ok()
+            if got is .Some(bytes) {
+                let kind = logo_extension(bytes)
+                if bytes.len() > MAX_LOGO || kind.len() == 0 { return .Ok(.None) }
+                return .Ok(.Some((bytes.clone(), kind)))
+            }
+            .Err("${f.label} sent an unexpected answer.")
+        }
+        .Err(why) => .Err(why),
+    }
+}
+
+test "what someone types for a repo" {
+    let own: str = "https://git.example.com"
+    for x in [("me/soup", "github", "me/soup"), ("github.com/me/soup.git", "github", "me/soup"), ("git@git.example.com:me/soup.git", "forgejo", "me/soup"),
+        ("https://git.example.com/me/soup/src/branch/main", "forgejo", "me/soup"), ("https://gitlab.com/me/x/", "", "")] {
+        if parse_repo(x.0, own) is .Some(r) { assert r.forge == x.1 && r.name == x.2 } else { assert false }
+    }
+    for bad in ["", "soup", "not a repo", "https://github.com/me", "https://github.com/me/..", "ftp://github.com/a/b", "https://me:pw@github.com/a/b"] { assert parse_repo(bad, own).is_none() }
+    // Without a Forgejo its address is only an address.
+    if parse_repo("https://git.example.com/me/soup", "") is .Some(r) { assert r.forge == "" }
+}
