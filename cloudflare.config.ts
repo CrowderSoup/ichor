@@ -16,6 +16,11 @@ export default defineConfig({
 		// Without a domain it is only at its workers.dev address, and with one it is only there.
 		...(domains.length ? { domains } : {}),
 		workersDev: domains.length === 0,
+		// Addresses of single versions would stay open next to the domain.
+		previewUrls: false,
+		// A page asks the database up to eighteen things, one after the other, so it is made next to it and not next to
+		// the reader. Los Angeles is where D1 put the database; ICHOR_PLACEMENT is for one that is elsewhere.
+		placement: { region: process.env.ICHOR_PLACEMENT || "gcp:us-west2" },
 		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
 		env: {
 			DB: bindings.d1({ name: "ichor", id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),

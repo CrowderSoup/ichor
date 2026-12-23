@@ -8,8 +8,12 @@ plan allows, and loading a few hundred thousand visits writes more rows than its
 
 ## The first time
 
+If your shell sets `CLOUDFLARE_API_TOKEN`, for Terraform say, `cf` and `wrangler` use that instead of your sign-in, and it may
+not be allowed to deploy. `unset CLOUDFLARE_API_TOKEN` first, in that shell.
+
+
 1. Sign in, with both, since loading goes through Wrangler: `npx cf auth login` and `npx wrangler login`.
-2. Make the database and the bucket. The names matter.
+2. Make the database and the bucket. The names matter. (For crowdersoup.com, Terraform in `crowder-cloud` made them.)
 
        npx cf d1 create --name ichor
        npx cf r2 buckets create --name ichor-files
@@ -32,7 +36,8 @@ plan allows, and loading a few hundred thousand visits writes more rows than its
 
        npx cf d1 query "$ICHOR_D1_ID" --sql "$(node tools/owner_key.mjs --sql)"
 
-8. Look around at the `workers.dev` address: pages, the admin, a draft, an upload. `npx wrangler tail ichor` shows errors.
+8. Give a new address five minutes to be known everywhere; until then it sometimes answers 404. The minutely work can take
+   a quarter of an hour to begin. Then look around at the `workers.dev` address: pages, the admin, a draft, an upload. `npx wrangler tail ichor` shows errors.
    Sending webmentions is off. Mastodon and Strava can wait, since they come back to the address they were connected at.
 
 ## Moving the domain
