@@ -4,6 +4,10 @@ namespace ichor
 const BOTS: str = "/admin/numbers/bots/"
 
 /// Never counted: the admin, and what machines call.
+/// So many new names of browsers and bots are kept in a day.
+const NEW_NAMES: i64 = 2000
+const OTHER_NAMES: str = "(one of too many new names in a day)"
+
 const UNTRACKED: str = "path NOT GLOB '/admin*' AND path NOT GLOB '/analytics*' AND path NOT GLOB '/mcp*' AND path NOT GLOB '/strava/webhook*'"
 
 const COMMON_BOTS: str = "(?i)(bot|spider|crawl|slurp|fetcher|feed|rss|archive|curl|wget|python-|httpx|go-http-client|okhttp|java/|libwww|scrapy|headless|mastodon|misskey|akkoma|friendica|gptbot|claude|perplexity|monitor|preview)"
@@ -30,7 +34,7 @@ pub fn note_visit(req: artery.Request) -> artery.Response needs { Db, artery.Req
     if known.len() == 0 || known[0].text("standing") == "ignored" { return done }
     let bot = known[0].text("standing") != "trusted" && is_bot(known[0].text("rule"), name)
     let agent = known[0].int("agent")
-    if agent == 0 { agent = Db.query("INSERT INTO agents (name) VALUES (?) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id", [text(name)])?[0].int("id") }
+    if agent == 0 { agent = new_agent(name)? }
     let address = text_at(h, v, "address")
     let visitor: str = if address.len() == 0 { "" } else { dtl.sub(sha256_hex(std.bytes.of_str("visitor:${known[0].text("secret")}:$address")), 0, 16) }
     let country = text_at(h, v, "country")
@@ -38,6 +42,13 @@ pub fn note_visit(req: artery.Request) -> artery.Response needs { Db, artery.Req
         text(dtl.truncate_with(path, 512, "")), text(dtl.truncate_with(text_at(h, v, "referrer"), 1000, "")), int(agent), text(visitor), text(if country.len() == 2 { country } else { "" }), int(number_at(h, v, "status")), int(if bot { 1 } else { 0 }),
     ])?
     done
+}
+
+/// The number of what a browser calls itself, if it is new. Anyone can make up names, and each is kept, so after
+/// many new ones in a day the others share one. Names count up, so nothing has to go through them all for that.
+priv fn new_agent(name: str) -> i64 needs { Db } fails { artery.BindingError } {
+    let many = Db.query("SELECT COALESCE((SELECT MAX(id) FROM agents), 0) - COALESCE((SELECT id FROM agents WHERE first_seen < date('now') ORDER BY first_seen DESC, id DESC LIMIT 1), 0) >= $NEW_NAMES AS yes", [])?[0].int("yes") == 1
+    Db.query("INSERT INTO agents (name, first_seen) VALUES (?, date('now')) ON CONFLICT (name) DO UPDATE SET name = excluded.name RETURNING id", [text(if many { OTHER_NAMES } else { name })])?[0].int("id")
 }
 
 /// Deletes visits that are older than the owner wants. Whether there may be more.

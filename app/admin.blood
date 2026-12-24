@@ -169,7 +169,7 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
 }
 
 /// Shows a screen that is part of a tab, by that tab's address.
-pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let on = sections(c)?
     let place: str = ""
     for t in TABS { if t.2 == tab { place = t.0.clone() } }
@@ -187,7 +187,7 @@ pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Resp
         if hidden && p.0 != place { continue }
         let d = c.r.heap.dict()
         let icon: str = "site_admin/icons/${p.0}.svg"
-        c.prepare(icon)?
+        c.loaded.also.push(icon.clone())
         for x in [("key", p.0.clone()), ("label", p.1.clone()), ("url", first_tab(p.0)), ("icon", icon)] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
         c.r.heap.set(d, "below_line", dtl.Value.Bool(p.2))
         let shown: Vec<dtl.Value> = []
@@ -244,7 +244,7 @@ priv fn admin_bar(req: artery.Request) -> artery.Response needs { Db, Files, art
 /// Posts, pages and projects by name, for the palette.
 priv fn find_anything(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
-    if dtl.chars(query).len() < 2 { return private_json(200, "{\"results\": []}") }
+    if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
     // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
     let like = text(query)
     let out: Vec<str> = []
@@ -277,7 +277,7 @@ priv fn section_list(req: artery.Request) -> artery.Response needs { Db, Files, 
         let s = c.r.heap.dict()
         for x in [("key", SECTIONS[i].0.clone()), ("label", SECTIONS[i].1.clone()), ("pitch", SECTIONS[i].2.clone())] { set_text(mut c.r.heap, s, x.0, x.1.clone()) }
         let place = c.r.heap.dict()
-        c.prepare("site_admin/icons/${SECTIONS[i].0}.svg")?
+        c.loaded.also.push("site_admin/icons/${SECTIONS[i].0}.svg")
         set_text(mut c.r.heap, place, "icon", "site_admin/icons/${SECTIONS[i].0}.svg")
         set_text(mut c.r.heap, place, "url", first_tab(SECTIONS[i].0))
         c.r.heap.set(s, "place", place)

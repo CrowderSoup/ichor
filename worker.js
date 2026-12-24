@@ -6,7 +6,7 @@ import { FOR, guard, isForAnyone, keepFor } from "./edge.js";
 import { isPublic } from "./public_address.js";
 import { readAhead } from "./read_ahead.js";
 import { bounded } from "./size.js";
-import { isCounted, visitOf } from "./visit.js";
+import { isFlood, isCounted, visitOf } from "./visit.js";
 
 const MAX_BYTES = 2_000_000;
 const TIMEOUT = 10_000;
@@ -122,6 +122,7 @@ async function work(env, ctx, { most, spare = false }) {
 
 /** Tells the app that someone came by. What goes wrong with that is only logged: the page is out. */
 async function visited(visit, env, ctx) {
+	if (isFlood(visit.address)) return;
 	try {
 		await app.fetch(new Request("https://ichor.internal/_ichor/visit", { method: "POST", body: JSON.stringify(visit) }), env, ctx);
 	} catch (error) {

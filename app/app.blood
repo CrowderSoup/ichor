@@ -69,7 +69,6 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/collect/forge" => { if posted { return forge_hook(req)? } }
         "/mastodon/auth/start/" | "/mastodon/auth/callback/" => return mastodon_auth(req)?,
         "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
-        "/strava/webhook/" => return strava_hook(req)?,
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
         "/indieauth/callback" => { if !posted { return visitor_callback(req)? } }
@@ -78,6 +77,7 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         "/.well-known/oauth-protected-resource/mcp" => { if !posted { return resource_metadata(req, false)? } }
         _ => {}
     }
+    if req.path().starts_with(HOOK) { return strava_hook(req)? }
     if req.path() == "/admin" { return moved(302, "/admin/") }
     if req.path().starts_with("/admin/") { return admin(req)? }
     if posted {
@@ -196,7 +196,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     not_found(mut c)?
 }
 
-priv fn a_post(req: artery.Request, mut c: Ctx, slug: str) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn a_post(req: artery.Request, mut c: Ctx, slug: str) -> artery.Response needs { Files, Db, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let said = say_thanks(req, mut c)
     let res = post_page(mut c, slug, CommentForm {})?
     if said {

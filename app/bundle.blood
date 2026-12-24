@@ -45,7 +45,7 @@ pub fn path_issue(path: str) -> Option<Issue> {
         if part.starts_with(".") { hidden = true }
     }
     if !safe { return .Some(Issue { code: "unsafe_path", message: "Unsafe theme path: ${quoted(path)}.", field: path.clone() }) }
-    if dtl.chars(path).len() > MAX_PATH_LENGTH { return .Some(Issue { code: "path_too_long", message: "$path is longer than $MAX_PATH_LENGTH characters.", field: path.clone() }) }
+    if dtl.char_count(path) > MAX_PATH_LENGTH { return .Some(Issue { code: "path_too_long", message: "$path is longer than $MAX_PATH_LENGTH characters.", field: path.clone() }) }
     if hidden { return .Some(Issue { code: "hidden_path", message: "$path has a name starting with a dot.", field: path.clone() }) }
     if path != META && !is_template(path) && !path.starts_with("static/") {
         return .Some(Issue { code: "path_location", message: "$path must be theme.json or be under templates/ or static/.", field: path.clone() })

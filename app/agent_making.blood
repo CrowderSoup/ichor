@@ -107,7 +107,7 @@ priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.Bind
     let address: str = if who.has("repo_url") || is_new { who.arg("repo_url").trim() } else { rows[0].text("repo_url") }
     if (forge.len() > 0) != (repo.len() > 0) { f.bad("__all__", "Set both the forge and the repository, or neither.") }
     let parts = repo.split("/")
-    if repo.len() > 0 && (parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || dtl.words_of(repo).len() != 1) { f.bad("repo_name", "It must be owner/name.") }
+    if repo.len() > 0 && (parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || dtl.word_count(repo) != 1) { f.bad("repo_name", "It must be owner/name.") }
     if address.len() > 0 && !html.is_web(address) { f.bad("repo_url", "Enter a valid URL.") }
     let other = repo_taken(Repo { forge: forge.clone(), name: repo.clone(), url: address.clone() }, id)?
     if other.len() > 0 { f.bad("__all__", other) }
@@ -314,8 +314,8 @@ priv fn tool_add_goal_item(req: artery.Request, who: Caller) -> str needs { Db, 
     let title: str = who.arg("title").trim()
     let creator: str = who.arg("creator").trim()
     if title.len() == 0 { fail Refused { message: "title must not be empty." } }
-    if dtl.chars(title).len() > 512 { fail Refused { message: "title must be at most 512 characters." } }
-    if dtl.chars(creator).len() > 255 { fail Refused { message: "creator must be at most 255 characters." } }
+    if dtl.char_count(title) > 512 { fail Refused { message: "title must be at most 512 characters." } }
+    if dtl.char_count(creator) > 255 { fail Refused { message: "creator must be at most 255 characters." } }
     if who.arg("date").len() > 0 && !is_day(who.arg("date")) { fail Refused { message: "date must be an ISO date (YYYY-MM-DD)." } }
     if who.arg("url").len() > 0 && !html.is_web(who.arg("url")) { fail Refused { message: "url: Enter a valid URL." } }
     let item = Db.run("INSERT INTO goal_items (goal_id, title, creator, date, url) VALUES (?, ?, ?, NULLIF(?, ''), ?)", [int(goal.int("id")), text(title), text(creator), text(who.arg("date")), text(who.arg("url"))])?.last_row_id

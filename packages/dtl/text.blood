@@ -5,9 +5,18 @@ namespace dtl
 pub fn code(c: std.text.Char) -> u32 { c }
 
 pub fn chars(s: str) -> Vec<u32> {
-    let out: Vec<u32> = []
+    let out: Vec<u32> = Vec.with_capacity(s.len())
     for c in s.chars() { out.push(code(c)) }
     out
+}
+
+/// How many characters a text has.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    // Every byte but those that continue a character.
+    let bytes: [u8] = s
+    for b in bytes { if b < 128 || b >= 192 { n += 1 } }
+    n
 }
 
 pub fn from_chars(c: Vec<u32>, from: u64, to: u64) -> str {
@@ -18,24 +27,23 @@ pub fn from_chars(c: Vec<u32>, from: u64, to: u64) -> str {
 
 pub fn escape(s: str) -> str {
     let out: str = std.text.with_capacity(s.len() + 16)
+    push_escaped(mut out, s)
+    out
+}
+
+/// Adds text to a page, escaped.
+pub fn push_escaped(mut out: str, s: str) {
+    let b: [u8] = s
     let start: u64 = 0
-    for i in 0..s.len() {
-        let as_entity: str = match s.byte(i) {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            '\'' => "&#x27;",
-            _ => "",
-        }
-        if as_entity.len() > 0 {
-            out.push(s[start..i])
-            out.push(as_entity)
-            start = i + 1
-        }
+    for i in 0..b.len() {
+        let c = b[i]
+        // All five are below this, and most of what is written isn't.
+        if c > '>' || (c != '&' && c != '<' && c != '>' && c != '"' && c != '\'') { continue }
+        out.push(s[start..i])
+        out.push(match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", _ => "&#x27;" })
+        start = i + 1
     }
     out.push(s[start..s.len()])
-    out
 }
 
 pub fn unescape(s: str) -> str {
@@ -90,15 +98,54 @@ pub fn normalize_newlines(s: str) -> str { s.replace("\r\n", "\n").replace("\r",
 
 pub fn words_of(s: str) -> Vec<str> {
     let out: Vec<str> = []
-    let word: str = ""
-    for c in s.chars() {
-        if std.text.is_whitespace(c) {
-            if word.len() > 0 { out.push(word.clone()) }
-            word = ""
-        } else { word.push_scalar(c) }
+    let at: u64 = 0
+    while next_word(s, at) is .Some(w) {
+        out.push(sub(s, w.0, w.1))
+        at = w.1
     }
-    if word.len() > 0 { out.push(word) }
     out
+}
+
+/// How many words a text has.
+pub fn word_count(s: str) -> u64 {
+    let n: u64 = 0
+    let inside = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let size: u64 = if b > 32 && b < 128 { 0 } else { space_at(s, i) }
+        if size > 0 {
+            inside = false
+            i += size
+            continue
+        }
+        if !inside { n += 1 }
+        inside = true
+        i += if b < 128 { 1 } else { std.text.scalar_len(b) }
+    }
+    n
+}
+
+/// Where the first word at or after `from` starts and ends.
+priv fn next_word(s: str, from: u64) -> Option<(u64, u64)> {
+    let i = from
+    while i < s.len() {
+        let size = space_at(s, i)
+        if size == 0 { break }
+        i += size
+    }
+    if i >= s.len() { return .None }
+    let start = i
+    while i < s.len() && space_at(s, i) == 0 { i += if s.byte(i) < 128 { 1 } else { std.text.scalar_len(s.byte(i)) } }
+    .Some((start, i))
+}
+
+/// How many bytes the whitespace character at `i` has, or 0 when it isn't one.
+@inline priv fn space_at(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    if b > 32 && b < 128 { return 0 }
+    if b < 128 { return if std.text.is_whitespace(std.text.Char(b.to_u32())) { 1 } else { 0 } }
+    if std.text.is_whitespace(std.text.Char(std.text.scalar_at(s, i))) { std.text.scalar_len(b) } else { 0 }
 }
 
 priv fn combining(c: u32) -> bool { (c >= 0x300 && c <= 0x36f) || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x20d0 && c <= 0x20ff) || c == 0xfe20 }
@@ -108,20 +155,30 @@ pub fn truncate_chars(s: str, limit: i64) -> str { truncate_with(s, limit, "…"
 /// At most `limit` characters, the last of which are `mark` when some were cut.
 pub fn truncate_with(s: str, limit: i64, mark: str) -> str {
     if limit <= 0 { return "" }
-    let mark_len = chars(mark).len()
-    let c = chars(s)
     let most = limit.to_u64()
+    // A character has at least one byte.
+    if s.len() <= most { return s.clone() }
+    let mark_len = char_count(mark)
     let seen: u64 = 0
     let end: Option<u64> = .None
-    for i in 0..c.len() {
-        if combining(c[i]) { continue }
+    let i: u64 = 0
+    while i < s.len() {
+        let size: u64 = 1
+        if s.byte(i) >= 128 {
+            size = std.text.scalar_len(s.byte(i))
+            if combining(std.text.scalar_at(s, i)) {
+                i += size
+                continue
+            }
+        }
         seen += 1
         if end.is_none() && seen + mark_len > most { end = .Some(i) }
         if seen > most {
-            let short = from_chars(c, 0, end ?? 0)
+            let short = sub(s, 0, end ?? 0)
             if !short.ends_with(mark) { short.push(mark) }
             return short
         }
+        i += size
     }
     s.clone()
 }
@@ -174,7 +231,7 @@ priv fn unaccent(c: u32) -> str {
 
 /// Removes tags, as `striptags` and the feed do. It isn't a sanitizer.
 pub fn strip_tags(s: str) -> str {
-    let out: str = ""
+    let out: str = std.text.with_capacity(s.len())
     let ends = true
     let tries: u64 = 0
     let i: u64 = 0
@@ -487,7 +544,7 @@ pub fn truncate_html(s: str, limit: i64, by_words: bool) -> str {
     if limit <= 0 { return "" }
     let most = limit.to_u64()
     let left: u64 = if by_words { most } else { most - 1 }
-    let total = chars(s).len()
+    let total = char_count(s)
     let seen: u64 = 0
     let open: Vec<str> = []
     let out: str = ""
@@ -534,7 +591,7 @@ pub fn truncate_html(s: str, limit: i64, by_words: bool) -> str {
             let c = chars(text)
             size = c.len()
             seen += size
-            if seen == most && chars(out).len() + size == total {
+            if seen == most && char_count(out) + size == total {
                 out.push(text)
                 break
             }
@@ -654,7 +711,7 @@ pub fn printf(spec: str, text: str, repr: str, whole: Option<i64>, decimal: Opti
         _ => return .None,
     }
     let sign: str = if negative { "-" } else if !numeric { "" } else if plus { "+" } else if space { " " } else { "" }
-    let used = chars(body).len() + sign.len()
+    let used = char_count(body) + sign.len()
     let gap: u64 = if width > used { width - used } else { 0 }
     let shown: str = if left { "$sign$body${" ".repeat(gap)}" }
         else if zero && numeric { "$sign${"0".repeat(gap)}$body" }

@@ -62,8 +62,9 @@ class Strava:
         if path == "/api/v3/push_subscriptions":
             # It calls back before it answers.
             ask = {"hub.mode": "subscribe", "hub.challenge": "15f7", "hub.verify_token": form["verify_token"]}
-            s, body, _ = http_("/strava/webhook/?" + urllib.parse.urlencode(ask))
-            self.told, self.hook = form["callback_url"], 7 if s == 200 and json.loads(body) == {"hub.challenge": "15f7"} else None
+            self.told = form["callback_url"]
+            s, body, _ = http_(self.told.removeprefix(BASE) + "?" + urllib.parse.urlencode(ask))
+            self.hook = 7 if s == 200 and json.loads(body) == {"hub.challenge": "15f7"} else None
             return (201, {"id": 7}) if self.hook else (400, {})
         if method == "DELETE":
             self.hook = None
@@ -139,7 +140,7 @@ def act(path, expect=200, /, **fields):
 
 def hook(**fields):
     event = {"object_type": "activity", "aspect_type": "create", "object_id": 1, "owner_id": 42, "subscription_id": 7, **fields}
-    s, body, _ = http_("/strava/webhook/", json.dumps(event).encode(), {"Content-Type": "application/json"})
+    s, body, _ = http_(strava.told.removeprefix(BASE), json.dumps(event).encode(), {"Content-Type": "application/json"})
     check("the webhook always answers", (s, body) == (200, "{}"), (s, body))
     work()
 
@@ -237,13 +238,24 @@ check("trouble is explained", "Couldn't read from Strava" in page and "status 50
 strava.fail = {}
 
 # --- The webhook, and posting by itself
-hook(object_id=7)
+check("a webhook that nobody asked for is refused", http_("/strava/webhook/", b"{}")[0] == 403)
+work()
 same("nothing posts itself yet", posts(), 6)
 same("it can", act(SETTINGS, action="save_settings", auto_post_enabled="on"), "New activities post themselves.")
 check("only Strava can check the webhook", http_("/strava/webhook/?hub.mode=subscribe&hub.challenge=x&hub.verify_token=")[0] == 403)
 same("Strava is asked to tell", act(SETTINGS, action="enable_webhook"), "Strava tells this site about new activities now.")
-same("it knows where", strava.told, f"{BASE}/strava/webhook/")
-check("with the right token only", http_("/strava/webhook/?hub.mode=subscribe&hub.challenge=x&hub.verify_token=wrong")[0] == 403)
+word = strava.told.removeprefix(f"{BASE}/strava/webhook/")
+check("it knows where, and nobody else does", strava.told.startswith(f"{BASE}/strava/webhook/in-address-") and len(word) > 40, strava.told)
+event = json.dumps({"object_type": "activity", "aspect_type": "create", "object_id": 8, "owner_id": 42, "subscription_id": 7}).encode()
+for wrong in ("", "in-address-/", word[:-2] + "/", word + "x/", "x/"):
+    same(f"/strava/webhook/{wrong[:14]} is refused", http_("/strava/webhook/" + wrong, event, {"Content-Type": "application/json"})[0], 403)
+check("the page says nothing of an old address", "Turn this off and on once" not in http_(SETTINGS, headers=owner)[1])
+now_token = one("SELECT webhook_token AS t FROM accounts")["t"]
+db.execute("UPDATE accounts SET webhook_token = 'from-before'")
+same("a webhook from before still works", http_("/strava/webhook/", b"{}", {"Content-Type": "application/json"})[0], 200)
+check("and the page says what to do", "Turn this off and on once" in http_(SETTINGS, headers=owner)[1])
+db.execute("UPDATE accounts SET webhook_token = ?", (now_token,))
+check("with the right token only", http_(strava.told.removeprefix(BASE) + "?hub.mode=subscribe&hub.challenge=x&hub.verify_token=wrong")[0] == 403)
 check("the page says so", "right away" in http_(SETTINGS, headers=owner)[1])
 work()
 n = posts()
@@ -254,7 +266,7 @@ for event in ({"object_id": 8, "subscription_id": 8}, {"object_id": 8, "owner_id
     hook(**event)
     same(f"{event} brings in nothing", posts(), n)
 for body in (b"x", b"[]"):
-    check("nonsense is refused", http_("/strava/webhook/", body, {"Content-Type": "application/json"})[0] == 400)
+    check("nonsense is refused", http_(strava.told.removeprefix(BASE), body, {"Content-Type": "application/json"})[0] == 400)
 hook(object_id=8)
 same("a new activity posts itself", (post_of(8)["title"], posts()), ("Morning Run", n + 1))
 

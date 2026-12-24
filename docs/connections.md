@@ -111,7 +111,7 @@ Strava activities become activity posts with a map from the GPX track, photos an
 **What you need**
 
 - Your own API application at `https://www.strava.com/settings/api`, with **Authorization Callback Domain** set to your host, such as `example.com` (no `https://`, no path). See Strava's [Getting Started](https://developers.strava.com/docs/getting-started/).
-- Callback `https://<your-domain>/strava/auth/callback/`, webhook `https://<your-domain>/strava/webhook/`, scope `activity:read_all`.
+- Callback `https://<your-domain>/strava/auth/callback/`, webhook `https://<your-domain>/strava/webhook/<a secret word>/`, scope `activity:read_all`.
 
 **Steps**
 

@@ -27,9 +27,10 @@ pub fn commits_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dt
         SELECT k.id, k.sha, k.subject, k.url, k.authored_at AS authored_at__at, substr(k.sha, 1, 7) || ' ' || k.subject AS __str__, $PROJECT AS project__json
         FROM commits k JOIN projects pr ON pr.id = k.project_id WHERE $rest
         """, params)?
+    let parts = c.parts()
     for row in rows {
         let k = from_row(mut c.r.heap, row)
-        project_details(mut c.r.heap, c.r.heap.get(k, "project") ?? dtl.Value.None)
+        project_details(mut c.r.heap, c.r.heap.get(k, "project") ?? dtl.Value.None, parts)
         out.push(k)
     }
     out
@@ -65,11 +66,12 @@ priv fn cards_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Car
         weeks[i] = weeks[i] + row.int("n")
         weekly.insert(id, move weeks)
     }
+    let parts = c.parts()
     for row in rows {
         let id = row.int("id")
         let card = from_row(mut c.r.heap, row)
         let project = c.r.heap.get(card, "project") ?? dtl.Value.None
-        project_details(mut c.r.heap, project)
+        project_details(mut c.r.heap, project, parts)
         set_text(mut c.r.heap, card, "url", text_at(c.r.heap, project, "get_absolute_url"))
         let weeks: Vec<i64> = weekly.lookup(id) ?? zeros(SPARKLINE_WEEKS)
         let most: i64 = 1
@@ -121,7 +123,7 @@ pub fn totals_of(mut h: dtl.Heap, cards: Vec<Card>, today: i64) -> dtl.Value {
     d
 }
 
-pub fn projects(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn projects(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("projects/index.html")?
     let cards = public_cards(mut c)?
     let families: Vec<dtl.Value> = []
@@ -153,7 +155,7 @@ pub fn projects(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindi
     finish(mut c, "projects/index.html", 200)?
 }
 
-pub fn project(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn project(mut c: Ctx, slug: str) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     let cards = cards_where(mut c, "pr.slug = ?", [text(slug)])?
     if cards.len() == 0 { return not_found(mut c)? }
     c.prepare("projects/detail.html")?
@@ -179,7 +181,7 @@ pub fn project(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { ar
     for row in Db.query("SELECT $PROJECT AS project__json FROM related_projects x JOIN projects pr ON pr.id = x.other_id WHERE x.project_id = ? AND pr.is_public = 1 ORDER BY pr.sort_order, pr.name COLLATE NOCASE", [int(id)])? {
         let holder = from_row(mut c.r.heap, row)
         let other = c.r.heap.get(holder, "project") ?? dtl.Value.None
-        project_details(mut c.r.heap, other)
+        project_details(mut c.r.heap, other, c.parts())
         related.push(other)
     }
     set_list(mut c, "related_projects", move related)

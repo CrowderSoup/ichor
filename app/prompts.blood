@@ -16,12 +16,12 @@ priv fn from_notes(who: Caller) -> str needs { Db } fails { artery.BindingError,
     let recent: str = "This site has no published articles yet. Use a title plus a Markdown body."
     let rows = Db.query("$TOOL_POST WHERE p.kind = 'article' AND $LIVE ORDER BY p.published_on DESC, p.id DESC LIMIT 3", [])?
     if rows.len() > 0 {
-        let least = dtl.chars(rows[0].text("content")).len()
+        let least = dtl.char_count(rows[0].text("content"))
         let most = least
         let heads = false
         let all: str = ""
         for r in rows {
-            let n = dtl.chars(r.text("content")).len()
+            let n = dtl.char_count(r.text("content"))
             least = std.num.min(least, n)
             most = std.num.max(most, n)
             if r.text("content").trim().starts_with("#") { heads = true }

@@ -32,7 +32,9 @@ fn run_case(c: std.json.Value) -> Answer needs { dtl.Site } {
         let r = dtl.Render.new(now)
         let context = r.heap.from_json(c.get("context")?)
         r.set_all(context)
-        Answer { ok: true, text: lib.render(mut r, c.get("render")?.as_str() ?? "")? }
+        // By way of its bytes, as the site keeps it.
+        let .Some(program) = dtl.Program.from_bytes(lib.compile().to_bytes()) else { return Answer { ok: false, text: "bad program" } }
+        Answer { ok: true, text: program.render(mut r, c.get("render")?.as_str() ?? "")? }
     } catch {
         dtl.Error { kind, message, template, line } => Answer { ok: false, text: dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show() },
         NotFound { .. } => Answer { ok: false, text: "bad case" },

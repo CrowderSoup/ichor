@@ -162,7 +162,7 @@ priv fn without_tags(s: str) -> str {
         if close < next {
             let inside = dtl.sub(s, open + 1, close)
             if inside.starts_with("http://") || inside.starts_with("https://") {
-                if dtl.words_of(inside).len() == 1 && !inside.contains(" ") && !inside.contains("\n") {
+                if dtl.word_count(inside) == 1 && !inside.contains(" ") && !inside.contains("\n") {
                     out.push(inside)
                     at = close + 1
                     continue

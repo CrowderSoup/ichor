@@ -237,7 +237,7 @@ priv fn is_as_before(title: str, content: str, tags: Vec<str>, images: Vec<Pictu
 }
 
 /// What a file here says for a picture's description: a short one, and the whole as its caption if it's longer.
-priv fn described(alt: str) -> (str, str) { (dtl.truncate_with(alt, 255, "…"), if dtl.chars(alt).len() > 255 { alt.clone() } else { "" }) }
+priv fn described(alt: str) -> (str, str) { (dtl.truncate_with(alt, 255, "…"), if dtl.char_count(alt) > 255 { alt.clone() } else { "" }) }
 
 /// Brings a post up to date with an edit there.
 priv fn refresh_remote(l: Link, r: Remote) needs { Db } fails { artery.BindingError } {

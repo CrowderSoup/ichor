@@ -156,7 +156,7 @@ priv fn tool_upsert_page(req: artery.Request, who: Caller) -> str needs { Db, Fi
     if is_new { for x in ["title", "content"] { if !who.has(x) { fail Refused { message: "$x is required when creating a page." } } } }
     let title: str = if who.has("title") { who.arg("title").trim() } else { rows[0].text("title") }
     if title.len() == 0 { fail Refused { message: "title must not be empty." } }
-    if dtl.chars(title).len() > 512 { fail Refused { message: "title must be at most 512 characters." } }
+    if dtl.char_count(title) > 512 { fail Refused { message: "title must be at most 512 characters." } }
     let content: str = if who.has("content") { dtl.normalize_newlines(who.arg("content")) } else { rows[0].text("content") }
     let code = code_problem(who.scopes, if is_new { "" } else { rows[0].text("content") }, content)
     if code.len() > 0 { fail Refused { message: code } }
@@ -216,7 +216,7 @@ priv fn menu_titled(title: str) -> i64 needs { Db } fails { artery.BindingError,
 priv fn tool_update_menu(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
     let title: str = who.arg("title").trim()
     if title.len() == 0 { fail Refused { message: "title must not be empty." } }
-    if dtl.chars(title).len() > 64 { fail Refused { message: "title must be at most 64 characters." } }
+    if dtl.char_count(title) > 64 { fail Refused { message: "title must be at most 64 characters." } }
     let items: Vec<str> = []
     let given = who.items("items")
     for i in 0..given.len() {
@@ -224,7 +224,7 @@ priv fn tool_update_menu(who: Caller) -> str needs { Db } fails { artery.Binding
         let url: str = text_at(who.h, given[i], "url").trim()
         if name.len() == 0 { fail Refused { message: "items[$i].text must not be empty." } }
         if url.len() == 0 { fail Refused { message: "items[$i].url must not be empty." } }
-        if dtl.chars(name).len() > 512 { fail Refused { message: "items[$i].text is longer than 512 characters." } }
+        if dtl.char_count(name) > 512 { fail Refused { message: "items[$i].text is longer than 512 characters." } }
         if url.len() > 2000 { fail Refused { message: "items[$i].url is longer than 2000 characters." } }
         let starts = false
         for s in ["/", "#", "https://", "http://", "mailto:"] { if url.starts_with(s) { starts = true } }
@@ -337,7 +337,7 @@ priv fn tool_update_settings(req: artery.Request, who: Caller) -> str needs { Db
         match name {
             "title" | "tagline" | "site_url" => {
                 let most: u64 = if name == "title" { 255 } else if name == "tagline" { 1024 } else { 2000 }
-                if dtl.chars(s).len() > most { fail Refused { message: "$name must be at most $most characters." } }
+                if dtl.char_count(s) > most { fail Refused { message: "$name must be at most $most characters." } }
                 if name == "site_url" && s.len() > 0 && !html.is_web(s) { fail Refused { message: "site_url must be an absolute URL, like https://example.com/." } }
                 new = quoted(s)
             }

@@ -409,7 +409,7 @@ test "addresses, tags, names and titles" {
     assert last_link([link, Run { text: " is what I wrote" }]) == ""
     assert clean_name("Al\u{202e}ice :blobcat:\n\u{0}") == "Alice"
     assert title_from("https://a.example\nHello *you*\nmore") == "Hello *you*"
-    assert dtl.chars(title_from("word ".repeat(50))).len() == 80
+    assert dtl.char_count(title_from("word ".repeat(50))) == 80
     assert title_from("🎉") == ""
     assert tag_slugs(["Big Cats", "a", "a", "日本"]) == ["a", "big-cats"]
 }

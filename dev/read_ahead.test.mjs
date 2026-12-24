@@ -124,3 +124,15 @@ test("what could change a public page is told from what can't", () => {
 	for (const sql of yes) assert(isPublicWrite(sql), sql);
 	for (const sql of no) assert(!isPublicWrite(sql), sql);
 });
+
+test("what is made of a theme stays in memory, and never goes to the bucket", async () => {
+	const FILES = { get: async () => assert.fail("read"), put: async () => assert.fail("written") };
+	const files = async () => (await readAhead(get("/"), { DB: {}, FILES }, {})).env.FILES;
+	assert.equal(await (await files()).get("compiled/a/x.html"), null);
+	const memory = new Uint8Array([9, 1, 2, 3, 9]);
+	await (await files()).put("compiled/a/x.html", memory.subarray(1, 4));
+	memory.fill(0);
+	assert.deepEqual([...new Uint8Array(await (await (await files()).get("compiled/a/x.html")).arrayBuffer())], [1, 2, 3]);
+	for (let i = 0; i < 100; i++) await (await files()).put(`compiled/b/${i}`, memory);
+	assert.equal(await (await files()).get("compiled/a/x.html"), null);
+});

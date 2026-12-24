@@ -146,11 +146,11 @@ pub fn real_title(title: str, words: str, count: i64) -> str {
     let t: str = title.trim()
     let low: str = t.lower()
     if low.starts_with("status post") || low == "untitled" || dtl.DateTime.parse(t).is_some() { return "" }
-    for d in DAY_NAMES { if low.starts_with("$d, ") && dtl.words_of(t).len() <= 5 { return "" } }
+    for d in DAY_NAMES { if low.starts_with("$d, ") && dtl.word_count(t) <= 5 { return "" } }
     let bare = t.clone()
     for end in ["…", "...", "[…]"] { if bare.ends_with(end) { bare = dtl.sub(bare, 0, bare.len() - end.len()).trim() } }
     let is_cut = bare.len() < t.len()
-    if bare.len() > 0 && (is_cut || count < LONG_WORDS) && words.lower().starts_with(dtl.from_chars(dtl.chars(bare.lower()), 0, std.num.min(25, dtl.chars(bare).len()))) { return "" }
+    if bare.len() > 0 && (is_cut || count < LONG_WORDS) && words.lower().starts_with(dtl.from_chars(dtl.chars(bare.lower()), 0, std.num.min(25, dtl.char_count(bare)))) { return "" }
     dtl.truncate_chars(t, MOST_TITLE)
 }
 
@@ -166,7 +166,7 @@ pub fn shape_of(title: str, c: html.Cleaned) -> str {
 
 /// The start of a text, up to a whole word.
 priv fn lead_of(s: str) -> str {
-    if dtl.chars(s).len() <= 260 { return s.clone() }
+    if dtl.char_count(s) <= 260 { return s.clone() }
     let cut = dtl.from_chars(dtl.chars(s), 0, 260)
     "${dtl.sub(cut, 0, (try cut.rfind(" ")).ok() ?? cut.len())}…"
 }

@@ -1,8 +1,9 @@
 /// Activities from Strava as posts, with their numbers, photos and track.
 ///
 /// Every activity is a job of its own: its post first, then a photo per step. New ones come from
-/// Strava's webhook, from a look once an hour, or from the owner picking them. A webhook says who it
-/// is for but nothing proves it, so it only ever makes this site ask Strava itself.
+/// Strava's webhook, from a look once an hour, or from the owner picking them. Strava doesn't sign what
+/// it sends, so its webhook goes to an address that only Strava was told. Even then it only ever makes
+/// this site ask Strava itself.
 ///
 /// A title or text that was changed here stays. A post of an activity that is deleted or made private
 /// goes in the bin either way, and comes back if the activity does.
@@ -15,6 +16,10 @@ const METERS_IN_MILE: f64 = 1609.34
 const FEET_IN_METER: f64 = 3.28084
 /// Cut from both ends of a track, in meters.
 const HIDDEN_ENDS: f64 = 500.0
+
+const HOOK: str = "/strava/webhook/"
+/// Starts the word of a webhook whose address has it. Those from before that have it nowhere.
+const IN_ADDRESS: str = "in-address-"
 
 const NOT_SET_UP: str = "Strava isn't set up yet. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET on the Worker."
 
@@ -135,10 +140,10 @@ pub fn strava_page(req: artery.Request) -> artery.Response needs { Db, Files, ar
             }
             "enable_webhook" => {
                 // Strava calls here with this while it is being asked, so it is kept first.
-                let token = random_text()?
+                let token: str = "$IN_ADDRESS${random_text()?}"
                 let _ = Db.run("UPDATE accounts SET webhook_token = ? WHERE network = 'strava'", [text(token)])?
                 let app = strava_app()
-                let got = post_form("${STRAVA}api/v3/push_subscriptions", [("client_id", app.0), ("client_secret", app.1), ("callback_url", "${origin_of(req.url)}/strava/webhook/"), ("verify_token", token)])
+                let got = post_form("${STRAVA}api/v3/push_subscriptions", [("client_id", app.0), ("client_secret", app.1), ("callback_url", "${origin_of(req.url)}$HOOK$token/"), ("verify_token", token)])
                 let h = dtl.Heap.new()
                 let id = id_at(h, from_json(mut h, got.body), "id")
                 if got.status < 200 || got.status > 299 || id.len() == 0 { return cant(req, form, STRAVA_PAGE, "Strava said no. ${why_not(got)}") }
@@ -207,9 +212,17 @@ priv fn is_number(s: str) -> bool {
     s.len() > 0 && s.len() < 20
 }
 
-/// /strava/webhook/: Strava checks that this site wants to hear from it, or says that something happened.
+/// Whether a request to the webhook came to the address that Strava was told.
+priv fn knows_address(a: Account, path: str) -> bool {
+    if a.webhook_token.len() == 0 { return false }
+    if !a.webhook_token.starts_with(IN_ADDRESS) { return path == HOOK }
+    std.crypto.ct_eq(path, "$HOOK${a.webhook_token}/")
+}
+
+/// /strava/webhook/<word>/: Strava checks that this site wants to hear from it, or says that something happened.
 pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     let .Some(a) = account("strava")? else { return forbidden() }
+    if !knows_address(a, req.path()) { return forbidden() }
     let h = dtl.Heap.new()
     if req.method != "POST" {
         let challenge = req.query("hub.challenge") ?? ""

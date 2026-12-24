@@ -336,7 +336,7 @@ priv fn file_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs
             return .Some(done(req, form, back, Outcome { text: if alt.len() > 0 { "Described." } else { "Description removed." } }))
         }
         caption = field(form, "caption").trim()
-        if dtl.chars(alt).len() > 255 { problems.push(("alt_text", "Use at most 255 characters.")) } else {
+        if dtl.char_count(alt) > 255 { problems.push(("alt_text", "Use at most 255 characters.")) } else {
             let _ = Db.run("UPDATE files SET alt_text = ?, caption = ? WHERE id = ?", [text(alt), text(caption), int(id)])?
             return .Some(done(req, [], back, Outcome { text: "Saved." }))
         }

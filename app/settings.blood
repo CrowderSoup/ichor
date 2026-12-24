@@ -122,7 +122,7 @@ priv fn shown_text(row: artery.Row, name: str) -> str {
 
 priv fn check_site(mut f: Filled) needs { Db } fails { artery.BindingError } {
     for x in [("title", 255u64), ("tagline", 1024), ("name", 255), ("nickname", 255), ("org_name", 255), ("job_title", 255), ("role", 255), ("locality", 255), ("region", 255), ("country_name", 255)] {
-        if dtl.chars(f.of(x.0)).len() > x.1 { f.bad(x.0, "Use at most ${x.1} characters.") }
+        if dtl.char_count(f.of(x.0)) > x.1 { f.bad(x.0, "Use at most ${x.1} characters.") }
     }
     for name in ["site_url", "uid"] { if f.of(name).len() > 0 && !html.is_web(f.of(name)) { f.bad(name, "Enter a valid URL.") } }
     for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && (f.of(name).len() != 10 || dtl.DateTime.parse(f.of(name)).is_none()) { f.bad(name, "Enter a valid date.") } }
@@ -218,7 +218,7 @@ priv fn hinted(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, hi
     if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "help_text", hint.clone()) }
 }
 
-priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let site = c.r.heap.dict()
     for x in BASICS {
         let v = f.of(x.0)
@@ -464,7 +464,7 @@ const REDIRECTS: str = "/admin/site/redirects/"
 
 /// What is wrong with an address to lead away from, or "".
 pub fn from_problem(path: str) -> str {
-    if !path.starts_with("/") || path.starts_with("//") || dtl.words_of(path).len() != 1 || path.contains("?") || path.contains("#") || path.contains("\\") {
+    if !path.starts_with("/") || path.starts_with("//") || dtl.word_count(path) != 1 || path.contains("?") || path.contains("#") || path.contains("\\") {
         return "from must be a site path starting with /, with no scheme, query, or fragment. It matches the request path exactly, including any trailing slash."
     }
     if path.len() > 2000 { return "from must be at most 2000 characters." }
@@ -476,7 +476,7 @@ pub fn from_problem(path: str) -> str {
 
 pub fn to_problem(target: str) -> str {
     if target.len() > 2000 { return "to must be at most 2000 characters." }
-    let plain = dtl.words_of(target).len() == 1 && !target.contains("\\")
+    let plain = dtl.word_count(target) == 1 && !target.contains("\\")
     if plain && (target.starts_with("/") && !target.starts_with("//") || html.is_web(target)) { "" } else { "to must be a site path starting with / or an http(s) URL." }
 }
 

@@ -14,7 +14,7 @@ priv struct Entry {
     ids: Vec<i64>
 }
 
-pub fn stream(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn stream(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("blog/stream.html")?
     let visible = visible_kinds(c)
     let main = main_kinds(c)

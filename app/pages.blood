@@ -4,7 +4,7 @@ namespace ichor
 pub fn html(status: u16, body: str) -> artery.Response { artery.Response.html(status, artery.SafeHtml.trusted(body.clone())) }
 
 /// Renders a page, and marks it when it is a theme preview.
-pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     let body = c.render(name)?
     if !c.previewing {
         let plain = html(status, body)
@@ -34,7 +34,7 @@ priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
     res
 }
 
-pub fn not_found(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn not_found(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.loaded = Loaded.new()
     c.prepare("404.html")?
     c.set_text("request_path", c.path.clone())
@@ -44,7 +44,8 @@ pub fn not_found(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bind
 /// Runs a query for posts and adds what templates need to each.
 priv fn posts_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
     let out: Vec<dtl.Value> = []
-    for row in Db.query("$POST WHERE $rest", params)? { out.push(post_of(mut c, row)) }
+    let parts = c.parts()
+    for row in Db.query("$POST WHERE $rest", params)? { out.push(post_of(mut c, row, parts)) }
     out
 }
 
@@ -58,7 +59,7 @@ pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
     c.r.set(name, v)
 }
 
-pub fn home(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn home(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("core/index.html")?
     let visible = visible_kinds(c)
     c.set_empty(["recent_posts", "lately", "release_radar", "project_cards", "goals"])
@@ -202,7 +203,7 @@ priv fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, 
     page
 }
 
-pub fn posts(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn posts(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     if c.is_on("stream") { return c.redirect_keeping("/stream/", ["kind", "tag"]) }
     if c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect") {
         return moved(301, "/${c.query}")
@@ -223,7 +224,7 @@ pub fn moved(status: u16, to: str) -> artery.Response {
 }
 
 /// `form` is a comment that couldn't be taken, to be put right.
-pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response needs { Db, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response needs { Files, Db, artery.Vars } fails { artery.BindingError, dtl.Error } {
     let rows = Db.query("$POST WHERE p.slug = ? AND $LIVE", [text(slug)])?
     let live = rows.len() > 0
     if !live {
@@ -234,7 +235,7 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response ne
         if !c.staff && given != .Some("${rows[0].int("id")}") { return not_found(mut c)? }
     }
     c.prepare("blog/post.html")?
-    let it = post_of(mut c, rows[0])
+    let it = post_of(mut c, rows[0], Parts {})
     let kind = text_at(c.r.heap, it, "kind")
     let is_one_of = kind == "like" || kind == "reply" || kind == "repost" || kind == "rsvp" || kind == "bookmark"
     if is_one_of {
@@ -326,7 +327,7 @@ priv fn page_context(mut c: Ctx, it: dtl.Value, title: str, url: str) {
     c.open_graph(name, summarize(text_at(c.r.heap, it, "content"), 200), image.0, image.1, url, "article")
 }
 
-pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     if c.has_moved(slug) { return c.redirect_keeping("/$slug/", []) }
     let it = page_where(mut c, "g.slug = ?", [text(slug)])?
     if it is .None { return not_found(mut c)? }
@@ -335,7 +336,7 @@ pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Db } fails { arter
     finish(mut c, "core/page.html", 200)?
 }
 
-pub fn theme_page(mut c: Ctx, name: str) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn theme_page(mut c: Ctx, name: str) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     let template: str = "core/$name.html"
     c.prepare(template)?
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
@@ -359,7 +360,7 @@ priv fn start_here(mut c: Ctx) needs { Db } fails { artery.BindingError } {
 }
 
 /// /writing/: every article by year, with a search over titles and text.
-pub fn writing(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn writing(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("blog/archive.html")?
     let clean: str = std.text.join(dtl.words_of(c.param("q")), " ")
     let letters = dtl.chars(clean)
@@ -412,7 +413,7 @@ pub fn writing(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
         let its = dtl.sub(day_text(c.day(row.text("published_on__at"))), 0, 4)
         if its != year && articles.len() > 0 { years.push(year_of(mut c, year, std.mem.take(mut articles))) }
         year = its
-        articles.push(post_of(mut c, row))
+        articles.push(post_of(mut c, row, c.parts()))
         count += 1
     }
     if articles.len() > 0 { years.push(year_of(mut c, year, move articles)) }
@@ -466,7 +467,7 @@ priv fn year_of(mut c: Ctx, year: str, move articles: Vec<dtl.Value>) -> dtl.Val
 
 /// The newest posts of the main feed's kinds. `?kind=` picks kinds, `?all=1` takes every kind that
 /// isn't hidden, and `?tag=` narrows either.
-pub fn feed(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn feed(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
     c.prepare("blog/feed_item.html")?
     let visible = visible_kinds(c)
     let known = false
@@ -534,7 +535,7 @@ priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error }
     set_list(mut c, "media_items", move media)
     c.set_text("track_url", track)
     // Uploads in the text have no host, and a feed reader wouldn't know which.
-    let html = provide { dtl.Site.Ichor } { c.loaded.library.render(mut c.r, "blog/feed_item.html")? }
+    let html = provide { dtl.Site.Ichor } { c.loaded.render(mut c.r, "blog/feed_item.html")? }
     html.replace("=\"/media/", "=\"${c.origin}/media/")
 }
 

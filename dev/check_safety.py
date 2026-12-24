@@ -101,5 +101,36 @@ for path in ("/heavy", "/wide"):
 quick("checking mentions from pages made to be slow", 10, cron)
 codes = [http_("/webmention", {"source": f"{THERE}/many?{n}", "target": BASE + target})[0] for n in range(30)]
 check("mentions from one place are limited", one("SELECT COUNT(*) AS n FROM webmentions WHERE source LIKE '%/many?%' AND status = 'pending'")["n"] <= 21, codes)
+db.execute("DELETE FROM failed_requests")
+for n in range(299):
+    db.execute("INSERT INTO failed_requests (created_at, source, method, path, status_code) VALUES (strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'), 'micropub', 'GET', '/micropub', 401)")
+for n in range(4):
+    http_("/micropub", b"{}", {"Content-Type": "application/json"})
+check("so many refusals are written down in an hour", one("SELECT COUNT(*) AS n FROM failed_requests")["n"] == 300, one("SELECT COUNT(*) AS n FROM failed_requests"))
+db.execute("UPDATE failed_requests SET created_at = '2026-12-01T00:00:00.000+00:00'")
+http_("/micropub", b"{}", {"Content-Type": "application/json"})
+check("and more in the next", one("SELECT COUNT(*) AS n FROM failed_requests WHERE created_at > '2026-12-02'")["n"] == 1)
+
+
+def visit_as(name):
+    http_("/now/", headers={"User-Agent": name})
+    for _ in range(30):
+        time.sleep(0.1)
+        row = one("SELECT a.name FROM visits v JOIN agents a ON a.id = v.agent_id ORDER BY v.id DESC LIMIT 1")
+        if row and row["name"] != "":
+            seen = row["name"]
+            if seen == name or seen.startswith("(one of"):
+                return seen
+    return None
+
+
+time.sleep(61 - time.time() % 60)  # One address is only counted so often in a minute.
+check("a new browser is written down", visit_as("Fresh/1") == "Fresh/1")
+top = one("SELECT MAX(id) AS n FROM agents")["n"]
+db.execute("INSERT INTO agents (id, name, first_seen) VALUES (?, 'Made up', date('now'))", (top + 2000,))
+check("the names of too many in a day aren't", (visit_as("Fresh/2") or "").startswith("(one of"))
+check("one that is known still counts as itself", visit_as("Fresh/1") == "Fresh/1")
+db.execute("UPDATE agents SET first_seen = '2026-12-01'")
+check("and tomorrow there is room again", visit_as("Fresh/3") == "Fresh/3")
 check("the site is fine", http_("/")[0] == 200 and http_("/healthz")[0] == 200)
 done()

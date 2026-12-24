@@ -9,6 +9,8 @@ const MOST_PLANS = 300;
 const MOST_QUERIES = 40;
 const MOST_BUNDLES = 4;
 const MOST_BYTES = 100_000;
+const MOST_COMPILED = 80;
+const COMPILED = "compiled/";
 const BUNDLE = /^themes\/bundles\/[0-9a-f]{64}\.json$/;
 
 // Nothing of these is on a public page. A table that isn't here counts as public, so that a new one
@@ -68,6 +70,7 @@ const special = (value, path, last) => (value?.of === "path" ? path : value?.of 
 
 const plans = new Map();
 const bundles = new Map();
+const compiled = new Map();
 
 function keep(map, key, value, most) {
 	map.delete(key);
@@ -79,6 +82,7 @@ function keep(map, key, value, most) {
 export function forget() {
 	plans.clear();
 	bundles.clear();
+	compiled.clear();
 }
 
 // Another machine in the same place may have learned it already.
@@ -184,6 +188,12 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 	const files = env.FILES;
 	const FILES = {
 		async get(key, options) {
+			// What the app made of a theme's templates (app/theme.blood). It never leaves this machine's memory.
+			if (key.startsWith(COMPILED)) {
+				const made = compiled.get(key);
+				if (made) keep(compiled, key, made, MOST_COMPILED);
+				return made ?? null;
+			}
 			if (options || !BUNDLE.test(key)) return files.get(key, options);
 			let kept = bundles.get(key);
 			if (!kept) {
@@ -195,7 +205,13 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 			return { ...kept, arrayBuffer: async () => kept.bytes };
 		},
 		head: (...given) => files.head(...given),
-		put: (...given) => files.put(...given),
+		async put(key, value, options) {
+			if (!key.startsWith(COMPILED)) return files.put(key, value, options);
+			const bytes = new Uint8Array(value).slice().buffer;
+			const made = { key, etag: "", httpEtag: "", httpMetadata: {}, customMetadata: {}, size: bytes.byteLength, uploaded: new Date(), arrayBuffer: async () => bytes };
+			keep(compiled, key, made, MOST_COMPILED);
+			return made;
+		},
 		delete: (...given) => files.delete(...given),
 		list: (...given) => files.list(...given),
 	};
