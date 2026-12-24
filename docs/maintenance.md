@@ -23,6 +23,8 @@ This page covers updating a live site, backing up and restoring its database and
    It reads `deploy.env`, applies any new migrations, builds the Worker and deploys it with `secrets.json` when that file exists. Migrations run before the new code, as they must. `npm run deploy -- --dry-run` shows the commands without running them.
 4. Check `https://<your-domain>/healthz` prints `ok`, then open the site, admin, a post and an upload. Watch for errors with `npx wrangler tail <ICHOR_NAME>` (default `ichor`); press Ctrl+C to stop.
 
+If the site has a domain, there is a second Worker, `<ICHOR_NAME>-front`. If only pages for signed-out readers are wrong or old, delete that one (`npx wrangler delete --name <ICHOR_NAME>-front`) and the site answers by itself. The next deploy brings it back unless `ICHOR_FRONT=off` is in `deploy.env`.
+
 If the new code is wrong, put the previous Worker version back:
 
 ```sh
@@ -170,7 +172,7 @@ There is no delete-site button in the admin. Do the external connections first.
 
 1. Back up D1 (`npx wrangler d1 export ...`) and copy the R2 bucket if you may want the content later. Deletion cannot be undone.
 2. Turn off or disconnect Strava's webhook on **Connections → Strava**, and remove GitHub and Forgejo webhooks ending in `/collect/forge`. **You, not your agent:** settings in Strava, GitHub, Forgejo, Akismet and Turnstile are yours to do.
-3. Delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
+3. With a domain, delete the Worker in front first: `npx wrangler delete --name <ICHOR_NAME>-front`. Then delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
 4. Delete the database: `npx cf d1 delete <database-id>` (`--force` skips the question).
 5. Empty and delete the bucket: list with `npx cf r2 objects list --bucket-name <ICHOR_NAME>-files`, delete the objects in the Cloudflare dashboard or with `rclone delete r2:<ICHOR_NAME>-files`, then `npx cf r2 buckets delete <ICHOR_NAME>-files`. The bucket must be empty with no multipart uploads or notification rules.
 6. Remove any custom domain or DNS record pointing at the Worker. If leaving Cloudflare for the domain, change nameservers back at the registrar. **You, not your agent:** DNS and registrar changes are yours to do.
@@ -182,6 +184,8 @@ There is no delete-site button in the admin. Do the external connections first.
 - **You need the old version back.** Run `npx wrangler deployments list --name <ICHOR_NAME>`, then `npx wrangler rollback <version-id> --name <ICHOR_NAME>`. Restore the database too if the old code needs the old tables.
 - **Time Travel refuses a timestamp.** It only goes back 30 days on Workers Paid on a `production` database. Check `npx cf d1 get <database-id> --fields version`; use a SQL export for older copies.
 - **Pictures are missing after a database restore.** Restore the R2 bucket to `<ICHOR_NAME>-files` too.
+- **A change doesn't show for readers.** Signed-out readers get pages from Cloudflare's cache, which is emptied after each change made through Ichor. After changing the database by hand, wait ten minutes and load the page twice.
+- **The browser refuses plain `http://`.** Ichor tells browsers to use only `https` for its address for 180 days after each visit.
 - **The owner key does not work.** Make a new one with `npm run online owner-key` (or `npm run owner-key` locally) and use the printed key. Local and online keys differ.
 - **Mastodon or Strava stops after changing `CONNECTION_KEY`.** Reconnect them under **Connections**; try Mastodon a second time if the first fails.
 - **`wrangler d1 execute` changed nothing.** Add `--remote`; without it Wrangler uses a local database.

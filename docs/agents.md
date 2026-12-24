@@ -136,7 +136,7 @@ OAuth and IndieAuth use the same sign-in at `/indieauth/authorize`. Apps must us
 
 3. For MCP, **Allow it to:** lists 11 scopes with checkboxes. The app's requested scopes start ticked; tick or untick any. For other apps, **Requested scopes:** is a list without checkboxes, so you approve all of them or deny.
 
-4. **You, not your agent:** optionally tick **Remember this approval**, then click **Approve** or **Deny**. Deny returns `access_denied` and no token.
+4. **You, not your agent:** optionally tick **Remember this approval**, which isn't offered for apps on your own computer, then click **Approve** or **Deny**. Deny returns `access_denied` and no token.
 
 5. After **Approve**, your browser returns to the app with a code it must exchange within 10 minutes. An MCP token lasts 1 hour and comes with a refresh token; refreshing rotates both, and reusing an old refresh token revokes the connection. Non-MCP tokens last 30 days with no refresh. A remembered approval skips the page next time for the same client, scopes and MCP resource; asking for more scopes shows it again.
 
@@ -156,7 +156,13 @@ These descriptions are what MCP consent checkboxes show; a non-MCP page lists on
 | `analytics` | Read visit counts | Only for questions about visits. Read-only; bots excluded by default; ranges clamp at 90 days. |
 | `site` | Edit pages, menus, redirects, goals, and site settings | Only when changing those; also covers projects. Pages and settings go public after confirmation. Broad. |
 | `moderate` | Approve, reject, spam, or delete comments, and accept or reject webmentions | Only for inbox triage. Changes public comments and may report to Akismet. |
-| `themes` | Edit theme drafts, and publish or activate a theme after a dry run | For theme work. Edits stay in drafts; publishing or activating takes a second confirming call. |
+| `themes` | Edit theme drafts, and publish or activate a theme after a dry run | For theme work. Edits stay in drafts; publishing or activating takes a second confirming call. A theme can run scripts on your site, so with this an app could do anything you can: grant it only to one you trust that far. |
+
+### HTML in posts and pages
+
+Without the `themes` scope, a token can't add HTML that could run a script: `<script>`, `<style>`, `<svg>`, `<form>`, `onclick` and the like, or `javascript:` links. The call is refused and says which part. Formatting, pictures, tables, video and `<iframe>` embeds are fine, code blocks can show anything, and what you added to a post yourself stays when an app edits the rest. In the admin you can write any HTML.
+
+### Which to start with
 
 A good starting mix is `read`, `draft` and `media`, which the admin pre-selects for a new token. Add `create` when you are ready for it to publish, `update` when it may edit published posts, and keep the broader scopes for separate tokens. `offline_access` may appear in a request; Ichor strips it and is not a checkbox. MCP tokens already get a refresh token.
 
@@ -273,9 +279,9 @@ Enter `https://<your-domain>/` as your website at another site's IndieAuth login
 
 2. **You, not your agent:** sign in if asked, check the app, redirect host and **Requested scopes:** list.
 
-3. Optionally tick **Remember this approval**, then **Approve** or **Deny**. Non-MCP scopes are all or nothing.
+3. Optionally tick **Remember this approval** (not offered for an app on your own computer), then **Approve** or **Deny**. Non-MCP scopes are all or nothing.
 
-4. On approval, the other site gets a code and exchanges it for a 30-day token with no refresh. The token identifies you as `https://<your-domain>/`. It can ask `/indieauth/userinfo` for your name and email, or redeem a code directly at `/indieauth/authorize` to confirm who you are without keeping a token.
+4. On approval, the other site gets a code and exchanges it for a 30-day token with no refresh. The token identifies you as `https://<your-domain>/`. It can ask `/indieauth/userinfo` for your name, and for your email if you approved the `email` scope, or redeem a code directly at `/indieauth/authorize` to confirm who you are without keeping a token.
 
 The other site must use PKCE `S256` and a `client_id` web address describing its redirects. Older IndieAuth clients without PKCE get "PKCE code challenge required". Your theme must keep the IndieAuth discovery link tags from the built-in `base.html`, or a site reading only your home page may not find the endpoints.
 
