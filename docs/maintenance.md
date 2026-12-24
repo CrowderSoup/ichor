@@ -65,14 +65,15 @@ Keep a SQL copy before risky changes; it outlives the 30-day window. There is no
 npx wrangler d1 export <ICHOR_NAME> --remote --output=./backup-2026-12-24.sql
 ```
 
-A running export blocks other database requests, so do it at a quiet time. See [Import and export data](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
+The file has everything in it, private posts and settings too, so keep it somewhere safe. A running export blocks other database requests, so do it at a quiet time. See [Import and export data](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
 
 To restore an export, use a new empty database, check it, then point Ichor at it:
 
 1. `npx cf d1 create --name ichor-restore --primary-location-hint <hint>`, using the original hint or jurisdiction, and copy the new ID.
-2. `npx wrangler d1 execute ichor-restore --remote --file=./backup-2026-12-24.sql`
-3. Check a few rows: `npx cf d1 query <new-database-id> --sql "SELECT title, site_url FROM site; SELECT COUNT(*) AS posts FROM posts;"`
-4. Put the new ID in `deploy.env` as `ICHOR_D1_ID` and run `npm run deploy`.
+2. `node tools/restorable.mjs backup-2026-12-24.sql`, which writes `backup-2026-12-24-restorable.sql`. An export can't be loaded as it is: it has rows and triggers before the tables and views they need, and stops with "no such table". This puts them in an order that works.
+3. `npx wrangler d1 execute ichor-restore --remote --file=./backup-2026-12-24-restorable.sql`
+4. Check a few rows: `npx cf d1 query <new-database-id> --sql "SELECT title, site_url FROM site; SELECT COUNT(*) AS posts FROM posts;"`
+5. Put the new ID in `deploy.env` as `ICHOR_D1_ID` and run `npm run deploy`.
 
 ## Backing up and restoring the R2 bucket
 
