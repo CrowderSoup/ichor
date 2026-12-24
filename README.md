@@ -4,8 +4,13 @@
   <img alt="ichor" src="assets/logo.svg" height="72">
 </picture>
 
-A website of your own that talks to the rest of the web. Write posts, follow other people's sites and answer them, and
-let an agent help if you want one. It is written in [Blood](https://blood-lang.org), and runs on your own Cloudflare account with
+**Go make things. Your website will keep up.**
+
+Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky,
+activities from Strava, releases from GitHub. All of it lands on a site you own. Write there too, follow other people's
+sites and answer them, and let an agent help if you want one.
+
+It is written in [Blood](https://blood-lang.org), and runs on your own Cloudflare account with
 [Artery](https://github.com/matthewp/artery).
 
     curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh
