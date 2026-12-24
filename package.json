@@ -5,6 +5,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
+		"setup": "node tools/setup.mjs",
 		"predev": "node tools/packages.mjs",
 		"dev": "artery dev",
 		"prebuild": "node tools/packages.mjs",
