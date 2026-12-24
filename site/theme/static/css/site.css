@@ -51,7 +51,7 @@ code,pre{font-family:JetBrains,ui-monospace,monospace;font-size:.875em;font-vari
 .prose img{max-width:100%}
 .prose :not(pre)>code{background:var(--code);border-radius:.3rem;padding:.12em .35em;overflow-wrap:anywhere}
 .code{position:relative;margin:1.1rem 0}
-.prose pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:.6rem;padding:1rem 1.1rem;overflow-x:auto;line-height:1.65;tab-size:2}
+.prose pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:.6rem;padding:1rem 5.5rem 1rem 1.1rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;tab-size:2}
 .code .rem{color:var(--muted)}
 .copy{position:absolute;top:.45rem;right:.45rem;font:600 .8rem Schibsted,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:.4rem;padding:.3rem .6rem;cursor:pointer}
 .table{overflow-x:auto;margin:1.2rem 0}
