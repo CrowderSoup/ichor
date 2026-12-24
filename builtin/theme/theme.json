@@ -1,8 +1,8 @@
 {
-  "label": "Webstead Default 2026",
+  "label": "Ichor Default",
   "author": "CrowderSoup",
   "version": "0.1.3",
-  "description": "Reference theme with annotated templates and assets for Webstead-style blogs.",
+  "description": "Reference theme with annotated templates and assets to start your own from.",
   "settings": {
     "fields": {
       "ink_color": {

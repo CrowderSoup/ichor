@@ -328,7 +328,7 @@ db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES 
 text = ask("weekly-recap")["result"]["messages"][0]["content"]["text"]
 check("a recap", "A recent thing (note, published)" in text and "Strava" in text, text)
 text = ask("design-a-theme", vibe="dark\n marrow")["result"]["messages"][0]["content"]["text"]
-check("a theme", text.endswith("Vibe: dark marrow") and "webstead-default-2026" in text, text)
+check("a theme", text.endswith("Vibe: dark marrow") and "ichor-default" in text, text)
 for name, a, words in (("new-post-from-notes", {}, "notes is required"), ("nope", {}, "Unknown prompt"), ("weekly-recap", {"x": "y"}, "not a known argument")):
     check("a bad prompt", words in ask(name, **a)["error"]["message"])
 check("a hidden prompt", "`themes`" in ask("design-a-theme", "read", vibe="x")["error"]["message"])

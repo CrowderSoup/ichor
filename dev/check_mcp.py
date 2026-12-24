@@ -78,9 +78,9 @@ check("bad arguments", "slug is required" in call("get_theme"), call("get_theme"
 check("the contract", "templates" in call("get_theme_contract"))
 
 # create, preview, edit
-confirm("activate_theme", slug="webstead-default-2026") if call("list_themes")["active_theme"] != "webstead-default-2026" else None
+confirm("activate_theme", slug="ichor-default") if call("list_themes")["active_theme"] != "ichor-default" else None
 slug = f"check-{RUN}"
-made = call("create_theme", slug=slug, label="Check Theme", copy_from="webstead-default-2026")
+made = call("create_theme", slug=slug, label="Check Theme", copy_from="ichor-default")
 check("create_theme", isinstance(made, dict) and made["valid"], made)
 status, html, headers = page(made["preview_url"])
 check("preview renders", status == 200 and slug in html and headers["X-Robots-Tag"], (status, html))
@@ -161,5 +161,5 @@ for i, folder in enumerate(sys.argv[2:]):
         check(f"{own} {path}", status == 200 and own in html, (status, html))
     check(f"{own} 404", page("/nope?" + token)[0] == 404)
 
-confirm("activate_theme", slug="webstead-default-2026")
+confirm("activate_theme", slug="ichor-default")
 print(f"{passed} checks passed")

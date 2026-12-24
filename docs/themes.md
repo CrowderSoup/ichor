@@ -4,7 +4,7 @@ By the end, you will have a copy of the built-in theme that you changed, preview
 
 ## What a theme is
 
-A theme controls how your site looks. It contains `theme.json` (name, description and optional constants), `templates/` (HTML templates in Ichor's Django-like template language) and `static/` (CSS, JavaScript, images and fonts). The built-in theme is **Webstead Default 2026**, slug `webstead-default-2026`. It is read-only and always available as a fallback.
+A theme controls how your site looks. It contains `theme.json` (name, description and optional constants), `templates/` (HTML templates in Ichor's Django-like template language) and `static/` (CSS, JavaScript, images and fonts). The built-in theme is **Ichor Default**, slug `ichor-default`. It is read-only and always available as a fallback.
 
 A theme does not hold content or app logic. A page your theme leaves out comes from the site's plain templates, then from the built-in theme. The extra pages a theme can switch on, such as `/now/` and `/stream/`, are the exception: they exist only if your theme has the template.
 
@@ -37,9 +37,9 @@ The server offers the prompt `design-a-theme`. Pick it if your agent shows MCP p
 
 > Use the `design-a-theme` prompt with this vibe: deep green and cream, calm and readable, serif headings. Save it as a draft and give me the preview link. Do not publish or activate it.
 
-> Use `get_theme_contract` first. Create `avery-theme` with label `Avery Theme` from `webstead-default-2026`. Use `#2f6f73` for the accent and a cream and pale green background. Save it as a draft and give me the preview link. Do not publish or activate it yet.
+> Use `get_theme_contract` first. Create `avery-theme` with label `Avery Theme` from `ichor-default`. Use `#2f6f73` for the accent and a cream and pale green background. Save it as a draft and give me the preview link. Do not publish or activate it yet.
 
-The agent calls `create_theme` with `copy_from="webstead-default-2026"`, then `save_theme_draft`, and replies with the slug and `preview_url`. The live site has not changed. To make another change:
+The agent calls `create_theme` with `copy_from="ichor-default"`, then `save_theme_draft`, and replies with the slug and `preview_url`. The live site has not changed. To make another change:
 
 > In `avery-theme`, change the footer to say "Notes from Avery Example at example.com." and match the accent shadow to the new green. Save it, show me the new preview link, and wait for me to say go ahead.
 
@@ -49,7 +49,7 @@ Publishing, activating and reverting return a plan with a `confirm_token` and ch
 
 > Go ahead and publish `avery-theme`, then switch the live site to it.
 
-> Switch the live site back to `webstead-default-2026`.
+> Switch the live site back to `ichor-default`.
 
 > Go back to version 1 of `avery-theme`.
 
@@ -63,7 +63,7 @@ This needs no MCP connection and starts from working files.
 
 1. **You, not your agent:** open `https://<your-domain>/admin/` and sign in.
 2. Click **Site** in the sidebar, then **All themes, or upload one →** in the Theme section. You are on the page headed **Themes** (`/admin/site/themes/`).
-3. In the **Webstead Default 2026** card, click **Download**. You get `webstead-default-2026.zip`, containing one folder `webstead-default-2026` with `theme.json`, `templates/` and `static/`.
+3. In the **Ichor Default** card, click **Download**. You get `ichor-default.zip`, containing one folder `ichor-default` with `theme.json`, `templates/` and `static/`.
 4. Unzip it and open the folder in a text editor.
 5. In `theme.json`, change the label to `Avery Theme` and the slug to `avery-theme`. The download already includes `"slug": "my-theme"`; you can keep that slug instead if you prefer. Change `author` to `Avery Example` if you like. The top of the file should start:
 
@@ -77,9 +77,9 @@ This needs no MCP connection and starts from working files.
      "settings": {
    ```
 
-   `slug` cannot be `webstead-default-2026`.
+   `slug` cannot be `ichor-default`.
 6. Make the changes in the worked example below, or your own.
-7. Zip the `webstead-default-2026` folder again. The zip must have `theme.json`, `templates/` and `static/` at its top level, or all inside one single top-level folder. Do not put a folder inside another folder.
+7. Zip the `ichor-default` folder again. The zip must have `theme.json`, `templates/` and `static/` at its top level, or all inside one single top-level folder. Do not put a folder inside another folder.
 8. On the **Themes** page, under **Upload a theme**, choose the zip in **Zip file** and click **Upload as draft**. A message says `Uploaded avery-theme as a draft. Preview it, then publish or activate it.` and a card for **Avery Theme** appears with `never published` and **A draft is waiting**.
 9. Click **Preview the draft** and check the page and banner. The changes are not live yet.
 10. Click **Publish and switch to it** and confirm `Publish this draft and switch the live site to it?`. The message says `avery-theme is live now.` and the card shows **on your site** and `version 1`.
@@ -308,7 +308,7 @@ Every save or upload checks the whole theme; nothing is saved if a check fails. 
 
 - **Files:** exactly `theme.json` at the root plus files under `templates/` and `static/`. At least one file in each folder. At most 300 files and 25 MB total. Paths at most 200 characters; no backslashes, control characters, empty parts, `.`, `..`, or hidden names starting with a dot.
 - **Endings:** under `templates/`: `.html`, `.htm`, `.txt`, `.xml`, `.md`, `.css`, `.js`, `.json`, `.svg`. Under `static/`: those plus `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.woff2`, `.ico`. `templates/` files and `theme.json` must be UTF-8 text and at most 256 KB each. `static/` files may be binary and up to 5 MB each.
-- **`theme.json`:** valid non-empty JSON; `label` or `name`; `version` a string if present; `settings` and `settings.fields` objects; each field an object with a type from the seven above; for `select`, `choices` a list if given. If `slug` is present it must match the theme's slug. A new slug is lowercase letters, digits and single hyphens, at most 64 characters, no leading or trailing hyphen, and not `webstead-default-2026`. A zip upload needs a top-level `slug`.
+- **`theme.json`:** valid non-empty JSON; `label` or `name`; `version` a string if present; `settings` and `settings.fields` objects; each field an object with a type from the seven above; for `select`, `choices` a list if given. If `slug` is present it must match the theme's slug. A new slug is lowercase letters, digits and single hyphens, at most 64 characters, no leading or trailing hyphen, and not `ichor-default`. A zip upload needs a top-level `slug`.
 - **Templates:** every template must compile. Quoted names in `{% extends %}` and `{% include %}` must exist in the theme, the site's plain templates, or the built-in theme. Dynamic include names are only checked when rendered and can fail then. `{% load %}` may name only `static`, `i18n`, `l10n`, `tz`, `cache`, `author` or `theme`; the theme tags do not need loading. Limits are 40 nested includes/extends, 60 nested template tags (refused when compiling) and 16 MB of output.
 - **Zips:** normal zip with stored or deflated entries; encrypted entries are refused. Only `theme.json`, `templates/` and `static/` are kept; `__MACOSX` and hidden files are skipped. More than 350 entries or oversized entries are refused. A single top-level folder is stripped; otherwise files are read from the root.
 
@@ -317,7 +317,7 @@ The admin shows the first five validation messages and then `And N more.`; MCP r
 ## If something goes wrong
 
 - **Upload says the zip needs a `slug`:** add `"slug": "avery-theme"` at the top level of `theme.json`. A zip from the built-in download already has `my-theme`.
-- **Upload says `webstead-default-2026 is the built-in theme. Pick another slug.`:** change `slug` and `label` to your own.
+- **Upload says `ichor-default is the built-in theme. Pick another slug.`:** change `slug` and `label` to your own.
 - **Slug still not found:** the zip has too many folder levels. Put `theme.json`, `templates/` and `static/` at the root or inside one folder.
 - **A validation message appears under Zip file:** fix what it names. Nothing was saved. If `And N more.` hides a message, use MCP to see all issues.
 - **A click says `It changed in the meantime`:** another tab or agent changed the theme. Reload the **Themes** page and try again.

@@ -4,7 +4,7 @@
 /// a stored theme can't be read, the whole request uses the built-in one.
 namespace ichor
 
-pub const BUILTIN: str = "webstead-default-2026"
+pub const BUILTIN: str = "ichor-default"
 
 pub struct Theme {
     slug: str
@@ -29,7 +29,7 @@ pub fn static_prefix(revision: i64) -> str {
 }
 
 pub fn builtin_theme() -> Theme {
-    Theme { slug: BUILTIN, label: "Webstead Default 2026", metadata: ichor.builtin.theme_file("theme.json") ?? "{}", revision: 0, static_prefix: static_prefix(0), templates: Map.new() }
+    Theme { slug: BUILTIN, label: "Ichor Default", metadata: ichor.builtin.theme_file("theme.json") ?? "{}", revision: 0, static_prefix: static_prefix(0), templates: Map.new() }
 }
 
 pub fn bundle_key(sha: str) -> str { "themes/bundles/$sha.json" }

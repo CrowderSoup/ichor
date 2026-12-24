@@ -71,7 +71,7 @@ You should see `Posts is in the menu.`, and the link appears in the public heade
 
 ## Pick or change a theme
 
-On a new database the only installed theme is the built-in `Webstead Default 2026`, and it is live. The admin has no gallery of ready-made themes.
+On a new database the only installed theme is the built-in `Ichor Default`, and it is live. The admin has no gallery of ready-made themes.
 
 1. Select `All themes, or upload one →` in the `Theme` section of `Site`, or open `/admin/site/themes/`.
 2. To change it, upload a zip holding `theme.json`, `templates/` and `static/`: choose it in `Zip file` and select `Upload as draft`. You can also `Download` the built-in theme, edit it and upload it back; [themes.md](themes.md) has the details.

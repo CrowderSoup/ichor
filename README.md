@@ -4,10 +4,14 @@
   <img alt="ichor" src="assets/logo.svg" height="72">
 </picture>
 
-An IndieWeb site in [Blood](https://blood-lang.org), on Cloudflare Workers with
-[Artery](https://github.com/matthewp/artery). It is a rebuild of
-[webstead](https://github.com/CrowderSoup/webstead), and it runs webstead's themes as they are:
-Django templates, edited over MCP while the site is up.
+A website of your own that talks to the rest of the web. Write posts, follow other people's sites and answer them, and
+let an agent help if you want one. It is written in [Blood](https://blood-lang.org), and runs on your own Cloudflare account with
+[Artery](https://github.com/matthewp/artery).
+
+    curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh
+
+That installs what it needs, after asking, and sets up a site on your computer or online. On a Mac with Apple silicon, Linux, or
+Windows with WSL. [The docs](https://ichorproject.com/page/docs/) have the rest, and the same steps by hand.
 
 It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
@@ -18,7 +22,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Themes: `packages/dtl` is Django's template language. A theme has a draft and a published
   revision; drafts have preview links, publishing is one pointer change, and any revision can come
   back. The built-in theme takes over when a stored one can't be read.
-- MCP at `/mcp`: webstead's 41 tools, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
+- MCP at `/mcp`: 41 tools, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
   and themes, with its three prompts and guides. What everyone sees at once takes two calls: a plan with a token, then
   the change. A token can use sixty tools a minute (`MCP_RATE_LIMIT`), and what agents did is kept for 90 days without its secrets.
 - Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
@@ -41,10 +45,10 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   the file stays.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
-  500 meters at both ends, and where an activity began and ended isn't kept or shown, which webstead does.
+  500 meters at both ends, and where an activity began and ended isn't kept or shown.
 - Numbers: what people read, how they found it, and which visitors are bots. Visits are noted once a page is out. There
   is no cookie and no script, and an address is only kept as a number made from it with the site's secret. Countries
-  come from Cloudflare. No other site is asked anything about a visitor, which webstead does.
+  come from Cloudflare. No other site is asked anything about a visitor.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, goals, connections, and the writer,
@@ -72,7 +76,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - [Put it online](docs/deploy.md): on Cloudflare, with your own domain if you have one.
 - [Your first hour](docs/first-hour.md), [writing](docs/writing.md), [reader and inbox](docs/reader-and-inbox.md),
   [connections](docs/connections.md), [agents](docs/agents.md) and [themes](docs/themes.md).
-- [Configuration](docs/configuration.md), [maintenance](docs/maintenance.md) and [moving from webstead](docs/moving-from-webstead.md).
+- [Configuration](docs/configuration.md) and [maintenance](docs/maintenance.md).
 
 ## Working on Ichor
 
@@ -89,7 +93,7 @@ because a Worker has no time to hash a password slowly.
 every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`
 doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
 
-Markdown is CommonMark, which differs a little from webstead's Python-Markdown: lists nest at two spaces, a list can follow a line
+Markdown is CommonMark, which differs a little from Python-Markdown: lists nest at two spaces, a list can follow a line
 of text directly, and `#tag` is not a heading.
 
 ## Checking it
@@ -102,14 +106,6 @@ of text directly, and `#tag` is not a heading.
     npm run dev:pretend             # sends every request for another site to the checks instead
     python3 dev/check_sign_in.py    # and the other checks in dev/, each on a fresh database
                                     # (check_social.py needs BLUESKY_HANDLE=@Alice.example)
-
-    python tools/compare_pages.py --webstead ../webstead     # whole pages, against webstead's
-    python tools/compare_django.py --webstead ../webstead    # templates, against Django's
-    python tools/compare_pages_elsewhere.py --webstead ../webstead   # microformats, against mf2py
-    python tools/compare_markdown.py                         # HTML to Markdown, against markdownify
-
-Those that compare need a Python with webstead's dependencies. `compare_pages.py --export` and `--live`
-check the importer the same way.
 
 ## Where things are
 

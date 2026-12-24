@@ -32,14 +32,7 @@ for (const pre of prose.querySelectorAll("pre")) {
 	if (/language-(sh|bash|shell)/.test(code.className)) {
 		code.replaceChildren(...text.split(/(^#.*$|\s#\s.*$)/m).map((s) => /^\s?\s*#/.test(s) ? Object.assign(document.createElement("span"), { className: "rem", textContent: s }) : s));
 	}
-	if (!navigator.clipboard) continue;
-	const copy = Object.assign(document.createElement("button"), { type: "button", className: "copy", textContent: "Copy" });
-	copy.addEventListener("click", async () => {
-		await navigator.clipboard.writeText(text);
-		copy.textContent = "Copied";
-		setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-	});
-	box.append(copy);
+	addCopy(box, text);
 }
 
 for (const table of prose.querySelectorAll("table")) {

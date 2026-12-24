@@ -6,9 +6,6 @@ It runs on Cloudflare: the program as a Worker, the text in a D1 database, the p
 
 ## Before you start
 
-- Do the [quickstart](quickstart.md) up to step 2, so that you have the tools and the `ichor` folder. Every command here is run in that folder.
-- Coming from webstead? Read [Moving from webstead](moving-from-webstead.md) as well.
-
 **You, not your agent:**
 
 1. Make an account at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
@@ -16,7 +13,35 @@ It runs on Cloudflare: the program as a Worker, the text in a D1 database, the p
    more work than the free plan allows. [Maintenance](maintenance.md) has the costs.
 3. Turn on [R2](https://developers.cloudflare.com/r2/get-started/) for the account.
 
-## 1. Sign in
+## The quick way
+
+If you don't have Ichor on your computer yet, paste this in a terminal. When it asks where you want your site, answer `2`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh
+```
+
+If you have it, go to its folder and answer `2` there:
+
+```sh
+cd ichor
+npm run setup
+```
+
+It opens your browser to sign in to Cloudflare, and asks for a name, your time zone and your domain, if you have one. Then it makes what the site needs, puts it online, and
+shows two things to keep: its address, and the key you sign in with. **You, not your agent:** the key is shown once. Keep it in a password manager, and out of chats.
+
+It never replaces something else on your account. If it stops halfway, run `npm run setup` again and it goes on from there.
+
+**Check:** open the address with `/admin/` after it, and paste the key. You come to a page called Today. Do [Your first hour](first-hour.md) next.
+
+The rest of this page does the same by hand. Use [step 7](#7-use-your-own-domain) to add a domain later.
+
+## By hand
+
+Do the [quickstart](quickstart.md#by-hand) up to step 2, so that you have the tools and the `ichor` folder. Every command here is run in that folder.
+
+### 1. Sign in
 
 **You, not your agent:** this opens your browser, where you approve it.
 
@@ -26,7 +51,7 @@ npx cf auth login
 
 **Check:** `npx cf auth whoami` shows your account.
 
-## 2. Make the database and the bucket
+### 2. Make the database and the bucket
 
 **Is there an Ichor on this Cloudflare account already?** Then this one needs another name, such as `studio`. Write `studio` and `studio-files` in place of
 `ichor` and `ichor-files` below. With the same name, the new site would replace the old one.
@@ -42,7 +67,7 @@ npx cf r2 buckets create --name ichor-files --location-hint wnam
 **Check:** the first shows a `uuid`, which looks like `6f1c2d3e-4b5a-4c6d-8e7f-901234567890`. That is your database's id. You need it in the next step.
 
 
-## 3. Write down the settings
+### 3. Write down the settings
 
 ```sh
 cp deploy.env.sample deploy.env
@@ -63,7 +88,7 @@ Open `deploy.env` in a text editor and fill in:
 
 Leave the rest empty. A new site needs no secrets.
 
-## 4. Deploy
+### 4. Deploy
 
 ```sh
 npm run deploy
@@ -75,7 +100,7 @@ It makes the tables, builds Ichor and puts it online. If you are asked to choose
 
 To see what it would do without doing it, run `npm run deploy -- --dry-run`.
 
-## 5. Make your key
+### 5. Make your key
 
 **You, not your agent:** this shows the key that signs you in, once. Keep it in a password manager, and out of chats.
 
@@ -87,7 +112,7 @@ npm run online owner-key
 
 Then go to **Site**, write the site's whole address, `https://` included, in **Address**, and save. Feeds and other sites use it.
 
-## 6. Set the time zone
+### 6. Set the time zone
 
 ```sh
 npm run online time-zone America/Denver
@@ -95,7 +120,7 @@ npm run online time-zone America/Denver
 
 Use your own zone from [this list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), in the column "TZ identifier". Without this the site is on UTC.
 
-## 7. Use your own domain
+### 7. Use your own domain
 
 Skip this if the `workers.dev` address is enough.
 
@@ -126,5 +151,6 @@ Skip this if the `workers.dev` address is enough.
 | The deploy says a DNS record already exists | See step 7, part 2. |
 | The domain stays "pending" in Cloudflare | The nameservers where you bought it aren't the two that Cloudflare shows for this domain. |
 | 404 right after the first deploy | Wait five minutes. |
+| Your own domain can't be found, right after the deploy | If you opened it before the deploy, your computer remembers for up to half an hour that it wasn't there. Try it on your phone, without Wi-Fi. |
 | `This site has no owner key yet` | Do step 5. |
 | Anything else | `npx wrangler login`, then `npx wrangler tail ichor` shows errors as they happen. Use your `ICHOR_NAME` if it isn't `ichor`. |

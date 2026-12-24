@@ -1560,7 +1560,7 @@
  {
   "name": "create_theme",
   "title": "Create a theme",
-  "description": "Create a theme as an unpublished draft. copy_from starts from another theme's files (its published revision), such as the active theme or webstead-default-2026; files are then written on top. With neither, it starts from a minimal base.html. The live site doesn't change until activate_theme.",
+  "description": "Create a theme as an unpublished draft. copy_from starts from another theme's files (its published revision), such as the active theme or ichor-default; files are then written on top. With neither, it starts from a minimal base.html. The live site doesn't change until activate_theme.",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -1,10 +1,12 @@
 {% extends "base.html" %}{% load theme %}
+{% block head %}<script src="{% theme_static 'js/copy.js' %}" defer></script>{% endblock %}
 {% block content %}
 <section class="hero">
   <h1>A website that’s yours, and part of the web.</h1>
   <p class="lead">Ichor is a home for your posts, photos and projects, on your own domain. Follow other people’s sites from it, answer them, and hear back.</p>
-  <p class="acts"><a class="button" href="/page/quickstart/">Try it on your computer</a> <a href="/page/deploy/">Put it online</a></p>
-  <p class="small">Free and open source. It runs on your own Cloudflare account, which costs about $5 a month.</p>
+  <div class="code get" data-code><pre><code>curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh</code></pre></div>
+  <p class="acts"><a class="button" href="/page/quickstart/">Get started</a> <a href="/page/docs/">Read the docs</a></p>
+  <p class="small">One command sets it up on your computer, or online on your own Cloudflare account. Ichor is free and open source. Cloudflare costs about $5 a month.</p>
 </section>
 <figure class="shot"><img src="{% theme_static 'img/today.webp' %}" alt="The Today page of Ichor’s admin: a box to write in, comments that wait for an answer, posts that came in from Strava and Mastodon, drafts, and goals" width="1280" height="760"></figure>
 <section class="parts">

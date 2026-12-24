@@ -116,7 +116,7 @@ Set the site's zone with a name from the "TZ identifier" column of the [tz datab
 npm run online time-zone America/Denver
 ```
 
-For the local site, stop `npm run dev` and run `npm run time-zone America/Denver`. The importer from webstead already sets the site's old zone. Without a setting the site uses UTC.
+For the local site, stop `npm run dev` and run `npm run time-zone America/Denver`. Without a setting the site uses UTC.
 
 ## Rotating secrets
 
@@ -174,9 +174,7 @@ There is no delete-site button in the admin. Do the external connections first.
 4. Delete the database: `npx cf d1 delete <database-id>` (`--force` skips the question).
 5. Empty and delete the bucket: list with `npx cf r2 objects list --bucket-name <ICHOR_NAME>-files`, delete the objects in the Cloudflare dashboard or with `rclone delete r2:<ICHOR_NAME>-files`, then `npx cf r2 buckets delete <ICHOR_NAME>-files`. The bucket must be empty with no multipart uploads or notification rules.
 6. Remove any custom domain or DNS record pointing at the Worker. If leaving Cloudflare for the domain, change nameservers back at the registrar. **You, not your agent:** DNS and registrar changes are yours to do.
-7. Delete local `deploy.env`, `secrets.json`, any `export*` folders and, if you used the local site, `.cloudflare/state`. Cancel Workers Paid only if this was the last Worker on the account.
-
-If Ichor was only at `workers.dev` while a webstead kept the domain, deleting these leaves the old site untouched. See [moving-from-webstead.md](moving-from-webstead.md#after-the-move-and-how-to-go-back).
+7. Delete local `deploy.env`, `secrets.json` and, if you used the local site, `.cloudflare/state`. Cancel Workers Paid only if this was the last Worker on the account.
 
 ## If something goes wrong
 
@@ -193,5 +191,4 @@ If Ichor was only at `workers.dev` while a webstead kept the domain, deleting th
 ## Next
 
 - [configuration.md](configuration.md) lists every setting and secret.
-- [moving-from-webstead.md](moving-from-webstead.md) covers bringing a webstead site over and moving its domain.
 - [deploy.md](deploy.md) covers the first deployment.

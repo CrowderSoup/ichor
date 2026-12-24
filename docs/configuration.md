@@ -83,8 +83,6 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 
 | Name | Read by | What it does | Default | Example |
 | --- | --- | --- | --- | --- |
-| `PORT` | `tools/load.mjs` | Local port checked for a running `npm run dev` before a local load. | `8787` | `PORT=8788` |
-| `ICHOR_LOAD_WHERE` | `tools/load.mjs` | Replaces Wrangler's target arguments for a remote load, for testing against local persistence. | `--remote` | `ICHOR_LOAD_WHERE="--local --persist-to /tmp/ichor-test"` |
 | `CHROME` | `dev/check_offline.mjs` | Chrome executable for the offline check. | `google-chrome-stable` | `CHROME=/usr/bin/chromium` |
 | `SHOTS` | `dev/check_offline.mjs` | Existing folder for screenshots during the offline check. | empty | `SHOTS=/tmp/ichor-shots` |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare tools, noticed by `npm run deploy` | If set, used instead of your Cloudflare sign-in and may not be allowed to deploy. Unset it first. | unset | `unset CLOUDFLARE_API_TOKEN` |

@@ -21,7 +21,6 @@ IndieWeb's protocols, so your site can follow, answer and be answered by other s
 
 - [Configuration](configuration.md): every setting and secret.
 - [Maintenance](maintenance.md): updates, backups, lost keys, costs.
-- [Moving from webstead](moving-from-webstead.md).
 
 ## If you are an agent
 
