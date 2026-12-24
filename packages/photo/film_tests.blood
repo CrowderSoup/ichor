@@ -1,0 +1,67 @@
+namespace photo
+
+priv fn boxed(name: str, inside: Vec<u8>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be((inside.len() + 8).to_u32())
+    b.push_str(name)
+    b.push_bytes(inside)
+    b.into_vec()
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { for x in p { out.push(x) } }
+    out
+}
+
+priv fn longs(all: Vec<u32>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in all { b.push_u32_be(x) }
+    b.into_vec()
+}
+
+priv fn track(kind: str, places: Vec<u32>, sizes: Vec<u32>) -> Vec<u8> {
+    let about = joined([longs([0, 0]), std.bytes.of_str(kind), longs([0, 0, 0])])
+    let counts = longs([0, 1, 1, 1, 1])
+    let size_table = longs([0, 0, sizes.len().to_u32()])
+    let place_table = longs([0, places.len().to_u32()])
+    let tables = joined([boxed("stsc", counts), boxed("stsz", joined([size_table, longs(sizes)])), boxed("stco", joined([place_table, longs(places)]))])
+    boxed("trak", boxed("mdia", joined([boxed("hdlr", about), boxed("minf", boxed("stbl", tables))])))
+}
+
+/// 16 bytes, then the samples from 24 on: PICTURE1 GPSPLACE PICTURE2 gpsplace, and a text of 13.
+priv fn film(words: str) -> Vec<u8> {
+    let start = boxed("ftyp", std.bytes.of_str("isomisom"))
+    let data = boxed("mdat", std.bytes.of_str("PICTURE1GPSPLACEPICTURE2gpsplace$words"))
+    let place = boxed("udta", joined([boxed("loci", std.bytes.of_str("....secretplace")), boxed("name", std.bytes.of_str("a film"))]))
+    let all = joined([track("vide", [24, 40], [8, 8]), track("meta", [32, 48], [8, 8]), track("sbtl", [56], [words.len().to_u32()]), place])
+    joined([start, data, boxed("moov", all)])
+}
+
+priv fn has(b: Vec<u8>, s: str) -> bool { std.bytes.find(b, 0, b.len(), s) < b.len() }
+
+test "a track of places goes, and the film stays" {
+    let before = film("hello, world.")
+    let after = before.clone()
+    assert forget_film_place(mut after)
+    assert after.len() == before.len()
+    for s in ["PICTURE1", "PICTURE2", "hello, world.", "a film", "vide", "sbtl"] { assert has(after, s) }
+    for s in ["GPSPLACE", "gpsplace", "secretplace", "loci"] { assert has(before, s) && !has(after, s) }
+    // The boxes still fit in each other.
+    let all = boxes(after, 0, after.len())
+    assert all.len() == 3 && all[2].to == after.len()
+    assert boxes(after, all[2].inside, all[2].to).len() == 4
+    assert !forget_film_place(mut after)
+}
+
+test "subtitles with a place in them go too" {
+    let b = film("latitude: 40")
+    assert forget_film_place(mut b)
+    assert !has(b, "latitude") && has(b, "PICTURE2")
+}
+
+test "a film cut short or full of nonsense is no trouble" {
+    let whole = film("latitude: 40")
+    for n in 0..whole.len() { let part = whole[0..n].to_vec(); let _ = forget_film_place(mut part); assert part.len() == n }
+    for i in 0..whole.len() { for x in [0u8, 1, 0x7F, 0xFF] { let bad = whole.clone(); bad[i] = x; let _ = forget_film_place(mut bad); assert bad.len() == whole.len() } }
+}
