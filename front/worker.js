@@ -25,12 +25,13 @@ export default {
 			const url = tidy(request.url);
 			answer = await env.SITE.fetch(new Request(url, { method: request.method, headers, redirect: "manual" }), { cf: { cacheKey: `${url.host}${url.pathname}${url.search}` } });
 		} else {
-			answer = await env.SITE.fetch(new Request(request, { headers, redirect: "manual" }), { cache: "no-store" });
+			// Never kept, and with a name that nothing kept has, so that this can't be answered with everyone's page.
+			answer = await env.SITE.fetch(new Request(request, { headers, redirect: "manual" }), { cache: "no-store", cf: { cacheKey: `one:${path}` } });
 		}
 		const uncounted = answer.headers.has("x-ichor-uncounted");
 		// A browser that still has the page saw it as well.
 		const status = answer.status === 304 ? 200 : answer.status;
-		if (!uncounted && isCounted(path, status)) {
+		if (!uncounted && isCounted(request, path, status)) {
 			ctx.waitUntil(env.VISITS.note(visitOf(request, path, status)).catch((error) => console.error("visit not counted:", error)));
 		}
 		if (anyone && answer.status === 200 && hasIt(request.headers.get("if-none-match"), answer.headers.get("etag"))) {

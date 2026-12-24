@@ -159,7 +159,7 @@ async function answer(request, env, ctx) {
 	if (db.changed()) purge(ctx);
 	if (response.status === 404 && path.startsWith("/media/") && request.headers.get("sec-fetch-dest") === "image") return lostPicture(request, env, ctx);
 	const uncounted = response.headers.has("x-ichor-uncounted");
-	if (!front && !uncounted && isCounted(path, response.status)) ctx.waitUntil(visited(visitOf(request, path, response.status), env, ctx));
+	if (!front && !uncounted && isCounted(request, path, response.status)) ctx.waitUntil(visited(visitOf(request, path, response.status), env, ctx));
 	if (response.headers.has("x-ichor-work")) ctx.waitUntil(work(env, ctx, { most: 10 }));
 	const headers = new Headers(response.headers);
 	headers.delete("x-ichor-work");

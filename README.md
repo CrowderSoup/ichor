@@ -51,7 +51,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
   500 meters at both ends, and where an activity began and ended isn't kept or shown.
-- Numbers: what people read, how they found it, and which visitors are bots. Visits are noted once a page is out. There
+- Numbers: what people read and how they found it, without the bots. Visits are noted once a page is out. There
   is no cookie and no script, and an address is only kept as a number made from it with the site's secret. Countries
   come from Cloudflare. No other site is asked anything about a visitor.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.

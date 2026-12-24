@@ -72,10 +72,10 @@ for link in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', body)):
 
 # --- The frame
 offers = json.loads(re.search(r'id="admin-destinations"[^>]*>(.*?)</script>', body, re.S)[1])
-check("the palette", {"label": "Bots", "url": "/admin/numbers/bots/", "hint": "Numbers"} in offers and len(offers) > 25, offers)
+check("the palette", {"label": "Numbers", "url": "/admin/numbers/", "hint": "go"} in offers and len(offers) > 25, offers)
 found = json.loads(get("/admin/find/?q=colo"))["results"]
 check("finding", found == [{"label": "Colophon", "url": "/admin/pages/colophon/", "hint": "page"}], found)
-for where in ("find", "posts", "pages", "files", "inbox", "site/redirects", "numbers/bots", "connections/webmentions", "connections/requests"):
+for where in ("find", "posts", "pages", "files", "inbox", "site/redirects", "connections/webmentions", "connections/requests"):
     get(f"/admin/{where}/?q=" + "abcdefghij" * 8)  # more than D1 takes in a LIKE
 check("finding escapes", json.loads(get("/admin/find/?q=%25%25"))["results"] == [])
 where, said = press("/admin/site/sections/", section="goals", on="0")

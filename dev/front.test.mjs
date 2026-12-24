@@ -67,13 +67,13 @@ function behind(status = 200, given = {}) {
 
 test("a reader's page is asked for without them, and the visit is counted with them", async () => {
 	const { asked, visits, ask } = behind();
-	await ask(get("/a/?utm_source=x", { cookie: "other=1", referer: "https://news.example/", "user-agent": "Firefox", "cf-connecting-ip": "192.0.2.7", "x-forwarded-host": "evil.example" }));
+	await ask(get("/a/?utm_source=x", { cookie: "other=1", referer: "https://news.example/", "user-agent": "Firefox", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "cf-connecting-ip": "192.0.2.7", "x-forwarded-host": "evil.example" }));
 	const [request, options] = asked[0];
 	assert.equal(request.url, "https://example.com/a/");
 	assert.equal(options.cf.cacheKey, "example.com/a/");
 	assert.equal(request.headers.get(FOR), "anyone");
 	for (const name of ["cookie", "referer", "x-forwarded-host"]) assert(!request.headers.has(name), name);
-	assert.deepEqual(visits, [{ path: "/a/", status: 200, referrer: "https://news.example/", agent: "Firefox", address: "192.0.2.7", country: "" }]);
+	assert.deepEqual(visits, [{ path: "/a/", status: 200, referrer: "https://news.example/", person: true, address: "192.0.2.7", country: "" }]);
 });
 
 test("the owner goes straight through, with their cookie", async () => {
@@ -82,7 +82,7 @@ test("the owner goes straight through, with their cookie", async () => {
 	const [request, options] = asked[0];
 	assert.equal(request.headers.get(FOR), "one");
 	assert.equal(request.headers.get("cookie"), "__Host-ichor_session=x");
-	assert.deepEqual(options, { cache: "no-store" });
+	assert.deepEqual(options, { cache: "no-store", cf: { cacheKey: "one:/" } });
 });
 
 test("a form's body goes along", async () => {

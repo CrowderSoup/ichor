@@ -206,7 +206,6 @@ class Export:
         s = M["SiteConfiguration"]._base_manager.first()
         if s is None:
             sys.exit("This webstead has no site configuration.")
-        rule = every("UserAgentBotRule").first()
         self.table("site", [{
             "id": 1, "title": s.title, "tagline": s.tagline, "site_url": s.site_url, "home_page_id": s.home_page_id, "home_feed_mode": s.home_feed_mode,
             "home_feed_redirect": int(s.home_feed_redirect), "favicon_id": s.favicon_id, "site_author_id": s.site_author_id, "active_theme": s.active_theme,
@@ -214,8 +213,7 @@ class Export:
             "feed_placement": dump(s.feed_placement or {}), "activity_units": s.activity_units, "time_zone": settings.TIME_ZONE,
             "trusted_domains": dump([d.strip().lower() for d in settings.WEBMENTION_TRUSTED_DOMAINS if d.strip()]),
             "clock_changes": dump(clock_changes(settings.TIME_ZONE)), "admin_sections": dump(s.admin_sections or {}),
-            "show_social_replies": int(s.show_social_replies), "analytics_retention_days": s.analytics_retention_days,
-            "bot_rule": rule.pattern if rule else "", "filters_bots": int(rule.enabled) if rule else 0}])
+            "show_social_replies": int(s.show_social_replies), "analytics_retention_days": s.analytics_retention_days}])
         self.visits()
         self.table("collector_states", (
             {"name": c.name, "cursor": dump(c.cursor or {}), "last_success_at": moment(c.last_success_at), "last_error_at": moment(c.last_error_at),
@@ -227,20 +225,14 @@ class Export:
         """Who came by. There can be very many, so they are read and written one at a time. An address only becomes
         a number that says which visits were the same person's: the key it is made with is thrown away."""
         key = os.urandom(32)
-        standing = {}
-        for model, word in (("UserAgentFalsePositive", "trusted"), ("UserAgentIgnore", "ignored")):
-            for name, at in M[model]._base_manager.values_list("user_agent", "created_at"):
-                standing[name[:512]] = (word, moment(at))
-        ids = {name: number for number, name in enumerate(standing, 1)}
+        ignored = {name[:512] for name in M["UserAgentIgnore"]._base_manager.values_list("user_agent", flat=True)}
         fields = ("path", "referrer", "user_agent", "ip_address", "country", "response_status_code", "is_suspected_bot", "started_at")
         with (self.out / "visits.jsonl").open("w") as f:
             for path, referrer, agent, address, country, status, bot, at in M["Visit"]._base_manager.order_by("pk").values_list(*fields).iterator(2000):
-                agent = agent[:512]
-                if standing.get(agent, ("",))[0] == "ignored":
+                if agent[:512] in ignored:
                     continue
                 visitor = hashlib.blake2b(address.encode(), key=key, digest_size=8).hexdigest() if address else ""
-                f.write(json.dumps([path, referrer[:1000], ids.setdefault(agent, len(ids) + 1), visitor, country, status, int(bot), moment(at)]) + "\n")
-        self.table("agents", ({"id": i, "name": n, "standing": standing.get(n, ("", None))[0], "decided_at": standing.get(n, ("", None))[1]} for n, i in ids.items()))
+                f.write(json.dumps([path, referrer[:1000], visitor, country, status, int(bot or not agent), moment(at)]) + "\n")
 
     def themes(self):
         """Every revision. A template's text goes in the revision's bundle, other files by checksum."""
@@ -298,7 +290,7 @@ class Export:
     def left_behind(self):
         """What webstead has that Ichor has no place for yet."""
         ours = set("""User File Menu MenuItem Page Redirect Theme ThemeRevision HCard HCardUrl HCardEmail HCardPhoto Project Post PostRevision Tag Attachment ForgeCommit ForgeRelease
-            CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse CollectorState HiddenRepo SkippedWriteUp Visit UserAgentIgnore UserAgentFalsePositive UserAgentBotRule SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
+            CollectedPost StravaActivity Goal GoalItem Webmention Comment SocialPost SocialAuthor SocialResponse CollectorState HiddenRepo SkippedWriteUp Visit UserAgentIgnore SiteConfiguration ThemeInstall Group Permission ContentType Session LogEntry Site""".split())
         out = []
         for name, model in sorted(M.items()):
             if name not in ours and model._meta.managed and not model._meta.auto_created:

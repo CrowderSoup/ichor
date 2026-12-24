@@ -16,7 +16,7 @@ const BUNDLE = /^themes\/bundles\/[0-9a-f]{64}\.json$/;
 // Nothing of these is on a public page. A table that isn't here counts as public, so that a new one
 // can only cost some speed and never show something old.
 const PRIVATE = new Set(
-	`accounts agents agent_log apps auth_clients auth_codes auth_consents auth_requests collector_states entries failed_requests feeds hidden_repos jobs
+	`accounts agent_log apps auth_clients auth_codes auth_consents auth_requests collector_states entries failed_requests feeds hidden_repos jobs
 	mastodon_apps owner_key photo_downloads reader refresh_tokens sessions skipped_write_ups social_waiting tokens uploads visits`.split(/\s+/),
 );
 // When to try again, and how a try went. These change all day while no page does.
