@@ -56,18 +56,39 @@ pub const POST: str = """
 /// What the public can see. A release or digest names its project, so it goes where that goes.
 pub const LIVE: str = "p.deleted = 0 AND p.published_on <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AND (p.kind NOT IN ('release', 'digest') OR p.project_id IS NULL OR pr.is_public = 1)"
 
+/// What takes some work to know about a post or a project, and which of it is needed.
+pub struct Parts {
+    html: bool = true
+    toc: bool = true
+    summary: bool = true
+    minutes: bool = true
+}
+
+/// What the page's templates mention of that. All of it, when they aren't known.
+pub fn Ctx.parts(c: Ctx) -> Parts {
+    if c.loaded.program.is_none() || c.loaded.is_admin() { return Parts {} }
+    Parts { html: c.loaded.uses("html"), toc: c.loaded.uses("toc"), summary: c.loaded.uses("summary"), minutes: c.loaded.uses("reading_minutes") }
+}
+
 /// A post's row as templates see it.
-pub fn post_of(mut c: Ctx, row: artery.Row) -> dtl.Value {
+pub fn post_of(mut c: Ctx, row: artery.Row, parts: Parts) -> dtl.Value {
     let post = from_row(mut c.r.heap, row)
-    decorate(mut c.r.heap, post)
+    decorate(mut c.r.heap, post, parts)
     post
 }
 
-priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
+priv fn no_code_url(mut h: dtl.Heap, d: dtl.Value, key: str) {
+    if is_code_url(text_at(h, d, key), false) { set_text(mut h, d, key, "") }
+}
+
+priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
     let id: i64 = if h.get(post, "id") is .Some(.Int(n)) { n } else { 0 }
     let kind = text_at(h, post, "kind")
+    // Apps can send any text as an address. One that runs code when it is clicked isn't one here.
+    for k in ["like_of", "repost_of", "in_reply_to", "bookmark_of", "source_url"] { no_code_url(mut h, post, k) }
     let content = text_at(h, post, "content")
-    let made = markdown_with_ids(content, "p$id-")
+    let is_release = kind == "release"
+    let made = if parts.html || parts.toc || parts.summary && !is_release { markdown_with_ids(content, "p$id-") } else { Rendered { html: "", toc: [] } }
     let toc: Vec<dtl.Value> = []
     for x in made.toc {
         let d = h.dict()
@@ -78,12 +99,16 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
     }
     let toc_list = h.list(move toc)
     h.set(post, "toc", toc_list)
-    let summary_of = if kind == "release" { markdown(without_boilerplate(content)) } else { made.html.clone() }
-    set_text(mut h, post, "summary", dtl.truncate_with(plain(summary_of), 500, "..."))
+    if parts.summary {
+        let text: str = if is_release { plain(markdown(without_boilerplate(content))) } else { plain(made.html) }
+        set_text(mut h, post, "summary", dtl.truncate_with(text, 500, "..."))
+    }
     let html = h.safe(made.html.clone())
     h.set(post, "html", html)
-    let minutes = dtl.round_even(dtl.words_of(content).len().to_f64() / 230.0)
-    h.set(post, "reading_minutes", dtl.Value.Int(std.num.max(minutes, 1)))
+    if parts.minutes {
+        let minutes = dtl.round_even(dtl.word_count(content).to_f64() / 230.0)
+        h.set(post, "reading_minutes", dtl.Value.Int(std.num.max(minutes, 1)))
+    }
     set_text(mut h, post, "get_kind_display", kind_label(kind))
     let photos: Vec<dtl.Value> = []
     let track: str = ""
@@ -100,7 +125,7 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
 
     let project = h.get(post, "project") ?? dtl.Value.None
     let is_public = true_at(h, post, "project_public")
-    project_details(mut h, project)
+    project_details(mut h, project, parts)
     h.set(post, "public_project", if is_public { project } else { dtl.Value.None })
     let source = text_at(h, post, "source")
     let via = dtl.Value.None
@@ -122,6 +147,7 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
     h.set(post, "via", via)
 
     let mf2 = h.get(post, "mf2") ?? dtl.Value.None
+    for k in ["event", "checkin"] { if h.get(mf2, k) is .Some(.Dict(d)) { no_code_url(mut h, dtl.Value.Dict { id: d }, "url") } }
     match kind {
         "event" => h.set(post, "event_data", h.get(mf2, "event") ?? dtl.Value.None),
         "rsvp" => h.set(post, "rsvp_value", h.get(mf2, "rsvp") ?? dtl.Value.None),
@@ -139,11 +165,14 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
 }
 
 /// What templates ask of a project besides what is stored.
-pub fn project_details(mut h: dtl.Heap, project: dtl.Value) {
+pub fn project_details(mut h: dtl.Heap, project: dtl.Value, parts: Parts) {
     if project is .None { return }
-    let about = h.safe(markdown(text_at(h, project, "description")))
-    h.set(project, "html", about)
-    set_text(mut h, project, "summary", dtl.truncate_with(plain(h.str_of(about)), 200, "…"))
+    if parts.html || parts.summary {
+        let about: str = markdown(text_at(h, project, "description"))
+        if parts.summary { set_text(mut h, project, "summary", dtl.truncate_with(plain(about), 200, "…")) }
+        let html = h.safe(move about)
+        h.set(project, "html", html)
+    }
     set_text(mut h, project, "__str__", text_at(h, project, "name"))
     set_text(mut h, project, "get_absolute_url", "/projects/${text_at(h, project, "slug")}/")
     set_text(mut h, project, "get_status_display", dtl.title(text_at(h, project, "status")))
@@ -259,7 +288,7 @@ pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails
             let summary = dtl.truncate_with(plain(markdown(row.text("content"))), 500, "...")
             set_text(mut c.r.heap, target, "title", row.text("title"))
             set_text(mut c.r.heap, target, "summary_excerpt", dtl.truncate_with(summary, 240, "..."))
-            c.r.heap.set(target, "summary_truncated", dtl.Value.Bool(dtl.chars(summary).len() > 240))
+            c.r.heap.set(target, "summary_truncated", dtl.Value.Bool(dtl.char_count(summary) > 240))
             set_text(mut c.r.heap, target, "summary_text", summary)
             c.r.heap.set(target, "summary_html", dtl.Value.None)
             c.r.heap.set(found, row.text("slug"), target)

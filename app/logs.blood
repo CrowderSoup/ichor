@@ -4,6 +4,9 @@ namespace ichor
 pub const AGENT_SECRETS: [str; 3] = ["confirm_token", "content_base64", "data_base64"]
 priv const FORM_SECRETS: [str; 9] = ["access_token", "refresh_token", "client_secret", "code", "code_verifier", "code_challenge", "token", "authorization", "cookie"]
 
+/// So many refusals are written down in an hour. More would only bury them, and anyone can cause them.
+priv const MOST_REFUSALS: i64 = 300
+
 /// A value as it can be kept: no secrets, no long texts, no long lists.
 pub fn redacted(mut h: dtl.Heap, v: dtl.Value, secret: Vec<str>, key: str) -> dtl.Value {
     let name: str = key.lower()
@@ -29,7 +32,11 @@ pub fn redacted(mut h: dtl.Heap, v: dtl.Value, secret: Vec<str>, key: str) -> dt
 /// Pairs as a dict of lists, as an address or a form has them.
 priv fn listed_pairs(mut h: dtl.Heap, pairs: Vec<(str, str)>) -> dtl.Value {
     let out = h.dict()
+    let n: u64 = 0
     for p in pairs {
+        // Enough to see what was wrong. Anyone can send thousands.
+        n += 1
+        if n > 60 { break }
         let all: Vec<dtl.Value> = []
         if h.get(out, p.0) is .Some(old) { for i in 0..h.list_len(old) { all.push(h.at(old, i)) } }
         all.push(h.text(if FORM_SECRETS.to_vec().contains(p.0.lower()) { "<${p.1.len()} characters left out>" } else { dtl.truncate_with(p.1, 500, "…") }))
@@ -69,7 +76,8 @@ pub fn note_refusal(req: artery.Request, res: artery.Response) needs { Db, arter
         let more = text_at(h, v, "error_description")
         if more.len() > 0 { why = "$why: $more" }
     } else if res.log.len() > 0 { why = res.log.clone() }
-    let _ = Db.run("INSERT INTO failed_requests (created_at, source, method, path, status_code, error, request_headers, request_query, request_body, response_body, remote_addr, user_agent) VALUES ($NOW, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+    let _ = Db.run("INSERT INTO failed_requests (created_at, source, method, path, status_code, error, request_headers, request_query, request_body, response_body, remote_addr, user_agent) SELECT $NOW, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE COALESCE((SELECT MAX(id) FROM failed_requests), 0) - COALESCE((SELECT id FROM failed_requests WHERE created_at < ${in_minutes(-60)} ORDER BY created_at DESC, id DESC LIMIT 1), (SELECT MIN(id) - 1 FROM failed_requests), 0) < $MOST_REFUSALS", [
         text(source), text(req.method), text(dtl.truncate_with(path, 255, "")), int(res.status.to_i64()), text(dtl.truncate_with(why, 1000, "…")), text(dtl.json_text(h, headers)), text(dtl.json_text(h, query)), text(dtl.truncate_with(sent, 10000, "…")),
         text(if answered.starts_with("<!") { "" } else { dtl.truncate_with(answered, 2000, "…") }), text(dtl.truncate_with(req.header("cf-connecting-ip") ?? "", 45, "")), text(dtl.truncate_with(req.header("user-agent") ?? "", 500, "…")),
     ])?

@@ -27,7 +27,7 @@ priv fn web_or_nothing(s: str) -> str {
 priv fn about(text: str, title: str, original: str) -> About {
     let shown = clean(text)
     About {
-        original_url: original.clone(), title: title.clone(), text: text.clone(), excerpt: dtl.truncate_with(shown, EXCERPT, "..."), truncated: dtl.chars(shown).len().to_i64() > EXCERPT
+        original_url: original.clone(), title: title.clone(), text: text.clone(), excerpt: dtl.truncate_with(shown, EXCERPT, "..."), truncated: dtl.char_count(shown).to_i64() > EXCERPT
         author_name: "", author_url: "", author_photo: ""
     }
 }
@@ -46,7 +46,7 @@ pub fn about_page(source: str, url: str, no_photo: str) -> Option<About> {
     said = said.trim()
     let name = clean(e.text("name"))
     let same = squeeze(if content.len() > 0 { content } else { said.clone() })
-    if dtl.chars(name).len() > 120 || (same.len() > 0 && name == same) { name = "" }
+    if dtl.char_count(name) > 120 || (same.len() > 0 && name == same) { name = "" }
     let own = web_or_nothing(e.text("url"))
     let a = about(said, name, if own.len() > 0 { own } else { url.clone() })
     if e.first("author") is .Some(v) {

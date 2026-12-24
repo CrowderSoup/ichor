@@ -245,7 +245,7 @@ priv fn filled_from(c: Ctx, d: Draft) -> Filled {
 
 /// What is wrong with the fields themselves, whatever happens to the post next.
 priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
-    if dtl.chars(f.of("title")).len() > 512 { f.bad("title", "Use at most 512 characters in the title.") }
+    if dtl.char_count(f.of("title")) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let known = false
     for k in KINDS { if k.0 == f.of("kind") { known = true } }
     if !known { f.bad("kind", "Choose a kind of post.") }
@@ -569,7 +569,7 @@ priv fn show_problems(mut c: Ctx, form: dtl.Value, f: Filled) {
 
 const MORE_KINDS: str = "[\"Respond\",[[\"reply\",\"Reply\"],[\"like\",\"Like\"],[\"repost\",\"Repost\"],[\"rsvp\",\"RSVP\"]]],[\"Places & events\",[[\"checkin\",\"Check-in\"],[\"activity\",\"Activity\"],[\"event\",\"Event\"]]],[\"Save\",[[\"bookmark\",\"Bookmark\"]]]"
 
-priv fn show_writer(req: artery.Request, mut c: Ctx, d: Draft, f: Filled) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_writer(req: artery.Request, mut c: Ctx, d: Draft, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     let kind = f.of("kind")
     show_problems(mut c, form, f)
@@ -691,7 +691,7 @@ pub fn page_writer(req: artery.Request, slug: str) -> Option<artery.Response> ne
     f.values = []
     for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
     let title = f.of("title")
-    if title.len() == 0 { f.bad("title", "Give the page a title.") } else if dtl.chars(title).len() > 512 { f.bad("title", "Use at most 512 characters in the title.") }
+    if title.len() == 0 { f.bad("title", "Give the page a title.") } else if dtl.char_count(title) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let content: str = f.of("content").trim()
     if content.len() == 0 { f.bad("content", "Write something first.") }
     let due = c.to_store(f.of("published_on"), was_due)
@@ -755,7 +755,7 @@ priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { artery.B
     "$base-$n"
 }
 
-priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     show_problems(mut c, form, f)
     show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))

@@ -39,17 +39,12 @@ pub fn from_json(mut h: dtl.Heap, s: str) -> dtl.Value {
 /// A row as a dict. How a column is named says what it holds: `x__json` is JSON, `x__at` a time,
 /// `x__is` a yes or no; each becomes `x`.
 pub fn from_row(mut h: dtl.Heap, row: artery.Row) -> dtl.Value {
-    let d = h.dict()
+    // decorate adds about as many again.
+    let d = h.dict_of(row.columns.len() * 2)
     for i in 0..row.columns.len() {
-        let column = row.columns[i].clone()
-        let name = column.clone()
-        let kind: str = ""
-        for end in ["__json", "__at", "__is"] {
-            if column.ends_with(end) {
-                name = dtl.sub(column, 0, column.len() - end.len())
-                kind = end.clone()
-            }
-        }
+        let column: view str = row.columns[i]
+        let kind: str = if column.ends_with("__json") { "__json" } else if column.ends_with("__at") { "__at" } else if column.ends_with("__is") { "__is" } else { "" }
+        let name = dtl.sub(column, 0, column.len() - kind.len())
         let v: dtl.Value = match row.values[i] {
             .Int { value } => if kind == "__is" { dtl.Value.Bool(value != 0) } else { dtl.Value.Int(value) },
             .Real { value } => dtl.Value.Float(value),

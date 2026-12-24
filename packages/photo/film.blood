@@ -1,0 +1,146 @@
+/// Where a film was taken, as MP4 and QuickTime files say it besides in text. Such a file is boxes in boxes, each with
+/// its size and a name of four letters. Places are in a box of their own (`loci`), or in a track beside the picture and
+/// sound: cameras like GoPro, Sony and DJI write one every second, with the speed and the time.
+///
+/// Nothing moves, since the picture is found by where it is in the file. A box that goes becomes a `free` one, which
+/// players skip, full of zeros.
+namespace photo
+
+@derive(Copy)
+priv struct Box { from: u64, inside: u64, to: u64 }
+
+priv fn long_at(b: [u8], i: u64) -> u64 { if i + 4 > b.len() { 0 } else { b[i].to_u64() << 24 | b[i + 1].to_u64() << 16 | b[i + 2].to_u64() << 8 | b[i + 3].to_u64() } }
+
+priv fn is_named(b: [u8], x: Box, name: str) -> bool {
+    for i in 0..4u64 { if b[x.from + 4 + i] != name.byte(i) { return false } }
+    true
+}
+
+/// The box that begins at `from`, if it is whole and ends by `to`.
+priv fn box_at(b: [u8], from: u64, to: u64) -> Option<Box> {
+    if from + 8 > to { return .None }
+    let size = long_at(b, from)
+    let inside = from + 8
+    if size == 1 {
+        if from + 16 > to || long_at(b, from + 8) > 0 { return .None }
+        size = long_at(b, from + 12)
+        inside = from + 16
+    } else if size == 0 { size = to - from }
+    if size < inside - from || size > to - from { return .None }
+    .Some(Box { from, inside, to: from + size })
+}
+
+priv fn boxes(b: [u8], from: u64, to: u64) -> Vec<Box> {
+    let out: Vec<Box> = []
+    let at = from
+    while box_at(b, at, to) is .Some(x) {
+        out.push(x)
+        at = x.to
+    }
+    out
+}
+
+/// The first box of a name inside another, by the names on the way there.
+priv fn inner(b: [u8], x: Box, path: Vec<str>) -> Option<Box> {
+    let at = x
+    for name in path {
+        let found: Option<Box> = .None
+        for y in boxes(b, at.inside, at.to) { if found.is_none() && is_named(b, y, name) { found = .Some(y) } }
+        let .Some(next) = found else { return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+priv fn blank(mut b: Vec<u8>, from: u64, to: u64) { for i in from..std.num.min(to, b.len()) { b[i] = 0 } }
+
+priv fn free(mut b: Vec<u8>, x: Box) {
+    for i in 0..4u64 { b[x.from + 4 + i] = "free".byte(i) }
+    blank(mut b, x.inside, x.to)
+}
+
+priv fn forget_boxes(mut b: Vec<u8>) -> bool {
+    let changed = false
+    for x in boxes(b, 0, b.len()) {
+        if !is_named(b, x, "moov") { continue }
+        for y in boxes(b, x.inside, x.to) {
+            if is_named(b, y, "trak") {
+                if forget_in_user_data(mut b, y) { changed = true }
+                let parts = parts_of(b, y)
+                if !tells_place(b, y, parts) { continue }
+                for p in parts { blank(mut b, p.0, p.1) }
+                free(mut b, y)
+                changed = true
+            }
+        }
+        if forget_in_user_data(mut b, x) { changed = true }
+    }
+    changed
+}
+
+/// `loci` is a place, and GoPro's `GPMF` has whatever the camera knew.
+priv fn forget_in_user_data(mut b: Vec<u8>, x: Box) -> bool {
+    let .Some(data) = inner(b, x, ["udta"]) else { return false }
+    let changed = false
+    for y in boxes(b, data.inside, data.to) {
+        if is_named(b, y, "loci") || is_named(b, y, "GPMF") {
+            free(mut b, y)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// Whether a track is one of measurements, or of subtitles that a drone wrote its place into.
+priv fn tells_place(b: [u8], track: Box, parts: Vec<(u64, u64)>) -> bool {
+    let .Some(kind) = inner(b, track, ["mdia", "hdlr"]) else { return false }
+    if kind.inside + 12 > kind.to { return false }
+    let name = b[kind.inside + 8..kind.inside + 12]
+    if name == b"meta" || name == b"camm" { return true }
+    if name != b"text" && name != b"sbtl" && name != b"subt" { return false }
+    for p in parts { for word in ["latitude", "Latitude", "GPS"] { if std.bytes.find(b, p.0, p.1, word) < p.1 { return true } } }
+    false
+}
+
+/// Where in the file a track's samples are. They are in chunks, and three tables say how many are in each, how large
+/// they are, and where each chunk begins.
+priv fn parts_of(b: [u8], track: Box) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let .Some(tables) = inner(b, track, ["mdia", "minf", "stbl"]) else { return out }
+    let .Some(counts) = inner(b, tables, ["stsc"]) else { return out }
+    let .Some(sizes) = inner(b, tables, ["stsz"]) else { return out }
+    let is_wide = false
+    let places = inner(b, tables, ["stco"])
+    if places.is_none() {
+        places = inner(b, tables, ["co64"])
+        is_wide = true
+    }
+    let .Some(starts) = places else { return out }
+    let width: u64 = if is_wide { 8 } else { 4 }
+    if counts.inside + 8 > counts.to || sizes.inside + 12 > sizes.to || starts.inside + 8 > starts.to { return out }
+    let same_size = long_at(b, sizes.inside + 4)
+    let samples = long_at(b, sizes.inside + 8)
+    if same_size == 0 { samples = std.num.min(samples, (sizes.to - sizes.inside - 12) / 4) }
+    let runs = std.num.min(long_at(b, counts.inside + 4), (counts.to - counts.inside - 8) / 12)
+    let chunks = std.num.min(long_at(b, starts.inside + 4), (starts.to - starts.inside - 8) / width)
+    let run: u64 = 0
+    let sample: u64 = 0
+    // Chunks don't overlap, so what they come to is less than the file.
+    let total: u64 = 0
+    for i in 0..chunks {
+        if runs == 0 || sample >= samples || total > b.len() { break }
+        while run + 1 < runs && long_at(b, counts.inside + 8 + (run + 1) * 12) <= i + 1 { run += 1 }
+        let each = std.num.min(long_at(b, counts.inside + 8 + run * 12 + 4), samples - sample)
+        let size: u64 = same_size * each
+        if same_size == 0 { for k in 0..each { size += long_at(b, sizes.inside + 12 + (sample + k) * 4) } }
+        sample += each
+        let at = starts.inside + 8 + i * width
+        if is_wide && long_at(b, at) > 0 { continue }
+        let from = long_at(b, if is_wide { at + 4 } else { at })
+        if from >= b.len() { continue }
+        let to = std.num.min(b.len(), from + size)
+        total += to - from
+        out.push((from, to))
+    }
+    out
+}

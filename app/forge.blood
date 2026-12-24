@@ -23,7 +23,7 @@ pub fn parse_repo(typed: str, forgejo: str) -> Option<Repo> {
     if !s.contains("://") { s = "https://$s" }
     let u = html.split_url(s)
     let host = u.host()
-    if (u.scheme != "http" && u.scheme != "https") || !host.contains(".") || u.netloc.contains("@") || dtl.words_of(s).len() != 1 { return .None }
+    if (u.scheme != "http" && u.scheme != "https") || !host.contains(".") || u.netloc.contains("@") || dtl.word_count(s) != 1 { return .None }
     let forge: str = if host == "github.com" || host == "www.github.com" { "github" } else if forgejo.len() > 0 && host == host_of(forgejo) { "forgejo" } else { "" }
     if forge.len() == 0 { return .Some(Repo { forge, name: "", url: "${u.scheme}://${u.netloc}${u.path}" }) }
     let names: Vec<str> = []

@@ -23,6 +23,7 @@ These are read when the Worker is built and deployed.
 | `ICHOR_D1_ID` | The ID of the D1 database bound as `DB`, used by `npm run deploy`, `npm run online ...` and loading. | Yes for an online site. | empty (local uses all zeros) | `ICHOR_D1_ID=6f1c2d3e-4b5a-4c6d-8e7f-901234567890` |
 | `ICHOR_DOMAINS` | Space- or comma-separated domains. While empty the site answers only at its `workers.dev` address; when set it is served only on these domains and `workers.dev` is turned off. | Optional. Keep empty until you move the domain. | empty | `ICHOR_DOMAINS=example.com www.example.com` |
 | `ICHOR_PLACEMENT` | Where the Worker runs, near the D1 database. See [Choosing `ICHOR_PLACEMENT`](#choosing-ichor_placement). | Optional. | `gcp:us-west2` (Los Angeles) | `ICHOR_PLACEMENT=gcp:europe-west1` |
+| `ICHOR_FRONT` | `off` leaves out the second Worker that answers near your readers. See [The Worker in front](#the-worker-in-front). | Optional. Only matters with `ICHOR_DOMAINS`. | on | `ICHOR_FRONT=off` |
 | `ICHOR_SECRETS` | Space- or comma-separated names of secrets to bind from `secrets.json`. | Optional. New sites need none. | empty | `ICHOR_SECRETS="CONNECTION_KEY AKISMET_API_KEY"` |
 | `ICHOR_PRETEND` | For checks only: a local server that stands in for every other site and dummy values for keys. `npm run dev:pretend` sets it. Deploy stops while it is set. | Optional. Never set on a live site. | empty | `ICHOR_PRETEND=http://127.0.0.1:8799` |
 | `TURNSTILE_SITE_KEY` | Public key for the Cloudflare Turnstile comment challenge. Comments need this, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY`. | Optional. | empty | `TURNSTILE_SITE_KEY=0x4AAAAAAAexample` |
@@ -33,9 +34,21 @@ These are read when the Worker is built and deployed.
 
 Empty text settings are not added to the Worker. Changing one in `deploy.env` has no effect until you deploy.
 
+### The Worker in front
+
+With a domain, `npm run deploy` puts two Workers online. `<ICHOR_NAME>` is the site and runs near its database. `<ICHOR_NAME>-front` is small, runs near each reader, and has a [route](https://developers.cloudflare.com/workers/configuration/routing/routes/) for every domain in `ICHOR_DOMAINS`. For someone who isn't signed in, it lets Cloudflare answer from [its cache](https://developers.cloudflare.com/workers/cache/) when the page is there.
+
+- **What is kept:** pages for ten minutes, files for thirty days, "not found" for one minute. Pages can be shown for up to a day after that while a new copy is made.
+- **What never is:** the admin, MCP, Micropub, sign-ins, previews, and any page for someone who is signed in or has just commented.
+- **When something changes:** all of it is forgotten, usually within seconds. If Cloudflare refuses that, a page can be ten minutes behind, plus one more visit.
+- **Visits** are still all counted.
+- **Cost:** a page view counts as two Worker requests instead of one.
+
+To go without it, set `ICHOR_FRONT=off`, deploy, and delete the one in front: `npx wrangler delete --name <ICHOR_NAME>-front`. The site then answers at its domain by itself. A site at a `workers.dev` address has only the one Worker.
+
 ### Choosing `ICHOR_PLACEMENT`
 
-A page makes up to eighteen database queries in a row, so Ichor runs the Worker near the D1 database rather than near the reader. Start with the region that matches the hint you used to create the database:
+A page makes several database queries in a row, so Ichor runs the Worker near the D1 database rather than near the reader. Start with the region that matches the hint you used to create the database:
 
 | D1 hint | Put this | Cloud region |
 | --- | --- | --- |

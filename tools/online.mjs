@@ -7,7 +7,7 @@
 //
 // `-- --dry-run` after any of them but load shows what would be run, and changes nothing.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 
@@ -29,9 +29,9 @@ if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(env.ICHOR_D1_ID ?? ""))
 if (env.ICHOR_PRETEND) stop("ICHOR_PRETEND is only for checks on this machine. Take it out of your shell first: unset ICHOR_PRETEND");
 if (env.CLOUDFLARE_API_TOKEN) console.error("Note: CLOUDFLARE_API_TOKEN is set, so it is used instead of your own sign-in. To change that: unset CLOUDFLARE_API_TOKEN");
 
-function run(command, given, quiet = false) {
+function run(command, given, quiet = false, cwd = root) {
 	if (dry) return console.log(`would run: ${command} ${given.map((a) => (a.length > 60 ? `'${a.slice(0, 40)}...'` : a)).join(" ")}`);
-	const r = spawnSync(join(root, "node_modules/.bin", command), given, { cwd: root, env, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8" });
+	const r = spawnSync(join(root, "node_modules/.bin", command), given, { cwd, env, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8" });
 	if (r.error) stop(`Couldn't run ${command}: ${r.error.message}. Has \`npm install\` been run?`);
 	if (r.status !== 0) {
 		if (quiet) console.error(r.stdout);
@@ -64,6 +64,20 @@ if (what === "deploy") {
 	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID], true);
 	if (!dry) console.log("The database is up to date.");
 	run("artery", ["deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
+	// After the site, because it is bound to it.
+	if ((env.ICHOR_DOMAINS ?? "").trim()) {
+		const front = `${env.ICHOR_NAME || "ichor"}-front`;
+		if (env.ICHOR_FRONT !== "off") {
+			// cf only looks for wrangler in the folder itself. As a workspace of npm it would do without this, but then cf
+			// refuses to run in the main folder.
+			const own = join(root, "front/node_modules");
+			if (!existsSync(join(own, "wrangler"))) {
+				mkdirSync(own, { recursive: true });
+				symlinkSync(join(root, "node_modules/wrangler"), join(own, "wrangler"), "junction");
+			}
+			run("cf", ["deploy"], false, join(root, "front"));
+		} else console.log(`ICHOR_FRONT is off. If ${front} is still online from before, take it away with: npx wrangler delete --name ${front}`);
+	}
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);

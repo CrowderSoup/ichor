@@ -18,3 +18,11 @@ test "numbers and words" {
     assert title("aaron's 2nd run") == "Aaron's 2nd Run" && slugify(" Café, au  lait! ") == "cafe-au-lait"
     assert truncate_chars("héllo wörld", 6) == "héllo…"
 }
+
+test "words are counted as they are split" {
+    for s in ["", " ", "one", " one  two\n", "a\u{a0}b", "é\tü ñ", "日本 語", "a\u{2003}b\u{85}c", "x\u{1f}y"] {
+        assert word_count(s) == words_of(s).len()
+        assert char_count(s) == chars(s).len()
+    }
+    assert words_of(" one\u{a0}two\n") == ["one", "two"]
+}

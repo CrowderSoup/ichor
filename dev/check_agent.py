@@ -299,10 +299,8 @@ refused("needs its scope", "moderate", "`moderate` scope", scopes="read site", k
 # --- Numbers ---
 today = datetime.now(timezone.utc)
 db.execute("DELETE FROM visits")
-db.execute("INSERT OR IGNORE INTO agents (name) VALUES ('Firefox')")
-agent = one("SELECT id FROM agents WHERE name = 'Firefox'")["id"]
 for path, bot, days, country in [("/", 0, 1, "US")] * 3 + [("/a/", 0, 2, "DE"), ("/a/", 1, 1, ""), ("/admin/", 0, 1, "US"), ("/old/", 0, 200, "US")]:
-    db.execute("INSERT INTO visits (path, agent_id, is_bot, country, status, started_at) VALUES (?, ?, ?, ?, 200, ?)", (path, agent, bot, country, (today - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000+00:00")))
+    db.execute("INSERT INTO visits (path, is_bot, country, status, started_at) VALUES (?, ?, ?, 200, ?)", (path, bot, country, (today - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000+00:00")))
 n = call("analytics")
 check("visits", n["total"] == 4 and n["groups"] == [{"path": "/", "count": 3}, {"path": "/a/", "count": 1}] and not n["truncated"], n)
 check("with bots", call("analytics", include_bots=True)["total"] == 5)

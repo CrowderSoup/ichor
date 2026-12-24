@@ -279,8 +279,8 @@ priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { artery.
     let mode = f.of("mode")
     let metric = f.of("metric")
     if f.of("title").len() == 0 { f.bad("title", "Say what you want to do.") }
-    if dtl.chars(f.of("title")).len() > 255 { f.bad("title", "Use at most 255 characters.") }
-    if dtl.chars(f.of("unit")).len() > 32 { f.bad("unit", "Use at most 32 characters.") }
+    if dtl.char_count(f.of("title")) > 255 { f.bad("title", "Use at most 255 characters.") }
+    if dtl.char_count(f.of("unit")) > 32 { f.bad("unit", "Use at most 32 characters.") }
     let why = slug_problem(f.of("slug"))
     if why.len() == 0 && f.of("slug").len() > 0 && Db.query("SELECT 1 AS n FROM goals WHERE slug = ? AND id <> ?", [text(f.of("slug")), int(id)])?.len() > 0 { why = "Another goal has this name." }
     if why.len() > 0 { f.bad("slug", why) }
@@ -314,7 +314,7 @@ priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { artery.
         let any = f.of("items-$i-id").len() > 0
         for x in ["creator", "date", "url"] { if f.of("items-$i-$x").len() > 0 { any = true } }
         if any && f.of("items-$i-title").len() == 0 { f.bad("items-$i-title", "Give it a title.") }
-        if dtl.chars(f.of("items-$i-title")).len() > 512 { f.bad("items-$i-title", "Use at most 512 characters.") }
+        if dtl.char_count(f.of("items-$i-title")) > 512 { f.bad("items-$i-title", "Use at most 512 characters.") }
         if f.of("items-$i-date").len() > 0 && !is_day(f.of("items-$i-date")) { f.bad("items-$i-date", "Enter a valid date.") }
         if f.of("items-$i-url").len() > 0 && !html.is_web(f.of("items-$i-url")) { f.bad("items-$i-url", "Enter a valid URL.") }
     }
@@ -382,7 +382,7 @@ priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> ne
     .Some(done(req, [], "$GOALS_HOME$id/", Outcome { text: "Goal saved." }))
 }
 
-priv fn show_goal(req: artery.Request, mut c: Ctx, id: i64, name: str, f: Filled) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_goal(req: artery.Request, mut c: Ctx, id: i64, name: str, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let metric = c.setting("activity_units") == "metric"
     let form = c.r.heap.dict()
     if f.problems.len() > 0 { show_problems(mut c, form, f) }

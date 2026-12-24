@@ -11,12 +11,16 @@ const AGENT: str = "Mozilla/5.0 (compatible; Ichor)"
 /// Does one piece. Says "more" if there may be others.
 pub fn work(req: artery.Request) -> artery.Response needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let spare = req.query("spare") == .Some("1")
-    let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || job_one(spare)? || poll_one()? || look_one()? || ask_one(spare)? || (spare && (forget_visits()? || forget_entries()?))
+    let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || job_one(spare)? || poll_one()? || look_one()? || ask_one(spare)? || (spare && (forget_visits()? || forget_entries()? || forget_mentions()?))
     artery.Response.text(200, if did { "more" } else { "done" })
 }
 
 /// A time some minutes from now, in SQL.
 pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '${if n < 0 { "" } else { "+" }}$n minutes')" }
+
+/// Still to be tried. Whatever ends its run every time, like a page that is too much to read, would come back for good
+/// and keep all else waiting, so after the last try it isn't taken again.
+pub const NOT_GIVEN_UP: str = "tries <= 4"
 
 /// Takes the row of a table that has waited longest.
 pub fn take(table: str, key: str, also: str) -> Option<artery.Row> needs { Db } fails { artery.BindingError } {
@@ -88,7 +92,7 @@ priv fn ask_one(spare: bool) -> bool needs { Db, artery.Fetch } fails { artery.B
             WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1
             """, [])?
     }
-    let .Some(row) = take("link_targets", "url", "1")? else { return false }
+    let .Some(row) = take("link_targets", "url", NOT_GIVEN_UP)? else { return false }
     let url = row.text("url")
     let page = get_page(url)
     if page.status == 200 {
@@ -133,7 +137,7 @@ pub fn wonder_about(urls: Vec<str>) -> bool needs { Db } fails { artery.BindingE
 
 /// Copies a photo of a post here. One that can't be had stays in the text as a link.
 priv fn photo_one() -> bool needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
-    let .Some(row) = take("photo_downloads", "id", "1")? else { return false }
+    let .Some(row) = take("photo_downloads", "id", NOT_GIVEN_UP)? else { return false }
     let id = row.int("id")
     let post_id = row.int("post_id")
     let alt = row.text("alt_text")

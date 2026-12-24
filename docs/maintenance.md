@@ -23,6 +23,8 @@ This page covers updating a live site, backing up and restoring its database and
    It reads `deploy.env`, applies any new migrations, builds the Worker and deploys it with `secrets.json` when that file exists. Migrations run before the new code, as they must. `npm run deploy -- --dry-run` shows the commands without running them.
 4. Check `https://<your-domain>/healthz` prints `ok`, then open the site, admin, a post and an upload. Watch for errors with `npx wrangler tail <ICHOR_NAME>` (default `ichor`); press Ctrl+C to stop.
 
+If the site has a domain, there is a second Worker, `<ICHOR_NAME>-front`. If only pages for signed-out readers are wrong or old, delete that one (`npx wrangler delete --name <ICHOR_NAME>-front`) and the site answers by itself. The next deploy brings it back unless `ICHOR_FRONT=off` is in `deploy.env`.
+
 If the new code is wrong, put the previous Worker version back:
 
 ```sh
@@ -137,7 +139,7 @@ Changing `FORGEJO_URL` sends Forgejo projects to the new server; update project 
 
 - **Live Worker logs:** `npx wrangler tail <ICHOR_NAME>` in a terminal prints requests and errors while it runs. Add `--status error` for failures only, or `--search "text"` for `console.log` messages containing text. Press Ctrl+C to stop. Logs are not stored, so copy what you need. The dashboard has the same under **Workers & Pages →** your Worker **→ Logs → Live**. The login page shows `Something broke` on a crash while the reason goes to these logs. See [Real-time logs](https://developers.cloudflare.com/workers/observability/logs/real-time-logs/).
 - **What agents did:** admin **Connections → What agents did** (`/admin/connections/agents/`) lists MCP tool calls with time, client, tool, outcome and arguments. Secret values are replaced by placeholders and long text is shortened. Kept for 90 days; filter with **everything**, **didn't work** or **Only <tool>**.
-- **Failed requests:** admin **Connections → Failed requests** (`/admin/connections/requests/`) lists refused Micropub and IndieAuth requests with status, headers, body and answer, secret fields removed. Kept for 30 days; filter by **posting**, **signing in** or the search box. Nearly all are bots.
+- **Failed requests:** admin **Connections → Failed requests** (`/admin/connections/requests/`) lists refused Micropub and IndieAuth requests with status, headers, body and answer, secret fields removed. Kept for 30 days, at most 300 an hour; filter by **posting**, **signing in** or the search box. Nearly all are bots.
 - **Problems:** **Today** has **Needs you** for failing connections. **Connections** has **Problems** for failing connections, private repos, and pages that returned a server error in the last day (counted from visits).
 
 ## Background work each minute
@@ -158,7 +160,7 @@ Responses that ask for work, such as webhooks and sign-ins, do up to 10 pieces r
 Ichor needs **Workers Paid**: a page takes more CPU than the Free plan's 10 ms, and loading many visits writes more rows than Free D1 allows per day. Prices below are from Cloudflare's official pages on 24 December 2026; check [Workers](https://developers.cloudflare.com/workers/platform/pricing/), [D1](https://developers.cloudflare.com/d1/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
 
 - **Workers Paid:** $5 USD minimum per month per account. Includes 10 million requests and 30 million CPU milliseconds; extra requests cost $0.30 per million and extra CPU $0.02 per million ms. No charge for duration or data transfer. The plan is account-wide.
-- **D1:** included each month are 25 billion rows read, 50 million rows written, 5 GB storage and 100,000 databases. Extra: $0.001 per million rows read, $1.00 per million rows written, $0.75 per GB-month, $0.10 per extra database. CLI and dashboard queries count as usage. Visits are rows written; **Keep visits for (days)** limits them. Time Travel is free.
+- **D1:** included each month are 25 billion rows read, 50 million rows written, 5 GB storage and 100,000 databases. Extra: $0.001 per million rows read, $1.00 per million rows written, $0.75 per GB-month, $0.10 per extra database. CLI and dashboard queries count as usage. Visits are rows written, and one address is only counted about 60 times a minute; **Keep visits for (days)** limits them. Time Travel is free.
 - **R2:** free tier is 10 GB-month Standard storage, 1 million Class A operations (writes/lists) and 10 million Class B operations (reads), with free egress. Standard storage is $0.0185 per GB-month ($0.015 until 1 January 2027 for new subscriptions, 15 March 2027 for existing ones); Class A is $4.50 per million and Class B $0.36 per million after the free tier.
 - **Workers Logs:** live `wrangler tail` is free and not stored. Workers Logs, if enabled, uses [Observability pricing](https://developers.cloudflare.com/observability/pricing/); it is not enabled by default.
 
@@ -170,7 +172,7 @@ There is no delete-site button in the admin. Do the external connections first.
 
 1. Back up D1 (`npx wrangler d1 export ...`) and copy the R2 bucket if you may want the content later. Deletion cannot be undone.
 2. Turn off or disconnect Strava's webhook on **Connections → Strava**, and remove GitHub and Forgejo webhooks ending in `/collect/forge`. **You, not your agent:** settings in Strava, GitHub, Forgejo, Akismet and Turnstile are yours to do.
-3. Delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
+3. With a domain, delete the Worker in front first: `npx wrangler delete --name <ICHOR_NAME>-front`. Then delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
 4. Delete the database: `npx cf d1 delete <database-id>` (`--force` skips the question).
 5. Empty and delete the bucket: list with `npx cf r2 objects list --bucket-name <ICHOR_NAME>-files`, delete the objects in the Cloudflare dashboard or with `rclone delete r2:<ICHOR_NAME>-files`, then `npx cf r2 buckets delete <ICHOR_NAME>-files`. The bucket must be empty with no multipart uploads or notification rules.
 6. Remove any custom domain or DNS record pointing at the Worker. If leaving Cloudflare for the domain, change nameservers back at the registrar. **You, not your agent:** DNS and registrar changes are yours to do.
@@ -182,6 +184,8 @@ There is no delete-site button in the admin. Do the external connections first.
 - **You need the old version back.** Run `npx wrangler deployments list --name <ICHOR_NAME>`, then `npx wrangler rollback <version-id> --name <ICHOR_NAME>`. Restore the database too if the old code needs the old tables.
 - **Time Travel refuses a timestamp.** It only goes back 30 days on Workers Paid on a `production` database. Check `npx cf d1 get <database-id> --fields version`; use a SQL export for older copies.
 - **Pictures are missing after a database restore.** Restore the R2 bucket to `<ICHOR_NAME>-files` too.
+- **A change doesn't show for readers.** Signed-out readers get pages from Cloudflare's cache, which is emptied after each change made through Ichor. After changing the database by hand, wait ten minutes and load the page twice.
+- **The browser refuses plain `http://`.** Ichor tells browsers to use only `https` for its address for 180 days after each visit.
 - **The owner key does not work.** Make a new one with `npm run online owner-key` (or `npm run owner-key` locally) and use the printed key. Local and online keys differ.
 - **Mastodon or Strava stops after changing `CONNECTION_KEY`.** Reconnect them under **Connections**; try Mastodon a second time if the first fails.
 - **`wrangler d1 execute` changed nothing.** Add `--remote`; without it Wrangler uses a local database.

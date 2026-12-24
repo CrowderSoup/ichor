@@ -17,9 +17,10 @@ pub fn forget_place(mut b: Vec<u8>) -> bool {
     changed
 }
 
-/// The same for a film, where phones write it as text: +37.1234-122.1234+010.000/
+/// The same for a film. Phones write it as text: +37.1234-122.1234+010.000/. Film boxes say more in film.blood.
 pub fn forget_film_place(mut b: Vec<u8>) -> bool {
-    let changed = false
+    let changed = forget_boxes(mut b)
+    if forget_xmp(mut b) { changed = true }
     let i: u64 = 0
     while i + 12 < b.len() {
         let end = if b[i] == '+' || b[i] == '-' { place_ends(b, i) } else { 0 }
@@ -129,19 +130,27 @@ priv fn zero(mut b: Vec<u8>, from: u64, size: u64, with: u8) {
 
 // --- XMP and IPTC ---------------------------------------------------------------------------
 
+/// The outer element can be left out, so the inner one is looked for too.
 priv fn forget_xmp(mut b: Vec<u8>) -> bool {
+    let whole = forget_packets(mut b, "<x:xmpmeta", "</x:xmpmeta>")
+    forget_packets(mut b, "<rdf:RDF", "</rdf:RDF>") || whole
+}
+
+priv fn forget_packets(mut b: Vec<u8>, opens: str, closes: str) -> bool {
     let changed = false
     let from: u64 = 0
     while from < b.len() {
-        let at = std.bytes.find(b, from, b.len(), "<x:xmpmeta")
+        let at = std.bytes.find(b, from, b.len(), opens)
         if at >= b.len() { break }
-        let end = std.bytes.find(b, at, b.len(), "</x:xmpmeta>")
-        // One without an end goes on in another part of the file.
-        let to = if end >= b.len() { std.num.min(at + 65000, b.len()) } else { end + 12 }
+        // It is text, which neither of these two bytes is ever in. One without an end goes on in another part of the file.
+        let stop = at
+        while stop < b.len() && b[stop] != 0 && b[stop] != 0xFF { stop += 1 }
+        let end = std.bytes.find(b, at, stop, closes)
+        let to = if end >= stop { stop } else { end + closes.len() }
         let has_place = false
         for w in PLACES { if std.bytes.find(b, at, to, w) < to { has_place = true } }
-        if has_place && end < b.len() { zero(mut b, at, to - at, ' '); changed = true }
-        from = to
+        if has_place { zero(mut b, at, to - at, ' '); changed = true }
+        from = std.num.max(to, at + 1)
     }
     changed
 }
@@ -188,7 +197,7 @@ priv fn tidy_png(b: [u8]) -> Option<Vec<u8>> {
         let kind = b[i + 4..i + 8]
         let data = b[i + 8..i + 8 + size]
         let is_text = kind == b"iTXt" || kind == b"zTXt" || kind == b"tEXt"
-        let hidden = is_text && (data.starts_with(b"Raw profile type") || (kind == b"iTXt" && size > 19 && data.starts_with(b"XML:com.adobe.xmp") && data[18] == 1))
+        let hidden = is_text && (data.starts_with(b"Raw profile type") || (kind == b"zTXt" && data.starts_with(b"XML:com.adobe.xmp")) || (kind == b"iTXt" && size > 19 && data.starts_with(b"XML:com.adobe.xmp") && data[18] == 1))
         if hidden { changed = true } else {
             out.push_bytes(b[i..i + 8 + size])
             let sum = if kind == b"eXIf" || kind == b"iTXt" { std.hash.crc32(b[i + 4..i + 8 + size]).to_u64() } else { t.long(b, i + 8 + size) }

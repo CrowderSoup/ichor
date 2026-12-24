@@ -89,7 +89,7 @@ priv fn typed_url(s: str) -> Option<str> {
 pub fn read_comment(sent: Vec<(str, str)>) -> CommentForm {
     let f = CommentForm { name: field(sent, "author_name").trim(), email: field(sent, "author_email").trim(), url: field(sent, "author_url").trim(), content: field(sent, "content").trim() }
     if f.name.len() == 0 { f.problems.push(("author_name", "This field is required.")) }
-    if dtl.chars(f.name).len() > 255 { f.problems.push(("author_name", "Ensure this value has at most 255 characters.")) }
+    if dtl.char_count(f.name) > 255 { f.problems.push(("author_name", "Ensure this value has at most 255 characters.")) }
     if f.email.len() > 0 && !is_email(f.email) { f.problems.push(("author_email", "Enter a valid email address.")) }
     if f.url.len() > 0 { if typed_url(f.url) is .Some(u) { f.url = u } else { f.problems.push(("author_url", "Enter a valid URL.")) } }
     if f.content.len() == 0 { f.problems.push(("content", "This field is required.")) }

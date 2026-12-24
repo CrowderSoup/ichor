@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check visits: which are noted down, what the Numbers and Bots pages say, and pages that are missing.
+"""Check visits: which are noted down, what the Numbers page says, and pages that are missing.
 
     npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_numbers.py [http://localhost:8787]
@@ -15,13 +15,11 @@ from checks import BASE, check, db, done, http_, one, until
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 NUMBERS = "/admin/numbers/"
-BOTS = NUMBERS + "bots/"
-PERSON = "Mozilla/5.0 (X11; Linux) Firefox/140"
+PERSON = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0 (X11; Linux) Firefox/140"}
 db.execute("PRAGMA foreign_keys = ON")
 for table in ("jobs", "visits", "redirects"):
     db.execute(f"DELETE FROM {table}")
-db.execute("DELETE FROM agents WHERE name <> 'ichor-checks'")
-db.execute("UPDATE site SET site_url = 'https://blog.example', bot_rule = '', filters_bots = 0")
+db.execute("UPDATE site SET site_url = 'https://blog.example'")
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key"}, SAME)[2]["Set-Cookie"].split(";")[0]}
 LIVE = [dict(r) for r in db.execute("SELECT slug, title FROM posts WHERE deleted = 0 AND published_on < '2026-12-23' AND title <> '' AND project_id IS NULL ORDER BY id LIMIT 2")]
 SOUP, SOUP_TITLE = f"/blog/post/{LIVE[0]['slug']}/", LIVE[0]["title"]
@@ -31,15 +29,10 @@ def same(what, found, wanted):
     check(what, found == wanted, f"{found!r}\nis not\n{wanted!r}")
 
 
-def agent(name):
-    db.execute("INSERT OR IGNORE INTO agents (name) VALUES (?)", (name,))
-    return one("SELECT id FROM agents WHERE name = ?", name)["id"]
-
-
-def visit(path="/", *, days=0, times=1, who=PERSON, visitor="", status=200, bot=0, referrer="", country=""):
+def visit(path="/", *, days=0, times=1, visitor="", status=200, bot=0, referrer="", country=""):
     at = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="milliseconds")
     for n in range(times):
-        db.execute("INSERT INTO visits (path, referrer, agent_id, visitor, country, status, is_bot, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (path, referrer, agent(who), visitor or f"v{n}", country, status, bot, at))
+        db.execute("INSERT INTO visits (path, referrer, visitor, country, status, is_bot, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (path, referrer, visitor or f"v{n}", country, status, bot, at))
 
 
 def get(path, expect=200):
@@ -57,34 +50,22 @@ def total(page):
     return re.search(r"<h2>([\d,]+) page view(s?)</h2>", page).groups()
 
 
-def act(expect=200, /, **fields):
-    s, body, _ = http_(BOTS + "change/", [(k, x) for k, v in fields.items() for x in (v if isinstance(v, list) else [v])], {**owner, "Accept": "application/json"})
-    check(f"{fields} answers {expect}", s == expect, (s, body[:800]))
-    return json.loads(body)["text"]
-
-
-def names(**query):
-    return re.findall(r'name="user_agent" value="([^"]*)"', get(BOTS + "?" + urllib.parse.urlencode(query)))
-
-
 # --- What is noted down
-def go(path, who=PERSON, method=None, form=None, **headers):
-    return http_(path, form, {"User-Agent": who, **headers}, method)
+def go(path, who=PERSON, **headers):
+    return http_(path, None, {**who, **headers})
 
 
-for path in (NUMBERS, BOTS, BOTS + "ignored.txt"):
-    check(f"{path} needs the owner", "/admin/login/" in http_(path)[2].get("Location", ""))
-check("nor can others change it", http_(BOTS + "change/", {"action": "ignore"}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
+check("they need the owner", "/admin/login/" in http_(NUMBERS)[2].get("Location", ""))
 check("nobody can note a visit from outside", http_("/_ichor/visit", b'{"path": "/x/"}')[0] == 404)
 db.execute("INSERT INTO redirects (from_path, to_path, permanent) VALUES ('/moved/', '/', 1)")
 for path in ("/healthz", "/static/css/print.css", "/admin/login/", "/mcp", "/moved/", "/media/none.png"):
     go(path)
-go("/", who="ichor-checks")
+go("/", **{"Sec-Purpose": "prefetch;prerender"})
 s, _, h = go(SOUP, Referer="https://t.co/abc", **{"CF-Connecting-IP": "203.0.113.9"})
 check("a page is there", s == 200 and not any(k.lower().startswith("x-ichor") for k in h), dict(h))
-row = until("a visit is noted", "SELECT v.*, a.name FROM visits v JOIN agents a ON a.id = v.agent_id", want={"path": SOUP})
-same("with what is known of it", (row["referrer"], row["name"], row["status"], row["is_bot"]), ("https://t.co/abc", PERSON, 200, 0))
-check("and not where they came from", len(row["visitor"]) == 16 and "203.0.113.9" not in json.dumps(row), row)
+row = until("a visit is noted", "SELECT * FROM visits", want={"path": SOUP})
+same("with what is known of it", (row["referrer"], row["status"], row["is_bot"]), ("https://t.co/abc", 200, 0))
+check("and not where they came from", len(row["visitor"]) == 16 and "203.0.113.9" not in json.dumps(row) and "Firefox" not in json.dumps(row), row)
 time.sleep(1)
 same("nothing else was", one("SELECT COUNT(*) AS n FROM visits")["n"], 1)
 go("/caf%C3%A9/")
@@ -111,7 +92,7 @@ for path in ("/blog/feed/", "/robots.txt", SOUP + "comment/", "/indieauth/login"
     visit(path)
 page = get(NUMBERS)
 same("it counts pages that people read", total(page), ("5", "s"))
-check("and says how many were bots", "2 requests filtered out" in page)
+check("and says how many were bots", "2 visits left out" in page)
 same("what they read", bars(page, "What they read"), [(SOUP_TITLE, 3), ("Home", 2)])
 same("how they found it", bars(page, "How they found it"), [("Directly", 2), ("X", 1)])
 same("where they are", bars(page, "Where they are"), [("US", 2), ("NL", 1)])
@@ -178,48 +159,34 @@ page = get("/admin/connections/")
 check("a page that crashed is a problem", "/blog/feed/</a> crashed" in page and "/old/</a> crashed" not in page, page[-4000:])
 
 # --- Bots
-db.execute("DELETE FROM visits")
-check("there is a rule to begin with", "gptbot" in get(BOTS))
+def seen(who, address="", path="/"):
+    db.execute("DELETE FROM visits")
+    go(path, who=who, **({"CF-Connecting-IP": address} if address else {}))
+    for _ in range(40):
+        time.sleep(0.1)
+        if row := one("SELECT is_bot FROM visits"):
+            return "bot" if row["is_bot"] else "person"
 
 
-def rule(**fields):
-    s, body, h = http_(BOTS, fields, owner)
-    return s, html.unescape(body)
-
-
-s, page = rule(enabled="on", pattern="(?i)crawler", action="try", **{"try": "BigCrawler/1"})
-check("it can be tried", s == 200 and ">a bot<" in page and one("SELECT bot_rule AS r FROM site")["r"] == "", page[-2000:])
-check("on others", ">not a bot<" in rule(pattern="(?i)crawler", action="try", **{"try": "Firefox"})[1])
-for bad, why in (("(", "without its )"), ("(?=x)", "colon"), (r"(a)\1", "supported"), ("a" * 5000, "too long")):
-    s, page = rule(enabled="on", pattern=bad)
-    check(f"{bad[:20]} isn't one", s == 200 and why in page and one("SELECT bot_rule AS r FROM site")["r"] == "", page[-2500:])
-check("nothing is no rule", "Say what to look for" in rule(enabled="on", pattern="")[1])
-same("it is saved", (rule(enabled="on", pattern="(?i)crawler")[0], one("SELECT bot_rule, filters_bots FROM site")), (302, {"bot_rule": "(?i)crawler", "filters_bots": 1}))
-go("/", who="BigCrawler/1")
-until("it applies", "SELECT is_bot FROM visits ORDER BY id DESC", want={"is_bot": 1})
-db.execute("DELETE FROM visits")
-db.execute("UPDATE site SET bot_rule = 'Bot'")
-for who, bot in (("GoodBot", 1), ("BadBot", 1), ("Firefox", 0)):
-    visit(who=who, bot=bot)
-same("what is filtered out", names(), ["BadBot", "GoodBot"])
-same("what counts", names(show="counted"), ["Firefox"])
-same("searched", names(q="good"), ["GoodBot"])
-same("trusting one", act(action="trust", user_agent="GoodBot"), "1 user agent always counts as people now.")
-same("it is listed, and counted", (names(show="trusted"), names(show="counted")), (["GoodBot"], ["Firefox", "GoodBot"]))
-go("/", who="GoodBot")
-until("from now on too", "SELECT is_bot, COUNT(*) AS n FROM visits v JOIN agents a ON a.id = v.agent_id WHERE a.name = 'GoodBot'", want={"n": 2, "is_bot": 0})
-act(action="untrust", user_agent="GoodBot")
-same("or not any more", (names(show="trusted"), names()), ([], ["GoodBot", "BadBot"]))
-same("never recording some", act(action="ignore", user_agent=["BadBot", "Firefox"]), "2 user agents won't be recorded any more. Deleted 2 visits.")
-same("their visits are gone", one("SELECT COUNT(*) AS n FROM visits")["n"], 2)
-same("they are listed", set(names(show="ignored")), {"BadBot", "Firefox", "ichor-checks"})
-same("and can be downloaded", get(BOTS + "ignored.txt"), "BadBot\nFirefox\nichor-checks")
-go("/", who="BadBot")
-time.sleep(1)
-same("and stay away", one("SELECT COUNT(*) AS n FROM visits")["n"], 2)
-act(action="unignore", user_agent=["BadBot", "Firefox"])
-same("until they are welcome again", names(show="ignored"), ["ichor-checks"])
-check("nothing ticked", "Tick" in http_(BOTS + "change/", {"action": "ignore"}, {**owner, "Accept": "application/json"})[1])
+same("a page that a browser opened", seen(PERSON), "person")
+same("one that only calls itself a browser", seen({"User-Agent": PERSON["User-Agent"]}), "bot")
+same("one without a name", seen({"User-Agent": ""}), "bot")
+same("a script on a page", seen({**PERSON, "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"}), "bot")
+same("a page inside another", seen({**PERSON, "Sec-Fetch-Dest": "iframe"}), "bot")
+# Nobody reads this fast, and the first few pages weren't read either.
+seen(PERSON, "203.0.113.50")
+visitor = one("SELECT visitor FROM visits")["visitor"]
+visit(visitor=visitor, times=28)
+visit(visitor=visitor, days=1)
+visit(visitor="another", times=40)
+people = "SELECT COUNT(*) AS n, SUM(is_bot) AS bots FROM visits"
+go("/", **{"CF-Connecting-IP": "203.0.113.50"})
+until("thirty in a minute can be a person", people, want={"n": 71, "bots": 0})
+go("/", **{"CF-Connecting-IP": "203.0.113.50"})
+until("more can't, and only that minute of theirs is left out", people, want={"n": 72, "bots": 31})
+go("/")
+until("nobody else is", people, want={"n": 73, "bots": 31})
+check("there is no page for it any more", http_(NUMBERS + "bots/", headers=owner)[0] == 404)
 
 # --- Pages that aren't there
 db.execute("DELETE FROM visits")
@@ -242,15 +209,12 @@ check("not once it leads somewhere", "/feed.xml</h3>" not in get("/admin/site/")
 
 # --- They don't stay forever
 db.execute("DELETE FROM visits")
-visit(days=91, times=3, who="Gone")
+visit(days=91, times=4)
 visit(days=89)
-visit(days=91, who="Decided")
-db.execute("UPDATE agents SET standing = 'trusted' WHERE name = 'Decided'")
 db.execute("UPDATE site SET analytics_retention_days = 0")
 http_("/cdn-cgi/local/scheduled")
 same("unless they should", one("SELECT COUNT(*) AS n FROM visits")["n"], 5)
 db.execute("UPDATE site SET analytics_retention_days = 90")
 http_("/cdn-cgi/local/scheduled")
 until("old ones are deleted", "SELECT COUNT(*) AS n FROM visits", want={"n": 1})
-same("and names nobody has", (one("SELECT 1 AS x FROM agents WHERE name = 'Gone'"), one("SELECT 1 AS x FROM agents WHERE name = 'Decided'")), (None, {"x": 1}))
 done()

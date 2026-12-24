@@ -63,3 +63,17 @@ test "a film's place" {
     assert forget_film_place(mut b)
     assert b == std.bytes.of_str("moov xyz+00.0000-000.0000+0000.000/ and +1.5-2.5 and 10-12.50+3")
 }
+
+test "XMP goes with or without its outer element, and when it has no end" {
+    for x in ["<x:xmpmeta><rdf:RDF exif:GPSLatitude=\"47,36.5N\"></rdf:RDF></x:xmpmeta>", "<rdf:RDF exif:GPSLatitude=\"47,36.5N\"></rdf:RDF>", "<rdf:RDF exif:GPSLatitude=\"47,36.5N\">"] {
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([0xFF, 0xD8, 0xFF, 0xE1, 0, 200])
+        b.push_str(x)
+        b.push_bytes([0xFF, 0xDB])
+        b.push_str("picture")
+        let after = b.into_vec()
+        let size = after.len()
+        assert forget_place(mut after)
+        assert after.len() == size && std.bytes.find(after, 0, size, "GPS") >= size && std.bytes.find(after, 0, size, "picture") < size
+    }
+}

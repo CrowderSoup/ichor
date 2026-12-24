@@ -28,7 +28,7 @@ priv fn length_of(h: Heap, v: Value) -> Option<u64> {
     match v {
         .List(id) => .Some(h.lists[id].len()),
         .Dict(id) => .Some(if h.dicts[id].lookup("__iter__") is .Some(own) { h.list_len(own) } else { h.dicts[id].len() }),
-        .Str(_) | .Safe(_) => .Some(chars(h.str_of(v)).len()),
+        .Str(_) | .Safe(_) => .Some(char_count(h.str_of(v))),
         _ => .None,
     }
 }
@@ -129,7 +129,7 @@ pub fn apply(mut r: Render, name: str, v: Value, arg: Option<Value>) -> Value fa
             return items[(r.seed >> 33) % items.len()]
         }
         "unordered_list" => return r.heap.safe(unordered(mut r, v, 1)?),
-        "wordcount" => return Value.Int(words_of(r.heap.show(v)).len().to_i64()),
+        "wordcount" => return Value.Int(word_count(r.heap.show(v)).to_i64()),
         _ => {}
     }
 
@@ -442,7 +442,7 @@ pub fn json_string(s: str) -> str {
 }
 
 priv fn justify(s: str, how: str, width: i64) -> str {
-    let n = chars(s).len()
+    let n = char_count(s)
     if width <= n.to_i64() { return s.clone() }
     let gap = width.to_u64() - n
     // Python's str.center puts the odd space on the left only when the width is odd.
@@ -455,7 +455,7 @@ priv fn word_wrap(s: str, width: i64) -> str {
     for line in s.split("\n") {
         let row: str = ""
         for w in line.split(" ") {
-            if row.len() > 0 && (chars(row).len() + 1 + chars(w).len()).to_i64() > width {
+            if row.len() > 0 && (char_count(row) + 1 + char_count(w)).to_i64() > width {
                 out.push(row)
                 row = w.clone()
             } else { row = if row.len() > 0 { "$row $w" } else { w.clone() } }

@@ -133,6 +133,8 @@ Skip this if the `workers.dev` address is enough.
 4. Run `npm run deploy` again.
 5. In the admin, under **Site**, set **Address** to `https://example.com` and save.
 
+From now on a deploy puts a second, small Worker online, `ichor-front`, which answers near your readers. [Configuration](configuration.md#the-worker-in-front) says what it does and how to go without it.
+
 **Check:** `https://example.com` shows your site. The `workers.dev` address stops working, which is meant to happen. Apps and agents you had connected have to be connected again.
 
 ## After this

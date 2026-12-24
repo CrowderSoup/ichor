@@ -162,14 +162,14 @@ In the Inbox a webmention shows the source host as sender and "Their page replie
 
 ## Numbers
 
-Open **Numbers** (`/admin/numbers/`): "How much your site is read, without the bots it knows about." Range chips are **7 days** (when retention allows), **30 days** (when retention allows) and the longest range, labelled **Year** even when retention is shorter than a year. A new site keeps 90 days, so it shows **7 days**, **30 days** and **Year**, with **30 days** selected first. **Year** means your **Keep visits for (days)** setting, capped at 365 (365 if set to 0 or above 365). Numbers never shows more than 365 days. With retention under 30 days it opens on the longest range; below 8 days that is the only chip.
+Open **Numbers** (`/admin/numbers/`): "How much your site is read, leaving out what looks like a bot." Range chips are **7 days** (when retention allows), **30 days** (when retention allows) and the longest range, labelled **Year** even when retention is shorter than a year. A new site keeps 90 days, so it shows **7 days**, **30 days** and **Year**, with **30 days** selected first. **Year** means your **Keep visits for (days)** setting, capped at 365 (365 if set to 0 or above 365). Numbers never shows more than 365 days. With retention under 30 days it opens on the longest range; below 8 days that is the only chip.
 
 The report shows total page views and a change pill against the same number of earlier days when those are kept ("up <n>%", "down <n>%" or "no change"); a bar per day, or per week when over 60 days; and a callout for a standout day with 20 or more views, its count and most-read page. Lists show:
 
 - **What they read**: top six pages, titled when found (Home, All posts, post, page or project) or the address.
 - **How they found it**: top six sources. No referrer is **Directly**; search engines group as **Search**; known sites like X, Bluesky, Hacker News, Reddit, Facebook, Instagram, LinkedIn and GitHub get names; others use the host. Links from your own site are omitted.
 - **Where they are**: top six countries from Cloudflare's two-letter code, expanded by your browser.
-- A **Bots** card with a **Look →** link and how many visits in the range were filtered out.
+- A **Bots** card: how many visits in the range were left out.
 
 ### What is counted
 
@@ -181,26 +181,20 @@ Reloads count again, and feed fetches do not add page views. **Today** separatel
 
 ### Privacy and retention
 
-There is no analytics cookie and no tracking script. For a visit Ichor stores the path, referrer, user agent name (in an `agents` table, cut to 512 characters), two-letter country code when present, status, time, and a `visitor` code equal to the first 16 hex characters of a SHA-256 hash of `visitor:<site secret>:<IP address>`. The raw IP is not stored in visits; the code lets Today count one person once. Nothing sends visitor data to another site for analytics. Comments are separate and send IP, browser name and referrer to Turnstile and Akismet as above.
+There is no analytics cookie and no tracking script. For a visit Ichor stores the path, referrer, whether it looked like a bot, two-letter country code when present, status, time, and a `visitor` code equal to the first 16 hex characters of a SHA-256 hash of `visitor:<site secret>:<IP address>`. The raw IP and what the browser calls itself are not stored in visits; the code lets Today count one person once. Nothing sends visitor data to another site for analytics. Comments are separate and send IP, browser name and referrer to Turnstile and Akismet as above.
 
 Set **Site** → **Advanced** → **How long to keep visits, robots.txt, and parts of this admin** → **Keep visits for (days)**. Default is 90; "Older ones are deleted. 0 keeps them all." It takes a whole number up to 100000, or 0. Old visits are deleted a few thousand at a time in the background, so shorter retention also shortens comparisons and ranges.
 
 ### Bots
 
-Open **Numbers** → **Bots** (`/admin/numbers/bots/`): "This only changes your numbers. It never keeps anyone off your site." Bot filtering is off until it is turned on under **Numbers** → **Bots**; until then visits count as people unless you mark the user agent **Never record**.
+There is nothing to set up and no list of bots to keep. A visit counts as a person's when:
 
-1. Tick **Filter out what matches**. The **Regular expression** box starts with a built-in pattern for common bots, crawlers, feed readers, command-line tools, headless browsers and several AI crawlers; you can edit it. An invalid pattern says "That isn't a regular expression this site can use: <reason>."; an empty pattern with the box ticked says "Say what to look for, or turn the filter off."
-2. To test, paste an agent into **Try it on** and click **Try**; a pill says **a bot** or **not a bot**.
-3. Click **Save**. "Saved. It applies to visits from now on." Existing visits keep their label.
+1. The browser says it opened the page as a page: `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. All major browsers have sent these since March 2023. Most crawlers, feed readers and scripts don't.
+2. Its address asked for no more than 30 pages in a minute. When it asks for more, everything it asked for in that minute counts as a bot's.
 
-The rule matches the agent name cut to 512 characters unless the agent is marked always counted. Chips are **filtered out** (currently bots), **counted as people**, **never recorded** and **always counted**. The first two show agents with visit counts for the last 30 days; the last two show names only. Search filters by name. Tick rows or the select-all box, then:
+Pages a browser fetches ahead of time, before anyone opens them, are not noted at all. Nor is anything past roughly 60 pages a minute from one address.
 
-- **filtered out**: **Count them** makes them always counted and marks earlier visits as people; **Never record** stops recording them and deletes their earlier visits after confirming "Stop recording these? Their visits so far are deleted, and that can't be undone."
-- **counted as people**: **Never record** does the same.
-- **never recorded**: **Record again** returns them to the rule; deleted visits do not return. **Download the whole list** downloads `ignored-user-agents.txt`, one per line.
-- **always counted**: **Let the rule decide** removes the mark and checks earlier visits against the current rule, marking matches bots.
-
-No visits from an ignored agent are recorded; the name stays on the never-recorded list.
+This only changes your numbers and never keeps anyone off your site. It has limits: a bot that runs a real browser, or sends the same headers, counts as a person if it is slow enough, and someone with a browser from before 2023 counts as a bot. Many people behind one address, such as an office, look like one visitor.
 
 ### Where else visits are used
 
@@ -227,9 +221,8 @@ No visits from an ignored agent are recorded; the name stays on the never-record
 | Notice after moderating says "The spam filter couldn't be told." | Status changed but Akismet did not answer. | Check `AKISMET_API_KEY`. The status change stands. |
 | Social replies never show automatically. | No account connected, missing Akismet key, setting off, or judged spam. | Check **Connections** and **Site** → **Comments**. Without a key all wait in **To review**. |
 | A webmention waits with an error, or is kept off with "Source does not link to target". | Source did not answer after retries, or has no link to your page. | Open the source; approve if trusted, otherwise **Not this one**. A missing link means your site is fine. |
-| Numbers shows unexpected traffic. | Bot filtering is off until turned on under **Numbers** → **Bots**, or the rule was saved after those visits. | Turn on **Filter out what matches** and **Save**. Use **Never record** to delete an agent's earlier visits. |
-| A Bots pattern will not save. | Empty pattern while on, or invalid regular expression. | Enter a valid expression or restore the built-in pattern; test with **Try**. |
-| Numbers shows fewer views than expected, or zero for a feed. | Only successful, non-bot page views on real paths inside retention count; previews, feeds, tag endpoints and assets are excluded. | Compare with a normal page view in a private window; check retention and the Bots page. |
+| Numbers shows unexpected traffic. | A bot that runs a real browser, or visits from before you updated, which keep the label they had. | Nothing to change; old visits go once they are older than **Keep visits for (days)**. |
+| Numbers shows fewer views than expected, or zero for a feed. | Only successful, non-bot page views on real paths inside retention count; previews, feeds, tag endpoints and assets are excluded. | Compare with a normal page view in a private window; check retention, and see [Bots](#bots). |
 | Old dates vanished from Numbers. | **Keep visits for (days)** is shorter than those dates. | Increase the number under **Site** → **Advanced** and **Save**. Deleted visits cannot be recovered. |
 | A public project has no page, or goals do not show. | The theme lacks templates for them; the built-in theme has none. | Use a theme that includes them ([themes.md](themes.md)); projects and goals still work in the admin. |
 

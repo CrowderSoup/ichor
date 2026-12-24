@@ -457,7 +457,6 @@ textarea.wb-code { width: 100%; margin: 0; }
 .wb-hbar { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; border-radius: 7px; background: linear-gradient(var(--admin-sunk), var(--admin-sunk)) no-repeat 0 / var(--w) 100%; padding: 5px 8px; color: inherit; font-size: 14px; text-decoration: none; }
 .wb-hbar span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.wb-hbar:hover span:first-child { text-decoration: underline; }
-.wb-agent { font: 12.5px/1.5 var(--wb-mono); overflow-wrap: anywhere; }
 
 .wb-note { margin-top: 16px; color: var(--admin-muted); font-size: 14px; }
 .wb-sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 14px; }

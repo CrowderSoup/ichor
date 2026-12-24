@@ -228,6 +228,8 @@ priv fn tool_create_post(req: artery.Request, mut who: Caller) -> str needs { Db
     }
     if ["note", "article", "release", "digest"].to_vec().contains(kind) && who.arg("content").trim().len() == 0 { fail Refused { message: "A $kind needs content." } }
 
+    let code = code_problem(who.scopes, "", who.arg("content"))
+    if code.len() > 0 { fail Refused { message: code } }
     let d = new_post(kind)?
     d.put("title", name)
     d.put("content", if who.arg("content").len() > 0 { who.arg("content") } else { default_content(kind, about) })
@@ -304,7 +306,9 @@ priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.Bin
     if who.arg("project").len() > 0 { project = dtl.Value.Int(project_id(who.arg("project"))?) }
 
     let d = draft_of(row)?
+    let was = d.text("content")
     let why = apply_changes(mut d, mut who.h, replace, add, delete)?
+    if why.len() == 0 { why = code_problem(who.scopes, was, d.text("content")) }
     if why.len() > 0 { fail Refused { message: why } }
     if who.has("project") { d.h.set(d.state, "project", project) }
     d.save(who.actor(), "update", std.text.join(names, ", "))?
@@ -393,6 +397,16 @@ priv fn tool_revert_post(mut who: Caller) -> str needs { Db } fails { artery.Bin
         }
     }
     changed.sort()
+    // Going back can also publish a post, or take it away, which takes more than changing it.
+    let then = Draft { id: d.id, h: dtl.Heap.new(), state: dtl.Value.None, now: d.now.clone(), at: d.at }
+    then.state = from_json(mut then.h, rows[0].text("snapshot"))
+    if then.status() != d.status() {
+        if d.status() == "deleted" { who.require(["undelete"], "restore this post, which that revision would")? }
+        if then.status() == "deleted" { who.require(["delete"], "delete this post, which that revision would")? }
+        if then.status() == "published" || then.status() == "scheduled" || d.status() == "published" || d.status() == "scheduled" { who.require(["create"], "change a post's status from ${d.status()} to ${then.status()}, which that revision would")? }
+    }
+    let code = code_problem(who.scopes, d.text("content"), then.text("content"))
+    if code.len() > 0 { fail Refused { message: code } }
     let what: str = if changed.len() > 0 { "Reverting would change: ${std.text.join(changed, ", ")}." } else { "The post already matches that revision." }
     if asking_first(who, "revert_post", "${row.int("revision_id")}", "{\"action\":\"revert\",\"revision_id\":$revision,\"changes\":${text_array(changed)}}", what)? is .Some(w) { return w }
     let gone: u64 = 0

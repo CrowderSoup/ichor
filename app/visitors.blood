@@ -54,7 +54,8 @@ priv fn endpoints_of(me: str) -> (str, str) needs { artery.Fetch } {
 }
 
 pub fn visitor_login(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
-    if req.method == "POST" && !is_own_form(req) { return forbidden() }
+    // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
+    if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return forbidden() }
     let given = if req.method == "POST" { form_of(req) } else { parse_query(req.query_string()) }
     let next = safe_next(req, field(given, "next"))
     if field(given, "me").trim().len() == 0 {

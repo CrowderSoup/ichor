@@ -13,6 +13,8 @@ import zlib
 from pathlib import Path
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
+# With the Worker in front (front/) at the first address, the site itself is the second: only that one has a schedule.
+BEHIND = sys.argv[2] if len(sys.argv) > 2 else BASE
 PORT = 8799
 # By number, because a site isn't told about its own host.
 THERE = f"http://127.0.0.1:{PORT}"
@@ -124,7 +126,7 @@ opener.addheaders = [("User-Agent", AGENT)]
 
 def http_(path, form=None, headers=None, method=None):
     """Sends a form (or bytes as they are) and doesn't follow redirects."""
-    url = path if path.startswith("http") else BASE + path
+    url = path if path.startswith("http") else (BEHIND if path.startswith("/cdn-cgi/") else BASE) + path
     data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
     try:
         with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:
@@ -166,7 +168,6 @@ def cron():
 
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
 db = database()
-db.execute("INSERT INTO agents (name, standing) VALUES (?, 'ignored') ON CONFLICT DO UPDATE SET standing = 'ignored'", (AGENT,))
 db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")
 db.execute("INSERT OR IGNORE INTO link_targets (url) SELECT value FROM posts, json_each(json_array(like_of, repost_of, in_reply_to, bookmark_of)) WHERE value LIKE 'http%'")
 db.execute("UPDATE link_targets SET next_try_at = NULL")

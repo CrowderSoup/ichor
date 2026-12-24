@@ -78,7 +78,7 @@ pub fn Ctx.filter_values(c: Ctx, name: str) -> Vec<str> {
         if p.0 != name { continue }
         for x in p.1.split(",") {
             let v: str = x.trim().lower()
-            if v.len() > 0 && !out.contains(v) { out.push(v) }
+            if v.len() > 0 && out.len() < 20 && !out.contains(v) { out.push(v) }
         }
     }
     out
@@ -211,7 +211,7 @@ pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt:
 }
 
 /// Compiles the page's templates. Then `loaded.uses(..)` says what the page needs.
-pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool fails { dtl.Error } { c.loaded.load(c.theme, name)? }
+pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
 
 /// The variables of every page.
 priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
@@ -316,19 +316,19 @@ priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
 
 priv fn initials(name: str) -> str {
     let out: str = ""
-    for w in dtl.words_of(name) { if dtl.chars(out).len() < 2 { out.push(dtl.from_chars(dtl.chars(w), 0, 1)) } }
+    for w in dtl.words_of(name) { if dtl.char_count(out) < 2 { out.push(dtl.from_chars(dtl.chars(w), 0, 1)) } }
     if out.len() == 0 { "U" } else { out.upper() }
 }
 
 /// Renders a page that is prepared and has its variables.
-pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db } fails { artery.BindingError, dtl.Error } {
+pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { artery.BindingError, dtl.Error } {
     every_page(mut c)?
     provide { dtl.Site.Ichor } {
         let tries: u64 = 0
         while true {
             tries += 1
             let failed: Option<dtl.Error> = .None
-            let html: str = c.loaded.library.render(mut c.r, name) catch {
+            let html: str = c.loaded.render(mut c.r, name) catch {
                 dtl.Error { kind, message, template, line } => {
                     failed = .Some(dtl.Error { kind, message: message.clone(), template: template.clone(), line })
                     ""
@@ -337,10 +337,9 @@ pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db } fails { artery.Bind
             let .Some(e) = failed else { return html }
             // A template whose name only the page's data gives, as in {% include name %}.
             let more = e.kind == dtl.ErrorKind.MissingTemplate && tries < 20
-            if !more || c.loaded.names.contains(e.message) || !c.loaded.load(c.theme, e.message)? {
+            if !more || !c.loaded.load(c.theme, e.message)? {
                 fail dtl.Error { kind: e.kind, message: e.message.clone(), template: e.template.clone(), line: e.line }
             }
-            c.r.reset()
         }
         ""
     }
@@ -405,9 +404,6 @@ priv fn pattern(name: str, count: u64) -> Option<str> {
         "site_admin:inbox" => "/admin/inbox/",
         "site_admin:inbox_moderate" => "/admin/inbox/{kind}/{pk}/",
         "site_admin:numbers" => "/admin/numbers/",
-        "site_admin:bot_list" => "/admin/numbers/bots/",
-        "site_admin:bot_action" => "/admin/numbers/bots/change/",
-        "site_admin:ignored_export" => "/admin/numbers/bots/ignored.txt",
         "site_admin:site_settings" => "/admin/site/",
         "site_admin:menu_add" => "/admin/site/menus/{place}/add/",
         "site_admin:menu_item_edit" => "/admin/site/menus/items/{item_id}/",

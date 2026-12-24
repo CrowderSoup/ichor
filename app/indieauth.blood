@@ -219,7 +219,10 @@ priv fn ask_client(mut c: Client) -> str needs { artery.Fetch } {
         }
     }
     if !html.is_web(c.logo_url) { c.logo_url = "" }
+    c.name = dtl.truncate_with(c.name, 200, "…")
+    if c.logo_url.len() > 2000 { c.logo_url = "" }
     for u in uris {
+        if c.redirect_uris.len() >= 50 { break }
         let full = html.join_url(c.id, u)
         if html.is_web(full) && html.split_url(full).fragment.is_none() && !c.redirect_uris.contains(full) { c.redirect_uris.push(full) }
     }
@@ -244,7 +247,7 @@ pub fn may_redirect(id: str, listed: Vec<str>, to: str) -> bool {
     if c.scheme != u.scheme || c.netloc != u.netloc { return false }
     let slash = (try c.path.rfind("/")).ok()
     let folder: str = if slash is .Some(i) { dtl.sub(c.path, 0, i + 1) } else { "/" }
-    folder == "/" || (u.path.starts_with(folder) && !u.path.contains("/.."))
+    folder == "/" || (u.path.starts_with(folder) && !u.path.contains("/..") && !u.path.lower().contains("%2e"))
 }
 
 // --- Asking the owner -------------------------------------------------------------------------
@@ -294,6 +297,8 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
     if req.method == "POST" { return authorize_post(req)? }
     let all = parse_query(req.query_string())
     if param(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
+    // First of all, so that nobody else can have this site ask others for something or send anyone there.
+    if !is_owner(req)? { return to_sign_in(req) }
     let a = match read_asked(req, all)? {
         .Ok(a) => a,
         .Err(why) => return refuse(req, why)?,
@@ -307,8 +312,9 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
         }
         resource = canonical(wanted[0])
     }
-    if !is_owner(req)? { return to_sign_in(req) }
-    if param(all, "prompt") != "consent" {
+    // Any program on the owner's computer can listen there, and say it is this app. So that one is always asked about.
+    let here = is_loopback(html.split_url(a.redirect_uri).host())
+    if param(all, "prompt") != "consent" && !here {
         let before = Db.query("UPDATE auth_consents SET last_used_at = $NOW WHERE client_id = ? AND scope = ? AND resource = ? RETURNING granted", [text(a.client.id), text(a.scope), text(resource)])?
         if before.len() > 0 { return grant(req, a, before[0].text("granted"), resource)? }
     }
@@ -371,7 +377,7 @@ priv fn authorize_post(req: artery.Request) -> artery.Response needs { Db, Files
         for s in SCOPES { for f in form { if f.0 == "scope_choice" && f.1 == s.0 && !chosen.contains(s.0) { chosen.push(s.0.clone()) } } }
         granted = std.text.join(chosen, " ")
     }
-    if field(form, "remember") == "1" {
+    if field(form, "remember") == "1" && !is_loopback(html.split_url(a.redirect_uri).host()) {
         let _ = Db.run("INSERT INTO auth_consents VALUES (?, ?, ?, ?, $NOW, $NOW) ON CONFLICT DO UPDATE SET granted = excluded.granted, last_used_at = excluded.last_used_at", [text(a.client.id), text(a.scope), text(resource), text(granted)])?
     }
     grant(req, a, granted, resource)?
@@ -525,6 +531,6 @@ pub fn userinfo(req: artery.Request) -> artery.Response needs { Db, artery.Reque
     let o = Obj.new()
     o.text("me", t.text("me"))
     o.text("name", if who.len() > 0 { who[0].text("name") } else { "" })
-    if who.len() > 0 { if who[0].text("email").len() > 0 { o.text("email", who[0].text("email")) } }
+    if who.len() > 0 && dtl.words_of(t.text("scopes")).contains("email") { if who[0].text("email").len() > 0 { o.text("email", who[0].text("email")) } }
     json(200, o.done())
 }

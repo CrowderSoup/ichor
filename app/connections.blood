@@ -188,7 +188,7 @@ priv fn mastodon_page(req: artery.Request) -> artery.Response needs { Db, Files,
 
 /// Sets `account`, without its tokens.
 pub fn show_account(mut c: Ctx, network: str) needs { Db } fails { artery.BindingError } {
-    let rows = Db.query("SELECT name AS display_name, username, photo_url AS avatar_url, photo_url AS profile_photo_url, auto_post AS auto_post_enabled__is, webhook_id AS webhook_subscription_id FROM accounts WHERE network = ?", [text(network)])?
+    let rows = Db.query("SELECT name AS display_name, username, photo_url AS avatar_url, photo_url AS profile_photo_url, auto_post AS auto_post_enabled__is, webhook_id AS webhook_subscription_id, (network = 'strava' AND webhook_id <> '' AND webhook_token NOT LIKE '$IN_ADDRESS%') AS webhook_is_old__is FROM accounts WHERE network = ?", [text(network)])?
     if rows.len() == 0 {
         c.set_none(["account"])
         return
@@ -476,7 +476,7 @@ priv fn app_list(req: artery.Request) -> artery.Response needs { Db, Files, arte
         let sent = Filled { values: form_of(req) }
         let name: str = sent.of("name").trim()
         if name.len() == 0 { sent.bad("name", "Say what will use it.") }
-        if dtl.chars(name).len() > 255 { sent.bad("name", "Use at most 255 characters.") }
+        if dtl.char_count(name) > 255 { sent.bad("name", "Use at most 255 characters.") }
         let scopes: Vec<str> = []
         for s in SCOPES { if all_of(sent.values, "scopes").contains(s.0) { scopes.push(s.0.clone()) } }
         if scopes.len() == 0 { sent.bad("scopes", "Choose at least one.") }
@@ -528,7 +528,7 @@ priv fn app_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs 
         if !html.is_web(address) || address.len() > 2000 { f.bad("client_id", "Enter a valid URL.") }
         else if count("FROM auth_clients WHERE client_id = ? AND id <> ?", [text(address), int(id)])? > 0 { f.bad("client_id", "That app is here already.") }
         if f.of("logo_url").len() > 0 && !html.is_web(f.of("logo_url")) { f.bad("logo_url", "Enter a valid URL.") }
-        if dtl.chars(f.of("name")).len() > 255 { f.bad("name", "Use at most 255 characters.") }
+        if dtl.char_count(f.of("name")) > 255 { f.bad("name", "Use at most 255 characters.") }
         let uris: Vec<str> = []
         for line in f.of("redirect_uris_text").split("\n") {
             let uri: str = line.trim()

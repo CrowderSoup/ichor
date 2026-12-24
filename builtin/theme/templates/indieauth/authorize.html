@@ -70,10 +70,12 @@
       </fieldset>
       {% endif %}
 
+      {% if not redirect_is_loopback %}
       <label class="indieauth-remember">
         <input type="checkbox" name="remember" value="1" />
         Remember this approval
       </label>
+      {% endif %}
 
       <div class="indieauth-actions">
         <button type="submit" name="decision" value="approve" class="indieauth-button indieauth-button--approve">

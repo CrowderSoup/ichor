@@ -293,7 +293,7 @@ priv fn read_theme_file(who: Caller) -> str needs { Db, Files } fails { artery.B
     let cut = false
     while taken < count && start - 1 + taken < lines.len() {
         let line = lines[start - 1 + taken].clone()
-        let n = dtl.chars(line).len()
+        let n = dtl.char_count(line)
         if taken > 0 && size + n > MAX_READ_CHARS { break }
         if n > MAX_READ_CHARS {
             line = dtl.from_chars(dtl.chars(line), 0, MAX_READ_CHARS)

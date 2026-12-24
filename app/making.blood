@@ -77,7 +77,7 @@ priv fn set_logo(project: i64, name: str, bytes: Vec<u8>, kind: str) needs { Db,
 priv fn owned_project(mut c: Ctx, row: artery.Row) -> dtl.Value {
     let d = from_row(mut c.r.heap, row)
     let project = c.r.heap.get(d, "project") ?? dtl.Value.None
-    project_details(mut c.r.heap, project)
+    project_details(mut c.r.heap, project, Parts {})
     for name in ["pk", "is_public", "written", "logo_id", "repo_name"] { if c.r.heap.get(d, name) is .Some(v) { c.r.heap.set(project, name, v) } }
     project
 }
@@ -151,7 +151,7 @@ const PROJECT_FIELDS: [str; 10] = ["name", "slug", "family", "status", "descript
 priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.BindingError } {
     let name = f.of("name")
     if name.len() == 0 { f.bad("name", "Give it a name.") }
-    for x in ["name", "runs_on", "default_branch"] { if dtl.chars(f.of(x)).len() > 255 { f.bad(x, "Use at most 255 characters.") } }
+    for x in ["name", "runs_on", "default_branch"] { if dtl.char_count(f.of(x)) > 255 { f.bad(x, "Use at most 255 characters.") } }
     let wanted = f.of("slug")
     let why = slug_problem(wanted)
     if NOT_SLUGS.to_vec().contains(wanted) { why = "This address is taken by a screen of the admin." }
@@ -166,7 +166,7 @@ priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.Bindin
     if f.of("live_url").len() > 0 && !html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
     let stack = stack_of(f.of("stack_text"))
     let long = stack.len() > 20
-    for x in stack { if dtl.chars(x).len() > 40 { long = true } }
+    for x in stack { if dtl.char_count(x) > 40 { long = true } }
     if long { f.bad("stack_text", "It can hold up to 20 names of at most 40 characters each.") }
 }
 
@@ -260,7 +260,7 @@ pub fn is_color(s: str) -> bool {
     true
 }
 
-priv fn show_project(req: artery.Request, mut c: Ctx, slug: str, id: i64, f: Filled) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_project(req: artery.Request, mut c: Ctx, slug: str, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     if f.problems.len() > 0 { show_problems(mut c, form, f) }
     let families: Vec<(str, str)> = [("", "None")]
@@ -387,7 +387,7 @@ priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, arter
     let stack: Vec<str> = if language.len() > 0 { [language] } else { [] }
     let slug = free_project_slug(name, 0)?
     let id = Db.run("INSERT INTO projects (name, slug, description, live_url, stack, started_on, forge, repo_name, repo_url, default_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
-        text(name), text(slug), text(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, "")), text(if html.is_web(home) { home } else { "" }), text(text_array(stack)),
+        text(name), text(slug), text(escape_markdown(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, ""))), text(if html.is_web(home) { home } else { "" }), text(text_array(stack)),
         if dtl.DateTime.parse(began).is_some() { text(began) } else { artery.Value.Null }, text(its.forge), text(its.name), text(its.url), text(branch),
     ])?.last_row_id
     // Without a logo the rest is still useful.

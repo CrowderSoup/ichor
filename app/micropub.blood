@@ -37,7 +37,7 @@ pub fn micropub(req: artery.Request) -> artery.Response needs { Db, Files, arter
 
     // One token, wherever it is.
     let tokens: Vec<str> = []
-    for t in [bearer(req), first(h, data, "access_token"), req.query("access_token") ?? ""] { if t.len() > 0 && !tokens.contains(t) { tokens.push(t.clone()) } }
+    for t in [bearer(req), first(h, data, "access_token")] { if t.len() > 0 && !tokens.contains(t) { tokens.push(t.clone()) } }
     if tokens.len() > 1 { return failed(400, "invalid_request") }
     let row = token_row(if tokens.len() > 0 { tokens[0].clone() } else { "" })?
     let .Some(token) = row else { return failed(401, "unauthorized") }
@@ -194,9 +194,11 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> 
     let photos = h.get(data, "photo") ?? dtl.Value.None
     if kind.len() == 0 { kind = if geo.is_some() { "checkin" } else if files.len() > 0 || h.list_len(photos) > 0 { "photo" } else if name.len() > 0 { "article" } else { "note" } }
 
+    let content = first(h, data, "content")
+    let code = code_problem(a.scopes, "", content)
+    if code.len() > 0 { return bad(code) }
     let d = new_post(kind)?
     d.put("title", name)
-    let content = first(h, data, "content")
     d.put("content", if content.len() > 0 { content } else { default_content(kind, what) })
     for x in about { d.put(x.1, first(h, data, x.2)) }
     let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
@@ -208,6 +210,7 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> 
             for i in 0..h.list_len(v) { if true_at(h, h.at(v, i), "type") && true_at(h, h.at(v, i), "properties") { kept.push(dtl.json_text(h, h.at(v, i))) } }
             if kept.len() == 0 { continue }
             let list = from_json(mut d.h, array(kept))
+            if has_code(d.h, list) && !a.can(["themes"]) { return bad("$k has code in it, or an address that runs some") }
             d.h.set(mf2, k, list)
         }
     }
@@ -300,9 +303,11 @@ priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> artery.Respo
     let .Some(add) = changes(mut h, data, "add") else { return bad("Invalid add payload") }
     let .Some(delete) = changes(mut h, data, "delete") else { return bad("Invalid delete payload") }
     let status = first(h, replace, "post-status")
-    // Publishing a draft is going live, which takes more than changing it.
-    if status == "published" && d.text("published_on").len() == 0 && !a.can(["create"]) { return no_scope() }
+    // Going live, or away, takes more than changing it.
+    if status.len() > 0 && status != d.status() && !a.can(["create"]) { return no_scope() }
+    let was = d.text("content")
     let why = apply_changes(mut d, mut h, replace, add, delete)?
+    if why.len() == 0 { why = code_problem(a.scopes, was, d.text("content")) }
     if why.len() > 0 { return bad(why) }
     let said: Vec<str> = []
     for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }

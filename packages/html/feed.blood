@@ -307,7 +307,7 @@ pub fn read_home(source: str, url: str) -> Home {
         let score: i64 = (if own == bare { 4 } else { 0 }) + (if is_web(photo) { 2 } else { 0 }) + (if name.len() > 0 { 1 } else { 0 })
         if score <= best || score < 3 { continue }
         best = score
-        home.name = if dtl.chars(name).len() <= 60 { name } else { "" }
+        home.name = if dtl.char_count(name) <= 60 { name } else { "" }
         home.photo = if is_web(photo) { photo } else { "" }
     }
     // An icon will do for a face.

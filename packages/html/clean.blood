@@ -58,7 +58,7 @@ priv fn picture(d: Doc, id: u64, base: str, mut c: Cleaned) -> str {
     for k in d.nodes[id].classes { if k.contains("emoji") || k.contains("smiley") || k.contains("avatar") { small = true } }
     if small {
         // Drawn emoji say in words what they are. Pictures that only count who reads don't.
-        if dtl.chars(alt).len() > 4 { return "" }
+        if dtl.char_count(alt) > 4 { return "" }
         c.say(alt)
         return dtl.escape(alt)
     }
@@ -151,7 +151,7 @@ pub fn clean_post(source: str, base: str, title: str) -> Cleaned {
     if out.len() > 0 && !has_block(d, 0) { out = "<p>$out</p>" }
     c.html = out
     c.text = squeeze(c.text)
-    c.words = dtl.words_of(c.text).len().to_i64()
+    c.words = dtl.word_count(c.text).to_i64()
     c
 }
 

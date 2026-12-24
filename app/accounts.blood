@@ -112,7 +112,7 @@ pub fn mastodon_auth(req: artery.Request) -> artery.Response needs { Db, artery.
         let typed: str = field(form_of(req), "instance_url").trim()
         if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
         let u = html.split_url("https://$typed")
-        if !html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.words_of(typed).len() != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
+        if !html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
         // Tokens only ever go over https.
         let server: str = "https://${u.netloc.lower()}"
         let apps = Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [text(server), text(MASTODON_SCOPES), text(back)])?

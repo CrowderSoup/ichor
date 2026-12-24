@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 // `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. docs/deploy.md has the whole of it.
 
@@ -7,6 +7,8 @@ const secrets = (process.env.ICHOR_SECRETS ?? "").split(/[\s,]+/).filter(Boolean
 // Two sites on one account need two names. The database and the bucket are named after it.
 const name = process.env.ICHOR_NAME || "ichor";
 const domains = (process.env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
+// On a domain there is a second Worker, near the reader (front/), and only what comes through it may be kept.
+const front = domains.length > 0 && process.env.ICHOR_FRONT !== "off";
 
 export default defineConfig({
 	worker: {
@@ -20,9 +22,10 @@ export default defineConfig({
 		workersDev: domains.length === 0,
 		// Addresses of single versions would stay open next to the domain.
 		previewUrls: false,
-		// A page asks the database up to eighteen things, one after the other, so it is made next to it and not next to
+		// A page asks the database several times, one after the other, so it is made next to it and not next to
 		// the reader. Los Angeles is where D1 put the database; ICHOR_PLACEMENT is for one that is elsewhere.
 		placement: { region: process.env.ICHOR_PLACEMENT || "gcp:us-west2" },
+		...(front ? { exports: { default: exports.worker({ cache: { enabled: true } }) } } : {}),
 		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
 		env: {
 			DB: bindings.d1({ name, id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),

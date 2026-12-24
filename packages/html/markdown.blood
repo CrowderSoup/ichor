@@ -158,7 +158,7 @@ priv fn Doc.dress(d: Doc, id: u64, tag: str, text: str, within: Within) -> str {
     if is_heading(tag) {
         if within.line { return text.clone() }
         if tag == "h1" || tag == "h2" {
-            return if shown.len() > 0 { "\n\n$shown\n${repeat(if tag == "h1" { "=" } else { "-" }, dtl.chars(shown).len())}\n\n" } else { "" }
+            return if shown.len() > 0 { "\n\n$shown\n${repeat(if tag == "h1" { "=" } else { "-" }, dtl.char_count(shown))}\n\n" } else { "" }
         }
         let level = std.num.max(1u64, std.num.min(6u64, (tag.byte(1) - '0').to_u64()))
         return "\n\n${repeat("#", level)} ${tidy_space(shown, true)}\n\n"

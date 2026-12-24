@@ -14,22 +14,24 @@ pub struct Theme {
     /// The revision's id, or 0 for the built-in theme.
     revision: i64
     static_prefix: str
-    /// Template sources by path, for a stored theme.
-    templates: Map<str, str>
+    /// The checksum of a stored theme's bundle, which has its templates. Empty for the built-in theme.
+    bundle: str
+    /// The paths of the templates in it.
+    paths: Vec<str>
 }
 
 pub fn Theme.is_builtin(t: Theme) -> bool { t.revision == 0 }
 
 /// Whether the theme itself has a template. The built-in theme is what others fall back to, so it
 /// never counts as having one.
-pub fn Theme.has(t: Theme, name: str) -> bool { t.templates.contains("templates/$name") }
+pub fn Theme.has(t: Theme, name: str) -> bool { t.paths.contains("templates/$name") }
 
 pub fn static_prefix(revision: i64) -> str {
     if revision == 0 { "/static/themes/$BUILTIN/static/" } else { "/theme-files/$revision/static/" }
 }
 
 pub fn builtin_theme() -> Theme {
-    Theme { slug: BUILTIN, label: "Ichor Default", metadata: ichor.builtin.theme_file("theme.json") ?? "{}", revision: 0, static_prefix: static_prefix(0), templates: Map.new() }
+    Theme { slug: BUILTIN, label: "Ichor Default", metadata: ichor.builtin.theme_file("theme.json") ?? "{}", revision: 0, static_prefix: static_prefix(0), bundle: "", paths: [] }
 }
 
 pub fn bundle_key(sha: str) -> str { "themes/bundles/$sha.json" }
@@ -58,16 +60,33 @@ pub fn label_of(slug: str, metadata: str) -> str {
 /// The theme of a row with slug, revision_id, metadata and bundle.
 pub fn load_theme(row: artery.Row) -> Option<Theme> needs { Files } {
     if row.is_null("revision_id") { return .None }
-    let .Some(templates) = read_bundle(row.text("bundle")) else { return .None }
+    let bundle = row.text("bundle")
+    let paths: Vec<str> = []
+    if compiled_before(bundle) is .Some(list) { paths = lossy_text(list).split("\n") } else {
+        let .Some(templates) = read_bundle(bundle) else { return .None }
+        paths = templates.keys()
+        keep_compiled(bundle, std.bytes.of_str(std.text.join(paths, "\n")))
+    }
     let slug = row.text("slug")
     let metadata = row.text("metadata")
     let id = row.int("revision_id")
-    .Some(Theme { slug, label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), templates })
+    .Some(Theme { slug, label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), bundle, paths })
 }
+
+// What was made of a theme stays in the Worker's memory for the next request (read_ahead.js sees to that, by this
+// start of the key). A bundle is named after what is in it, so what was made of one is never out of date.
+const COMPILED: str = "compiled/"
+
+priv fn compiled_before(key: str) -> Option<Vec<u8>> needs { Files } {
+    let object = Files.get("$COMPILED$key") catch { _ => return .None }
+    if object is .Some(o) { .Some(o.body.clone()) } else { .None }
+}
+
+priv fn keep_compiled(key: str, bytes: Vec<u8>) needs { Files } { let _ = Files.put("$COMPILED$key", bytes.clone(), "application/octet-stream") catch { _ => return } }
 
 /// Where the site's own templates are among the layers: before the built-in theme's when another
 /// theme is active, and after them when it is the active one.
-priv fn source(t: Theme, layer: u64, name: str) -> Option<str> {
+priv fn source(t: Theme, templates: Map<str, str>, layer: u64, name: str) -> Option<str> {
     if name.starts_with("site_admin/") { return if layer == 0 { ichor.builtin.admin_template(dtl.sub(name, 11, name.len())) } else { .None } }
     if t.is_builtin() {
         return match layer {
@@ -77,7 +96,7 @@ priv fn source(t: Theme, layer: u64, name: str) -> Option<str> {
         }
     }
     match layer {
-        0 => t.templates.lookup("templates/$name"),
+        0 => templates.lookup("templates/$name"),
         1 => ichor.builtin.site_template(name),
         2 => ichor.builtin.theme_file("templates/$name"),
         _ => .None,
@@ -86,38 +105,72 @@ priv fn source(t: Theme, layer: u64, name: str) -> Option<str> {
 
 /// The compiled templates of one page.
 pub struct Loaded {
-    library: dtl.Library
-    names: Vec<str>
-    sources: Vec<str>
+    /// The template it was first asked for, which the program is kept under.
+    first: str
+    /// Templates that only the page's data names, and that it is known to need.
+    also: Vec<str> = []
+    program: Option<dtl.Program>
 }
 
-pub fn Loaded.new() -> Loaded { Loaded { library: dtl.Library.new(), names: [], sources: [] } }
+pub fn Loaded.new() -> Loaded { Loaded { first: "", program: .None } }
 
-/// Compiles a template and everything it names. False when there is no such template.
-pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool fails { dtl.Error } {
-    let queue: Vec<str> = [name.clone()]
-    let found = false
+/// Gets a template and everything it names ready. False when there is no such template.
+pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } fails { dtl.Error } {
+    if l.first.len() == 0 { l.first = name.clone() }
+    let wanted: Vec<str> = [name.clone()]
+    for x in l.also { wanted.push(x.clone()) }
+    let key: str = "${if t.is_builtin() || l.is_admin() { "built-in" } else { t.bundle.clone() }}/${l.first}"
+    if l.program.is_none() { if compiled_before(key) is .Some(bytes) { l.program = dtl.Program.from_bytes(bytes) } }
+    let queue: Vec<str> = wanted.clone()
+    if l.program is .Some(p) {
+        if has_all(p, wanted) { return true }
+        // Only the page's data gave this name, as in {% include name %}. From now on it is part of the page.
+        for x in p.templates() { queue.push(x.clone()) }
+    }
+    let templates: Map<str, str> = Map.new()
+    let whole = true
+    if t.bundle.len() > 0 && !l.is_admin() { if read_bundle(t.bundle) is .Some(found) { templates = found } else { whole = false } }
+    let made = compiled(t, templates, move queue)?
+    let found = has_all(made, wanted)
+    if whole && found { keep_compiled(key, made.to_bytes()) }
+    l.program = .Some(move made)
+    found
+}
+
+priv fn has_all(p: dtl.Program, names: Vec<str>) -> bool {
+    for n in names { if !p.has(n) { return false } }
+    true
+}
+
+/// Compiles templates and everything they name.
+priv fn compiled(t: Theme, templates: Map<str, str>, move queue: Vec<str>) -> dtl.Program fails { dtl.Error } {
+    let library = dtl.Library.new()
+    let names: Vec<str> = []
     while (try queue.pop()).ok() is .Some(next) {
-        if l.names.contains(next) { continue }
-        l.names.push(next.clone())
+        if names.contains(next) { continue }
+        names.push(next.clone())
         for layer in 0..3u64 {
-            let .Some(text) = source(t, layer, next) else { continue }
-            if next == name { found = true }
+            let .Some(text) = source(t, templates, layer, next) else { continue }
             let template = dtl.parse(next, layer, text)?
             for r in template.includes { queue.push(r.name.clone()) }
             let above: str = if template.extends is .Some(e) { e.name.clone() } else { "" }
             if above.len() > 0 { queue.push(above.clone()) }
-            l.library.add(move template)
-            l.sources.push(text)
+            library.add(move template)
             // Lower layers only matter to a template that extends its own name.
             if above != next { break }
         }
     }
-    found
+    library.compile()
 }
 
 /// Whether any template of the page mentions a variable. What none mentions isn't looked up.
-pub fn Loaded.uses(l: Loaded, name: str) -> bool {
-    for s in l.sources { if s.contains(name) { return true } }
-    false
+pub fn Loaded.uses(l: Loaded, name: str) -> bool { if l.program is .Some(p) { if l.is_admin() { p.mentions(name) } else { p.uses(name) } } else { false } }
+
+/// Whether the site's own screens are shown, and not a theme's pages.
+pub fn Loaded.is_admin(l: Loaded) -> bool { l.first.starts_with("site_admin/") }
+
+/// Renders one of them.
+pub fn Loaded.render(l: Loaded, mut r: dtl.Render, name: str) -> str needs { dtl.Site } fails { dtl.Error } {
+    let .Some(p) = l.program else { fail dtl.Error { kind: .MissingTemplate, message: name.clone(), line: 0 } }
+    p.render(mut r, name)?
 }

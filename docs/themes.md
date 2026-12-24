@@ -17,7 +17,7 @@ The full template variables, fields and tags are in the [Theme Author Guide](../
 - **Activate** makes a theme active. Its published revision goes live, and a newer draft stays waiting. If it was never published, activating publishes its draft as version 1 and makes it live.
 - **Revert** copies an older published version forward as a new revision. History is kept, a waiting draft is left alone, and a revert can itself be reverted.
 - **Discard** drops a waiting draft. A theme that was never published has **Delete theme** instead, which removes the theme. A theme that has been published cannot be deleted; switch away from it to stop using it.
-- **Preview** opens a signed link for 7 days that shows one revision with a banner reading `Theme preview: <slug> isn't the live theme.` It needs no sign-in, sends `noindex, nofollow`, is not cached and is not counted as a visit. Each save makes a new link, and the old draft's link stops working.
+- **Preview** opens a signed link for 7 days that shows one revision with a banner reading `Theme preview: <slug> isn't the live theme.` It needs no sign-in, sends `noindex, nofollow`, is not cached and is not counted as a visit. It runs in a sandbox: scripts work, but as if on another site, so they can't use cookies or storage, and forms don't send. Each save makes a new link, and the old draft's link stops working.
 
 There is no theme editor in the admin. Change files with an agent over MCP or by uploading a zip; use the admin to download, upload, preview, publish, switch and revert. Every save or upload checks the whole theme first, and a failure changes nothing. Publish and revert check the templates again.
 

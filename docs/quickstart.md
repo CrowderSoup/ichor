@@ -33,7 +33,7 @@ npm run dev      # starts the site on this computer
 npm run setup    # asks again where you want your site
 ```
 
-If it stops with an error, fix what it says and paste the command again: it keeps what is there. You can [read the script](../install.sh) before you run it.
+If it stops with an error, fix what it says and paste the command again: it keeps what is there. You can [read the script](../install.sh) before you run it. It compares every program it downloads with a checksum, and stops if one differs.
 
 That's all. The rest of this page does the same by hand, and has [help](#if-something-goes-wrong) for both ways.
 
@@ -61,10 +61,14 @@ sudo apt update
 sudo apt install -y git curl clang lld
 ```
 
-Then Node, from [NodeSource](https://github.com/nodesource/distributions), since the one that Ubuntu has is too old:
+Then Node, from [NodeSource](https://github.com/nodesource/distributions), since the one that Ubuntu has is too old. The second line has to say `OK`:
 
 ```sh
-curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+curl -fsSLO https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+echo "b42e0321dabdc24e892115da705cf061167eac12a317f23d329862d0aa0a271d  nodesource-repo.gpg.key" | sha256sum -c
+sudo install -m 644 nodesource-repo.gpg.key /usr/share/keyrings/nodesource.asc
+echo "deb [signed-by=/usr/share/keyrings/nodesource.asc] https://deb.nodesource.com/node_24.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list
+sudo apt update
 sudo apt install -y nodejs
 ```
 

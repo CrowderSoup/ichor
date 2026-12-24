@@ -72,8 +72,7 @@ function content(withVisits) {
 		{ sql: "UPDATE themes SET published_revision_id = NULL, draft_revision_id = NULL" },
 	];
 	if (withVisits) statements.unshift({ sql: "DELETE FROM visits" });
-	// Without its visits the agents of an export would replace those that visits here still point at.
-	for (const { name } of [...tables].reverse()) if (name !== "site" && (withVisits || name !== "agents")) statements.push({ sql: `DELETE FROM ${name}` });
+	for (const { name } of [...tables].reverse()) if (name !== "site") statements.push({ sql: `DELETE FROM ${name}` });
 	for (const table of tables) {
 		if (table.name === "site") {
 			statements.push({ sql: `UPDATE site SET ${table.columns.map((c) => `${c} = ?`).join(", ")} WHERE id = 1`, params: table.rows[0] });
@@ -81,7 +80,7 @@ function content(withVisits) {
 			// Themes and their revisions point at each other, so the pointers come after both.
 			const bare = table.rows.map((row) => row.map((v, i) => (table.columns[i].endsWith("_revision_id") ? null : v)));
 			statements.push(...inserts({ ...table, rows: bare }));
-		} else if (withVisits || table.name !== "agents") {
+		} else {
 			statements.push(...inserts(table));
 		}
 		if (table.name === "theme_revisions") {
@@ -107,7 +106,7 @@ const withVisits = existsSync(visits) && !options.includes("--no-visits");
 
 /** The visits, as statements of some hundreds each. */
 async function* visitRows() {
-	const columns = ["path", "referrer", "agent_id", "visitor", "country", "status", "is_bot", "started_at"];
+	const columns = ["path", "referrer", "visitor", "country", "status", "is_bot", "started_at"];
 	let rows = [];
 	for await (const line of createInterface({ input: createReadStream(visits) })) {
 		rows.push(JSON.parse(line));
@@ -119,8 +118,7 @@ async function* visitRows() {
 	yield* inserts({ name: "visits", columns, rows });
 }
 
-const counted = tables.filter((t) => withVisits || t.name !== "agents");
-const summary = () => `Loaded ${counted.reduce((n, t) => n + t.rows.length, 0)} rows and ${Object.keys(files).length} files.`;
+const summary = () => `Loaded ${tables.reduce((n, t) => n + t.rows.length, 0)} rows and ${Object.keys(files).length} files.`;
 await (remote ? loadRemote() : loadLocal());
 
 async function loadLocal() {
