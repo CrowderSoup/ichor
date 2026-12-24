@@ -69,3 +69,38 @@ th{font-weight:650}
 .posts li{margin:2rem 0}.posts ul{list-style:none;padding:0}.posts h2{font-size:1.4rem}.posts time{color:var(--muted);font-size:.95rem}.posts p{margin:.5rem 0 0}
 .get{max-width:52rem;margin:2rem 0 0}.get pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:.6rem;padding:1rem 5.5rem 1rem 1.1rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.get .copy{top:.75rem;right:.75rem}.get+.acts{margin-top:1.4rem}
 .shot+.agents{margin-top:4.5rem}.hero h1{max-width:none}.hero h1 span{display:block}
+
+/* The front page's scene. One pixel of the picture is 1, 2 or 3 of the page's, never a part of one, so it stays sharp. */
+:root{--sky:#f8eeda;--scene:url(../img/olympus-day.webp);--px:1}
+@media (prefers-color-scheme:dark){:root{--sky:var(--bg);--scene:url(../img/olympus-night.webp)}}
+.top{position:relative;z-index:1}
+.scene{margin-top:-5.5rem;padding-top:5.5rem;padding-bottom:calc(384px*var(--px) + .5rem);background:var(--scene) right bottom/calc(960px*var(--px)) auto no-repeat var(--sky);image-rendering:pixelated}
+/* By day the drop in the logo is the sun: its rays belong to the logo, and lie over the sky and under the words. */
+.brand{display:flex}
+@media (prefers-color-scheme:light){
+body:has(.scene) .top{z-index:auto}
+body:has(.scene) .brand{position:relative}
+body:has(.scene) .brand::before{content:"";position:absolute;z-index:0;left:calc(14.9px - 400px);top:calc(20.7px - 400px);width:min(800px,100vw + 385px - 2.25rem);height:800px;background:url(../img/rays.webp) 0 0/800px 800px no-repeat;image-rendering:pixelated;pointer-events:none}
+.brand img,.top nav,.scene .hero{position:relative;z-index:1}
+}
+/* By night Orion rises over the city, on its side as it does in Greece. */
+@media (prefers-color-scheme:dark){
+.scene{position:relative;isolation:isolate;overflow:hidden}
+.scene::before{content:"";position:absolute;z-index:-1;right:185px;bottom:270px;width:calc(200px*var(--px));height:calc(100px*var(--px));background:url(../img/orion.webp) 0 0/100% 100% no-repeat}
+}
+.scene .hero{padding-bottom:0}
+.scene .small{color:var(--ink)}.scene .lead,.scene .small{text-wrap:pretty}.get span{white-space:nowrap}
+.scene .get pre{background:var(--bg)}
+.scene+.shot{position:relative;margin-top:-4rem}
+.scene+.shot img{box-shadow:0 1.5rem 4rem -1rem rgb(20 10 0/.45)}
+@media (min-width:64rem){
+.scene{--px:2;padding-bottom:17rem;min-height:56rem}
+.scene .hero{padding-top:clamp(3rem,5vw,5rem)}
+.scene h1{font-size:clamp(3.25rem,5vw,4.75rem)}
+.scene .lead,.scene .small{max-width:33rem}.scene .get{max-width:41rem}
+.scene+.shot{margin-top:-9rem}
+}
+@media (min-width:64rem) and (prefers-color-scheme:dark){.scene::before{right:calc(16px*var(--px));bottom:calc(382px*var(--px))}}
+@media (min-width:64rem) and (max-width:74.99rem){.scene{min-height:72rem}}
+@media (min-width:120.01rem){.scene{--px:3;min-height:88rem;padding-bottom:20rem}.scene+.shot{margin-top:-14rem}}
+@media print{.scene::before,.brand::before{display:none!important}.scene{background:none;padding-bottom:0;min-height:0}}

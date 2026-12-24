@@ -2,13 +2,13 @@
 {% block head %}<script src="{% theme_static 'js/copy.js' %}" defer></script>{% endblock %}
 {% block og_title %}{{ settings.title }}: {{ settings.tagline }}{% endblock %}{% block og_description %}Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky, activities from Strava, releases from GitHub. All of it lands on a site you own.{% endblock %}
 {% block content %}
-<section class="hero">
+<div class="scene"><section class="hero">
   <h1>Go make things. <span>Your website will keep up.</span></h1>
   <p class="lead">Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky, activities from Strava, releases from GitHub. All of it lands on a site you own.</p>
-  <div class="code get" data-code><pre><code>curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh</code></pre></div>
+  <div class="code get" data-code><pre><code>curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh <span>| sh</span></code></pre></div>
   <p class="acts"><a class="button" href="/page/quickstart/">Get started</a> <a href="/page/docs/">Read the docs</a></p>
   <p class="small">One command sets it up on your computer, or online on your own Cloudflare account. Ichor is free and open source. Cloudflare costs about $5 a month.</p>
-</section>
+</section></div>
 <figure class="shot"><img src="{% theme_static 'img/today.webp' %}" alt="The Today page of Ichor’s admin: a box to write in, comments that wait for an answer, posts that came in from Strava and Mastodon, drafts, and goals" width="1280" height="760"></figure>
 <section class="agents">
   <div><h2>Let an agent help, on your terms</h2>
