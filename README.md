@@ -85,7 +85,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
 ## Working on Ichor
 
-It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.22, which `workspace.blood` pins.
+It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.22, which `workspace.blood` pins. After changing that, run `sh tools/pin-blood.sh`, so that `install.sh` knows its checksums.
 
     npm install
     npm run dev:db      # makes a local database with a small site in it
