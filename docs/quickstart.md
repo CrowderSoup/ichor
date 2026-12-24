@@ -1,0 +1,130 @@
+# Quickstart: Ichor on your own computer
+
+At the end you have an Ichor site running at `http://localhost:8787`, which only you can see. You need no account and it costs nothing.
+
+## Before you start
+
+You need a computer with macOS (Apple silicon) or Linux. On Windows, install [WSL](https://learn.microsoft.com/windows/wsl/install)
+with Ubuntu, and do everything here in the Ubuntu window.
+
+Commands go in a terminal: Terminal on a Mac, Ubuntu on Windows. Paste one block at a time, press Enter, and wait until it is done.
+
+## 1. Install the tools
+
+Ichor needs four tools: Git, Node 24 or newer, a C compiler called Clang (16 or newer) with its linker, and Blood, the language Ichor is written in.
+
+**On a Mac**, with [Homebrew](https://brew.sh) installed:
+
+```sh
+xcode-select --install
+brew install git node lld
+```
+
+If the first line says the tools are already installed, that is fine.
+
+**On Ubuntu, Debian or WSL:**
+
+```sh
+sudo apt update
+sudo apt install -y git curl clang lld
+```
+
+Then install Node from [nodejs.org/en/download](https://nodejs.org/en/download). The Node that `apt` has is usually too old.
+
+**On both**, install Blood:
+
+```sh
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
+sh install.sh --version 0.0.22
+```
+
+It ends by showing a line that begins with `export PATH=`. Add that line to the file your terminal reads when it opens, so that it finds Blood:
+
+```sh
+echo 'export PATH="$HOME/.blood/bin:$PATH"' >> ~/.zshrc     # on a Mac
+echo 'export PATH="$HOME/.blood/bin:$PATH"' >> ~/.bashrc    # on Ubuntu, Debian or WSL
+```
+
+Run only the line for your computer. Then close the terminal and open a new one.
+
+**Check:** each of these should show a version and no error.
+
+```sh
+git --version
+node --version        # v24 or higher
+clang --version       # 16 or higher
+wasm-ld --version
+blood --version       # 0.0.22
+```
+
+## 2. Get Ichor
+
+```sh
+git clone https://github.com/CrowderSoup/ichor.git
+cd ichor
+npm install
+```
+
+**Check:** it says `added` and a number of packages. Warnings about install scripts are fine.
+
+Every command from here on is run in this `ichor` folder. In a new terminal, go back to it with `cd ichor`.
+
+## 3. Make a site
+
+Choose one:
+
+- **An example site**, with posts to look at:
+
+  ```sh
+  npm run dev:db
+  ```
+
+  The key to sign in with is `local-owner-key`.
+
+- **An empty site**, like the one you will have online:
+
+  ```sh
+  npx cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local
+  npm run owner-key
+  ```
+
+  The second command shows the owner's key once. Copy it: you sign in with it.
+
+**Check:** a list of files ending in `.sql`, each with ✅.
+
+## 4. Run it
+
+```sh
+npm run dev
+```
+
+The first time takes a minute or so, because Ichor is compiled first. Leave this terminal open: the site runs for as long as it does. `Ctrl+C` stops it.
+
+**Check:** [http://localhost:8787](http://localhost:8787) shows a site, and [http://localhost:8787/admin/](http://localhost:8787/admin/) asks for the
+owner's key. With the key you come to a page called Today.
+
+## Start over
+
+Stop the site, delete the local database and uploads, and go back to step 3:
+
+```sh
+rm -r .cloudflare/state
+```
+
+This only touches the site on your computer, never one that is online.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `couldn't run blood` or `blood: command not found` | The terminal can't find Blood. Add the `export PATH` line from step 1, and open a new terminal. |
+| `exceeds its package.blood edge` | This Blood is too old to follow the version Ichor asks for. Install Blood as in step 1. |
+| `clang` or `wasm-ld` isn't found | Do step 1 again. On a Mac, `wasm-ld` comes with `brew install lld`. |
+| `artery: not found` | `npm install` didn't finish. Run it again. |
+| `Something is running on localhost:8787` | Stop `npm run dev` with `Ctrl+C` first. |
+| `This site has no owner key yet` | Stop the site, run `npm run owner-key`, and start it again. |
+| `That isn't the key.` | Make a new one with `npm run owner-key`. The old one stops working. |
+
+## Next
+
+[Put it online](deploy.md), or look around first with [Your first hour](first-hour.md).

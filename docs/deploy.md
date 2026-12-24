@@ -1,0 +1,124 @@
+# Put Ichor online
+
+At the end your site is on the internet, at a free `workers.dev` address or at your own domain.
+
+It runs on Cloudflare: the program as a Worker, the text in a D1 database, the pictures in an R2 bucket (a place for files).
+
+## Before you start
+
+- Do the [quickstart](quickstart.md) up to step 2, so that you have the tools and the `ichor` folder. Every command here is run in that folder.
+- Coming from webstead? Read [Moving from webstead](moving-from-webstead.md) as well.
+
+**You, not your agent:**
+
+1. Make an account at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up).
+2. In the dashboard, get the [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/). Making a page takes
+   more work than the free plan allows. [Maintenance](maintenance.md) has the costs.
+3. Turn on [R2](https://developers.cloudflare.com/r2/get-started/) for the account.
+
+## 1. Sign in
+
+**You, not your agent:** this opens your browser, where you approve it.
+
+```sh
+npx cf auth login
+```
+
+**Check:** `npx cf auth whoami` shows your account.
+
+## 2. Make the database and the bucket
+
+Pick the code that is nearest to you: `wnam` or `enam` for western or eastern North America, `weur` or `eeur` for western or eastern Europe,
+`apac` for Asia, `oc` for Oceania. Put it in place of `wnam`:
+
+```sh
+npx cf d1 create --name ichor --primary-location-hint wnam
+npx cf r2 buckets create --name ichor-files --location-hint wnam
+```
+
+**Check:** the first shows a `uuid`, which looks like `6f1c2d3e-4b5a-4c6d-8e7f-901234567890`. That is your database's id. You need it in the next step.
+
+**Already have an Ichor on this account?** Pick another name, such as `studio`, and use `studio` and `studio-files` here. With the same name the new site
+would replace the old one.
+
+## 3. Write down the settings
+
+```sh
+cp deploy.env.sample deploy.env
+```
+
+Open `deploy.env` in a text editor and fill in:
+
+- `ICHOR_NAME`: leave `ichor`, unless you picked another name in step 2.
+- `ICHOR_D1_ID`: your database's id.
+- `ICHOR_PLACEMENT`: where the program runs. It should be near the database.
+
+  | You used | Write |
+  |---|---|
+  | `wnam` | `gcp:us-west2` |
+  | `enam` | `gcp:us-east4` |
+  | `weur` | `gcp:europe-west1` |
+  | somewhere else | see [Configuration](configuration.md#choosing-ichor_placement) |
+
+Leave the rest empty. A new site needs no secrets.
+
+## 4. Deploy
+
+```sh
+npm run deploy
+```
+
+It makes the tables, builds Ichor and puts it online. If you are asked to choose a `workers.dev` name, pick one: it becomes part of the address.
+
+**Check:** near the end is an address like `https://ichor.<your-name>.workers.dev`. A new address can take five minutes to work everywhere, and may say 404 until then.
+
+To see what it would do without doing it, run `npm run deploy -- --dry-run`.
+
+## 5. Make your key
+
+**You, not your agent:** this shows the key that signs you in, once. Keep it in a password manager, and out of chats.
+
+```sh
+npm run online owner-key
+```
+
+**Check:** open your address with `/admin/` after it, and paste the key. You come to a page called Today.
+
+## 6. Set the time zone
+
+```sh
+npm run online time-zone America/Denver
+```
+
+Use your own zone from [this list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), in the column "TZ identifier". Without this the site is on UTC.
+
+## 7. Use your own domain
+
+Skip this if the `workers.dev` address is enough.
+
+1. **You, not your agent:** [add the domain to your Cloudflare account](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/) and point its nameservers there.
+   If the domain has email or other sites, check that Cloudflare copied all its DNS records first.
+2. If the domain already shows a website, that site is replaced. Delete its `A`, `AAAA` or `CNAME` record for this exact name in Cloudflare's DNS page: the deploy refuses while it is there.
+3. In `deploy.env`, set `ICHOR_DOMAINS=example.com`, with your domain.
+4. Run `npm run deploy` again.
+5. In the admin, under **Site**, set **Address** to `https://example.com` and save.
+
+**Check:** `https://example.com` shows your site. The `workers.dev` address stops working, which is meant to happen. Apps and agents you had connected have to be connected again.
+
+## After this
+
+- Do [Your first hour](first-hour.md) next.
+- Keep `deploy.env`, and `secrets.json` once you have one, somewhere safe. Git leaves them out on purpose.
+- To update later: `git pull`, `npm install`, `npm run deploy`. See [Maintenance](maintenance.md).
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| `ICHOR_D1_ID in deploy.env has to be your database's id` | Copy the `uuid` from `npx cf d1 list` into `deploy.env`. |
+| `secrets.json has ..., which ICHOR_SECRETS in deploy.env doesn't name` | Add that name to `ICHOR_SECRETS`, or take it out of `secrets.json`. |
+| Not allowed, or an authentication error | Your terminal may have a token for something else. Run `unset CLOUDFLARE_API_TOKEN`, then do step 1 again. |
+| The deploy says a DNS record already exists | See step 7, part 2. |
+| 404 right after the first deploy | Wait five minutes. |
+| `This site has no owner key yet` | Do step 5. |
+| Anything else | `npx wrangler login`, then `npx wrangler tail ichor` shows errors as they happen. Use your `ICHOR_NAME` if it isn't `ichor`. |

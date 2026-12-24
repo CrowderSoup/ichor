@@ -26,6 +26,7 @@ if (!folder || options.some((o) => !["--remote", "--no-visits", "--yes"].include
 	console.error("Usage: node tools/load.mjs <folder> [--remote] [--no-visits] [--yes]");
 	process.exit(2);
 }
+const site = process.env.ICHOR_NAME || "ichor";
 const remote = options.includes("--remote");
 const database = process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000";
 if (remote && !process.env.ICHOR_D1_ID) {
@@ -129,7 +130,7 @@ async function loadLocal() {
 			script: "export default { fetch() { return new Response() } }",
 			compatibilityDate: "2026-12-01",
 			d1Databases: { DB: database },
-			r2Buckets: { FILES: "ichor-files" },
+			r2Buckets: { FILES: `${site}-files` },
 			// Where `npm run dev` keeps them.
 			resourcePersistencePath: join(import.meta.dirname, "../.cloudflare/state/v3"),
 		}),
@@ -167,7 +168,7 @@ async function loadRemote() {
 		if (ran.status !== 0) throw new Error(`wrangler ${args.slice(0, 3).join(" ")} failed. ${ran.stdout ?? ""}`);
 		return ran.stdout;
 	};
-	const ask = (sql) => JSON.parse(wrangler(["d1", "execute", "ichor", "--json", "--command", sql], true))[0].results;
+	const ask = (sql) => JSON.parse(wrangler(["d1", "execute", site, "--json", "--command", sql], true))[0].results;
 	const text = ({ sql, params = [] }) => {
 		let i = 0;
 		const whole = `${sql.replace(/\?\d*/g, (mark) => quoted(params[mark.length > 1 ? Number(mark.slice(1)) - 1 : i++]))};\n`;
@@ -175,7 +176,7 @@ async function loadRemote() {
 		return whole;
 	};
 	try {
-		await writeFile(config, JSON.stringify({ name: "ichor-load", compatibility_date: "2026-12-01", d1_databases: [{ binding: "DB", database_name: "ichor", database_id: database }] }));
+		await writeFile(config, JSON.stringify({ name: "ichor-load", compatibility_date: "2026-12-01", d1_databases: [{ binding: "DB", database_name: site, database_id: database }] }));
 		const rows = join(work, "content.sql");
 		await writeFile(rows, content(withVisits).map(text).join(""));
 		const [now] = ask("SELECT (SELECT title FROM site) AS title, (SELECT COUNT(*) FROM posts) AS posts, (SELECT COUNT(*) FROM pages) AS pages");
@@ -190,9 +191,9 @@ async function loadRemote() {
 		for (const [kind, some] of kinds) {
 			const list = join(work, "files.json");
 			await writeFile(list, JSON.stringify(some.map(([key, { file }]) => ({ key, file: resolve(folder, "files", file) }))));
-			wrangler(["r2", "bulk", "put", "ichor-files", "--filename", list, "--content-type", kind, "--force"]);
+			wrangler(["r2", "bulk", "put", `${site}-files`, "--filename", list, "--content-type", kind, "--force"]);
 		}
-		wrangler(["d1", "execute", "ichor", "--yes", "--file", rows], true);
+		wrangler(["d1", "execute", site, "--yes", "--file", rows], true);
 		const found = ask(`SELECT ${counted.map(({ name }) => `(SELECT COUNT(*) FROM ${name}) AS ${name}`).join(", ")}`)[0];
 		for (const t of counted) if (found[t.name] !== t.rows.length) throw new Error(`${t.name} has ${found[t.name]} rows and the export ${t.rows.length}`);
 		console.log(summary());
@@ -201,7 +202,7 @@ async function loadRemote() {
 			const out = createWriteStream(list);
 			for await (const s of visitRows()) if (!out.write(text(s))) await new Promise((go) => out.once("drain", go));
 			await new Promise((go) => out.end(go));
-			wrangler(["d1", "execute", "ichor", "--yes", "--file", list], true);
+			wrangler(["d1", "execute", site, "--yes", "--file", list], true);
 			console.log(`Loaded ${ask("SELECT COUNT(*) AS n FROM visits")[0].n} visits.`);
 		}
 	} finally {

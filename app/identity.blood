@@ -67,7 +67,7 @@ pub fn login(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     let next = safe_next(req, field(form, "next"))
     let given: str = field(form, "key").trim()
     let rows = Db.query("SELECT hash FROM owner_key", [])?
-    if rows.len() == 0 { return login_page(req, 403, next, "This site has no owner key yet. On your own machine, make one with: npm run owner-key. For a site that is online, DEPLOY.md has the command.")? }
+    if rows.len() == 0 { return login_page(req, 403, next, "This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.")? }
     if !std.crypto.ct_eq(sha256_hex(given), rows[0].text("hash")) { return login_page(req, 403, next, "That isn't the key.")? }
     let cookie = random_text()?
     let _ = Db.run("DELETE FROM sessions WHERE expires_at <= $NOW", [])?
