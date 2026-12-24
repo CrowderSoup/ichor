@@ -1,0 +1,20 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}Reader{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="wb-narrow rd-mid" data-reader>
+  {% if sites %}
+  <header class="rd-day"><h1>Start with people you know</h1><p>You've liked, reposted or replied to these sites. Untick anyone you don't want.</p></header>
+  <form method="post" action="/admin/reader/start/" data-first-time>{% csrf_token %}
+    <div class="rd-pick">{% for site in sites %}<label><input type="checkbox" name="site" value="{{ site.host }}"{% if site.ticked %} checked{% endif %}><input type="hidden" name="name:{{ site.host }}" value="{{ site.name }}">{% include "site_admin/reader/_face.html" with photo=site.photo initial=site.initial size="" %}<span class="wb-grow"><b>{{ site.name }}</b><span class="wb-mono">{% if site.name != site.host %}{{ site.host }} · {% endif %}{{ site.past }}</span></span></label>{% endfor %}</div>
+    <div class="wb-bar rd-go"><button class="wb-btn wb-hot">Follow <span data-ticked>{{ ticked }}</span></button><span class="wb-mono">Nobody is told. The first edition is ready in a minute or two.</span></div>
+  </form>
+  <h2 class="rd-or">Or bring your own</h2>
+  {% else %}
+  <header class="rd-day"><h1>Read people's sites here</h1><p>Follow the blogs you like, and get one edition a day of what they wrote. It ends.</p></header>
+  {% endif %}
+  {% include "site_admin/reader/_add.html" %}
+</div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

@@ -506,7 +506,8 @@ priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {
     false
 }
 
-/// `?kind=` is an empty post of a kind, `?project=` an article about a project.
+/// `?kind=` is an empty post of a kind, `?project=` an article about a project. `?about=` is the page that a
+/// like, repost, reply or bookmark is of, and `?text=` what it begins with.
 priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
     let values: Vec<(str, str)> = []
     for k in KINDS { if k.0 == c.param("kind") { values.push(("kind", k.0.clone())) } }
@@ -514,6 +515,8 @@ priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingErr
         let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(c.param("project"))])?
         if rows.len() > 0 { values = [("kind", "article"), ("project", "${rows[0].int("id")}")] }
     }
+    for x in LINKS { if x.0 == c.param("kind") && html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
+    if c.param("text").len() > 0 { values.push(("content", c.param("text"))) }
     // The first value of a name counts.
     for v in f.values { values.push((v.0.clone(), v.1.clone())) }
     f.values = move values

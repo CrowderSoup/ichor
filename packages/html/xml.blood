@@ -1,0 +1,93 @@
+/// XML, for feeds. It reads what is there and never complains: feeds are often not quite right.
+namespace html
+
+priv fn words_node(move s: str) -> Node { Node { tag: "", attrs: [], text: s, kids: [], parent: 0, classes: [] } }
+
+/// Names are in lower case and keep their prefix: `content:encoded`.
+pub fn parse_xml(s: str) -> Doc {
+    let d = Doc { nodes: [Node { tag: "#", attrs: [], text: "", kids: [], parent: 0, classes: [] }] }
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let open = (try s.find_from("<", i)).ok() ?? s.len()
+        if open > i { let _ = d.add(at, words_node(decode(dtl.sub(s, i, open)))) }
+        if open + 1 >= s.len() { break }
+        i = open + 1
+        if std.text.matches_at(s, i, "![CDATA[") {
+            let end = (try s.find_from("]]>", i + 8)).ok() ?? s.len()
+            let _ = d.add(at, words_node(dtl.sub(s, i + 8, end)))
+            i = std.num.min(end + 3, s.len())
+            continue
+        }
+        let c = s.byte(i)
+        if c == '!' || c == '?' {
+            let comment = std.text.matches_at(s, i, "!--")
+            let end = (try s.find_from(if comment { "-->" } else { ">" }, i)).ok() ?? s.len()
+            i = std.num.min(end + (if comment { 3 } else { 1 }), s.len())
+            continue
+        }
+        let closing = c == '/'
+        if closing { i += 1 }
+        let from = i
+        while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' { i += 1 }
+        let tag: str = dtl.sub(s, from, i).lower()
+        let attrs = read_attrs(s, mut i)
+        if closing {
+            let up = at
+            while up > 0 && d.nodes[up].tag != tag { up = d.nodes[up].parent }
+            if up > 0 { at = d.nodes[up].parent }
+            continue
+        }
+        if tag.len() == 0 { continue }
+        let alone = i >= 2 && i <= s.len() && s.byte(i - 1) == '>' && s.byte(i - 2) == '/'
+        let id = d.add(at, Node { tag, attrs, text: "", kids: [], parent: 0, classes: [] })
+        if !alone { at = id }
+    }
+    d
+}
+
+/// The first element right below one with one of these names, in the order of the names.
+pub fn Doc.child(d: Doc, id: u64, names: [str]) -> Option<u64> {
+    for n in names { for k in d.nodes[id].kids { if d.nodes[k].tag == n { return .Some(k) } } }
+    .None
+}
+
+/// The text of such an element, or "".
+pub fn Doc.child_text(d: Doc, id: u64, names: [str]) -> str {
+    for n in names {
+        for k in d.nodes[id].kids {
+            if d.nodes[k].tag != n { continue }
+            let t: str = d.raw_text(k).trim()
+            if t.len() > 0 { return t }
+        }
+    }
+    ""
+}
+
+/// Every element with a name, wherever it is.
+pub fn Doc.all(d: Doc, tag: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..d.nodes.len() { if d.nodes[i].tag == tag { out.push(i) } }
+    out
+}
+
+/// What is inside an element, as HTML again.
+pub fn Doc.inside(d: Doc, id: u64) -> str {
+    let out: str = ""
+    for k in d.nodes[id].kids { write_node(d, k, 0, mut out) }
+    out
+}
+
+priv fn write_node(d: Doc, id: u64, depth: u64, mut out: str) {
+    let n = d.nodes[id].clone()
+    if n.tag.len() == 0 {
+        out.push(dtl.escape(n.text))
+        return
+    }
+    if depth > 200 || n.tag == "script" || n.tag == "style" { return }
+    out.push("<${n.tag}")
+    for a in n.attrs { out.push(" ${a.0}=\"${dtl.escape(a.1)}\"") }
+    out.push(">")
+    for k in n.kids { write_node(d, k, depth + 1, mut out) }
+    if !has(VOID, n.tag) { out.push("</${n.tag}>") }
+}

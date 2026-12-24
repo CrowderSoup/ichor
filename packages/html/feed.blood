@@ -1,0 +1,322 @@
+/// Feeds: RSS, Atom, JSON Feed, and pages that mark up their own posts. All in one shape.
+namespace html
+
+/// One post, as its feed has it. Nothing here has been cleaned.
+pub struct Post {
+    /// What the feed knows it by.
+    uid: str
+    url: str
+    title: str
+    /// With its zone, or "" when the feed doesn't say.
+    published: str
+    html: str
+    /// A picture that is only mentioned beside the text.
+    photo: str
+    /// Whether the feed only has the start of it.
+    is_part: bool
+}
+
+pub struct Feed {
+    title: str
+    author: str
+    photo: str
+    /// The page it is the feed of.
+    home: str
+    posts: Vec<Post>
+}
+
+const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+const ZONES: [(str, i32); 8] = [("est", -300), ("edt", -240), ("cst", -360), ("cdt", -300), ("mst", -420), ("mdt", -360), ("pst", -480), ("pdt", -420)]
+
+/// `+0200` or `-05:00` in minutes, or a zone's name.
+priv fn zone_of(s: str) -> i32 {
+    for z in ZONES { if s == z.0 { return z.1 } }
+    if s.len() < 5 || (s.byte(0) != '+' && s.byte(0) != '-') { return 0 }
+    let hours = std.num.parse_i64(dtl.sub(s, 1, 3)) ?? 0
+    let minutes = std.num.parse_i64(dtl.sub(s, s.len() - 2, s.len())) ?? 0
+    let all = (hours * 60 + minutes).to_i32()
+    if s.byte(0) == '-' { 0 - all } else { all }
+}
+
+/// A time as feeds write it, with its zone: `Wed, 23 Dec 2026 05:12:00 +0000`, or as ISO has it. "" when it is none.
+pub fn read_time(given: str) -> str {
+    let s: str = given.trim()
+    if dtl.DateTime.parse(s) is .Some(at) {
+        if at.year < 1971 { return "" }
+        let d = at
+        // A time without a zone could be anywhere. Greenwich is never more than a day off.
+        d.aware = true
+        d.has_time = true
+        return dtl.iso(d, "T")
+    }
+    let w = dtl.words_of(s.lower().replace(",", " ").replace("-", " -"))
+    let from: u64 = if w.len() > 0 && (try std.num.parse_i64(w[0])).ok().is_none() { 1 } else { 0 }
+    if w.len() < from + 4 { return "" }
+    let day = std.num.parse_i64(w[from]) ?? 0
+    let year = std.num.parse_i64(w[from + 2]) ?? 0
+    if year < 100 { year += 2000 }
+    let month: i64 = 0
+    for i in 0..12 { if w[from + 1].starts_with(MONTHS[i]) { month = i.to_i64() + 1 } }
+    let clock = w[from + 3].split(":")
+    if clock.len() < 2 { return "" }
+    let second: str = if clock.len() > 2 { dtl.pad(std.num.parse_i64(clock[2]) ?? 0, 2) } else { "00" }
+    let zone = if w.len() > from + 4 { zone_of(w[from + 4]) } else { 0 }
+    let text = "${dtl.pad(year, 4)}-${dtl.pad(month, 2)}-${dtl.pad(day, 2)}T${dtl.pad(std.num.parse_i64(clock[0]) ?? 0, 2)}:${dtl.pad(std.num.parse_i64(clock[1]) ?? 0, 2)}:$second"
+    let .Some(at) = dtl.DateTime.parse(text) else { return "" }
+    if at.year < 1971 { return "" }
+    let d = at
+    d.aware = true
+    d.offset = zone
+    dtl.iso(d, "T")
+}
+
+priv fn plain(s: str) -> str { squeeze(decode(dtl.strip_tags(s))) }
+
+/// Plain text as HTML, with its paragraphs.
+pub fn from_plain(s: str) -> str {
+    let out: str = ""
+    for part in dtl.normalize_newlines(s).split("\n\n") {
+        let t: str = part.trim()
+        if t.len() > 0 { out.push("<p>${dtl.escape(t).replace("\n", "<br>")}</p>") }
+    }
+    out
+}
+
+/// Reads a feed. `url` is where it is. Nothing when this is no feed.
+pub fn read_feed(source: str, url: str) -> Option<Feed> {
+    let s: str = source.trim()
+    // A byte order mark.
+    if s.len() > 3 && s.byte(0) == 0xEF && s.byte(1) == 0xBB { s = dtl.sub(s, 3, s.len()).trim() }
+    if s.starts_with("{") { return json_feed(s, url) }
+    let head: str = dtl.sub(s, 0, std.num.min(s.len(), 3000)).lower()
+    if !head.starts_with("<") || !(head.contains("<rss") || head.contains("<feed") || head.contains("<rdf:rdf")) { return .None }
+    if head.starts_with("<!doctype html") || head.starts_with("<html") { return .None }
+    let d = parse_xml(s)
+    for root in d.nodes[0].kids {
+        let tag = d.nodes[root].tag.clone()
+        if tag == "feed" { return .Some(atom(d, root, url)) }
+        if tag == "rss" || tag == "rdf:rdf" {
+            let .Some(channel) = d.child(root, ["channel"]) else { return .None }
+            return .Some(rss(d, root, channel, url))
+        }
+    }
+    .None
+}
+
+/// Where an Atom element's link leads: the page, not the feed.
+priv fn atom_link(d: Doc, id: u64) -> str {
+    let any: str = ""
+    for k in d.nodes[id].kids {
+        if d.nodes[k].tag != "link" { continue }
+        let rel = d.attr(k, "rel") ?? "alternate"
+        if rel != "alternate" { continue }
+        let href: str = (d.attr(k, "href") ?? "").trim()
+        let type_ = d.attr(k, "type") ?? "text/html"
+        if type_.contains("html") && href.len() > 0 { return href }
+        if any.len() == 0 { any = href }
+    }
+    any
+}
+
+/// The text of an Atom element, which says itself what it is, as HTML.
+priv fn atom_html(d: Doc, id: u64) -> str {
+    let type_ = d.attr(id, "type") ?? "text"
+    if type_ == "xhtml" || type_ == "application/xhtml+xml" { return d.inside(id) }
+    let t = d.raw_text(id)
+    if type_.contains("html") || t.contains("</p>") { t } else { from_plain(t) }
+}
+
+priv fn atom(d: Doc, root: u64, url: str) -> Feed {
+    let base = join_url(url, d.attr(root, "xml:base") ?? "")
+    let author: str = if d.child(root, ["author"]) is .Some(a) { plain(d.child_text(a, ["name"])) } else { "" }
+    let photo = d.child_text(root, ["logo", "icon"])
+    let feed = Feed { title: plain(d.child_text(root, ["title"])), author, photo: if photo.len() > 0 { join_url(base, photo) } else { "" }, home: join_url(base, atom_link(d, root)), posts: [] }
+    for e in d.nodes[root].kids {
+        if d.nodes[e].tag != "entry" { continue }
+        let at = join_url(base, d.attr(e, "xml:base") ?? "")
+        let link = atom_link(d, e)
+        let id = d.child_text(e, ["id"])
+        let address: str = if link.len() > 0 { join_url(at, link) } else if is_web(id) { id.clone() } else { "" }
+        let content = d.child(e, ["content"])
+        let whole = content.is_some()
+        if content.is_none() { content = d.child(e, ["summary"]) }
+        let picture: str = ""
+        for k in d.nodes[e].kids { if d.nodes[k].tag == "link" && d.attr(k, "rel") == .Some("enclosure") && (d.attr(k, "type") ?? "").starts_with("image/") { picture = join_url(at, d.attr(k, "href") ?? "") } }
+        feed.posts.push(Post {
+            uid: if id.len() > 0 { id } else { address.clone() }, url: address, title: plain(d.child_text(e, ["title"])), published: read_time(d.child_text(e, ["published", "updated"])),
+            html: if content is .Some(c) { atom_html(d, c) } else { "" }, photo: picture, is_part: !whole
+        })
+    }
+    feed
+}
+
+priv fn rss(d: Doc, root: u64, channel: u64, url: str) -> Feed {
+    let home = join_url(url, d.child_text(channel, ["link"]))
+    let photo: str = if d.child(channel, ["image"]) is .Some(i) { d.child_text(i, ["url"]) } else { "" }
+    let feed = Feed { title: plain(d.child_text(channel, ["title"])), author: "", photo: if photo.len() > 0 { join_url(home, photo) } else { "" }, home: home.clone(), posts: [] }
+    // The oldest kind has its posts beside the channel.
+    for parent in [channel, root] {
+        for e in d.nodes[parent].kids {
+            if d.nodes[e].tag != "item" { continue }
+            let guid = d.child_text(e, ["guid"])
+            let link = d.child_text(e, ["link"])
+            if link.len() == 0 && is_web(guid) { link = guid.clone() }
+            let address: str = if link.len() > 0 { join_url(home, link) } else { "" }
+            let title = plain(d.child_text(e, ["title"]))
+            let time = read_time(d.child_text(e, ["pubdate", "dc:date", "atom:published", "atom:updated"]))
+            let whole = d.child_text(e, ["content:encoded"])
+            let picture: str = ""
+            for k in d.nodes[e].kids {
+                let is_picture = (d.nodes[k].tag == "enclosure" && (d.attr(k, "type") ?? "").starts_with("image/")) || (d.nodes[k].tag == "media:content" && (d.attr(k, "medium") == .Some("image") || (d.attr(k, "type") ?? "").starts_with("image/")))
+                if is_picture && picture.len() == 0 { picture = join_url(home, d.attr(k, "url") ?? "") }
+            }
+            feed.posts.push(Post {
+                uid: if guid.len() > 0 { guid } else if address.len() > 0 { address.clone() } else { "$title $time" }, url: address, title, published: time,
+                html: if whole.len() > 0 { whole.clone() } else { d.child_text(e, ["description"]) }, photo: picture, is_part: whole.len() == 0
+            })
+        }
+    }
+    feed
+}
+
+priv fn text_in(h: dtl.Heap, d: dtl.Value, key: str) -> str {
+    match h.get(d, key) ?? dtl.Value.None {
+        .Str(_) => h.str_of(h.get(d, key) ?? dtl.Value.None).trim(),
+        .Int(n) => "$n",
+        _ => "",
+    }
+}
+
+priv fn json_feed(s: str, url: str) -> Option<Feed> {
+    let h = dtl.Heap.new()
+    let all = h.from_json(std.json.Value.parse(s) catch { _ => return .None })
+    if !text_in(h, all, "version").contains("jsonfeed.org") { return .None }
+    let home = join_url(url, text_in(h, all, "home_page_url"))
+    let who = h.get(all, "author") ?? dtl.Value.None
+    let many = h.get(all, "authors") ?? dtl.Value.None
+    if h.list_len(many) > 0 { who = h.at(many, 0) }
+    let feed = Feed { title: plain(text_in(h, all, "title")), author: text_in(h, who, "name"), photo: "", home: home.clone(), posts: [] }
+    for x in [text_in(h, who, "avatar"), text_in(h, all, "icon")] { if feed.photo.len() == 0 && x.len() > 0 { feed.photo = join_url(home, x) } }
+    let items = h.get(all, "items") ?? dtl.Value.None
+    for i in 0..h.list_len(items) {
+        let e = h.at(items, i)
+        let link = text_in(h, e, "url")
+        let address: str = if link.len() > 0 { join_url(home, link) } else { "" }
+        let id = text_in(h, e, "id")
+        let whole = text_in(h, e, "content_html")
+        let words = text_in(h, e, "content_text")
+        let part = text_in(h, e, "summary")
+        let picture = text_in(h, e, "image")
+        let time = text_in(h, e, "date_published")
+        if time.len() == 0 { time = text_in(h, e, "date_modified") }
+        feed.posts.push(Post {
+            uid: if id.len() > 0 { id } else { address.clone() }, url: address, title: squeeze(text_in(h, e, "title"))
+            published: read_time(time)
+            html: if whole.len() > 0 { whole.clone() } else { from_plain(if words.len() > 0 { words.clone() } else { part }) }
+            photo: if picture.len() > 0 { join_url(home, picture) } else { "" }, is_part: whole.len() == 0 && words.len() == 0
+        })
+    }
+    .Some(feed)
+}
+
+// --- Pages that are their own feed ----------------------------------------------------------
+
+priv fn is_entry(d: Doc, id: u64) -> bool { d.nodes[id].classes.contains("h-entry") || d.nodes[id].classes.contains("hentry") }
+
+/// The first element below one with one of these class names, leaving out what belongs to something else in there.
+priv fn marked(d: Doc, id: u64, names: [str]) -> Option<u64> {
+    for k in d.children(id) {
+        for c in d.nodes[k].classes { if has(names, c) { return .Some(k) } }
+        if roots(d.nodes[k].classes).len() > 0 || is_entry(d, k) { continue }
+        if marked(d, k, names) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn entries(d: Doc, id: u64, mut out: Vec<u64>) {
+    for k in d.children(id) { if is_entry(d, k) { out.push(k) } else { entries(d, k, mut out) } }
+}
+
+/// The posts on a page that marks them up, or nothing when there are none.
+pub fn read_page(source: str, url: str) -> Option<Feed> {
+    let d = parse(source)
+    let found: Vec<u64> = []
+    entries(d, 0, mut found)
+    let feed = Feed { title: "", author: "", photo: "", home: url.clone(), posts: [] }
+    if d.all("title").len() > 0 { feed.title = squeeze(d.raw_text(d.all("title")[0])) }
+    for e in found {
+        let link: str = if marked(d, e, ["u-url"]) is .Some(k) { u_value(d, k, url) } else { "" }
+        // The page of a single post may leave its address out, and is no list of posts.
+        if !is_web(link) { continue }
+        let title: str = if marked(d, e, ["p-name", "entry-title"]) is .Some(k) { squeeze(d.text_of(k, url, false, false)) } else { "" }
+        let time: str = if marked(d, e, ["dt-published", "published", "dt-updated", "updated"]) is .Some(k) { read_time(dt_value(d, k)) } else { "" }
+        let whole = marked(d, e, ["e-content", "entry-content"])
+        let part = marked(d, e, ["p-summary", "entry-summary"])
+        let photo: str = if marked(d, e, ["u-photo"]) is .Some(k) { u_value(d, k, url) } else { "" }
+        let text: str = if whole is .Some(k) { d.inside(k) } else if part is .Some(k) { d.inside(k) } else { "" }
+        // What it is a like or a repost of stands outside its text.
+        let of = marked(d, e, OF)
+        if of is .Some(k) { if whole.is_none() { text = "<span class=\"u-repost-of\">${d.inside(k)}</span>$text" } }
+        if title.len() == 0 && text.len() == 0 && photo.len() == 0 { continue }
+        feed.posts.push(Post { uid: link.clone(), url: link, title, published: time, html: text, photo, is_part: whole.is_none() && of.is_none() })
+    }
+    if feed.posts.len() == 0 { .None } else { .Some(feed) }
+}
+
+/// The text of the one post that a page is about, as HTML, or "".
+pub fn post_text(source: str) -> str {
+    let d = parse(source)
+    let found: Vec<u64> = []
+    entries(d, 0, mut found)
+    for e in found { if marked(d, e, ["e-content", "entry-content"]) is .Some(k) { return d.inside(k) } }
+    ""
+}
+
+/// What a home page says about whose it is, and where its feeds are.
+pub struct Home {
+    title: str
+    name: str
+    photo: str
+    /// (address, what it is called)
+    feeds: Vec<(str, str)>
+}
+
+pub fn read_home(source: str, url: str) -> Home {
+    let d = parse(source)
+    let home = Home { title: "", name: "", photo: "", feeds: [] }
+    for i in 0..d.nodes.len() {
+        let tag = d.nodes[i].tag.clone()
+        if tag == "title" && home.title.len() == 0 { home.title = squeeze(d.raw_text(i)) }
+        if (tag != "link" && tag != "a") || !d.has_rel(i, "alternate") { continue }
+        let type_: str = (d.attr(i, "type") ?? "").lower()
+        if !(type_.contains("rss") || type_.contains("atom") || type_.contains("application/feed+json")) { continue }
+        let href = join_url(url, d.attr(i, "href") ?? "")
+        let known = !is_web(href)
+        for f in home.feeds { if f.0 == href { known = true } }
+        if !known { home.feeds.push((href, squeeze(d.attr(i, "title") ?? ""))) }
+    }
+    // The card of the page itself, or else the first that has a face.
+    let m = microformats(d, url)
+    let bare: str = url.trim_bytes({ b => b == '/' })
+    let best: i64 = 0
+    for i in 0..m.items.len() {
+        if !m.items[i].is_a("h-card") { continue }
+        let name = squeeze(m.items[i].text("name"))
+        let photo = m.items[i].text("photo")
+        let own: str = m.items[i].text("url").trim_bytes({ b => b == '/' })
+        let score: i64 = (if own == bare { 4 } else { 0 }) + (if is_web(photo) { 2 } else { 0 }) + (if name.len() > 0 { 1 } else { 0 })
+        if score <= best || score < 3 { continue }
+        best = score
+        home.name = if dtl.chars(name).len() <= 60 { name } else { "" }
+        home.photo = if is_web(photo) { photo } else { "" }
+    }
+    // An icon will do for a face.
+    for want in ["apple-touch-icon", "icon"] {
+        for i in 0..d.nodes.len() {
+            if home.photo.len() > 0 || d.nodes[i].tag != "link" || !d.has_rel(i, want) { continue }
+            let href = join_url(url, d.attr(i, "href") ?? "")
+            if is_web(href) && !href.ends_with(".ico") { home.photo = href }
+        }
+    }
+    home
+}

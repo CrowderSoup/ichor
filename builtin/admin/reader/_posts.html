@@ -1,0 +1,15 @@
+{% if longs %}<section class="rd-part" id="long"><h2>Long reads</h2>
+{% for post in longs %}<article class="rd-item rd-long{% if post.is_lead %} rd-first{% endif %}{% if post.is_wide %} rd-wide{% endif %}" id="post-{{ post.id }}"{% include "site_admin/reader/_data.html" %}>
+  <div class="rd-who">{% include "site_admin/reader/_face.html" with photo=post.face initial=post.initial size="rd-face" %}<b>{{ post.who }}</b><a href="{{ post.site_url }}" target="_blank" rel="noopener noreferrer">{{ post.host }}</a></div>
+  <div class="rd-closed{% if not post.photo %} rd-bare{% endif %}" data-closed><div><h3><button type="button" data-do="open">{{ post.title }}</button></h3><p class="rd-lead">{{ post.lead }}</p></div>{% if post.photo %}<img class="rd-thumb{% if post.is_tall %} rd-whole{% endif %}" src="{{ post.photo }}" alt="" data-do="open" loading="lazy" referrerpolicy="no-referrer">{% endif %}</div>
+  <div data-opened hidden><h3 tabindex="-1">{{ post.title }}</h3><div class="rd-body">{{ post.html }}</div></div>
+  {% include "site_admin/reader/_acts.html" %}{% include "site_admin/reader/_replied.html" %}
+</article>{% endfor %}</section>{% endif %}
+{% if people %}<section class="rd-part" id="notes"><h2>Short notes</h2>
+{% for person in people %}<section class="rd-person" id="person-{{ person.feed_id }}" aria-label="{{ person.who }}">{% include "site_admin/reader/_face.html" with photo=person.face initial=person.initial size="rd-face" %}<div><p class="rd-who"><b>{{ person.who }}</b><span>{{ person.host }}</span></p>
+  {% for post in person.notes %}<article class="rd-item rd-note"{% include "site_admin/reader/_data.html" %}{% if post.folded %} hidden{% endif %}>{% if post.title %}<h3>{{ post.title }}</h3>{% endif %}<div class="rd-body{% if post.words > 260 %} rd-cut{% endif %}">{{ post.html }}</div>{% if post.words > 260 %}<button type="button" class="wb-link" data-do="rest">Read the rest, {{ post.minutes }} min</button>{% endif %}{% include "site_admin/reader/_acts.html" %}{% include "site_admin/reader/_replied.html" %}</article>
+  {% endfor %}{% if person.more %}<button type="button" class="wb-link rd-more" data-do="more">{{ person.more }} more from {{ person.first }}</button>{% endif %}</div></section>
+{% endfor %}</section>{% endif %}
+{% if passing %}<section class="rd-part" id="passing"><h2>In passing</h2>
+{% for post in passing %}<div class="rd-item"{% include "site_admin/reader/_data.html" %}><div class="rd-line">{% include "site_admin/reader/_face.html" with photo=post.face initial=post.initial size="rd-face" %}<p><b>{{ post.first }}</b> <a href="{{ post.url }}" target="_blank" rel="noopener noreferrer">{{ post.line }}</a></p>{% include "site_admin/reader/_acts.html" %}</div></div>
+{% endfor %}</section>{% endif %}

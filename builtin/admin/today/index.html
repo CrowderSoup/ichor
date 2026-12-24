@@ -67,6 +67,12 @@
   </div>
 
   <div class="wb-stack">
+    {% if edition %}<section class="wb-card">
+      <div class="wb-top"><h2>{{ edition.name }}'s edition</h2></div>
+      {% for post in edition.longs %}<div class="wb-row">{% include "site_admin/reader/_face.html" with photo=post.face initial=post.initial size="rd-face" %}<div class="wb-grow"><h3>{{ post.title }}</h3><p class="wb-mono">{{ post.who }}</p></div></div>{% endfor %}
+      {% if edition.notes_from or edition.more %}<div class="wb-row"><p class="wb-muted wb-grow">{% if edition.longs %}And {% endif %}{% if edition.more %}{{ edition.more }} more long read{{ edition.more|pluralize }}{% if edition.notes_from %}, with {% endif %}{% endif %}{% if edition.notes_from %}short notes from {{ edition.notes_from }}{% endif %}.</p></div>{% endif %}
+      <div class="wb-bar"><a class="wb-btn wb-sm" href="/admin/reader/">Read it, about {{ edition.minutes }} min</a></div>
+    </section>{% endif %}
     <section class="wb-card">
       <div class="wb-top"><h2>Keep writing</h2><a class="wb-link" href="{% url 'site_admin:post_list' %}?status=draft">All drafts →</a></div>
       {% for post in drafts %}

@@ -1,0 +1,27 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}Following{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="wb-narrow rd-mid" data-reader{% if waiting_for_sites %} data-coming{% endif %}>
+  {% include "site_admin/reader/_tabs.html" %}
+  <header class="wb-head"><h1>Following {{ site_count }}</h1><p>Nobody is told, and nobody can see this list.</p></header>
+  {% include "site_admin/reader/_add.html" %}
+  <form class="rd-when" method="post" action="/admin/reader/timetable/" data-quick>{% csrf_token %}<span>A new edition</span><select name="days" aria-label="Which days" data-switch><option value="daily"{% if days == "daily" %} selected{% endif %}>every day</option><option value="weekdays"{% if days == "weekdays" %} selected{% endif %}>on weekdays</option><option value="sundays"{% if days == "sundays" %} selected{% endif %}>on Sundays</option></select><span>at</span><select name="minute" aria-label="What time" data-switch>{% for time in times %}<option value="{{ time.minute }}"{% if time.minute == minute %} selected{% endif %}>{{ time.label }}</option>{% endfor %}</select><noscript><button class="wb-btn wb-sm">Save</button></noscript></form>
+  <div id="following">
+  {% for level in levels %}<section class="rd-level"><h2>{{ level.label }}</h2><p>{{ level.about }}</p>
+    {% for site in level.sites %}<div class="rd-f">
+      {% include "site_admin/reader/_face.html" with photo=site.photo initial=site.initial size="" %}
+      <details class="wb-grow"><summary><b>{{ site.name }}</b><span class="wb-mono">{{ site.host }} · {{ site.often }}</span>{% if site.problem %}<span class="wb-mono rd-bad">Not answering: {{ site.problem }}</span>{% endif %}</summary>
+        <div class="rd-edit">
+          <form method="post" action="/admin/reader/sites/{{ site.id }}/" data-quick data-refresh="#following">{% csrf_token %}<input name="name" value="{{ site.name }}" maxlength="60" aria-label="What to call them" required><button class="wb-btn wb-ghost wb-sm">Rename</button></form>
+          {% if site.choices %}<form method="post" action="/admin/reader/sites/{{ site.id }}/" data-quick>{% csrf_token %}<select name="feed" aria-label="Which of {{ site.name }}'s feeds" data-switch>{% for choice in site.choices %}<option value="{{ choice.url }}"{% if choice.url == site.feed_url %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select><noscript><button class="wb-btn wb-sm">Save</button></noscript></form>{% endif %}
+          <div class="wb-bar"><a class="wb-link" href="/admin/reader/from/{{ site.id }}/">Recent posts</a><a class="wb-link" href="{{ site.site_url }}" target="_blank" rel="noopener noreferrer">Open the site ↗</a><form method="post" action="/admin/reader/sites/{{ site.id }}/" data-quick data-refresh="#following">{% csrf_token %}<button class="wb-link wb-hot-text" name="level" value="gone">Stop following</button></form></div>
+        </div></details>
+      <form method="post" action="/admin/reader/sites/{{ site.id }}/" data-quick data-refresh="#following">{% csrf_token %}<select name="level" aria-label="Where {{ site.name }} goes" data-switch>{% for other in levels %}<option value="{{ other.key }}"{% if other.key == site.level %} selected{% endif %}>{{ other.label }}</option>{% endfor %}</select><noscript><button class="wb-btn wb-sm">Move</button></noscript></form>
+    </div>{% empty %}<p class="rd-none">{{ level.none }}</p>{% endfor %}
+  </section>{% endfor %}
+  </div>
+</div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

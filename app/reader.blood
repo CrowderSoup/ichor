@@ -1,0 +1,811 @@
+/// The reader: one edition a day of what the people you follow wrote. It ends, and it counts nothing unread.
+/// An edition is everything that arrived between two moments of the timetable, so it never changes once it is out.
+namespace ichor
+
+const READER: str = "/admin/reader/"
+const FOLLOWING: str = "/admin/reader/following/"
+const KEPT: str = "/admin/reader/kept/"
+/// After this many days away there is a summary instead of a pile.
+const AWAY_DAYS: i64 = 4
+/// With more notes than this from one person, only the first few show at once.
+const FOLD_ABOVE: u64 = 4
+const FOLD_TO: u64 = 3
+const WORDS_A_MINUTE: i64 = 230
+const LEVELS: [(str, str, str, str); 4] = [
+    ("front", "Up front", "First in every part of the edition.", "Nobody yet."), ("edition", "In the edition", "Everything they post, after the people up front.", "Nobody."),
+    ("passing", "In passing", "One line per post, at the end.", "Good for people who post many times a day."), ("paused", "Paused", "Still on your list, but left out.", "Nobody."),
+]
+const WEEK: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+// --- When editions come out -----------------------------------------------------------------
+
+pub struct Timetable {
+    days: str
+    minute: i64
+    /// When the owner last read one, or "".
+    read_at: str
+}
+
+/// What came in after `from`, up to and with `to`.
+pub struct Edition {
+    day: i64
+    from: str
+    to: str
+}
+
+pub fn timetable() -> Timetable needs { Db } fails { artery.BindingError } {
+    let r = Db.query("SELECT days, minute, read_at FROM reader", [])?
+    Timetable { days: r[0].text("days"), minute: r[0].int("minute"), read_at: if r[0].is_null("read_at") { "" } else { r[0].text("read_at") } }
+}
+
+priv fn weekday(day: i64) -> i64 { day - monday(day) }
+
+priv fn Timetable.has(t: Timetable, day: i64) -> bool { t.days == "daily" || (t.days == "weekdays" && weekday(day) < 5) || (t.days == "sundays" && weekday(day) == 6) }
+
+pub fn Timetable.before(t: Timetable, day: i64) -> i64 {
+    let d = day - 1
+    while !t.has(d) { d -= 1 }
+    d
+}
+
+pub fn Timetable.after(t: Timetable, day: i64) -> i64 {
+    let d = day + 1
+    while !t.has(d) { d += 1 }
+    d
+}
+
+pub fn Timetable.on(t: Timetable, h: dtl.Heap, day: i64) -> Edition { Edition { day, from: moment(h, t.before(day), t.minute * 60), to: moment(h, day, t.minute * 60) } }
+
+/// The newest edition that is out.
+pub fn Timetable.latest(t: Timetable, h: dtl.Heap, now: str) -> Edition {
+    let day = if dtl.DateTime.parse(now) is .Some(at) { day_of(h.local(at)) } else { 0 }
+    while !t.has(day) || moment(h, day, t.minute * 60) > now { day -= 1 }
+    t.on(h, day)
+}
+
+priv fn day_name(day: i64) -> str { WEEK[weekday(day).to_u64()].clone() }
+
+/// `6:00 AM`
+pub fn clock_text(minute: i64) -> str {
+    let hour = minute / 60
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${dtl.pad(minute % 60, 2)} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+// --- Who comes first ------------------------------------------------------------------------
+
+/// What the owner sent to a site so far.
+@derive(Copy)
+priv struct Warmth {
+    likes: i64 = 0
+    reposts: i64 = 0
+    replies: i64 = 0
+}
+
+priv fn Warmth.score(w: Warmth) -> i64 { w.likes + 2 * w.reposts + 3 * w.replies }
+
+/// Likes, reposts and replies by the host they went to.
+priv fn warmths() -> Map<str, Warmth> needs { Db } fails { artery.BindingError } {
+    let all: Map<str, Warmth> = Map.new()
+    for row in Db.query("""
+        WITH a (kind, u) AS (
+          SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of ELSE in_reply_to END FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply')
+        ), b AS (SELECT kind, lower(substr(u, instr(u, '://') + 3)) || '/' AS rest FROM a WHERE u LIKE 'http%')
+        SELECT kind, substr(rest, 1, instr(rest, '/') - 1) AS host, COUNT(*) AS n FROM b GROUP BY 1, 2
+        """, [])? {
+        let host = short_host("https://${row.text("host")}/")
+        let w = all.lookup(host) ?? Warmth {}
+        match row.text("kind") {
+            "like" => w.likes += row.int("n"),
+            "repost" => w.reposts += row.int("n"),
+            _ => w.replies += row.int("n"),
+        }
+        all.insert(host, w)
+    }
+    all
+}
+
+/// Where someone stands: people up front first, then whoever was answered most. A site that moved keeps
+/// what its old address had.
+priv fn rank_of(all: Map<str, Warmth>, level: str, site: str, address: str) -> i64 {
+    let here = short_host(site)
+    let was = short_host(address)
+    let score = (all.lookup(here) ?? Warmth {}).score()
+    if was != here { score += (all.lookup(was) ?? Warmth {}).score() }
+    score + (if level == "front" { 1_000_000 } else { 0 })
+}
+
+/// What to call someone in a sentence. A name of many words is a site's, and stays whole.
+pub fn first_name(name: str) -> str {
+    let w = dtl.words_of(name)
+    if w.len() < 2 || w.len() > 3 { return name.clone() }
+    for x in ["the", "a", "an", "my"] { if w[0].lower() == x { return name.clone() } }
+    w[0].clone()
+}
+
+priv fn counted(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${grouped(n.to_f64(), 0)} $many" } }
+
+/// `a, b and c`
+priv fn listed(all: Vec<str>) -> str {
+    if all.len() < 2 { return std.text.join(all, "") }
+    "${std.text.join(all.slice(0, all.len() - 1), ", ")} and ${all[all.len() - 1]}"
+}
+
+// --- Posts ----------------------------------------------------------------------------------
+
+priv struct Item {
+    d: dtl.Value
+    feed: i64
+    shape: str
+    rank: i64
+    words: i64
+    who: str
+    first: str
+    /// Whether its picture can be shown big.
+    is_wide: bool
+}
+
+const ENTRY_OF: str = """
+    SELECT e.id, e.feed_id, e.url, e.title, e.html, e.lead, e.words, iif(f.level = 'passing', 'passing', e.shape) AS shape, e.photo, e.alt, e.width, e.height,
+      e.published_at AS published__at, e.kept_at IS NOT NULL AS kept__is, f.level, f.name AS who, f.site_url, f.address, f.photo AS face
+    FROM entries e JOIN feeds f ON f.id = e.feed_id
+    """
+
+/// Posts, with what the owner already said to them. Those of the warmest people come first.
+priv fn items(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Item> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("$ENTRY_OF $rest", params)?
+    if rows.len() == 0 { return [] }
+    let warm = warmths()?
+    let urls: Vec<str> = []
+    for r in rows { urls.push(r.text("url")) }
+    let said: Map<str, str> = Map.new()
+    for r in Db.query("SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of WHEN 'bookmark' THEN bookmark_of ELSE in_reply_to END AS url, content FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply', 'bookmark') AND url IN (SELECT value FROM json_each(?)) ORDER BY id", [text(text_array(urls))])? { said.insert("${r.text("kind")} ${r.text("url")}", r.text("content")) }
+    let out: Vec<Item> = []
+    let seen: Set<str> = Set.new()
+    for r in rows {
+        // Two feeds of a site can have the same post.
+        if !seen.insert(r.text("url")) { continue }
+        let d = from_row(mut c.r.heap, r)
+        let first = first_name(r.text("who"))
+        let words = r.int("words")
+        let body = c.r.heap.safe(r.text("html"))
+        c.r.heap.set(d, "html", body)
+        set_text(mut c.r.heap, d, "first", first.clone())
+        set_text(mut c.r.heap, d, "host", short_host(r.text("site_url")))
+        set_text(mut c.r.heap, d, "initial", initial_of(r.text("who")))
+        c.r.heap.set(d, "minutes", dtl.Value.Int(minutes_for(words)))
+        for x in [("like", "liked"), ("repost", "reposted"), ("bookmark", "bookmarked")] { c.r.heap.set(d, x.1, dtl.Value.Bool(said.contains("${x.0} ${r.text("url")}"))) }
+        set_text(mut c.r.heap, d, "replied", said.lookup("reply ${r.text("url")}") ?? "")
+        let shape = r.text("shape")
+        let title = r.text("title")
+        if shape == "passing" { set_text(mut c.r.heap, d, "line", in_a_line(if title.len() > 0 { title.clone() } else { dtl.truncate_chars(r.text("lead"), 110) })) }
+        let w = r.int("width")
+        let h = r.int("height")
+        // Covers and logos are for looking at small.
+        let is_wide = r.text("photo").len() > 0 && w >= 700 && w * 10 >= h * 13
+        c.r.heap.set(d, "is_tall", dtl.Value.Bool(h > 0 && w * 10 < h * 12))
+        out.push(Item { d, feed: r.int("feed_id"), shape, rank: rank_of(warm, r.text("level"), r.text("site_url"), r.text("address")), words, who: r.text("who"), first, is_wide })
+    }
+    // What has the same rank stays with its own person, and in the order it came.
+    out.sort_by { a, b => if a.rank != b.rank { b.rank.cmp(a.rank) } else { a.feed.cmp(b.feed) } }
+    out
+}
+
+priv fn initial_of(name: str) -> str {
+    let letters = dtl.chars(name)
+    if letters.len() == 0 { "?" } else { dtl.from_chars(letters, 0, 1).upper() }
+}
+
+priv fn minutes_for(words: i64) -> i64 { std.num.max(1i64, (words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE) }
+
+/// "🎮 Played Hades." after a name: "played Hades." Anything else is a title, and stays as it is.
+priv fn in_a_line(s: str) -> str {
+    let t = s.clone()
+    if t.starts_with("🎮") { t = dtl.sub(t, 4, t.len()).trim() }
+    if !is_doing(t) || t.byte(0) < 'A' || t.byte(0) > 'Z' { return t }
+    "${dtl.sub(t, 0, 1).lower()}${dtl.sub(t, 1, t.len())}"
+}
+
+/// Puts the posts in their parts: `longs`, `people` with their notes, and `passing`.
+priv fn arrange(mut c: Ctx, all: Vec<Item>) {
+    let longs: Vec<Item> = []
+    let passing: Vec<dtl.Value> = []
+    let people: Vec<dtl.Value> = []
+    let notes: Vec<dtl.Value> = []
+    let bypassers: Vec<str> = []
+    let last: i64 = 0
+    let person = dtl.Value.None
+    let total: i64 = 0
+    let who: Set<i64> = Set.new()
+    for x in all {
+        total += x.words
+        let _ = who.insert(x.feed)
+        if x.shape == "long" { longs.push(x.clone()) }
+        if x.shape == "passing" {
+            passing.push(x.d)
+            if !bypassers.contains(x.first) { bypassers.push(x.first.clone()) }
+        }
+        if x.shape != "note" { continue }
+        if x.feed != last {
+            if last > 0 { set_notes(mut c, person, std.mem.take(mut notes)) }
+            last = x.feed
+            person = c.r.heap.dict()
+            for key in ["who", "first", "host", "face", "initial", "feed_id"] { c.r.heap.set(person, key, dict_at(c.r.heap, x.d, key)) }
+            people.push(person)
+        }
+        notes.push(x.d)
+    }
+    if last > 0 { set_notes(mut c, person, move notes) }
+    // The lead is the first one with a picture to show big.
+    let lead: u64 = 0
+    for i in 0..longs.len() {
+        if longs[i].is_wide {
+            lead = i
+            break
+        }
+    }
+    let ordered: Vec<dtl.Value> = []
+    if longs.len() > 0 {
+        c.r.heap.set(longs[lead].d, "is_lead", dtl.Value.Bool(true))
+        c.r.heap.set(longs[lead].d, "is_wide", dtl.Value.Bool(longs[lead].is_wide))
+        ordered.push(longs[lead].d)
+        for i in 0..longs.len() { if i != lead { ordered.push(longs[i].d) } }
+    }
+    set_list(mut c, "longs", move ordered)
+    set_list(mut c, "people", move people)
+    set_list(mut c, "passing", move passing)
+    c.set_text("bypassers", std.text.join(bypassers, ", "))
+    c.set_text("post_count", counted(all.len().to_i64(), "post", "posts"))
+    c.set_text("person_count", counted(who.len().to_i64(), "person", "people"))
+    c.r.set("minutes", dtl.Value.Int(minutes_for(total)))
+}
+
+priv fn set_notes(mut c: Ctx, person: dtl.Value, move notes: Vec<dtl.Value>) {
+    let more: u64 = if notes.len() > FOLD_ABOVE { notes.len() - FOLD_TO } else { 0 }
+    if more > 0 { for i in FOLD_TO..notes.len() { c.r.heap.set(notes[i], "folded", dtl.Value.Bool(true)) } }
+    c.r.heap.set(person, "more", dtl.Value.Int(more.to_i64()))
+    let list = c.r.heap.list(move notes)
+    c.r.heap.set(person, "notes", list)
+}
+
+// --- Pages ----------------------------------------------------------------------------------
+
+pub fn reader_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    let n = at.len()
+    let one: str = if n > 1 { at[1].clone() } else { "" }
+    let two: str = if n > 2 { at[2].clone() } else { "" }
+    let id = std.num.parse_i64(two) ?? 0
+    if !posted {
+        if n == 1 { return .Some(front_page(req)?) }
+        if n == 2 && is_day(one) { return edition_page(req, day_in(one))? }
+        if n == 2 && one == "kept" { return .Some(kept_page(req)?) }
+        if n == 2 && one == "following" { return .Some(following_page(req)?) }
+        if n == 2 && one == "following.opml" { return .Some(opml_out(req)?) }
+        if n == 3 && one == "from" { return person_page(req, id)? }
+        return .None
+    }
+    match one {
+        "start" => .Some(start(req)?),
+        "follow" => .Some(follow(req)?),
+        "import" => .Some(opml_in(req)?),
+        "timetable" => .Some(set_timetable(req)?),
+        "sites" => if n == 3 { change_site(req, id)? } else { .None },
+        "posts" => if n == 4 { act_on(req, id, at[3])? } else { .None },
+        _ => .None,
+    }
+}
+
+/// Today's edition, unless there is something to say first.
+priv fn front_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    if count("FROM feeds WHERE level <> 'gone'", [])? == 0 { return first_page(req, mut c)? }
+    let t = timetable()?
+    let latest = t.latest(c.r.heap, c.now)
+    if t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, mut c, t, latest)? is .Some(res) { return res } }
+    show_edition(req, mut c, t, latest, latest)?
+}
+
+priv fn edition_page(req: artery.Request, day: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let t = timetable()?
+    let latest = t.latest(c.r.heap, c.now)
+    if day > latest.day || day < latest.day - KEEP_DAYS || !t.has(day) { return .None }
+    .Some(show_edition(req, mut c, t, t.on(c.r.heap, day), latest)?)
+}
+
+/// Sets what tells one edition from another: its day, and those beside it.
+priv fn name_edition(mut c: Ctx, t: Timetable, e: Edition, latest: Edition) {
+    c.set_text("day_name", day_name(e.day))
+    c.r.set("day", dtl.Value.Date(date_of(e.day)))
+    let before = t.before(e.day)
+    let after = t.after(e.day)
+    c.set_text("before_name", if latest.day - before <= KEEP_DAYS { day_name(before) } else { "" })
+    c.set_text("before_url", "$READER${day_text(before)}/")
+    c.set_text("after_name", day_name(after))
+    c.set_text("after_url", if after <= latest.day { "$READER${if after == latest.day { "" } else { "${day_text(after)}/" }}" } else { "" })
+    c.set_text("out_time", clock_text(t.minute))
+    c.r.set("is_latest", dtl.Value.Bool(e.day == latest.day))
+    // "Thursday's edition", but a week from now it is "Next Sunday's".
+    c.set_text("next_name", if after - e.day >= 7 { "Next ${day_name(after)}" } else { day_name(after) })
+}
+
+/// The posts of an edition.
+priv fn posts_in(mut c: Ctx, e: Edition) -> Vec<Item> needs { Db } fails { artery.BindingError } { items(mut c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? }
+
+priv fn show_edition(req: artery.Request, mut c: Ctx, t: Timetable, e: Edition, latest: Edition) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let all = posts_in(mut c, e)?
+    // The first edition of someone who just started is still coming in.
+    let coming = if e.day == latest.day { count("FROM feeds WHERE fetched_at IS NULL AND last_error = '' AND level NOT IN ('paused', 'gone')", [])? } else { 0 }
+    name_edition(mut c, t, e, latest)
+    c.r.set("coming", dtl.Value.Int(coming))
+    c.r.set("has_posts", dtl.Value.Bool(all.len() > 0))
+    c.r.set("kept_count", dtl.Value.Int(count("FROM entries WHERE kept_at IS NOT NULL", [])?))
+    c.r.set("sends_webmentions", dtl.Value.Bool(count("FROM site WHERE sends_webmentions = 1", [])? > 0))
+    arrange(mut c, all)
+    if e.day == latest.day && coming == 0 { let _ = Db.run("UPDATE reader SET read_at = $NOW", [])? }
+    let res = show(req, mut c, "site_admin/reader/edition.html", READER)?
+    if coming > 0 { with_work(move res) } else { res }
+}
+
+/// After some days away: a few long reads, and a line for each person. Nothing if nobody wrote.
+priv fn welcome_back(req: artery.Request, mut c: Ctx, t: Timetable, latest: Edition) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let all = items(mut c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at DESC, e.id DESC LIMIT 2000", [text(t.read_at), text(latest.to)])?
+    if all.len() == 0 { return .None }
+    let picks: Vec<dtl.Value> = []
+    let picked: Set<i64> = Set.new()
+    for x in all { if x.shape == "long" && picks.len() < 8 && picked.insert(x.feed) { picks.push(x.d) } }
+    let people: Vec<dtl.Value> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let first = all[i].clone()
+        let n: Map<str, i64> = Map.new()
+        while i < all.len() && all[i].feed == first.feed {
+            n.insert(all[i].shape.clone(), (n.lookup(all[i].shape) ?? 0) + 1)
+            i += 1
+        }
+        let said: Vec<str> = []
+        if n.lookup("long") is .Some(k) { said.push(counted(k, "long read", "long reads")) }
+        if n.lookup("note") is .Some(k) { said.push(counted(k, "note", "notes")) }
+        if n.lookup("passing") is .Some(k) { said.push("$k in passing") }
+        let d = c.r.heap.dict()
+        for key in ["who", "first", "face", "initial", "feed_id"] { c.r.heap.set(d, key, dict_at(c.r.heap, first.d, key)) }
+        set_text(mut c.r.heap, d, "said", std.text.join(said, " · "))
+        people.push(d)
+    }
+    if dtl.DateTime.parse(t.read_at) is .Some(at) { c.r.set("read_at", dtl.Value.Date(c.r.heap.local(at))) }
+    c.set_text("since", day_text(c.day(t.read_at)))
+    c.set_text("latest_url", "$READER${day_text(latest.day)}/")
+    c.set_text("post_count", counted(all.len().to_i64(), "post", "posts"))
+    c.set_text("person_count", counted(people.len().to_i64(), "person", "people"))
+    set_list(mut c, "picks", move picks)
+    set_list(mut c, "people", move people)
+    .Some(show(req, mut c, "site_admin/reader/back.html", READER)?)
+}
+
+/// Everything one person wrote since a day.
+priv fn person_page(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let rows = Db.query("SELECT name, site_url FROM feeds WHERE id = ? AND level <> 'gone'", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let since = c.param("since")
+    let from = if is_day(since) { day_in(since) } else { c.today() - 30 }
+    let t = timetable()?
+    let all = items(mut c, "WHERE e.feed_id = ? AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at DESC, e.id DESC LIMIT 100", [int(id), c.midnight(from), text(t.latest(c.r.heap, c.now).to)])?
+    c.set_text("who", rows[0].text("name"))
+    c.set_text("site_url", rows[0].text("site_url"))
+    c.r.set("from_day", dtl.Value.Date(date_of(from)))
+    c.r.set("sends_webmentions", dtl.Value.Bool(count("FROM site WHERE sends_webmentions = 1", [])? > 0))
+    arrange(mut c, all)
+    .Some(show(req, mut c, "site_admin/reader/person.html", READER)?)
+}
+
+priv fn kept_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let out: Vec<dtl.Value> = []
+    for r in Db.query("$ENTRY_OF WHERE e.kept_at IS NOT NULL ORDER BY e.kept_at DESC, e.id DESC LIMIT 300", [])? {
+        let d = from_row(mut c.r.heap, r)
+        let body = c.r.heap.safe(r.text("html"))
+        c.r.heap.set(d, "html", body)
+        set_text(mut c.r.heap, d, "initial", initial_of(r.text("who")))
+        set_text(mut c.r.heap, d, "called", if r.text("title").len() > 0 { r.text("title") } else { dtl.truncate_chars(r.text("lead"), 90) })
+        c.r.heap.set(d, "minutes", dtl.Value.Int(minutes_for(r.int("words"))))
+        out.push(d)
+    }
+    set_list(mut c, "kept", move out)
+    show(req, mut c, "site_admin/reader/kept.html", KEPT)?
+}
+
+/// What Today says about the newest edition: its long reads, and who else is in it. Nothing before anyone is followed.
+pub fn edition_card(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    c.set_none(["edition"])
+    if count("FROM feeds WHERE level NOT IN ('paused', 'gone')", [])? == 0 { return }
+    let t = timetable()?
+    let e = t.latest(c.r.heap, c.now)
+    let longs: Vec<dtl.Value> = []
+    let names: Vec<str> = []
+    let total: i64 = 0
+    let warm = warmths()?
+    let rows: Vec<(i64, artery.Row)> = []
+    for r in Db.query("SELECT e.title, e.words, iif(f.level = 'passing', 'passing', e.shape) AS shape, f.name AS who, f.photo AS face, f.level, f.site_url, f.address FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? {
+        rows.push((rank_of(warm, r.text("level"), r.text("site_url"), r.text("address")), artery.Row { columns: r.columns.clone(), values: r.values.clone() }))
+    }
+    if rows.len() == 0 { return }
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    let more: i64 = 0
+    for x in rows {
+        let r = x.1.clone()
+        total += r.int("words")
+        if r.text("shape") == "long" {
+            if longs.len() >= 5 {
+                more += 1
+                continue
+            }
+            let d = from_row(mut c.r.heap, r)
+            set_text(mut c.r.heap, d, "initial", initial_of(r.text("who")))
+            longs.push(d)
+        } else if r.text("shape") == "note" && !names.contains(first_name(r.text("who"))) { names.push(first_name(r.text("who"))) }
+    }
+    if names.len() > 5 {
+        let rest = names.len().to_i64() - 4
+        names = names.slice(0, 4)
+        names.push(counted(rest, "other", "others"))
+    }
+    let d = c.r.heap.dict()
+    set_text(mut c.r.heap, d, "name", day_name(e.day))
+    let list = c.r.heap.list(move longs)
+    c.r.heap.set(d, "longs", list)
+    c.r.heap.set(d, "more", dtl.Value.Int(more))
+    set_text(mut c.r.heap, d, "notes_from", listed(names))
+    c.r.heap.set(d, "minutes", dtl.Value.Int(minutes_for(total)))
+    c.r.set("edition", d)
+}
+
+// --- Saying something back ------------------------------------------------------------------
+
+/// The field that says what a post is a response to.
+priv fn field_of(kind: str) -> str {
+    match kind {
+        "like" => "like_of",
+        "repost" => "repost_of",
+        "bookmark" => "bookmark_of",
+        _ => "in_reply_to",
+    }
+}
+
+/// Posts a like, a repost or a bookmark, or takes the one there is back. A like that was taken back comes
+/// back out of the trash.
+priv fn respond(kind: str, url: str, title: str, on: bool) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT slug, deleted FROM posts WHERE kind = ? AND ${field_of(kind)} = ? ORDER BY deleted, id DESC", [text(kind), text(url)])?
+    if !on {
+        for r in rows { if r.int("deleted") == 0 { if post_to_change(r.text("slug"))? is .Some(d) { d.set_deleted(ADMIN, true)? } } }
+        return
+    }
+    if rows.len() > 0 {
+        if rows[0].int("deleted") == 1 { if post_to_change(rows[0].text("slug"))? is .Some(d) { d.set_deleted(ADMIN, false)? } }
+        return
+    }
+    let d = new_post(kind)?
+    d.put(field_of(kind), url)
+    d.put("content", default_content(kind, if title.len() > 0 { title.clone() } else { url.clone() }))
+    d.publish_at("")?
+    d.save(ADMIN, "create", "create $kind from the reader")?
+}
+
+priv fn undo_with(req: artery.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> Outcome needs { artery.RequestData } { Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
+
+/// What can be done to a post. `on` is 0 to take it back.
+priv fn act_on(req: artery.Request, id: i64, what: str) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let rows = Db.query("SELECT e.url, e.title, f.id AS feed_id, f.name, f.level FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?", [int(id)])?
+    if rows.len() == 0 { return .Some(cant(req, form, READER, "That post isn't here any more.")) }
+    let url = rows[0].text("url")
+    let on = field(form, "on") != "0"
+    let back: Vec<(str, str)> = [("on", "0")]
+    match what {
+        "like" | "repost" | "bookmark" => {
+            respond(what, url, rows[0].text("title"), on)?
+            let did: str = match what { "like" => "Liked", "repost" => "Reposted", _ => "Bookmarked" }
+            .Some(with_work(done(req, form, READER, undo_with(req, back, if on { "$did, on your site." } else { "Taken back." }, on))))
+        }
+        "keep" => {
+            let _ = Db.run("UPDATE entries SET kept_at = ${if on { "COALESCE(kept_at, $NOW)" } else { "NULL" }} WHERE id = ?", [int(id)])?
+            .Some(done(req, form, KEPT, undo_with(req, [("on", if on { "0" } else { "1" })], if on { "Kept for later." } else { "Taken out." }, true)))
+        }
+        "reply" => {
+            if !on {
+                // Only one that was a reply to this post.
+                let mine = Db.query("SELECT slug FROM posts WHERE slug = ? AND in_reply_to = ? AND deleted = 0", [text(field(form, "slug")), text(url)])?
+                if mine.len() > 0 { if post_to_change(mine[0].text("slug"))? is .Some(d) { d.set_deleted(ADMIN, true)? } }
+                return .Some(with_work(done(req, form, READER, Outcome { text: "Taken back." })))
+            }
+            let said: str = dtl.normalize_newlines(field(form, "content")).trim()
+            if said.len() == 0 { return .Some(cant(req, form, READER, "Write something first.")) }
+            let d = new_post("reply")?
+            d.put("content", said)
+            d.put("in_reply_to", url)
+            d.publish_at("")?
+            d.save(ADMIN, "create", "create reply from the reader")?
+            .Some(with_work(done(req, form, READER, undo_with(req, [("on", "0"), ("slug", d.text("slug"))], "Your reply is on your site.", true))))
+        }
+        _ => .None,
+    }
+}
+
+// --- Following ------------------------------------------------------------------------------
+
+priv fn level_label(level: str) -> str {
+    for l in LEVELS { if l.0 == level { return l.1.clone() } }
+    level.clone()
+}
+
+/// Networks and shops rather than someone's own site.
+const NOT_BLOGS: [str; 20] = [
+    "bsky.app", "twitter.com", "x.com", "instagram.com", "facebook.com", "threads.net", "youtube.com", "youtu.be", "github.com", "reddit.com", "news.ycombinator.com", "linkedin.com", "tiktok.com", "medium.com",
+    "mastodon.social", "goodreads.com", "imdb.com", "letterboxd.com", "wikipedia.org", "en.wikipedia.org",
+]
+
+/// The sites the owner has answered most, to start from.
+priv fn first_page(req: artery.Request, mut c: Ctx) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let own: Vec<str> = [short_host(c.origin), short_host(c.setting("site_url"))]
+    // Addresses like /@someone/123 are a network's, whatever its name is.
+    let networks: Set<str> = Set.new()
+    let names: Map<str, (str, str)> = Map.new()
+    for r in Db.query("""
+        SELECT x.value AS url, COALESCE(t.data ->> '$$.author_name', '') AS name, COALESCE(t.data ->> '$$.author_photo', '') AS photo
+        FROM posts p, json_each(json_array(p.like_of, p.repost_of, p.in_reply_to)) x LEFT JOIN link_targets t ON t.url = x.value WHERE p.deleted = 0 AND x.value LIKE 'http%' ORDER BY p.id DESC
+        """, [])? {
+        let host = short_host(r.text("url"))
+        let path = html.split_url(r.text("url")).path
+        if path.starts_with("/@") || path.starts_with("/users/") || path.starts_with("/notice/") { let _ = networks.insert(host.clone()) }
+        let before = names.lookup(host) ?? ("", "")
+        let name: str = if before.0.len() == 0 { r.text("name") } else { before.0.clone() }
+        let photo: str = if before.1.len() == 0 && html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
+        names.insert(host, (name, photo))
+    }
+    let found: Vec<(i64, str, Warmth)> = []
+    warmths()?.for_each { host, w => found.push((w.score(), host.clone(), w)) }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
+    let out: Vec<dtl.Value> = []
+    let ticked: i64 = 0
+    for x in found {
+        let host = x.1.clone()
+        if x.0 < 3 || out.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
+        let known = false
+        for n in NOT_BLOGS { if n == host { known = true } }
+        if known { continue }
+        let w = x.2
+        let past: Vec<str> = []
+        if w.likes > 0 { past.push(counted(w.likes, "like", "likes")) }
+        if w.replies > 0 { past.push(counted(w.replies, "reply", "replies")) }
+        if w.reposts > 0 { past.push(counted(w.reposts, "repost", "reposts")) }
+        let called = names.lookup(host) ?? ("", "")
+        let name: str = if called.0.len() > 0 { dtl.truncate_chars(called.0, 60) } else { host.clone() }
+        let on = w.likes + w.replies + w.reposts >= 3
+        if on { ticked += 1 }
+        let d = c.r.heap.dict()
+        for kv in [("host", host), ("name", name.clone()), ("photo", called.1.clone()), ("initial", initial_of(name)), ("past", std.text.join(past, ", "))] { set_text(mut c.r.heap, d, kv.0, kv.1.clone()) }
+        c.r.heap.set(d, "ticked", dtl.Value.Bool(on))
+        out.push(d)
+    }
+    c.r.set("ticked", dtl.Value.Int(ticked))
+    set_list(mut c, "sites", move out)
+    show(req, mut c, "site_admin/reader/first.html", READER)?
+}
+
+/// Follows an address. Returns whether it is new here.
+priv fn add_feed(address: str, feed: str, name: str, level: str) -> bool needs { Db } fails { artery.BindingError } {
+    let known = Db.query("SELECT id, level FROM feeds WHERE address = ?1 OR (feed_url <> '' AND feed_url IN (?1, ?2))", [text(address), text(feed)])?
+    if known.len() > 0 {
+        if known[0].text("level") != "gone" { return false }
+        let _ = Db.run("UPDATE feeds SET level = ?, tries = 0, next_try_at = $NOW WHERE id = ?", [text(level), int(known[0].int("id"))])?
+        return true
+    }
+    let _ = Db.run("INSERT INTO feeds (address, site_url, feed_url, name, level, added_at, next_try_at) VALUES (?1, ?1, ?2, ?3, ?4, $NOW, $NOW)", [text(address), text(feed), text(name), text(level)])?
+    true
+}
+
+/// Follows the sites that were ticked. Their feeds are looked for in the background.
+priv fn start(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let n: i64 = 0
+    for s in all_of(form, "site") {
+        let url = whole_address(s)
+        if url.len() > 0 && n < 100 { if add_feed(url, "", dtl.truncate_chars(field(form, "name:$s"), 60), "edition")? { n += 1 } }
+    }
+    if n == 0 { return cant(req, form, READER, "Tick someone first, or paste an address below.") }
+    with_work(done(req, form, READER, Outcome { text: "Following ${counted(n, "site", "sites")}." }))
+}
+
+/// Follows a site by its address, or by that of its feed.
+priv fn follow(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch } fails { artery.BindingError } {
+    let form = form_of(req)
+    let url = whole_address(field(form, "address"))
+    if url.len() == 0 { return cant(req, form, FOLLOWING, "That isn't the address of a site.") }
+    let site = find_site(url)
+    if site.problem.len() > 0 { return cant(req, form, FOLLOWING, "Couldn't follow ${short_host(url)}: ${site.problem}.") }
+    if !add_feed(url, site.feed, site.name, "edition")? { return cant(req, form, FOLLOWING, "You already follow ${site.name}.") }
+    let row = Db.query("SELECT id FROM feeds WHERE address = ?1 OR feed_url = ?2 ORDER BY id DESC LIMIT 1", [text(url), text(site.feed)])?
+    keep_site(row[0].int("id"), site)?
+    let more: str = if site.choices.len() > 1 { " The site has ${site.choices.len()} feeds. This is ${if site.choices[0].1.len() > 0 { site.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if site.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
+    with_work(done(req, form, FOLLOWING, Outcome { text: "Following ${site.name}.$more" }))
+}
+
+/// Moves a site, names it, picks another of its feeds, or stops following it.
+priv fn change_site(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let rows = Db.query("SELECT name, level, feed_url, choices FROM feeds WHERE id = ?", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let name = rows[0].text("name")
+    let before = rows[0].text("level")
+    let level = field(form, "level")
+    if field(form, "less") == "1" { level = if before == "front" { "edition" } else { "passing" } }
+    if level.len() > 0 {
+        let known = level == "gone"
+        for l in LEVELS { if l.0 == level { known = true } }
+        if !known { return .Some(cant(req, form, FOLLOWING, "There's no such place.")) }
+        // Someone who comes back after a pause is asked right away.
+        let _ = Db.run("UPDATE feeds SET level = ?1, next_try_at = iif(level IN ('paused', 'gone'), $NOW, next_try_at) WHERE id = ?2", [text(level), int(id)])?
+        let said: str = if level == "gone" { "You don't follow $name any more. What you kept stays." } else { "$name: ${level_label(level).lower()}." }
+        return .Some(done(req, form, FOLLOWING, Outcome { text: said, undo: if level == before { "" } else { req.path() }, undo_fields: [("level", before)] }))
+    }
+    let feed = field(form, "feed")
+    if feed.len() > 0 && feed != rows[0].text("feed_url") {
+        let h = dtl.Heap.new()
+        let choices = from_json(mut h, rows[0].text("choices"))
+        for i in 0..h.list_len(choices) {
+            if h.str_of(h.at(h.at(choices, i), 0)) != feed { continue }
+            // What isn't out yet comes from the new one. The other feed's older posts stay in their editions.
+            let _ = Db.run("DELETE FROM entries WHERE feed_id = ? AND kept_at IS NULL AND out_at > ?", [int(id), text(timetable()?.latest(site_clock()?.0, site_clock()?.1).to)])?
+            let _ = Db.run("UPDATE feeds SET feed_url = ?, kind = 'feed', etag = '', modified = '', digest = '', fetched_at = NULL, tries = 0, next_try_at = $NOW WHERE id = ?", [text(feed), int(id)])?
+            return .Some(with_work(done(req, form, FOLLOWING, Outcome { text: "$name: another feed from now on." })))
+        }
+        return .Some(cant(req, form, FOLLOWING, "The site doesn't offer that feed."))
+    }
+    let called: str = field(form, "name").trim()
+    if called.len() == 0 { return .Some(cant(req, form, FOLLOWING, "A name can't be empty.")) }
+    let _ = Db.run("UPDATE feeds SET name = ?, is_named = 1 WHERE id = ?", [text(dtl.truncate_chars(called, 60)), int(id)])?
+    .Some(done(req, form, FOLLOWING, Outcome { text: "Saved." }))
+}
+
+/// How often someone posts, going by the last thirty days.
+priv fn pace_of(r: artery.Row, now: str) -> str {
+    let n = r.int("lately")
+    let days = std.num.max(1i64, std.num.min(30i64, day_in(now) - day_in(if r.is_null("oldest") { now.clone() } else { r.text("oldest") })))
+    if n * 10 >= days * 9 { return "about ${(n + days / 2) / days} a day" }
+    if n * 7 >= days { return "about ${(n * 7 + days / 2) / days} a week" }
+    ""
+}
+
+priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let warm = warmths()?
+    let rows: Vec<(i64, artery.Row)> = []
+    for r in Db.query("""
+        SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
+          SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately
+        FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
+        """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), artery.Row { columns: r.columns.clone(), values: r.values.clone() })) }
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    let levels: Vec<dtl.Value> = []
+    let waiting = false
+    for l in LEVELS {
+        let sites: Vec<dtl.Value> = []
+        for x in rows {
+            let r = x.1.clone()
+            if r.text("level") != l.0 { continue }
+            let d = c.r.heap.dict()
+            c.r.heap.set(d, "id", dtl.Value.Int(r.int("id")))
+            for key in ["name", "site_url", "feed_url", "photo", "level"] { set_text(mut c.r.heap, d, key, r.text(key)) }
+            set_text(mut c.r.heap, d, "host", short_host(r.text("site_url")))
+            set_text(mut c.r.heap, d, "initial", initial_of(r.text("name")))
+            let often: str = if r.is_null("newest") { "" } else { pace_of(r, c.now) }
+            if often.len() == 0 && !r.is_null("newest") { if dtl.DateTime.parse(r.text("newest")) is .Some(at) { often = "last posted ${dtl.format_date(c.r.heap.local(at), "M j")?}" } }
+            if r.is_null("fetched_at") && r.text("last_error").len() == 0 {
+                often = "looking…"
+                if l.0 != "paused" { waiting = true }
+            }
+            else if r.is_null("fetched_at") { often = "nothing yet" }
+            else if often.len() == 0 { often = "nothing new in ${KEEP_DAYS} days" }
+            if r.text("kind") == "page" { often.push(", read from the page itself") }
+            set_text(mut c.r.heap, d, "often", often)
+            // One bad hour isn't worth mentioning.
+            set_text(mut c.r.heap, d, "problem", if r.is_null("fetched_at") || r.int("tries") >= 3 { r.text("last_error") } else { "" })
+            let choices = from_json(mut c.r.heap, r.text("choices"))
+            let shown: Vec<dtl.Value> = []
+            for i in 0..c.r.heap.list_len(choices) {
+                let o = c.r.heap.dict()
+                let url = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 0))
+                let label = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 1))
+                set_text(mut c.r.heap, o, "url", url.clone())
+                if label.len() == 0 { label = html.split_url(url).path.clone() }
+                set_text(mut c.r.heap, o, "label", label.clone())
+                shown.push(o)
+            }
+            if shown.len() > 1 {
+                let list = c.r.heap.list(move shown)
+                c.r.heap.set(d, "choices", list)
+            }
+            sites.push(d)
+        }
+        let d = c.r.heap.dict()
+        for kv in [("key", l.0.clone()), ("label", l.1.clone()), ("about", l.2.clone()), ("none", l.3.clone())] { set_text(mut c.r.heap, d, kv.0, kv.1.clone()) }
+        let list = c.r.heap.list(move sites)
+        c.r.heap.set(d, "sites", list)
+        levels.push(d)
+    }
+    set_list(mut c, "levels", move levels)
+    c.r.set("site_count", dtl.Value.Int(rows.len().to_i64()))
+    c.r.set("waiting_for_sites", dtl.Value.Bool(waiting))
+    let t = timetable()?
+    c.set_text("days", t.days)
+    c.r.set("minute", dtl.Value.Int(t.minute))
+    let times: Vec<dtl.Value> = []
+    for i in 0i64..24 {
+        let d = c.r.heap.dict()
+        c.r.heap.set(d, "minute", dtl.Value.Int(i * 60))
+        set_text(mut c.r.heap, d, "label", clock_text(i * 60))
+        times.push(d)
+    }
+    set_list(mut c, "times", move times)
+    let res = show(req, mut c, "site_admin/reader/following.html", FOLLOWING)?
+    if waiting { with_work(move res) } else { res }
+}
+
+priv fn set_timetable(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let days = field(form, "days")
+    let minute = std.num.parse_i64(field(form, "minute")) ?? -1
+    if !(days == "daily" || days == "weekdays" || days == "sundays") || minute < 0 || minute > 1439 { return cant(req, form, FOLLOWING, "Pick a day and a time.") }
+    let _ = Db.run("UPDATE reader SET days = ?, minute = ?", [text(days), int(minute)])?
+    let clock = site_clock()?
+    let t = timetable()?
+    let next = t.after(t.latest(clock.0, clock.1).day)
+    done(req, form, FOLLOWING, Outcome { text: "The next edition is out on ${day_name(next)} at ${clock_text(minute)}." })
+}
+
+// --- Lists from and for other readers -------------------------------------------------------
+
+/// The list as OPML, which every feed reader can take.
+priv fn opml_out(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Following</title></head>\n  <body>\n"
+    for l in LEVELS {
+        let rows = Db.query("SELECT name, site_url, feed_url, address FROM feeds WHERE level = ? ORDER BY name COLLATE NOCASE", [text(l.0)])?
+        if rows.len() == 0 { continue }
+        out.push("    <outline text=\"${dtl.escape_xml(l.1)}\">\n")
+        for r in rows {
+            let feed: str = if r.text("feed_url").len() > 0 { r.text("feed_url") } else { r.text("address") }
+            out.push("      <outline type=\"rss\" text=\"${dtl.escape(r.text("name"))}\" xmlUrl=\"${dtl.escape(feed)}\" htmlUrl=\"${dtl.escape(r.text("site_url"))}\"/>\n")
+        }
+        out.push("    </outline>\n")
+    }
+    out.push("  </body>\n</opml>\n")
+    let res = artery.Response.text(200, out)
+    res.headers.set("content-type", "text/x-opml; charset=utf-8")
+    res.headers.set("content-disposition", "attachment; filename=\"following.opml\"")
+    res.headers.set("cache-control", "private, no-store")
+    res
+}
+
+/// Follows everyone on a list. One that Ichor wrote brings its places back too.
+priv fn opml_in(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = read_form(req)
+    if form.files.len() == 0 { return cant(req, form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.") }
+    let d = html.parse_xml(lossy_text(form.files[0].bytes))
+    let found: i64 = 0
+    let new: i64 = 0
+    for i in d.all("outline") {
+        let feed = whole_address(d.attr(i, "xmlurl") ?? "")
+        if feed.len() == 0 { continue }
+        found += 1
+        if found > 500 { break }
+        let level: str = "edition"
+        let above = d.attr(d.nodes[i].parent, "text") ?? ""
+        for l in LEVELS { if l.1 == above { level = l.0.clone() } }
+        let site = whole_address(d.attr(i, "htmlurl") ?? "")
+        let name = d.attr(i, "text") ?? d.attr(i, "title") ?? ""
+        // The address is the feed's own, because one site can be on the list with several.
+        if add_feed(feed, "", dtl.truncate_chars(if name.len() > 0 { name } else { short_host(if site.len() > 0 { site } else { feed.clone() }) }, 60), level)? { new += 1 }
+    }
+    if found == 0 { return cant(req, form.fields, FOLLOWING, "There are no feeds in that file.") }
+    with_work(done(req, form.fields, FOLLOWING, Outcome { text: if new == 0 { "You already follow everyone on it." } else { "Following ${counted(new, "more site", "more sites")}. Their posts are on the way." } }))
+}

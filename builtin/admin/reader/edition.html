@@ -1,0 +1,22 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}{{ day_name }}{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="rd" data-reader data-write="{% url 'site_admin:post_create' %}"{% if sends_webmentions %} data-tells{% endif %}{% if coming %} data-coming{% endif %}>
+  <div>{% include "site_admin/reader/_tabs.html" %}
+    <header class="rd-day"><h1>{{ day_name }}</h1><p>{{ day|date:"F j" }}. {% if has_posts %}{{ post_count }} from {{ person_count }}, about {{ minutes }} minute{{ minutes|pluralize }}.{% elif coming %}Getting everyone's posts.{% else %}Nobody you follow posted.{% endif %}</p>{% if coming %}<p class="wb-mono" role="status">{{ coming }} site{{ coming|pluralize }} still to come. This page fills itself in.</p>{% endif %}</header>
+    {% include "site_admin/reader/_posts.html" %}
+    {% if has_posts or not coming %}<footer class="rd-end"><h2>{% if has_posts %}That's {{ day_name }}.{% else %}A day off.{% endif %}</h2>
+      <p data-tally hidden></p>
+      <p>{% if not has_posts %}Your turn, then.{% if kept_count %} Or read something you kept.{% endif %}{% elif is_latest %}{{ next_name }}'s edition is out at {{ out_time }}. Anything posted since waits for it.{% else %}{{ after_name }}'s edition is already out.{% endif %}</p>
+      <div class="wb-bar"><a class="wb-btn wb-hot" href="{% url 'site_admin:post_create' %}">Write something</a><a class="wb-btn wb-ghost" href="/admin/reader/kept/" data-kept-link{% if not kept_count %} hidden{% endif %}>Read what you kept (<span>{{ kept_count }}</span>)</a></div></footer>{% endif %}
+  </div>
+  {% if has_posts %}<aside class="rd-rail" aria-label="In this edition">
+    {% if longs %}<h2>Long reads</h2>{% for post in longs %}<a href="#post-{{ post.id }}">{{ post.title }}</a>{% endfor %}{% endif %}
+    {% if people %}<h2>Short notes</h2>{% for person in people %}<a href="#person-{{ person.feed_id }}">{{ person.who }}</a>{% endfor %}{% endif %}
+    {% if passing %}<h2>In passing</h2><a href="#passing">{{ bypassers }}</a>{% endif %}
+    <p class="wb-mono"><kbd>J</kbd> <kbd>K</kbd> move<br><kbd>O</kbd> open<br><kbd>L</kbd> like<br><kbd>R</kbd> reply<br><kbd>S</kbd> keep</p></aside>{% endif %}
+</div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

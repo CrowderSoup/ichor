@@ -78,7 +78,7 @@ pub fn decode(s: str) -> str {
     out
 }
 
-priv fn Doc.add(mut d: Doc, parent: u64, move n: Node) -> u64 {
+pub fn Doc.add(mut d: Doc, parent: u64, move n: Node) -> u64 {
     let id = d.nodes.len()
     n.parent = parent
     d.nodes.push(n)

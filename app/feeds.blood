@@ -1,0 +1,374 @@
+/// The sites the owner follows: finding their feeds, and fetching what is new once an hour.
+namespace ichor
+
+const EVERY_MINUTES: i64 = 60
+/// Posts are read from the top of a feed, and forgotten after this many days unless they are kept.
+const MOST_POSTS: u64 = 50
+pub const KEEP_DAYS: i64 = 90
+/// A post seen for the first time this long after its date isn't news. Some feeds rename all of theirs.
+const STALE_DAYS: i64 = 7
+const LONG_WORDS: i64 = 200
+const MOST_HTML: u64 = 300_000
+const MOST_TITLE: i64 = 300
+
+/// A site to follow, as far as it could be found.
+pub struct Site {
+    problem: str = ""
+    home: str = ""
+    feed: str = ""
+    kind: str = "feed"
+    name: str = ""
+    photo: str = ""
+    choices: Vec<(str, str)> = []
+}
+
+/// A host without its www, for showing and comparing.
+pub fn short_host(url: str) -> str {
+    let h = html.split_url(url).host()
+    if h.starts_with("www.") { dtl.sub(h, 4, h.len()) } else { h }
+}
+
+/// An address as someone would type it, made whole, or "".
+pub fn whole_address(given: str) -> str {
+    let s: str = given.trim()
+    if s.len() == 0 || s.contains(" ") || s.len() > 2000 { return "" }
+    if !s.contains("://") { s = "https://$s" }
+    let u = html.split_url(s)
+    if !html.is_web(s) || !u.host().contains(".") && !u.host().contains(":") && u.host() != "localhost" { return "" }
+    if u.path.len() == 0 { u.path = "/" }
+    u.fragment = .None
+    u.show()
+}
+
+/// The first part of a site's title is mostly its name, "Jamie Tanna | Software Engineer", unless it only greets.
+priv fn name_from(title: str) -> str {
+    let greetings: Vec<str> = ["home", "homepage", "home page", "welcome", "hi", "hi!", "hello", "hello!", "blog", "index", "posts"]
+    let t: str = title.clone()
+    for mark in [" | ", " – ", " — ", " · ", " - ", " : ", ": "] { t = t.replace(mark, "\n") }
+    for part in t.split("\n") {
+        let p: str = part.trim()
+        if p.len() > 0 && !greetings.contains(p.lower()) { return dtl.truncate_chars(p, 60) }
+    }
+    ""
+}
+
+priv fn no_answer(page: Reply) -> str { if page.problem.len() > 0 { "it can't be reached" } else { "it answers with ${page.status}" } }
+
+/// Looks for the feed of a site, or for posts that its page marks up itself.
+pub fn find_site(address: str) -> Site needs { artery.Fetch } {
+    let site = Site { home: address.clone() }
+    let page = get_page(address)
+    if page.status != 200 {
+        site.problem = no_answer(page)
+        return site
+    }
+    let source = page.body.clone()
+    let at = page.url.clone()
+    let feed_title: str = ""
+    if html.read_feed(source, at) is .Some(f) {
+        site.feed = at.clone()
+        site.name = f.author.clone()
+        site.photo = f.photo.clone()
+        feed_title = f.title.clone()
+        // A feed that doesn't say whose it is gives its own address.
+        site.home = if html.is_web(f.home) && f.home != at { f.home.clone() } else { "${origin_of(at)}/" }
+        let home = get_page(site.home)
+        source = if home.status == 200 { home.body.clone() } else { "" }
+        at = site.home.clone()
+    } else { site.home = at.clone() }
+    let home = html.read_home(source, at)
+    for f in home.feeds {
+        let what: str = "${f.0} ${f.1}".lower()
+        if what.contains("comment") { continue }
+        // The same posts in another format aren't another choice.
+        let called: str = f.1.replace("RSS", "").replace("Atom", "").replace("JSON Feed", "").replace("JSON", "").replace("()", "").trim()
+        let known = false
+        for c in site.choices { if c.1 == called || c.0 == f.0 { known = true } }
+        if !known && site.choices.len() < 12 { site.choices.push((f.0.clone(), called)) }
+    }
+    if site.feed.len() == 0 && site.choices.len() > 0 { site.feed = site.choices[0].0.clone() }
+    if site.feed.len() == 0 && html.read_page(source, at).is_some() {
+        site.kind = "page"
+        site.feed = at.clone()
+    }
+    if site.feed.len() == 0 {
+        for guess in ["/feed", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml"] {
+            let url = html.join_url(at, guess)
+            let r = get_page(url)
+            if r.status != 200 { continue }
+            if html.read_feed(r.body, r.url) is .Some(f) {
+                site.feed = r.url.clone()
+                feed_title = f.title.clone()
+                break
+            }
+        }
+    }
+    if site.feed.len() == 0 { site.problem = "it has no feed, and its page doesn't mark up its posts" }
+    if home.name.len() > 0 { site.name = home.name.clone() }
+    if home.photo.len() > 0 { site.photo = home.photo.clone() }
+    if site.name.len() == 0 && site.kind == "feed" && site.problem.len() == 0 {
+        // The feed may say who writes it.
+        let r = get_page(site.feed)
+        if html.read_feed(r.body, r.url) is .Some(f) {
+            site.name = dtl.truncate_chars(f.author, 60)
+            if feed_title.len() == 0 { feed_title = f.title.clone() }
+        }
+    }
+    if site.name.len() == 0 { site.name = name_from(if home.title.len() > 0 { home.title } else { feed_title }) }
+    if site.name.len() == 0 { site.name = short_host(site.home) }
+    site
+}
+
+/// `choices` as the database has it.
+pub fn choices_json(all: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for c in all { out.push(text_array([c.0.clone(), c.1.clone()])) }
+    array(out)
+}
+
+/// Writes down what was found out about a followed site.
+pub fn keep_site(id: i64, s: Site) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("UPDATE feeds SET site_url = ?2, feed_url = ?3, kind = ?4, name = iif(is_named OR ?5 = '', name, ?5), photo = ?6, choices = ?7 WHERE id = ?1", [int(id), text(s.home), text(s.feed), text(s.kind), text(s.name), text(s.photo), text(choices_json(s.choices))])?
+}
+
+// --- What a post is -------------------------------------------------------------------------
+
+const DAY_NAMES: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+const DOINGS: [str; 9] = ["Listened to ", "Watched ", "Played ", "Reposted ", "Liked ", "Boosted ", "Scrobbled ", "Checked in ", "🎮 "]
+
+priv fn is_doing(s: str) -> bool {
+    for x in DOINGS { if s.starts_with(x) { return true } }
+    false
+}
+
+/// A title that someone chose, or "". Feeds fill in the day, or the start of the text again.
+pub fn real_title(title: str, words: str, count: i64) -> str {
+    let t: str = title.trim()
+    let low: str = t.lower()
+    if low.starts_with("status post") || low == "untitled" || dtl.DateTime.parse(t).is_some() { return "" }
+    for d in DAY_NAMES { if low.starts_with("$d, ") && dtl.words_of(t).len() <= 5 { return "" } }
+    let bare = t.clone()
+    for end in ["…", "...", "[…]"] { if bare.ends_with(end) { bare = dtl.sub(bare, 0, bare.len() - end.len()).trim() } }
+    let is_cut = bare.len() < t.len()
+    if bare.len() > 0 && (is_cut || count < LONG_WORDS) && words.lower().starts_with(dtl.from_chars(dtl.chars(bare.lower()), 0, std.num.min(25, dtl.chars(bare).len()))) { return "" }
+    dtl.truncate_chars(t, MOST_TITLE)
+}
+
+/// long, note or passing.
+pub fn shape_of(title: str, c: html.Cleaned) -> str {
+    if c.is_passing && c.words < 110 { return "passing" }
+    if title.len() > 0 && is_doing(title) && c.words < 110 { return "passing" }
+    // Wording alone is a weak sign: "Watched the snow come down and thought about…" is a note.
+    if title.len() == 0 && is_doing(c.text) && c.words <= 20 { return "passing" }
+    if title.len() == 0 && c.words < 3 && c.photo.len() == 0 { return "passing" }
+    if title.len() > 0 && c.words >= LONG_WORDS { "long" } else { "note" }
+}
+
+/// The start of a text, up to a whole word.
+priv fn lead_of(s: str) -> str {
+    if dtl.chars(s).len() <= 260 { return s.clone() }
+    let cut = dtl.from_chars(dtl.chars(s), 0, 260)
+    "${dtl.sub(cut, 0, (try cut.rfind(" ")).ok() ?? cut.len())}…"
+}
+
+/// The columns that come from the text of a post.
+priv fn about_post(mut o: Obj, title: str, cleaned: html.Cleaned, url: str) -> str {
+    let c = cleaned.clone()
+    let named = real_title(title, c.text, c.words)
+    let shape = shape_of(named, c)
+    // Posts that only say what someone did are one line, title or not.
+    if shape == "passing" && named.len() == 0 { named = dtl.truncate_chars(c.text, 110) }
+    if c.html.len() > MOST_HTML { c.html = "<p>${dtl.escape(lead_of(c.text))}</p><p><a href=\"${dtl.escape(url)}\" target=\"_blank\" rel=\"noopener noreferrer\">It's a very long one. Read it there</a></p>" }
+    o.text("title", named)
+    o.text("html", c.html)
+    o.text("lead", lead_of(c.text))
+    o.int("words", c.words)
+    o.text("shape", shape)
+    o.text("photo", c.photo)
+    o.text("alt", dtl.truncate_chars(c.alt, 500))
+    o.int("width", c.width)
+    o.int("height", c.height)
+    shape
+}
+
+// --- Fetching -------------------------------------------------------------------------------
+
+/// Days from now as the database writes it.
+priv fn days_before(now: str, days: i64) -> str {
+    let d = day_in(now) - days
+    "${day_text(d)}${dtl.sub(now, 10, now.len())}"
+}
+
+/// Asks the followed site that has waited longest for what is new. The wait before the next time is
+/// set first, and grows with every try, so that a site that breaks this isn't asked again at once.
+priv fn poll_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let rows = Db.query("""
+        UPDATE feeds SET tries = tries + 1, next_try_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+' || min(1440, iif(fetched_at IS NULL, 5, $EVERY_MINUTES) << min(tries, 8)) || ' minutes')
+        WHERE id = (SELECT id FROM feeds WHERE next_try_at <= $NOW AND level NOT IN ('paused', 'gone') ORDER BY next_try_at LIMIT 1) RETURNING *, $NOW AS now
+        """, [])?
+    if rows.len() == 0 { return false }
+    let f = artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    let id = f.int("id")
+    let problem = poll(f)?
+    if problem.len() > 0 { let _ = Db.run("UPDATE feeds SET last_error = ? WHERE id = ?", [text(problem), int(id)])? }
+    else { let _ = Db.run("UPDATE feeds SET last_error = '', fetched_at = $NOW, tries = 0, next_try_at = ${in_minutes(EVERY_MINUTES)} WHERE id = ?", [int(id)])? }
+    true
+}
+
+/// Returns what went wrong, or "".
+priv fn poll(f: artery.Row) -> str needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let id = f.int("id")
+    let url = f.text("feed_url")
+    let kind = f.text("kind")
+    if url.len() == 0 {
+        let site = find_site(f.text("address"))
+        if site.problem.len() > 0 { return site.problem }
+        if is_known_already(id, f.text("address"), site)? { return "" }
+        keep_site(id, site)?
+        url = site.feed.clone()
+        kind = site.kind.clone()
+    }
+    let req = artery.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", if kind == "page" { "text/html" } else { "application/atom+xml, application/rss+xml, application/feed+json, application/xml;q=0.9, */*;q=0.5" })
+    if f.text("etag").len() > 0 { req.headers.set("if-none-match", f.text("etag")) }
+    if f.text("modified").len() > 0 { req.headers.set("if-modified-since", f.text("modified")) }
+    let page = ask(req)
+    if page.status == 304 { return "" }
+    if page.status != 200 { return no_answer(page) }
+    let digest = dtl.sub(sha256_hex(page.bytes), 0, 16)
+    if digest != f.text("digest") {
+        let feed = if kind == "page" { html.read_page(page.body, page.url) } else { html.read_feed(page.body, page.url) }
+        let .Some(found) = feed else { return if kind == "page" { "its page has no marked-up posts any more" } else { "what it sent is no feed" } }
+        take_posts(f, found.posts, page.url)?
+    }
+    let _ = Db.run("UPDATE feeds SET etag = ?, modified = ?, digest = ? WHERE id = ?", [text(page.headers.get("etag") ?? ""), text(page.headers.get("last-modified") ?? ""), text(digest), int(id)])?
+    ""
+}
+
+/// Whether a site that was just found is one that is followed already, under another address. Then only one
+/// stays, with the older address: what was said to it there counts for it here.
+priv fn is_known_already(id: i64, address: str, site: Site) -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, address FROM feeds WHERE feed_url = ? AND id <> ? AND level <> 'gone' LIMIT 1", [text(site.feed), int(id)])?
+    if rows.len() == 0 { return false }
+    let _ = Db.run("DELETE FROM feeds WHERE id = ?", [int(id)])?
+    if short_host(address) != short_host(site.home) && short_host(rows[0].text("address")) == short_host(site.home) { let _ = Db.run("UPDATE feeds SET address = ? WHERE id = ?", [text(address), int(rows[0].int("id"))])? }
+    true
+}
+
+/// Keeps the posts of a feed that are new, and the changes to those that are in no edition yet.
+priv fn take_posts(f: artery.Row, posts: Vec<html.Post>, base: str) needs { Db } fails { artery.BindingError } {
+    let id = f.int("id")
+    let now = f.text("now")
+    let is_first = f.is_null("fetched_at")
+    let oldest = days_before(now, KEEP_DAYS)
+    let stale = days_before(now, STALE_DAYS)
+    let read: Vec<(str, html.Post)> = []
+    for p in posts {
+        if p.uid.len() == 0 || p.uid.len() > 2000 || !html.is_web(p.url) { continue }
+        let at = moment_text(p.published)
+        if at.len() > 0 && at < oldest { continue }
+        read.push((at, p.clone()))
+    }
+    // Most feeds have the newest first already. Those without a date stay where they are, on top.
+    read.sort_by { a, b => (if b.0.len() == 0 { "9" } else { b.0 }).cmp(if a.0.len() == 0 { "9" } else { a.0 }) }
+    let uids: Vec<str> = []
+    for i in 0..std.num.min(read.len(), MOST_POSTS) { uids.push(read[i].1.uid.clone()) }
+    let known: Map<str, str> = Map.new()
+    let clock = site_clock()?
+    let out_now = timetable()?.latest(clock.0, now).to
+    for row in Db.query("SELECT uid, digest, out_at FROM entries WHERE feed_id = ? AND uid IN (SELECT value FROM json_each(?))", [int(id), text(text_array(uids))])? {
+        // An edition that is out doesn't change.
+        known.insert(row.text("uid"), if row.text("out_at") <= out_now { "" } else { row.text("digest") })
+    }
+    let out: Vec<str> = []
+    let size: u64 = 0
+    for i in 0..std.num.min(read.len(), MOST_POSTS) {
+        let at = read[i].0.clone()
+        let p = read[i].1.clone()
+        let digest = dtl.sub(sha256_hex(std.bytes.of_str("${p.title}\n${p.html}")), 0, 16)
+        if known.lookup(p.uid) is .Some(before) { if before.len() == 0 || before == digest { continue } }
+        let c = html.clean_post(p.html, p.url, p.title)
+        if c.photo.len() == 0 && html.is_web(p.photo) {
+            c.photo = p.photo.clone()
+            c.html = "${c.html}<p><img src=\"${dtl.escape(p.photo)}\" alt=\"\" loading=\"lazy\" referrerpolicy=\"no-referrer\"></p>"
+        }
+        if c.html.len() == 0 && p.title.len() == 0 { continue }
+        let o = Obj.new()
+        let shape = about_post(mut o, p.title, c, p.url)
+        let came: str = if at.len() > 0 && at < now { at.clone() } else { now.clone() }
+        // What a site had before it was followed belongs to the days it was written on.
+        let out_at: str = if at.len() == 0 && is_first { days_before(now, 30) } else if is_first || came < stale { came.clone() } else { now.clone() }
+        o.text("uid", p.uid)
+        o.text("url", p.url)
+        o.text("published_at", if at.len() > 0 { came } else { "" })
+        o.text("out_at", out_at)
+        o.text("digest", digest)
+        let is_new = out_at > days_before(now, 4)
+        o.text("look", if is_new && p.is_part && p.title.len() > 0 && c.words < 120 && shape != "passing" { "page" } else if is_new && shape == "long" && c.photo.len() > 0 && c.width == 0 { "photo" } else { "" })
+        let one = o.done()
+        size += one.len()
+        out.push(one)
+        if size > 600_000 {
+            put_entries(id, out)?
+            out = []
+            size = 0
+        }
+    }
+    put_entries(id, out)?
+}
+
+priv fn put_entries(feed: i64, all: Vec<str>) needs { Db } fails { artery.BindingError } {
+    if all.len() == 0 { return }
+    let columns: Vec<str> = ["uid", "url", "title", "html", "lead", "words", "shape", "photo", "alt", "width", "height", "out_at", "digest", "look"]
+    let from: Vec<str> = []
+    let change: Vec<str> = []
+    for c in columns {
+        from.push("value ->> '$$.$c'")
+        if c != "uid" && c != "out_at" { change.push("$c = excluded.$c") }
+    }
+    let _ = Db.run("INSERT INTO entries (feed_id, published_at, ${std.text.join(columns, ", ")}) SELECT ?1, NULLIF(value ->> '$$.published_at', ''), ${std.text.join(from, ", ")} FROM json_each(?2) WHERE true ON CONFLICT (feed_id, uid) DO UPDATE SET ${std.text.join(change, ", ")}", [int(feed), text(array(all))])?
+}
+
+/// Asks for what a feed left out: the rest of a text, or how big its picture is. Tried once.
+priv fn look_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, look AS wanted, url, title, words, photo FROM entries WHERE look <> '' ORDER BY id LIMIT 1", [])?
+    if rows.len() == 0 { return false }
+    let id = rows[0].int("id")
+    let _ = Db.run("UPDATE entries SET look = '' WHERE id = ?", [int(id)])?
+    let photo = rows[0].text("photo")
+    if rows[0].text("wanted") == "page" {
+        let url = rows[0].text("url")
+        let page = get_page(url)
+        if page.status != 200 { return true }
+        let title = rows[0].text("title")
+        let c = html.clean_post(html.post_text(page.body), page.url, title)
+        // The page only counts when it has more to say.
+        if c.words * 3 <= rows[0].int("words") * 4 { return true }
+        let o = Obj.new()
+        let shape = about_post(mut o, title, c, url)
+        o.text("look", if shape == "long" && c.photo.len() > 0 && c.width == 0 { "photo" } else { "" })
+        let set: Vec<str> = []
+        for x in ["title", "html", "lead", "words", "shape", "photo", "alt", "width", "height", "look"] { set.push("$x = ?2 ->> '$$.$x'") }
+        let _ = Db.run("UPDATE entries SET ${std.text.join(set, ", ")} WHERE id = ?1", [int(id), text(o.done())])?
+        return true
+    }
+    let req = artery.Request { method: "GET", url: photo }
+    req.headers.set("x-ichor-most", "150000")
+    let file = ask(req)
+    if file.status != 200 { return true }
+    if html.picture_size(file.bytes) is .Some(size) {
+        // A dot isn't a picture.
+        let is_dot = size.0 < 120 || size.1 < 80
+        let _ = Db.run("UPDATE entries SET width = ?, height = ?${if is_dot { ", photo = ''" } else { "" }} WHERE id = ?", [int(size.0), int(size.1), int(id)])?
+    }
+    true
+}
+
+/// Forgets old posts. One without a date leaves its name behind, or it would come back as new.
+priv fn forget_entries() -> bool needs { Db } fails { artery.BindingError } {
+    let old = "out_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$KEEP_DAYS days') AND kept_at IS NULL"
+    let gone = Db.run("DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE $old AND published_at IS NOT NULL LIMIT 500)", [])?.changes
+    gone += Db.run("UPDATE entries SET html = '', lead = '' WHERE $old AND published_at IS NULL AND (html <> '' OR lead <> '')", [])?.changes
+    gone += Db.run("DELETE FROM feeds WHERE level = 'gone' AND NOT EXISTS (SELECT 1 FROM entries WHERE feed_id = feeds.id)", [])?.changes
+    gone > 0
+}

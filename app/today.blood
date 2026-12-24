@@ -51,6 +51,7 @@ pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     let scheduled = admin_posts(mut c, "WHERE p.deleted = 0 AND p.published_on > $NOW ORDER BY p.published_on LIMIT 5", [])?
     set_list(mut c, "scheduled_posts", move scheduled)
     goals(mut c)?
+    edition_card(mut c)?
     let projects: Vec<dtl.Value> = []
     for row in Db.query("SELECT slug, name, is_public AS is_public__is FROM projects ORDER BY name", [])? { projects.push(from_row(mut c.r.heap, row)) }
     set_list(mut c, "projects", move projects)

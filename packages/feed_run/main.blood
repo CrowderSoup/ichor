@@ -1,0 +1,50 @@
+namespace feed_run
+
+@derive(std.Json)
+struct Shown {
+    uid: str
+    url: str
+    title: str
+    published: str
+    html: str
+    text: str
+    words: i64
+    photo: str
+    width: i64
+    is_passing: bool
+    is_part: bool
+}
+
+@derive(std.Json)
+struct All {
+    title: str
+    author: str
+    home: str
+    photo: str
+    posts: Vec<Shown>
+}
+
+/// `feed_run <file> <its address> <out.json>`
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    try {
+        let args = std.os.args()
+        let source = std.sys.Fs.read_text(args[0])?
+        let feed = html.read_feed(source, args[1])
+        if feed.is_none() { feed = html.read_page(source, args[1]) }
+        let out = All { title: "", author: "", home: "", photo: "", posts: [] }
+        if feed is .Some(f) {
+            out = All { title: f.title.clone(), author: f.author.clone(), home: f.home.clone(), photo: f.photo.clone(), posts: [] }
+            for p in f.posts {
+                let c = html.clean_post(p.html, p.url, p.title)
+                out.posts.push(Shown { uid: p.uid.clone(), url: p.url.clone(), title: p.title.clone(), published: p.published.clone(), html: c.html.clone(), text: c.text.clone(), words: c.words, photo: c.photo.clone(), width: c.width, is_passing: c.is_passing, is_part: p.is_part })
+            }
+        }
+        std.sys.write_text(args[2], std.json.encode(out))?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("can't read or write the files")
+            1
+        }
+    }
+}

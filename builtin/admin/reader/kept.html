@@ -1,0 +1,14 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}Kept{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="rd" data-reader><div>{% include "site_admin/reader/_tabs.html" %}
+  <header class="wb-head"><h1>Kept</h1><p>Only you can see these. They stay until you take them out.</p></header>
+  <section class="rd-list wb-card" data-list>
+    {% for post in kept %}<div class="wb-row" data-row>{% include "site_admin/reader/_face.html" with photo=post.face initial=post.initial size="" %}<div class="wb-grow"><details class="rd-kept"><summary class="rd-t">{{ post.called }}</summary><div class="rd-body">{{ post.html }}</div></details><p class="wb-mono">{{ post.who }}{% if post.published %} · {{ post.published|date:"M j" }}{% endif %} · {{ post.minutes }} min · <a href="{{ post.url }}" target="_blank" rel="noopener noreferrer">original ↗</a></p></div><form method="post" action="/admin/reader/posts/{{ post.id }}/keep/" data-quick>{% csrf_token %}<input type="hidden" name="on" value="0"><button class="wb-link" aria-label="Take out {{ post.called }}">Take out</button></form></div>
+    {% endfor %}<p class="wb-muted" data-empty{% if kept %} hidden{% endif %}>Nothing kept. Press S on a post, or use its ⋯ menu.</p>
+  </section>
+</div></div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

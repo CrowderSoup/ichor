@@ -1,0 +1,11 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}{{ who }}{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="rd" data-reader data-write="{% url 'site_admin:post_create' %}"{% if sends_webmentions %} data-tells{% endif %}><div>{% include "site_admin/reader/_tabs.html" %}
+  <header class="wb-head"><h1>{{ who }}</h1><p>{{ post_count }} since {{ from_day|date:"F j" }}. <a href="{{ site_url }}" target="_blank" rel="noopener noreferrer">Open the site ↗</a></p></header>
+  {% include "site_admin/reader/_posts.html" %}
+</div></div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

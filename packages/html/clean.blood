@@ -1,0 +1,189 @@
+/// The text of someone else's post, made safe to show here. Nothing is passed through: every tag and
+/// attribute in the result is written by this file, and it only knows the ones below.
+namespace html
+
+pub struct Cleaned {
+    html: str
+    /// Only the words.
+    text: str
+    words: i64
+    /// The first picture that is big enough to be one.
+    photo: str
+    alt: str
+    /// 0 when the post doesn't say.
+    width: i64
+    height: i64
+    /// Whether it only says that someone watched, played, liked or reposted something.
+    is_passing: bool
+}
+
+const KEPT: [str; 25] = ["p", "a", "em", "strong", "b", "i", "s", "del", "ins", "sup", "sub", "blockquote", "ul", "ol", "li", "code", "pre", "br", "hr", "img", "figure", "figcaption", "kbd", "mark", "cite"]
+const TABLES: [str; 6] = ["table", "thead", "tbody", "tr", "th", "td"]
+const DROPPED: [str; 17] = ["script", "style", "template", "noscript", "form", "button", "input", "select", "textarea", "svg", "math", "object", "embed", "canvas", "nav", "head", "title"]
+const HIDDEN: [str; 5] = ["visually-hidden", "sr-only", "screen-reader-text", "visuallyhidden", "u-hidden"]
+/// Microformats of a post that is about something else and says little itself.
+const OF: [str; 7] = ["u-like-of", "u-repost-of", "u-listen-of", "u-watch-of", "u-play-of", "u-read-of", "u-ate-of"]
+const DEEPEST: u64 = 80
+
+priv fn number_in(s: Option<str>) -> i64 {
+    let t: str = (s ?? "").trim()
+    std.num.parse_i64(if t.ends_with("px") { dtl.sub(t, 0, t.len() - 2) } else { t }) ?? 0
+}
+
+priv fn is_link(url: str) -> bool { is_web(url) || url.lower().starts_with("mailto:") }
+
+/// Whether there is anything to see in some HTML that was written here.
+priv fn is_nothing(s: str) -> bool { s.replace("<br>", "").trim().len() == 0 }
+
+priv fn has_block(d: Doc, id: u64) -> bool {
+    for k in d.nodes[id].kids { if has(BLOCKS, d.nodes[k].tag) || d.nodes[k].tag == "li" || has_block(d, k) { return true } }
+    false
+}
+
+priv fn Cleaned.say(mut c: Cleaned, s: str) { c.text.push(s) }
+
+priv fn outside(url: str, label: str) -> str { "<a href=\"${dtl.escape(url)}\" target=\"_blank\" rel=\"noopener noreferrer\">$label</a>" }
+
+priv fn picture(d: Doc, id: u64, base: str, mut c: Cleaned) -> str {
+    let alt: str = (d.attr(id, "alt") ?? "").trim()
+    let source: str = ""
+    for name in ["src", "data-src", "data-lazy-src", "data-original"] {
+        let s: str = (d.attr(id, name) ?? "").trim()
+        if s.len() == 0 || s.starts_with("data:") { continue }
+        if source.len() == 0 || name != "src" { source = join_url(base, s) }
+    }
+    let w = number_in(d.attr(id, "width"))
+    let h = number_in(d.attr(id, "height"))
+    let small = (w > 0 && w <= 40) || (h > 0 && h <= 40)
+    for k in d.nodes[id].classes { if k.contains("emoji") || k.contains("smiley") || k.contains("avatar") { small = true } }
+    if small {
+        // Drawn emoji say in words what they are. Pictures that only count who reads don't.
+        if dtl.chars(alt).len() > 4 { return "" }
+        c.say(alt)
+        return dtl.escape(alt)
+    }
+    if !is_web(source) { return "" }
+    if c.photo.len() == 0 {
+        c.photo = source.clone()
+        c.alt = alt.clone()
+        c.width = w
+        c.height = h
+    }
+    "<img src=\"${dtl.escape(source)}\" alt=\"${dtl.escape(alt)}\"${if w > 0 && h > 0 { " width=\"$w\" height=\"$h\"" } else { "" }} loading=\"lazy\" referrerpolicy=\"no-referrer\">"
+}
+
+priv fn write_kids(d: Doc, id: u64, base: str, title: str, depth: u64, mut c: Cleaned) -> str {
+    let out: str = ""
+    for k in d.nodes[id].kids { out.push(write_clean(d, k, base, title, depth + 1, mut c)) }
+    out
+}
+
+priv fn write_clean(d: Doc, id: u64, base: str, title: str, depth: u64, mut c: Cleaned) -> str {
+    let tag = d.nodes[id].tag.clone()
+    if tag.len() == 0 {
+        c.say(d.nodes[id].text)
+        return dtl.escape(d.nodes[id].text)
+    }
+    if depth > DEEPEST || has(DROPPED, tag) || d.attr(id, "hidden").is_some() { return "" }
+    for k in d.nodes[id].classes {
+        if has(HIDDEN, k) { return "" }
+        if has(OF, k) { c.is_passing = true }
+    }
+    // When someone only says what they watched, what else there is to know about it is one click away.
+    if tag == "details" && c.is_passing { return "" }
+    if (d.attr(id, "style") ?? "").lower().replace(" ", "").contains("display:none") { return "" }
+    match tag {
+        "img" => return picture(d, id, base, mut c),
+        "br" => {
+            c.say(" ")
+            return "<br>"
+        }
+        "hr" => return "<hr>",
+        "video" | "audio" | "iframe" => {
+            let source = d.attr(id, "src") ?? d.attr(id, "data-src") ?? ""
+            for k in d.children(id) { if source.len() == 0 && d.nodes[k].tag == "source" { source = d.attr(k, "src") ?? "" } }
+            let url = join_url(base, source)
+            if source.len() == 0 || !is_web(url) { return "" }
+            return "<p>${outside(url, if tag == "video" { "Watch the video" } else if tag == "audio" { "Listen to it" } else { "See what's embedded here, on ${dtl.escape(split_url(url).host())}" })}</p>"
+        }
+        _ => {}
+    }
+    // Labels that belong to a control which isn't here.
+    if tag == "span" || tag == "summary" || tag == "details" || tag == "figcaption" || tag == "a" {
+        let said: str = ""
+        if tag == "details" { if d.child(id, ["summary"]) is .Some(k) { said = d.raw_text(k).trim() } } else if d.nodes[id].kids.len() <= 2 { said = d.raw_text(id).trim() }
+        if said == "ALT" || (tag == "a" && (said == "#" || said == "¶" || said == "§" || said == "🔗")) { return "" }
+    }
+    let level: u64 = match tag { "h1" | "h2" => 4, "h3" => 5, "h4" | "h5" | "h6" => 6, _ => 0 }
+    // Some repeat their title above the text.
+    if level > 0 && c.text.trim().len() == 0 && title.len() > 0 && squeeze(d.raw_text(id)).lower() == title.lower() { return "" }
+    if level > 0 || has(BLOCKS, tag) || tag == "li" || tag == "td" || tag == "th" || tag == "tr" { c.say(" ") }
+    if tag == "pre" {
+        let raw = d.raw_text(id)
+        c.say(raw)
+        c.say(" ")
+        return if raw.trim().len() == 0 { "" } else { "<pre><code>${dtl.escape(raw)}</code></pre>" }
+    }
+    let inner = write_kids(d, id, base, title, depth, mut c)
+    if level > 0 || has(BLOCKS, tag) || tag == "li" || tag == "td" || tag == "th" { c.say(" ") }
+    if level > 0 { return if is_nothing(inner) { "" } else { "<h$level>$inner</h$level>" } }
+    if tag == "a" {
+        let href: str = (d.attr(id, "href") ?? "").trim()
+        let url = join_url(base, href)
+        return if href.len() == 0 || !is_link(url) || is_nothing(inner) { inner } else { outside(url, inner) }
+    }
+    if has(TABLES, tag) { return if tag == "table" && is_nothing(inner) { "" } else { "<$tag>$inner</$tag>" } }
+    if has(KEPT, tag) { return if is_nothing(inner) { "" } else { "<$tag>$inner</$tag>" } }
+    if tag == "summary" || tag == "dt" { return if is_nothing(inner) { "" } else { "<p><b>$inner</b></p>" } }
+    // A box with only words in it is a paragraph. Other boxes fall away.
+    if (tag == "div" || tag == "section" || tag == "article" || tag == "dd" || tag == "address" || tag == "center") && !has_block(d, id) && !is_nothing(inner) { return "<p>$inner</p>" }
+    inner
+}
+
+/// `title` is the post's, which some sites have in the text again.
+pub fn clean_post(source: str, base: str, title: str) -> Cleaned {
+    let d = parse(if source.contains("<") { source.clone() } else { from_plain(decode(source)) })
+    let c = Cleaned { html: "", text: "", words: 0, photo: "", alt: "", width: 0, height: 0, is_passing: false }
+    let out: str = write_kids(d, 0, base, title, 0, mut c).trim()
+    while out.contains("<br><br><br>") { out = out.replace("<br><br><br>", "<br><br>") }
+    while out.starts_with("<br>") { out = dtl.sub(out, 4, out.len()).trim() }
+    // Words that stand in nothing.
+    if out.len() > 0 && !has_block(d, 0) { out = "<p>$out</p>" }
+    c.html = out
+    c.text = squeeze(c.text)
+    c.words = dtl.words_of(c.text).len().to_i64()
+    c
+}
+
+priv fn big(b: [u8], at: u64) -> i64 { b[at].to_i64() * 256 + b[at + 1].to_i64() }
+
+priv fn little(b: [u8], at: u64) -> i64 { b[at + 1].to_i64() * 256 + b[at].to_i64() }
+
+/// How wide and tall a picture is, from the start of its file: PNG, GIF, JPEG or WebP.
+pub fn picture_size(b: [u8]) -> Option<(i64, i64)> {
+    if b.len() < 30 { return .None }
+    if b[0] == 0x89 && b[1] == 'P' { return .Some((big(b, 18), big(b, 22))) }
+    if b[0] == 'G' && b[1] == 'I' { return .Some((little(b, 6), little(b, 8))) }
+    if b[0] == 'R' && b[8] == 'W' && b[12] == 'V' {
+        if b[15] == 'X' { return .Some((little(b, 24) + b[26].to_i64() * 65536 + 1, little(b, 27) + b[29].to_i64() * 65536 + 1)) }
+        if b[15] == ' ' { return .Some((little(b, 26) % 16384, little(b, 28) % 16384)) }
+        if b[15] == 'L' {
+            let bits = little(b, 21) + little(b, 23) * 65536
+            return .Some((bits % 16384 + 1, bits / 16384 % 16384 + 1))
+        }
+        return .None
+    }
+    if b[0] != 0xFF || b[1] != 0xD8 { return .None }
+    let i: u64 = 2
+    while i + 9 < b.len() {
+        if b[i] != 0xFF { return .None }
+        let kind = b[i + 1]
+        if kind == 0xFF {
+            i += 1
+            continue
+        }
+        if kind >= 0xC0 && kind <= 0xCF && kind != 0xC4 && kind != 0xC8 && kind != 0xCC { return .Some((big(b, i + 7), big(b, i + 5))) }
+        i += 2 + big(b, i + 2).to_u64()
+    }
+    .None
+}

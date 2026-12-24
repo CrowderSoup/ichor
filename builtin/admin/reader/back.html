@@ -1,0 +1,12 @@
+{% extends "site_admin/base.html" %}
+{% load static %}
+{% block title %}Welcome back{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="rd" data-reader><div>{% include "site_admin/reader/_tabs.html" %}
+  <header class="rd-day"><h1>Welcome back</h1><p>You last read on {{ read_at|date:"F j" }}. {{ post_count }} from {{ person_count }} came out since. You don't have to read them.</p><div class="wb-bar"><a class="wb-btn wb-hot" href="{{ latest_url }}">Start with the newest edition</a></div></header>
+  {% if picks %}<section class="rd-part rd-list"><h2>If you read a few things</h2>{% for post in picks %}<div class="wb-row rd-item"{% include "site_admin/reader/_data.html" %}>{% include "site_admin/reader/_face.html" with photo=post.face initial=post.initial size="" %}<div class="wb-grow"><a class="rd-t" href="{{ post.url }}" target="_blank" rel="noopener noreferrer">{{ post.title }}</a><p class="wb-mono">{{ post.who }}{% if post.published %} · {{ post.published|date:"M j" }}{% endif %} · {{ post.minutes }} min</p></div><button type="button" class="wb-btn wb-ghost wb-sm" data-do="keep">Keep</button></div>{% endfor %}</section>{% endif %}
+  <section class="rd-part rd-list"><h2>What everyone's been up to</h2>{% for person in people %}<div class="wb-row">{% include "site_admin/reader/_face.html" with photo=person.face initial=person.initial size="" %}<div class="wb-grow"><h3>{{ person.who }}</h3><p class="wb-mono">{{ person.said }}</p></div><a class="wb-link" href="/admin/reader/from/{{ person.feed_id }}/?since={{ since }}" aria-label="Catch up with {{ person.who }}">Catch up</a></div>{% endfor %}</section>
+</div></div>
+{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/reader.js' %}"></script>{% endblock %}

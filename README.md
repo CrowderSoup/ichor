@@ -47,6 +47,11 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   which saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
   lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
   a project's logo can be an SVG, and is served so that nothing in it runs.
+- The reader, in the admin: follow blogs by their address (RSS, Atom, JSON Feed, or a page with h-entry markup) and get one
+  edition a day of what they wrote, long reads first. It ends, and nothing counts what you didn't read. A like, reply,
+  repost or bookmark there is a post on your site. Sites are asked about once an hour, posts are kept for 90 days, and
+  those you keep stay. Lists come in and go out as OPML. What others wrote is rebuilt from a short list of tags before it is
+  shown, but its pictures are loaded from where they are.
 - Starting a project from its repo on GitHub, or on a Forgejo when `FORGEJO_URL` is set.
 - The comment form, when `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY` are set.
 

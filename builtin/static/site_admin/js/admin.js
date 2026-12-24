@@ -49,6 +49,8 @@
     if (!type.includes("application/json")) throw new Error(`Status ${response.status}`);
     return { ok: response.ok, ...(await response.json()) };
   };
+  // For the scripts of single pages
+  window.siteAdmin = { send, pushToast, broken: () => broken() };
   const countWaiting = (answer) => {
     if (answer.waiting === undefined) return;
     document.querySelectorAll("[data-waiting]").forEach((count) => {

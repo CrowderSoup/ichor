@@ -39,6 +39,7 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
         "find" => .Some(find_anything(req)?),
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
+        "reader" => reader_section(req, at)?,
         "projects" => projects_section(req, at)?,
         "goals" => goals_section(req, at)?,
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
@@ -109,14 +110,15 @@ pub fn say(req: artery.Request, mut res: artery.Response, level: str, text: str)
 // --- The frame ------------------------------------------------------------------------------
 
 /// (key, label, whether it is below the line)
-const PLACES: [(str, str, bool); 8] = [
-    ("today", "Today", false), ("inbox", "Inbox", false), ("content", "Content", false), ("projects", "Projects", false), ("goals", "Goals", false),
+const PLACES: [(str, str, bool); 9] = [
+    ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false), ("projects", "Projects", false), ("goals", "Goals", false),
     ("numbers", "Numbers", false), ("connections", "Connections", true), ("site", "Site", true),
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 22] = [
+const TABS: [(str, str, str, bool); 25] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
+    ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
     ("projects", "Projects", "/admin/projects/", false), ("goals", "Goals", "/admin/goals/", false),
     ("numbers", "Numbers", "/admin/numbers/", false), ("numbers", "Bots", "/admin/numbers/bots/", true),

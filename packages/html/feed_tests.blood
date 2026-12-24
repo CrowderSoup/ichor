@@ -1,0 +1,56 @@
+namespace html
+
+test "times are read the ways feeds write them" {
+    assert read_time("Wed, 23 Dec 2026 05:12:07 +0100") == "2026-12-23T05:12:07+01:00"
+    assert read_time("Wed, 23 Dec 2026 05:12 EST") == "2026-12-23T05:12:00-05:00"
+    assert read_time("3 Jan 26 5:12:07 GMT") == "2026-01-03T05:12:07+00:00"
+    assert read_time("2026-12-23T05:12:07-07:00") == "2026-12-23T05:12:07-07:00"
+    assert read_time("2026-12-23") == "2026-12-23T00:00:00+00:00"
+    for bad in ["", "soon", "Wed, 99 Dec 2026 05:12:00 GMT", "0001-01-01T00:00:00Z", "a b c d e", "1 2 3 4"] { assert read_time(bad) == "" }
+}
+
+test "Atom says which text is markup" {
+    let f = read_feed("<?xml version='1.0'?><feed xmlns='x' xml:base='https://a.example/b/'><title>T &amp;amp; U</title><author><name>Ann</name></author><entry><id>tag:1</id><title type='html'>a &amp;lt;b&amp;gt;</title><link rel='alternate' href='c'/><updated>2026-12-23T01:00:00Z</updated><summary>one < two</summary></entry><entry><id>2</id><link href='d'/><content type='xhtml'><div xmlns='y'><p>x<br/>y</p></div></content></entry></feed>", "https://a.example/f")
+    let .Some(feed) = f else { return }
+    assert feed.author == "Ann"
+    assert feed.posts.len() == 2
+    assert feed.posts[0].url == "https://a.example/b/c"
+    assert feed.posts[0].is_part
+    assert clean_post(feed.posts[1].html, "https://a.example/", "").html == "<p>x<br>y</p>"
+}
+
+test "what is no feed is none" { for x in ["", "{", "[]", "{\"a\":1}", "<html><rss>", "<!doctype html><feed>", "hello <rss", "<rss></rss>", "<?xml"] { assert read_feed(x, "https://a.example/").is_none() } }
+
+test "nothing in a post can run or reach out" {
+    let bad = [
+        "<script>x</script>", "<SCRIPT SRC=//e.example/x.js></SCRIPT>", "<img src=x onerror=alert(1)>", "<a href=' java\nscript:alert(1)'>x</a>", "<a href='JAVASCRIPT:x'>x</a>", "<a href='vbscript:x'>x</a>", "<svg/onload=x>",
+        "<iframe srcdoc='<script>x</script>'></iframe>", "<iframe src='javascript:x'></iframe>", "<p style='background:url(//e.example)'>x</p>", "<object data=x></object>", "<base href='//e.example/'>", "<meta http-equiv=refresh content='0;x'>",
+        "<link rel=stylesheet href=x>", "<form action=x><button>x</button></form>", "<img src='data:image/svg+xml,x'>", "<video src='javascript:x'></video>", "<math><mtext><script>x</script></mtext></math>", "<noscript><img src=x></noscript>", "<x-y onclick=z>x</x-y>",
+        "<p title='\"><script>x</script>'>x</p>", "<img alt='\"><script>x</script>' src='/a.png'>", "<a href='/\"onclick=\"x'>x</a>", "<!--><script>x</script>-->", "<![CDATA[<script>x</script>]]>", "<textarea><script>x</script></textarea>",
+    ]
+    for b in bad {
+        let s: str = clean_post(b, "https://a.example/", "").html.lower()
+        for what in ["<script", "<svg", "<iframe", "<form", "<object", "<base", "<meta", "<link", "<style", "style=", "\"javascript:", "\"data:", "\"vbscript:", "\" onerror", "\" onclick", "\"onclick", "<x-y"] { assert !s.contains(what) }
+    }
+}
+
+test "a very deep page is only cut" {
+    let deep: str = ""
+    for _ in 0..3000 { deep.push("<div>") }
+    deep.push("x")
+    assert clean_post(deep, "https://a.example/", "").words <= 1
+}
+
+test "a post is tidied" {
+    let c = clean_post("<h1>Same  Title</h1><div>One <b>two</b></div><p></p><div><p>three</p></div><details><summary>ALT</summary>w</details><h2 id=x>Four <a href=#x>#</a></h2>", "https://a.example/", "Same title")
+    assert c.html == "<p>One <b>two</b></p><p>three</p><h4>Four </h4>"
+    assert c.words == 4
+    assert clean_post("a\n\nb &amp; c", "https://a.example/", "").html == "<p>a</p><p>b &amp; c</p>"
+    assert clean_post("<span class='u-listen-of'>Heard it</span>", "https://a.example/", "").is_passing
+}
+
+test "sizes of pictures" {
+    assert picture_size(b"\x89PNG\x0D\x0A\x1A\x0A\x00\x00\x00\x0DIHDR\x00\x00\x04\xB0\x00\x00\x02\xBC\x08\x02\x00\x00\x00\x00\x00\x00") == .Some((1200, 700))
+    assert picture_size(b"\xFF\xD8\xFF\xE0\x00\x04\x00\x00\xFF\xC0\x00\x11\x08\x02\xBC\x04\xB0\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") == .Some((1200, 700))
+    assert picture_size(b"\xFF\xD8\xFF\xE0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00").is_none()
+}

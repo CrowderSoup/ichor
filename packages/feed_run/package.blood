@@ -1,0 +1,6 @@
+/// Reads a feed or a page from a file, for looking at what the reader makes of it.
+Package {
+    name: "feed_run"
+    entry: "feed_run.main"
+    deps: [Dep { name: "dtl" }, Dep { name: "html" }]
+}
