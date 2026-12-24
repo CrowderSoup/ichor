@@ -10,3 +10,9 @@ function addCopy(box, text) {
 	box.append(copy);
 }
 for (const box of document.querySelectorAll("[data-code]")) addCopy(box, box.querySelector("code").textContent.trim());
+for (const pre of document.querySelectorAll(".e-content:not([data-prose]) pre")) {
+	const box = Object.assign(document.createElement("div"), { className: "code" });
+	pre.replaceWith(box);
+	box.append(pre);
+	addCopy(box, pre.textContent.trim());
+}

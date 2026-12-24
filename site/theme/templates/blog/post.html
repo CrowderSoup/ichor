@@ -1,5 +1,6 @@
 {% extends "base.html" %}{% load theme %}
 {% block title %}{{ post.title|default:post.summary }} · {{ settings.title }}{% endblock %}
+{% block head %}<script src="{% theme_static 'js/copy.js' %}" defer></script>{% endblock %}
 {% block content %}<div class="docs" style="display:block"><article class="h-entry prose">{% if post.title %}<h1 class="p-name">{{ post.title }}</h1>{% endif %}
 <p class="small"><a class="u-url" href="{% url 'post' slug=post.slug %}"><time class="dt-published" datetime="{{ post.published_on|date:"c" }}">{{ post.published_on|date:"F j, Y" }}</time></a></p>
 <div class="e-content">{{ post.html }}</div></article></div>{% endblock %}
