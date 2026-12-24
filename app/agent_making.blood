@@ -90,6 +90,8 @@ priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.Bind
     if !is_new { for x in PROJECT_FIELDS { f.put(x, rows[0].text(if x == "started_on" { "started" } else { x.clone() })) } }
     f.put("slug", slug)
     for x in PROJECT_FIELDS { if x != "slug" && who.has(x) { f.put(x, if x == "description" { dtl.normalize_newlines(who.arg(x)).trim() } else { who.arg(x).trim() }) } }
+    let code = code_problem(who.scopes, if is_new { "" } else { rows[0].text("description") }, f.of("description"))
+    if code.len() > 0 { fail Refused { message: code } }
     let names: Vec<str> = []
     if who.has("stack") { for x in who.items("stack") { names.push(who.h.str_of(x).replace(",", " ")) } }
     else if !is_new {

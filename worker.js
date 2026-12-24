@@ -5,6 +5,7 @@ import app from "./build/worker.js";
 import { FOR, guard, isForAnyone, keepFor } from "./edge.js";
 import { isPublic } from "./public_address.js";
 import { readAhead } from "./read_ahead.js";
+import { bounded } from "./size.js";
 import { isCounted, visitOf } from "./visit.js";
 
 const MAX_BYTES = 2_000_000;
@@ -49,6 +50,8 @@ globalThis.fetch = async (input, init = {}) => {
 		if ([301, 302, 303, 307, 308].includes(response.status) && to) {
 			await response.body?.cancel();
 			const next = new URL(to, url);
+			// What is in a form is for the site that was asked. Only the same one, now with https, gets it too.
+			if (body && response.status >= 307 && next.origin !== url.origin && !(next.hostname === url.hostname && next.protocol === "https:")) throw new Error("refused: the answer sends a form to another site");
 			if (next.origin !== url.origin) headers.delete("authorization");
 			if (response.status < 307 && method !== "GET") {
 				method = "GET";
@@ -109,7 +112,8 @@ async function work(env, ctx, { most, spare = false }) {
 			const db = await readAhead(request, env);
 			const response = await app.fetch(request, db.env, ctx);
 			changed ||= db.changed();
-			if (response.status !== 200 || (await response.text()) !== "more") return;
+			// One piece that fails says nothing about the next.
+			if (response.status === 200 && (await response.text()) !== "more") return;
 		}
 	} finally {
 		if (changed) purge(ctx);
@@ -145,6 +149,8 @@ async function answer(request, env, ctx) {
 	if (path.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
 	// Whoever pretends to be the one in front only goes uncounted.
 	const front = request.headers.get(FOR);
+	request = await bounded(request, env);
+	if (!request) return new Response("That is too large.\n", { status: 413 });
 	const anyone = isForAnyone(request);
 	const db = await readAhead(request, env, { page: request.method === "GET" && !/^\/(static|media|theme-files|healthz)(\/|$)/.test(path), anyone });
 	const response = await app.fetch(request, db.env, ctx);

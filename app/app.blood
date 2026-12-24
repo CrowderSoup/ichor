@@ -102,6 +102,7 @@ priv fn broken(reason: str) -> artery.Response {
 
 priv fn cached(content_type: str, body: str, seconds: u64) -> artery.Response {
     let res = artery.Response.text(200, body)
+    res.headers.set("access-control-allow-origin", "*")
     res.headers.set("content-type", content_type)
     res.headers.set("cache-control", "public, max-age=$seconds")
     res
@@ -143,10 +144,11 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         return res
     }
     if path.starts_with("/media/") {
-        let res = Files.serve(req, artery.url_decode(dtl.sub(path, 1, path.len()), false))?
+        let key = artery.url_decode(dtl.sub(path, 1, path.len()), false)
+        let res = Files.serve(req, key)?
         res.headers.set("x-content-type-options", "nosniff")
-        // An SVG opened by itself is a page, and this one could have scripts in it.
-        if path.lower().ends_with(".svg") { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
+        // An SVG opened by itself is a page, and this one could have scripts in it. So could whatever isn't known.
+        if !is_inert(content_type(key)) { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
         return res
     }
     if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
@@ -186,7 +188,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     if one_part(path, "/blog/post/", "/") is .Some(slug) { return a_post(req, mut c, slug)? }
     if one_part(path, "/blog/post/", "") is .Some(slug) { return a_post(req, mut c, slug)? }
     if one_part(path, "/blog/tag/", "") is .Some(tag) {
-        let rows = Db.query("SELECT 1 AS n FROM tags WHERE tag = ?", [text(tag)])?
+        let rows = Db.query("SELECT 1 AS n FROM tags t WHERE t.tag = ? AND $TAG_IS_OUT LIMIT 1", [text(tag)])?
         if rows.len() > 0 { return moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") }
     }
     // Django adds a missing last slash when that address exists.
@@ -218,6 +220,17 @@ priv fn one_part(path: str, before: str, after: str) -> Option<str> {
     if !path.starts_with(before) || !path.ends_with(after) || path.len() <= before.len() + after.len() { return .None }
     let part = dtl.sub(path, before.len(), path.len() - after.len())
     if part.contains("/") { .None } else { .Some(part) }
+}
+
+/// Whether a kind of file can't run anything when a browser opens it by itself.
+priv fn is_inert(kind: str) -> bool {
+    if kind.starts_with("image/") { return kind != "image/svg+xml" }
+    kind.starts_with("audio/") || kind.starts_with("video/") || kind.starts_with("text/plain") || kind.starts_with("text/csv") || kind == "application/pdf" || kind == "application/zip" || kind == "application/epub+zip"
+}
+
+test "only files that can't be pages are shown without a sandbox" {
+    for x in ["a.jpg", "a.PNG", "a.mp4", "a.pdf", "a.txt", "a.zip"] { assert is_inert(content_type(x)) }
+    for x in ["a.svg", "a.SVG", "a.html", "a.xml", "a.gpx", "a.js", "a", "a.svg/", "a.unknown"] { assert !is_inert(content_type(x)) }
 }
 
 pub fn content_type(path: str) -> str {
@@ -269,5 +282,7 @@ priv fn theme_static(req: artery.Request, rest: str) -> artery.Response needs { 
     let res = Files.serve(req, blob_key(rows[0].text("sha")))?
     res.headers.set("cache-control", "public, max-age=31536000, immutable")
     res.headers.set("content-type", content_type(name))
+    // A preview has no origin of its own (as_preview), and a font needs this then.
+    res.headers.set("access-control-allow-origin", "*")
     res
 }

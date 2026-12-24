@@ -158,6 +158,8 @@ priv fn tool_upsert_page(req: artery.Request, who: Caller) -> str needs { Db, Fi
     if title.len() == 0 { fail Refused { message: "title must not be empty." } }
     if dtl.chars(title).len() > 512 { fail Refused { message: "title must be at most 512 characters." } }
     let content: str = if who.has("content") { dtl.normalize_newlines(who.arg("content")) } else { rows[0].text("content") }
+    let code = code_problem(who.scopes, if is_new { "" } else { rows[0].text("content") }, content)
+    if code.len() > 0 { fail Refused { message: code } }
     let gallery: bool = if who.has("is_gallery") { true_at(who.h, who.args, "is_gallery") } else { !is_new && rows[0].int("is_gallery") == 1 }
     let changed: Vec<str> = []
     if is_new || rows[0].text("title") != title { changed.push("title") }

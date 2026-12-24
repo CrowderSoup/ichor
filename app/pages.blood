@@ -28,6 +28,9 @@ priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
     res.headers.set("x-ichor-uncounted", "1")
     res.headers.set("cache-control", "private, no-store")
     res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
+    // Whoever has a token for drafts or themes wrote this, and it is the owner who opens it. In a sandbox its
+    // scripts still run, but as another site: they can't read the admin or send its forms.
+    res.headers.set("content-security-policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
     res
 }
 
@@ -543,7 +546,9 @@ pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
         let slug = row.text("slug")
         urls.push(if c.has_moved(slug) { "${c.origin}/$slug/" } else { "${c.origin}/page/$slug/" })
     }
-    for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE", [])? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
+    // A kind that is hidden is only for who has the link.
+    let kinds = listing(visible_kinds(c), [])
+    for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${kinds.0}", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
     if c.is_on("project") { for row in Db.query("SELECT slug FROM projects WHERE is_public = 1", [])? { urls.push("${c.origin}/projects/${row.text("slug")}/") } }
     urls.sort()
     let out: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
@@ -562,11 +567,14 @@ pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
 }
 
 /// /blog/tags/suggest/?q=: tags that contain some text, most used first.
+/// A tag that only drafts have would tell what they are about.
+pub const TAG_IS_OUT: str = "EXISTS (SELECT 1 FROM post_tags x JOIN posts p ON p.id = x.post_id LEFT JOIN projects pr ON pr.id = p.project_id WHERE x.tag_id = t.id AND $LIVE)"
+
 pub fn suggest_tags(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
     let q: str = c.param("q").trim()
     let names: Vec<str> = []
     if q.len() > 0 {
-        for row in Db.query("SELECT t.tag, COUNT(pt.post_id) AS n FROM tags t LEFT JOIN post_tags pt ON pt.tag_id = t.id WHERE instr(lower(t.tag), lower(?)) > 0 GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC LIMIT 8", [text(q)])? { names.push(row.text("tag")) }
+        for row in Db.query("SELECT t.tag, COUNT(pt.post_id) AS n FROM tags t LEFT JOIN post_tags pt ON pt.tag_id = t.id WHERE instr(lower(t.tag), lower(?)) > 0 AND ${if c.staff { "1" } else { TAG_IS_OUT }} GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC LIMIT 8", [text(q)])? { names.push(row.text("tag")) }
     }
     let shown: Vec<str> = []
     for n in names { shown.push(dtl.json_string(n)) }

@@ -97,11 +97,20 @@ priv fn Doc.open_one(d: Doc, at: u64, names: [str], walls: [str]) -> Option<u64>
     .None
 }
 
+/// More than any real page has. Strangers choose what is read here, and each of these would otherwise take
+/// time or memory that grows much faster than their page.
+pub const MOST_NODES: u64 = 60000
+pub const MOST_ATTRS: u64 = 100
+const DEEPEST_NODE: u64 = 256
+
+/// What is past the most nodes is left out, and what is nested deeper than the deepest is put beside instead.
 pub fn parse(s: str) -> Doc {
     let d = Doc { nodes: [Node { tag: "#", attrs: [], text: "", kids: [], parent: 0, classes: [] }] }
     let at: u64 = 0
     let i: u64 = 0
-    while i < s.len() {
+    let deep: Vec<u64> = [0]
+    while i < s.len() && d.nodes.len() < MOST_NODES {
+        while deep.len() < d.nodes.len() { deep.push(deep[d.nodes[deep.len()].parent] + 1) }
         let open = (try s.find_from("<", i)).ok() ?? s.len()
         // A < that starts no tag is text.
         let end = open
@@ -113,12 +122,27 @@ pub fn parse(s: str) -> Doc {
         let c = s.byte(i)
         if c == '!' || c == '?' {
             let comment = std.text.matches_at(s, i, "!--")
+            // <!--> and <!---> are over at once.
+            for x in ["!-->", "!--->"] {
+                if std.text.matches_at(s, i, x) {
+                    i += x.len()
+                    comment = false
+                    break
+                }
+            }
+            if s.byte(i - 1) == '>' && s.byte(i - 2) == '-' { continue }
             let close = (try s.find_from(if comment { "-->" } else { ">" }, i + (if comment { 3 } else { 0 }))).ok() ?? s.len()
             i = std.num.min(close + (if comment { 3 } else { 1 }), s.len())
             continue
         }
         let closing = c == '/'
         if closing { i += 1 }
+        // Browsers take a </ without a name for a comment, up to the first >.
+        if closing && !(i < s.len() && is_letter(s.byte(i))) {
+            let close = (try s.find_from(">", i)).ok() ?? s.len()
+            i = std.num.min(close + 1, s.len())
+            continue
+        }
         let from = i
         while i < s.len() && !is_space(s.byte(i)) && s.byte(i) != '>' && s.byte(i) != '/' { i += 1 }
         let tag: str = dtl.sub(s, from, i).lower()
@@ -160,7 +184,7 @@ pub fn parse(s: str) -> Doc {
             i = std.num.min(close + 1, s.len())
             continue
         }
-        at = id
+        if deep[at] < DEEPEST_NODE { at = id }
     }
     d
 }
@@ -199,7 +223,7 @@ priv fn read_attrs(s: str, mut i: u64) -> Vec<(str, str)> {
                 value = decode(dtl.sub(s, begin, i))
             }
         }
-        let known = false
+        let known = out.len() >= MOST_ATTRS
         for a in out { if a.0 == name { known = true } }
         if !known { out.push((name, value)) }
     }
@@ -240,4 +264,24 @@ pub fn Doc.links(d: Doc, rel: str) -> Vec<str> {
         if d.has_rel(i, rel) { if d.attr(i, "href") is .Some(h) { out.push(h) } }
     }
     out
+}
+
+test "what browsers take for a comment is one here too" {
+    for s in ["</1 a=\"><img src=x>\">", "<!--><img src=x> -->", "<!---><img src=x> -->", "</ a='><img src=x>'>"] {
+        let d = parse(s)
+        let seen = false
+        for n in d.nodes { if n.tag == "img" { seen = true } }
+        assert seen
+    }
+    let d = parse("<!-- <img src=x> --><p>a</p>")
+    for n in d.nodes { assert n.tag != "img" }
+}
+
+test "a page made to be slow isn't" {
+    let _ = parse("${"<b>".repeat(100000)}${"</x>".repeat(100000)}")
+    let names: Vec<str> = []
+    for i in 0..60000u64 { names.push("a$i") }
+    let d = parse("<a ${std.text.join(names, " ")}>x</a>")
+    assert d.nodes[1].attrs.len() == MOST_ATTRS
+    assert parse("<b>".repeat(200000)).nodes.len() <= MOST_NODES + 1
 }

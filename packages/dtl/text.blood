@@ -175,18 +175,25 @@ priv fn unaccent(c: u32) -> str {
 /// Removes tags, as `striptags` and the feed do. It isn't a sanitizer.
 pub fn strip_tags(s: str) -> str {
     let out: str = ""
+    let ends = true
+    let tries: u64 = 0
     let i: u64 = 0
     while i < s.len() {
         if s.byte(i) == '<' && i + 1 < s.len() {
             let n = s.byte(i + 1)
             let opens = (n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || n == '/' || n == '!' || n == '?'
             if opens {
+                // Without a > in the rest, no tag there ends. Looking again for each would take forever.
+                if !ends { out.push(s[i..s.len()]); return out }
                 let comment = i + 4 <= s.len() && s.byte(i + 1) == '!' && s.byte(i + 2) == '-' && s.byte(i + 3) == '-'
                 let found = if comment { (try s.find_from("-->", i + 4)).ok() } else { html_tag_end(s, i) }
                 if found is .Some(end) {
                     i = end + (if comment { 3 } else { 0 })
                     continue
                 }
+                // An open quote or comment can hide the > for this one alone.
+                tries += 1
+                if tries > 200 { ends = false }
             }
         }
         let next = i + 1

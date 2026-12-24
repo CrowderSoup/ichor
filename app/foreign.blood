@@ -284,7 +284,7 @@ const HARMLESS: [str; 19] = ["", "p", "br", "hr", "ul", "ol", "li", "strong", "e
 /// Whether the page made of some Markdown has nothing but text, formatting and links to the web.
 priv fn is_harmless(source: str) -> bool {
     let page = markdown(source)
-    if page.contains("<!") || page.contains("<?") { return false }
+    if !is_plainly_written(page) { return false }
     let doc = html.parse(page)
     for i in 1..doc.nodes.len() {
         let tag = doc.nodes[i].tag.clone()
@@ -297,6 +297,41 @@ priv fn is_harmless(source: str) -> bool {
     true
 }
 
+/// Whether every `<` begins a tag that is written in the one plain way that Markdown writes them. Whatever a
+/// browser could read in another way than `html.parse` is no longer a question then.
+priv fn is_plainly_written(page: str) -> bool {
+    let word: fn(u8) -> bool = { b => b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' }
+    let i: u64 = 0
+    while i < page.len() {
+        if page.byte(i) != '<' {
+            i += 1
+            continue
+        }
+        i += 1
+        let closing = i < page.len() && page.byte(i) == '/'
+        if closing { i += 1 }
+        let from = i
+        while i < page.len() && word(page.byte(i)) { i += 1 }
+        if i == from || !HARMLESS.to_vec().contains(dtl.sub(page, from, i)) { return false }
+        while !closing && i + 1 < page.len() && page.byte(i) == ' ' && page.byte(i + 1) != '/' {
+            i += 1
+            let name = i
+            while i < page.len() && word(page.byte(i)) { i += 1 }
+            if i == name || i + 1 >= page.len() || page.byte(i) != '=' || page.byte(i + 1) != '"' { return false }
+            i += 2
+            while i < page.len() && page.byte(i) != '"' {
+                if page.byte(i) == '<' || page.byte(i) == '>' { return false }
+                i += 1
+            }
+            i += 1
+        }
+        if !closing && i + 1 < page.len() && page.byte(i) == ' ' { i += 2 }
+        if i >= page.len() || page.byte(i) != '>' { return false }
+        i += 1
+    }
+    true
+}
+
 test "hostile Markdown shows as nothing that acts" {
     for bad in [
         "<script>alert(1)</script>", "<<script>script>alert(1)<</script>/script>", "`a\n<img src=x onerror=alert(1)>\n`", "```\n</code></pre><script>alert(1)</script>",
@@ -305,6 +340,7 @@ test "hostile Markdown shows as nothing that acts" {
         "![x](https://tracker.example/pixel.png)", "![x][i]\n\n[i]: https://tracker.example/pixel.png", "!\\[x](https://a.example/b.png)", "<a href=\"https://x.example\" onclick=\"alert(1)\">x</a>",
         "- ```\n  <script>x</script>", "````\n```\n<script>x</script>\n````\n<script>y</script>", "```a`b\n<script>x</script>", "<div\n\nonclick=alert(1)>x</div>", "<!--\n<script>x</script>",
         "[x](https://x.example \"a\\\" onclick=\\\"alert(1)\")", "<img src=x onerror=alert(1)//", "\\<img src=x onerror=alert(1)>", "    <img src=x onerror=alert(1)>", "<svg/onload=alert(1)>",
+        "- a\n\n  ```\n</p></1 a=\"><img src=x onerror=alert(1)>\">", "- a\n\n  ```\n<!--> <img src=x onerror=alert(1)> -->", "- a\n\n  ```\n</ a='><img src=x onerror=alert(1)>'>", "- a\n\n  ```\n<p title='><img src=x onerror=alert(1)>'>x</p>",
     ] {
         let page: str = markdown(safe_markdown(bad, 100000))
         for x in ["<script", "<img", "<iframe", "<svg", "href=\"java", "href=\"data", "<div", "<!--"] { assert !page.contains(x) }
@@ -326,4 +362,112 @@ test "escaped text reads the same" {
     }
     assert markdown_link("a]b", "https://x.example/(1)") == "[a\\]b](https://x.example/%281%29)"
     assert markdown_link("a", "javascript:alert(1)") == "a"
+}
+
+// --- Code in what a token writes --------------------------------------------------------------
+
+/// What HTML may have in a post or page that was written with a token. Nothing here runs a script.
+const HTML_SHOWN: [str; 81] = ["a", "abbr", "address", "article", "aside", "audio", "b", "bdi", "bdo", "big", "blockquote", "br", "caption", "center", "cite", "code", "col", "colgroup", "data", "dd", "del", "details", "dfn",
+    "div", "dl", "dt", "em", "figcaption", "figure", "font", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "i", "iframe", "img", "input", "ins", "kbd", "li", "main", "mark", "nav", "ol", "p",
+    "picture", "pre", "q", "rp", "rt", "ruby", "s", "samp", "section", "small", "source", "span", "strike", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "time", "tr", "track", "tt", "u", "ul"]
+const MORE_HTML_SHOWN: [str; 3] = ["var", "video", "wbr"]
+const ADDRESSES: [str; 11] = ["href", "src", "action", "formaction", "poster", "data", "cite", "background", "ping", "srcset", "longdesc"]
+
+/// Whether an address runs something where it is shown or clicked. Browsers skip spaces and control characters in it.
+pub fn is_code_url(s: str, picture: bool) -> bool {
+    let tight: str = ""
+    for c in s.chars() { if c > 32 { tight.push_scalar(c) } }
+    let end: u64 = 0
+    while end < tight.len() && tight.byte(end) != ':' {
+        let b = tight.byte(end)
+        if b == '/' || b == '?' || b == '#' { return false }
+        end += 1
+    }
+    if end >= tight.len() { return false }
+    match dtl.sub(tight, 0, end).lower() {
+        "http" | "https" | "mailto" | "tel" | "sms" | "geo" | "xmpp" | "matrix" | "ftp" => false,
+        "data" => !(picture && tight.lower().starts_with("data:image/")),
+        _ => true,
+    }
+}
+
+/// The parts of some Markdown that could run a script on this site, or that browsers may read in another way than Ichor.
+/// The admin is on the same address as the site, so such a script could do whatever the owner can.
+pub fn code_in(source: str) -> Vec<str> {
+    let page = markdown(source)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while (try page.find_from("<", at)).ok() is .Some(open) {
+        at = open + 1
+        let next: u8 = if at < page.len() { page.byte(at) } else { ' ' }
+        if next == '/' {
+            let b: u8 = if at + 1 < page.len() { page.byte(at + 1) } else { ' ' }
+            if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') { out.push("</ without a name") }
+        } else if next == '?' { out.push("<?") }
+        else if next == '!' {
+            let close = (try page.find_from("-->", at)).ok()
+            let fine = page[open..page.len()].starts_with("<!--") && !page[open..page.len()].starts_with("<!-->") && !page[open..page.len()].starts_with("<!--->") && close.is_some()
+            if fine && !dtl.sub(page, at, close ?? at).contains("--!>") { at = close ?? at } else { out.push("<!") }
+        }
+    }
+    let doc = html.parse(page)
+    if doc.nodes.len() >= html.MOST_NODES { out.push("more tags than can be checked") }
+    for i in 1..doc.nodes.len() {
+        let tag = doc.nodes[i].tag.clone()
+        if tag.len() == 0 { continue }
+        if doc.nodes[i].attrs.len() >= html.MOST_ATTRS { out.push("<$tag> with more attributes than can be checked") }
+        if !HTML_SHOWN.to_vec().contains(tag) && !MORE_HTML_SHOWN.to_vec().contains(tag) { out.push("<$tag> ${std.text.join(dtl.words_of(doc.raw_text(i)), " ")}".trim()) }
+        for a in doc.nodes[i].attrs {
+            let bad = a.0.starts_with("on") || a.0 == "srcdoc" || ADDRESSES.to_vec().contains(a.0) && is_code_url(a.1, tag == "img" || tag == "source")
+            if bad { out.push("<$tag ${a.0}=\"${a.1}\">") }
+        }
+    }
+    out
+}
+
+/// Why a token may not write this, or "". What was there already may stay.
+pub fn code_problem(scopes: Vec<str>, before: str, after: str) -> str {
+    // A theme is code, so who may write one may write it here too.
+    if before == after || scopes.contains("themes") { return "" }
+    let had = code_in(before)
+    for x in code_in(after) {
+        if !had.contains(x) { return "That has HTML which could run a script as the site's owner: ${dtl.truncate_with(x, 120, "…")}. Leave it out, use a token with the `themes` scope, or have the owner add it in the admin." }
+    }
+    ""
+}
+
+/// Whether anything in some JSON could run a script where a template shows it.
+pub fn has_code(h: dtl.Heap, v: dtl.Value) -> bool {
+    match v {
+        .Safe(_) => true,
+        .Str(_) => {
+            let tight: str = ""
+            for c in dtl.chars(h.str_of(v)) { if c > 32 && tight.len() < 100 { tight.push_scalar(c) } }
+            for x in ["javascript:", "vbscript:", "data:text/", "data:image/svg", "data:application/"] { if tight.lower().starts_with(x) { return true } }
+            false
+        }
+        .List(_) => {
+            for i in 0..h.list_len(v) { if has_code(h, h.at(v, i)) { return true } }
+            false
+        }
+        .Dict(id) => {
+            for k in h.dicts[id].keys() { if has_code(h, h.get(v, k) ?? dtl.Value.None) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+test "a token's post can't have code in it" {
+    let none: Vec<str> = []
+    for bad in ["<script>x</script>", "a <img src=x onerror=alert(1)>", "[x](javascript:alert(1))", "[x](java&#10;script:alert(1))", "<svg><title><img src=x onerror=alert(1)></title></svg>", "<iframe srcdoc='x'></iframe>",
+        "<a href=' &#1;javascript:x'>x</a>", "<p>x</p></1 a=\"><img src=x onerror=alert(1)>\">", "<!--> <img src=x onerror=alert(1)> -->", "<!-- a --!> <img src=x onerror=alert(1)> -->", "<details open ontoggle=alert(1)>x</details>", "<form action=/admin/site/><button>x</button></form>",
+        "<base href=//evil.example>", "<p><img src=\"x\"onerror=alert(1)//", "<p><a/onclick=alert(1)>x</a></p>", "<math><mtext></mtext></math>", "<meta http-equiv=refresh content=0>", "<style>@import 'x'</style>", "<iframe src='data:text/html,x'></iframe>"] {
+        assert code_problem(none, "", bad).len() > 0
+        assert code_problem(["themes"], "", bad).len() == 0
+    }
+    for fine in ["# Hi\n\nsome *text*, a [link](https://x.example/a:b) and `<script>`", "```html\n<script>x</script>\n```", "<!-- a note -->\n\ntext", "<figure><img src=\"/media/a.jpg\" alt=\"\"><figcaption>once = 1</figcaption></figure>",
+        "<iframe src=\"https://www.youtube-nocookie.com/embed/x\" allowfullscreen></iframe>", "a < b </ c", "[mail](mailto:a@b.example) [up](/about/#a:b)", "<details><summary>More</summary>\n\nText\n\n</details>", "| a | b |\n|---|---|\n| 1 | 2 |"] { assert code_problem(none, "", fine) == "" }
+    assert code_problem(none, "<script>x</script> old", "<script>x</script> new") == ""
+    assert code_problem(none, "<script>x</script> old", "<script>y</script> new").len() > 0
 }

@@ -29,7 +29,11 @@ pub fn redacted(mut h: dtl.Heap, v: dtl.Value, secret: Vec<str>, key: str) -> dt
 /// Pairs as a dict of lists, as an address or a form has them.
 priv fn listed_pairs(mut h: dtl.Heap, pairs: Vec<(str, str)>) -> dtl.Value {
     let out = h.dict()
+    let n: u64 = 0
     for p in pairs {
+        // Enough to see what was wrong. Anyone can send thousands.
+        n += 1
+        if n > 60 { break }
         let all: Vec<dtl.Value> = []
         if h.get(out, p.0) is .Some(old) { for i in 0..h.list_len(old) { all.push(h.at(old, i)) } }
         all.push(h.text(if FORM_SECRETS.to_vec().contains(p.0.lower()) { "<${p.1.len()} characters left out>" } else { dtl.truncate_with(p.1, 500, "…") }))

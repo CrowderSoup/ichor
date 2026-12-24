@@ -387,7 +387,7 @@ priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, arter
     let stack: Vec<str> = if language.len() > 0 { [language] } else { [] }
     let slug = free_project_slug(name, 0)?
     let id = Db.run("INSERT INTO projects (name, slug, description, live_url, stack, started_on, forge, repo_name, repo_url, default_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
-        text(name), text(slug), text(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, "")), text(if html.is_web(home) { home } else { "" }), text(text_array(stack)),
+        text(name), text(slug), text(escape_markdown(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, ""))), text(if html.is_web(home) { home } else { "" }), text(text_array(stack)),
         if dtl.DateTime.parse(began).is_some() { text(began) } else { artery.Value.Null }, text(its.forge), text(its.name), text(its.url), text(branch),
     ])?.last_row_id
     // Without a logo the rest is still useful.

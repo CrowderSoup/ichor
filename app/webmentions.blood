@@ -91,7 +91,7 @@ pub fn is_sending() -> bool needs { Db } fails { artery.BindingError } { Db.quer
 /// Sends the mention that has waited longest.
 pub fn send_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
     if !is_sending()? { return false }
-    let .Some(row) = take("webmentions", "id", "incoming = 0")? else { return false }
+    let .Some(row) = take("webmentions", "id", "incoming = 0 AND $NOT_GIVEN_UP")? else { return false }
     let _ = attempt(row)?
     true
 }
@@ -153,6 +153,11 @@ pub fn take_in(req: artery.Request, source: str, target: str, kind: str) -> Opti
     match target_of(req, target)? {
         .Err(why) => .Some(why),
         .Ok(id) => {
+            // Anyone can send these, and each has this site ask another one for a page.
+            let u = html.split_url(source)
+            let start = "${u.scheme}://${u.netloc}/"
+            let waiting = Db.query("SELECT COUNT(*) AS n, COALESCE(SUM(substr(source, 1, length(?1)) = ?1), 0) AS its FROM webmentions WHERE incoming = 1 AND status = 'pending' AND next_try_at IS NOT NULL AND $NOT_GIVEN_UP AND NOT (source = ?2 AND target = ?3)", [text(start), text(source), text(target)])?[0]
+            if waiting.int("n") >= 500 || waiting.int("its") >= 20 { return .Some("Too many mentions are waiting to be checked. Try again later") }
             let known = kind == "mention" || kind == "reply" || kind == "repost" || kind == "like" || kind == "bookmark"
             // An outgoing mention with the same addresses would be this site's own, so it is left alone.
             let _ = Db.run("""
@@ -170,6 +175,11 @@ pub fn receive_webmention(req: artery.Request) -> artery.Response needs { Db, ar
     with_work(artery.Response.text(202, ""))
 }
 
+/// Deletes mentions that turned out not to be any, after a while. What the owner turned down stays, so that it isn't asked again.
+pub fn forget_mentions() -> bool needs { Db } fails { artery.BindingError } {
+    Db.run("DELETE FROM webmentions WHERE id IN (SELECT id FROM webmentions WHERE incoming = 1 AND status = 'rejected' AND error <> '' AND updated_at < ${in_minutes(-43200)} LIMIT 500)", [])?.changes >= 500
+}
+
 /// An address without what doesn't tell pages apart.
 priv fn bare(url: str) -> str {
     let u = html.split_url(url)
@@ -179,7 +189,7 @@ priv fn bare(url: str) -> str {
 /// Checks that the source of a mention links here. One from a trusted site is then shown, and
 /// others wait for the owner.
 pub fn check_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
-    let .Some(row) = take("webmentions", "id", "incoming = 1 AND status = 'pending'")? else { return false }
+    let .Some(row) = take("webmentions", "id", "incoming = 1 AND status = 'pending' AND $NOT_GIVEN_UP")? else { return false }
     let id = row.int("id")
     let source = row.text("source")
     let page = get_page(source)

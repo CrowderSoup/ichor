@@ -78,7 +78,7 @@ pub fn Ctx.filter_values(c: Ctx, name: str) -> Vec<str> {
         if p.0 != name { continue }
         for x in p.1.split(",") {
             let v: str = x.trim().lower()
-            if v.len() > 0 && !out.contains(v) { out.push(v) }
+            if v.len() > 0 && out.len() < 20 && !out.contains(v) { out.push(v) }
         }
     }
     out
