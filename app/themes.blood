@@ -33,7 +33,11 @@ pub fn themes_section(req: artery.Request, at: Vec<str>) -> Option<artery.Respon
 
 priv fn builtin_files() -> Vec<Packed> {
     let out: Vec<Packed> = []
-    for f in files_of(ichor.builtin.manifest()) { if ichor.builtin.theme_file(f.path) is .Some(s) { out.push(Packed { name: "$BUILTIN/${f.path}", bytes: std.bytes.of_str(s) }) } }
+    for f in files_of(ichor.builtin.manifest()) { if ichor.builtin.theme_file(f.path) is .Some(s) {
+        // Named, so that it can be changed and sent back. The built-in one's own name is taken.
+        let told: str = if f.path == META && s.starts_with("{") { "{\n  \"slug\": \"my-theme\",${dtl.sub(s, 1, s.len())}" } else { s }
+        out.push(Packed { name: "$BUILTIN/${f.path}", bytes: std.bytes.of_str(told) })
+    } }
     out
 }
 

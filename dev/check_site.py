@@ -223,7 +223,9 @@ for bad in (b"nonsense", b"", None, pack({"templates/base.html": HOME}), pack({*
 check("and changes nothing", state == rows("SELECT * FROM themes"))
 get(f"{THEMES}broth/99999.zip", 404)
 get(f"{THEMES}nope/1.zip", 404)
-check("the built-in one downloads too", "webstead-default-2026/theme.json" in download(THEMES + "webstead-default-2026.zip"))
+own = download(THEMES + "webstead-default-2026.zip")
+check("the built-in one downloads too", "webstead-default-2026/theme.json" in own)
+check("with a name of its own, to change and send back", json.loads(own["webstead-default-2026/theme.json"])["slug"] == "my-theme")
 card = get("/admin/site/")
 card = card[card.index('id="theme"'):card.index('id="comments"')]
 check("the Site page says which one is live", "Broth" in card and "on your site" in card, card)
