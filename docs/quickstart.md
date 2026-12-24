@@ -17,7 +17,7 @@ Paste this and press Enter:
 curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh
 ```
 
-It says what it will install, and waits for your yes. It may ask for your computer's password. Then it puts Ichor in a folder called `ichor`,
+It says what it will install, and waits for your yes. It may ask for your computer's password. On a Mac the tools take about 2 GB of disk. Then it puts Ichor in a folder called `ichor`,
 and asks where you want your site:
 
 1. **On this computer.** It asks for your time zone, shows the key you sign in with, and starts the site.
