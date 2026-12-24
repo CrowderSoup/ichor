@@ -19,8 +19,8 @@
 		"layer": "ichor.App.Live"
 	},
 	"devDependencies": {
-		"artery": "github:matthewp/artery#a1b3151e07d02bb1b09db2aab51a942a5a540d53",
-		"cf": "^1.2.0",
+		"artery-workers": "^0.1.0",
+		"cf": "^1.4.0",
 		"wrangler": "^4.177.0"
 	}
 }
