@@ -8,8 +8,7 @@ This page covers updating a live site, backing up and restoring its database and
 - `npm run deploy` and `npm run online ...` read `deploy.env` themselves; do not load it into the shell.
 - Sign in once with both tools: `npx cf auth login` and `npx wrangler login`. **You, not your agent:** approve both sign-ins. If your shell has `CLOUDFLARE_API_TOKEN` set, run `unset CLOUDFLARE_API_TOKEN` first, or the tools may use that token instead of your sign-in.
 - Commands below use `ichor` and `ichor-files`. If you set `ICHOR_NAME`, use that name and `<name>-files` instead. `ICHOR_NAME` is in `deploy.env`.
-
-Commands marked as checked were verified with `--help`; see [Commands checked for this page](#commands-checked-for-this-page).
+- `<database-id>` is the `ICHOR_D1_ID` in `deploy.env`. If you have more than one site, check twice that it is the right one.
 
 ## Updating to a new version
 
@@ -42,16 +41,16 @@ All content, settings, tokens, visits and logs are in the D1 database `<ICHOR_NA
 Time Travel is always on, costs nothing extra, and goes back 30 days to any minute on Workers Paid. It works on databases with `version: production`; check with:
 
 ```sh
-npx cf d1 get "$ICHOR_D1_ID" --fields version
+npx cf d1 get <database-id> --fields version
 ```
 
 Get a bookmark for now or a past minute, then restore to a timestamp or bookmark:
 
 ```sh
-npx cf d1 time-travel get-bookmark "$ICHOR_D1_ID"
-npx cf d1 time-travel get-bookmark "$ICHOR_D1_ID" --timestamp "2026-12-24T09:00:00+00:00"
-npx cf d1 time-travel restore "$ICHOR_D1_ID" --timestamp "2026-12-24T09:00:00+00:00"
-npx cf d1 time-travel restore "$ICHOR_D1_ID" --bookmark <bookmark>
+npx cf d1 time-travel get-bookmark <database-id>
+npx cf d1 time-travel get-bookmark <database-id> --timestamp "2026-12-24T09:00:00+00:00"
+npx cf d1 time-travel restore <database-id> --timestamp "2026-12-24T09:00:00+00:00"
+npx cf d1 time-travel restore <database-id> --bookmark <bookmark>
 ```
 
 **Restoring overwrites the database in place** and cancels queries in flight. It asks for confirmation unless you add `--force`, and prints a bookmark that can undo the restore. It does not touch R2. See Cloudflare's [Time Travel documentation](https://developers.cloudflare.com/d1/reference/time-travel/).
@@ -95,7 +94,7 @@ rclone copy r2:ichor-files ./backup-r2
 rclone copy ./backup-r2 r2:ichor-files
 ```
 
-`copy` adds and replaces objects without deleting extras. The rclone commands come from Cloudflare's documentation and were not run here. After restoring, check an upload, a theme stylesheet and a project logo in a browser.
+`copy` adds and replaces objects without deleting extras. Try them on a spare bucket first. After restoring, check an upload, a theme stylesheet and a project logo in a browser.
 
 ## Replacing a lost owner key
 
@@ -172,22 +171,18 @@ There is no delete-site button in the admin. Do the external connections first.
 1. Back up D1 (`npx wrangler d1 export ...`) and copy the R2 bucket if you may want the content later. Deletion cannot be undone.
 2. Turn off or disconnect Strava's webhook on **Connections → Strava**, and remove GitHub and Forgejo webhooks ending in `/collect/forge`. **You, not your agent:** settings in Strava, GitHub, Forgejo, Akismet and Turnstile are yours to do.
 3. Delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
-4. Delete the database: `npx cf d1 delete "$ICHOR_D1_ID"` (`--force` skips the question).
+4. Delete the database: `npx cf d1 delete <database-id>` (`--force` skips the question).
 5. Empty and delete the bucket: list with `npx cf r2 objects list --bucket-name <ICHOR_NAME>-files`, delete the objects in the Cloudflare dashboard or with `rclone delete r2:<ICHOR_NAME>-files`, then `npx cf r2 buckets delete <ICHOR_NAME>-files`. The bucket must be empty with no multipart uploads or notification rules.
 6. Remove any custom domain or DNS record pointing at the Worker. If leaving Cloudflare for the domain, change nameservers back at the registrar. **You, not your agent:** DNS and registrar changes are yours to do.
 7. Delete local `deploy.env`, `secrets.json`, any `export*` folders and, if you used the local site, `.cloudflare/state`. Cancel Workers Paid only if this was the last Worker on the account.
 
 If Ichor was only at `workers.dev` while a webstead kept the domain, deleting these leaves the old site untouched. See [moving-from-webstead.md](moving-from-webstead.md#how-to-go-back).
 
-## Commands checked for this page
-
-Verified with `--help` in the repository, without signing in or changing an account: `npx cf d1` (`get`, `list`, `create`, `delete`, `query`, `migrations list/apply`, `time-travel get-bookmark/restore`), `npx cf r2` (`buckets list/create/delete`, `objects list/get/put/bulk-delete`), `npx cf workers delete`, `npx cf deploy`, `npx cf observability tail`; `npx wrangler d1` (`export`, `execute`, `info`, `delete`, `migrations`), `npx wrangler r2` (`object`, `bucket`), `wrangler tail`, `delete`, `rollback`, `deployments list/status`, `versions list`, `secret`. The `npm run deploy` and `npm run online ...` commands were checked in `tools/online.mjs` and were not run against an account. The rclone commands are from Cloudflare's docs and were not run.
-
 ## If something goes wrong
 
 - **A migration failed.** Restore D1 Time Travel to a minute before it ran, then fix the cause. Rolling back the Worker code does not undo migrations.
 - **You need the old version back.** Run `npx wrangler deployments list --name <ICHOR_NAME>`, then `npx wrangler rollback <version-id> --name <ICHOR_NAME>`. Restore the database too if the old code needs the old tables.
-- **Time Travel refuses a timestamp.** It only goes back 30 days on Workers Paid on a `production` database. Check `npx cf d1 get "$ICHOR_D1_ID" --fields version`; use a SQL export for older copies.
+- **Time Travel refuses a timestamp.** It only goes back 30 days on Workers Paid on a `production` database. Check `npx cf d1 get <database-id> --fields version`; use a SQL export for older copies.
 - **Pictures are missing after a database restore.** Restore the R2 bucket to `<ICHOR_NAME>-files` too.
 - **The owner key does not work.** Make a new one with `npm run online owner-key` (or `npm run owner-key` locally) and use the printed key. Local and online keys differ.
 - **Mastodon or Strava stops after changing `CONNECTION_KEY`.** Reconnect them under **Connections**; try Mastodon a second time if the first fails.
