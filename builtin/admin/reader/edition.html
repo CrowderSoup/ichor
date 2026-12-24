@@ -3,7 +3,7 @@
 {% block title %}{{ day_name }}{% endblock %}
 {% block tabs %}{% endblock %}
 {% block content %}
-<div class="rd" data-reader data-write="{% url 'site_admin:post_create' %}"{% if sends_webmentions %} data-tells{% endif %}{% if coming %} data-coming{% endif %}>
+<div class="rd" data-reader data-day-url="{{ day_url }}" data-write="{% url 'site_admin:post_create' %}"{% if sends_webmentions %} data-tells{% endif %}{% if coming %} data-coming{% endif %}>
   <div>{% include "site_admin/reader/_tabs.html" %}
     <header class="rd-day"><h1>{{ day_name }}</h1><p>{{ day|date:"F j" }}. {% if has_posts %}{{ post_count }} from {{ person_count }}, about {{ minutes }} minute{{ minutes|pluralize }}.{% elif coming %}Getting everyone's posts.{% else %}Nobody you follow posted.{% endif %}</p>{% if coming %}<p class="wb-mono" role="status">{{ coming }} site{{ coming|pluralize }} still to come. This page fills itself in.</p>{% endif %}</header>
     {% include "site_admin/reader/_posts.html" %}

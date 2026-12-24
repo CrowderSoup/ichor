@@ -31,7 +31,28 @@
   all("img", page).forEach((image) => image.complete && image.currentSrc && !image.naturalWidth && lost(image));
 
   // Sending. An answer that can be undone comes with how, and `back` puts the page right after that.
-  const act = async (url, fields, back) => {
+  // Without a connection it waits on this device. Doing the opposite of what waits cancels it.
+  const outbox = window.ichorOutbox;
+  const DID = { like: "Like", keep: "Keep", repost: "Repost", bookmark: "Bookmark", reply: "Reply", sites: "See less of them" };
+  const wait = async (url, fields, back, about) => {
+    const kind = url.match(/\/(sites|like|keep|repost|bookmark|reply)\//)?.[1];
+    try {
+      const had = await outbox.get(url);
+      if (had && had.on !== fields.on && kind !== "reply") {
+        await outbox.remove(url);
+        pushToast({ text: "Cancelled. It hadn't gone out." });
+        return { ok: true };
+      }
+      const what = `${fields.on === "0" ? "Take back: " : ""}${DID[kind]}`;
+      await outbox.put({ id: url, url, fields: Object.entries(fields), on: fields.on, what, title: about, said: fields.content });
+      pushToast({ text: "Saved here. It goes out when your site can be reached.", undo: back && (async () => (await outbox.remove(url), back())) });
+      return { ok: true, waits: true };
+    } catch {
+      broken();
+      return null;
+    }
+  };
+  const act = async (url, fields, back, about = "") => {
     const data = new FormData();
     Object.entries(fields).forEach(([name, value]) => data.set(name, value));
     try {
@@ -42,13 +63,13 @@
       }
       const { undo } = answer;
       pushToast({ ...answer, undo: undo && back && (async () => (await act(undo.url, undo.fields)) && back()) });
+      document.dispatchEvent(new Event("reader:changed"));
       return answer;
     } catch {
-      broken();
-      return null;
+      return wait(url, fields, back, about);
     }
   };
-  const actOn = (item, what, fields, back) => act(`/admin/reader/posts/${item.dataset.id}/${what}/`, fields, back);
+  const actOn = (item, what, fields, back) => act(`/admin/reader/posts/${item.dataset.id}/${what}/`, fields, back, item.dataset.title || `${item.dataset.first}'s note`);
 
   // What the end of the edition says
   const tally = () => {
@@ -112,9 +133,9 @@
     get: (item) => localStorage.getItem(draftKey(item)) || "",
     set: (item, text) => (text.trim() ? localStorage.setItem(draftKey(item), text) : localStorage.removeItem(draftKey(item))),
   };
-  const sent = (item, text) => {
+  const sent = (item, text, waits) => {
     const block = make("div", "rd-sent");
-    block.append(make("p", "wb-mono", "You replied"), make("p", "", text));
+    block.append(make("p", "wb-mono", waits ? "Your reply, waiting to go out" : "You replied"), make("p", "", text));
     item.querySelector("[data-reply]").replaceChildren(block);
   };
   const reply = (item, quote = "") => {
@@ -151,7 +172,7 @@
         submit.disabled = false;
         if (!answer) return;
         drafts.set(item, "");
-        sent(item, text);
+        sent(item, text, answer.waits);
         tally();
       });
       field.addEventListener("keydown", (event) => {
@@ -321,4 +342,18 @@
     }, 4000);
   }
   tally();
+
+  // What still waits to go out shows as done
+  outbox.all().then((items) => {
+    items.forEach(({ url, on, said }) => {
+      const [, id, kind] = url.match(/\/posts\/(\d+)\/(\w+)\/$/) || [];
+      const item = id && page.querySelector(`[data-id="${id}"]`);
+      if (!item) return;
+      if (kind === "reply") {
+        if (item.querySelector("[data-reply]")) sent(item, said, true);
+      } else if (kind === "like") item.querySelector('[data-do="like"]')?.setAttribute("aria-pressed", on !== "0");
+      else item.toggleAttribute(kind === "keep" ? "data-kept" : `data-${kind}ed`, on !== "0");
+    });
+    tally();
+  }, () => {});
 })();

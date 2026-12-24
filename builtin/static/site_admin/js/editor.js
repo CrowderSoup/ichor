@@ -75,6 +75,28 @@
     first?.focus({ preventScroll: true });
   };
 
+  // Without a connection, what was written stays on this device. It becomes a draft when the site can be
+  // reached, here or from another page. What people can already see waits for someone to save it.
+  const outbox = window.ichorOutbox;
+  const newUrl = location.pathname;
+  const local = page.status === "new" ? new URLSearchParams(location.search).get("draft") || `new-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}` : location.pathname;
+  const localId = () => (page.status === "new" ? local : location.pathname);
+  let keptEdits = -1;
+  outbox.hold(local);
+  const keepHere = async () => {
+    const at = edits;
+    const fields = [...collect("", true)].filter(([, value]) => typeof value === "string");
+    await outbox.put({
+      id: localId(), draft: true, url: form.getAttribute("action") || location.pathname, fields, photos: [...photos],
+      what: canAutosave() ? "Draft" : "Changes", title: title.value.trim() || body.value.trim().slice(0, 60),
+      href: page.status === "new" ? `${newUrl}?draft=${local}` : location.pathname,
+      stuck: canAutosave() ? "" : "This is public as soon as it's saved, so it waits for you to do that.",
+    });
+    if (page.status === "new") history.replaceState(null, "", `${newUrl}?draft=${local}`);
+    keptEdits = at;
+    label.textContent = "Saved on this device";
+  };
+
   const collect = (action, auto) => {
     const data = new FormData(form);
     data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
@@ -131,8 +153,18 @@
       answer = await response.json();
     } catch {
       label.textContent = "Not saved";
-      if (auto) timer = setTimeout(() => save({ auto: true }), RETRY_AFTER);
-      else toast({ level: "error", text: "That didn't save. Check your connection and try again. Your text is still here." });
+      const kept = await keepHere().then(() => true, () => false);
+      if (canAutosave()) timer = setTimeout(() => save({ auto: true }), RETRY_AFTER);
+      if (!auto) {
+        toast({
+          level: "warning",
+          text: !kept
+            ? "That didn't save. Check your connection and try again. Your text is still here."
+            : canAutosave()
+              ? `Your site can't be reached. This is saved on this device, and becomes a draft later.${action === "publish" || action === "schedule" ? " It isn't published: do that when you're back." : ""}`
+              : "Your site can't be reached. Your changes are saved on this device. Open this again to save them.",
+        });
+      }
       return null;
     }
     if (answer.changed) {
@@ -149,8 +181,11 @@
     }
     paused = false;
     savedEdits = at;
+    const wasNew = page.status === "new";
+    outbox.remove(localId()).catch(() => {});
     showProblems({});
     took(answer);
+    if (wasNew) outbox.hold(location.pathname);
     label.textContent = edits === at ? "Saved just now" : "Saving…";
     if (edits !== at && canAutosave()) timer = setTimeout(() => save({ auto: true }), AUTOSAVE_AFTER);
     if (answer.go) {
@@ -180,7 +215,7 @@
     if (!leaving) buttons.forEach((button) => (button.disabled = false));
   });
   addEventListener("beforeunload", (event) => {
-    if (!leaving && edits !== savedEdits && page.status !== "deleted" && !(page.status === "new" && isEmpty())) event.preventDefault();
+    if (!leaving && edits !== savedEdits && edits !== keptEdits && page.status !== "deleted" && !(page.status === "new" && isEmpty())) event.preventDefault();
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && canAutosave() && edits !== savedEdits && !isEmpty()) save({ auto: true });
@@ -587,6 +622,73 @@
       });
       schedule.addEventListener("cancel", cancel);
     }
+  }
+  // What this device has that the site doesn't
+  const putBack = (item) => {
+    const values = new Map();
+    item.fields.forEach(([name, value]) => values.set(name, [...(values.get(name) || []), value]));
+    [...form.elements].forEach((element) => {
+      const { name, type } = element;
+      if (!name || ["file", "submit", "button"].includes(type) || ["csrfmiddlewaretoken", "version"].includes(name)) return;
+      if (type === "checkbox" || type === "radio") element.checked = Boolean(values.get(name)?.includes(element.value));
+      else if (values.has(name) && element !== kind) element.value = values.get(name)[0];
+    });
+    const tags = $("[data-tag-input]");
+    if (tags) {
+      const typed = tags.querySelector("input:not([type=hidden])");
+      tags.querySelectorAll("[data-remove-tag]").forEach((tag) => tag.click());
+      typed.value = (values.get("tags_text") || [""])[0];
+      typed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    }
+    photos.splice(0, photos.length, ...item.photos);
+    page.slugFollows = values.has("slug_follows");
+    drawPhotos();
+    if (kind) setKind(values.get("kind")[0]);
+    else showKind();
+    [title, body].forEach(fit);
+    changed();
+  };
+  const lookHere = async () => {
+    if (document.readyState !== "complete") await new Promise((resolve) => addEventListener("load", resolve, { once: true })); // the tags are ready then
+    const item = await outbox.get(localId());
+    if (!item || edits) return;
+    if (page.status === "new") return putBack(item);
+    const notice = make("div", { className: "wb-away" }, make("span", { textContent: "This device has changes that didn't reach your site." }));
+    const choice = (text, run) => {
+      const button = make("button", { type: "button", className: "wb-link", textContent: text });
+      button.addEventListener("click", () => {
+        notice.remove();
+        run();
+      });
+      return button;
+    };
+    notice.append(choice("Use them", () => putBack(item)), choice("Throw them away", () => outbox.remove(item.id)));
+    $(".wb-sheet").prepend(notice);
+  };
+  lookHere().catch(() => {});
+
+  // An empty page that was saved earlier knows nothing of what its address asks for.
+  const wanted = new URLSearchParams(location.search);
+  if (window.siteAdmin.isSaved && page.isPost && page.status === "new" && !wanted.has("draft")) {
+    if (wanted.get("text")) body.value = wanted.get("text");
+    if (PHOTO_KINDS.concat(TITLED, Object.keys(LINKS), "note").includes(wanted.get("kind"))) setKind(wanted.get("kind"));
+    if (LINKS[kind.value] && wanted.get("about")) field(LINKS[kind.value]).value = wanted.get("about");
+  }
+  // Pictures shared from another app (sw.js)
+  if (wanted.has("shared")) {
+    (async () => {
+      const waiting = await caches.open("ichor-shared");
+      const requests = await waiting.keys();
+      const list = await Promise.all(requests.map(async (request) => {
+        const blob = await (await waiting.match(request)).blob();
+        return new File([blob], decodeURIComponent(request.url.split("/").pop()), { type: blob.type });
+      }));
+      const before = photos.length;
+      attach(list);
+      await uploading;
+      if (photos.length - before === list.length) await Promise.all(requests.map((request) => waiting.delete(request)));
+      else toast({ level: "warning", text: "Not every photo arrived. They're still on this device: reload this page to try again." });
+    })().catch(() => {});
   }
   drawPhotos();
   showKind();

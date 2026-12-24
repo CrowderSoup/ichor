@@ -1,0 +1,11 @@
+{% extends "site_admin/base.html" %}
+{% block title %}On this device{% endblock %}
+{% block tabs %}{% endblock %}
+{% block content %}
+<div class="wb-narrow wb-stack" data-device>
+  <header class="wb-head"><h1>On this device</h1><p data-lead>What you can read and write without a connection. Logging out clears it.</p></header>
+  <section class="wb-card" data-waiting-list hidden><h2>Not sent yet</h2><div></div></section>
+  <section class="wb-card" data-saved-list><h2>To read</h2><div></div><p class="wb-muted" data-empty>Nothing yet. The newest edition is saved a moment after you open the admin.</p></section>
+  <section class="wb-card wb-bar"><p class="wb-grow">Write something. It's saved here, and becomes a draft on your site later.</p><a class="wb-btn wb-hot" href="{% url 'site_admin:post_create' %}">Write</a></section>
+</div>
+{% endblock %}

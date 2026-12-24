@@ -5,6 +5,7 @@
   const isDark = () => (localStorage.getItem(key) || (system.matches ? "dark" : "light")) === "dark";
   const apply = () => {
     document.documentElement.classList.toggle("admin-theme-dark", isDark());
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", isDark() ? "#161413" : "#f6f2ea");
     document.querySelectorAll("[data-admin-theme-toggle]").forEach((button) => {
       button.textContent = isDark() ? "Light mode" : "Dark mode";
     });

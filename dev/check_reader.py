@@ -189,6 +189,7 @@ act(f"posts/{LONG}/reply/", 400, content="  ")
 answer = act(f"posts/{LONG}/reply/", content="> a word\r\n\r\nYes!")
 reply = one("SELECT slug, content FROM posts WHERE in_reply_to = 'https://ann.example/long'")
 check("a reply is a post", reply["content"] == "> a word\n\nYes!", reply)
+check("the same words twice are one reply", act(f"posts/{LONG}/reply/", content="> a word\r\n\r\nYes!")["undo"]["fields"]["slug"] == reply["slug"])
 check("and shows under theirs", "You replied > a word Yes!" in text(get(READER)))
 other = one("SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = 'https://bob.example/2'")["slug"]
 act(f"posts/{LONG}/reply/", on="0", slug=other)
@@ -247,6 +248,8 @@ check("after some days there is a summary", "Welcome back" in page and "You don'
 rob = one("SELECT id FROM feeds WHERE name = 'Rob'")["id"]
 since = re.search(rf"/admin/reader/from/{rob}/\?since=[\d-]+", page)
 check("with a page for each person", since and "Marked up." in text(get(since[0])), text(page))
+ahead = http_(READER, headers={**owner, "X-Ichor-Ahead": "1"})[1]
+check("the app saves the edition itself, and nobody has read it", "Welcome back" not in ahead and "data-day-url" in ahead)
 check("it stays until an edition is opened", "Welcome back" in get(READER))
 get(re.search(r'href="(/admin/reader/\d{4}-\d\d-\d\d/)">Start', page)[1])
 check("and then it's gone", "Welcome back" not in get(READER))

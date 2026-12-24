@@ -674,3 +674,9 @@ a.wb-hbar:hover span:first-child { text-decoration: underline; }
 .rd-kept .rd-body { margin: 14px 0 18px; }
 .rd-list .wb-row:has(details[open]) { align-items: flex-start; }
 .rd-day h1 { text-wrap: balance; }
+
+/* Without a connection */
+.wb-away { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-bottom: 18px; border-radius: 12px; background: var(--wb-idle-soft); padding: 9px 14px; font-size: 14px; }
+.wb-away[hidden] { display: none; }
+.wb-away.wb-stuck { background: var(--wb-warn-soft); color: var(--admin-warn); }
+.wb-said { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }

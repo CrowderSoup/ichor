@@ -4,6 +4,7 @@ the MCP server says about them. Run it after changing anything in builtin/.
 
 A Worker has no disk, and these must work when storage doesn't, so they are part of the module.
 """
+import base64
 import hashlib
 import json
 import re
@@ -20,7 +21,7 @@ def literal(text: str) -> str:
 
 
 def files(folder: Path) -> dict[str, str]:
-    return {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*")) if p.is_file()}
+    return {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*")) if p.is_file() and p.suffix != ".png"}
 
 
 def lookup(name: str, doc: str, found: dict[str, str]) -> str:
@@ -37,6 +38,8 @@ version = lambda m: f"/static/{m[1]}?v={hashlib.sha256((SOURCE / 'static' / m[1]
 admin = {p: re.sub(r"\{% admin_static '([^']+)' %\}", version, t) for p, t in files(SOURCE / "admin").items()}
 out += lookup("admin_template", "A template under site_admin/, which no theme can replace.", admin)
 out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
+icons = {p.relative_to(SOURCE / "static").as_posix(): base64.b64encode(p.read_bytes()).decode() for p in sorted((SOURCE / "static").rglob("*.png"))}
+out += lookup("site_picture", "A PNG under /static/, in base64.", icons)
 out += lookup("guide", "A text that the MCP server gives agents to read.", files(SOURCE / "docs"))
 out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manifest() -> str {{ {literal(json.dumps(manifest))} }}\n\n"
 for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs."), ("prompts", "The MCP prompts and the scopes each needs.")):

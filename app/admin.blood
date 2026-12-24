@@ -35,6 +35,7 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     let two: str = if n > 2 { at[2].clone() } else { "" }
     let found: Option<artery.Response> = match if n > 0 { at[0].clone() } else { "" } {
         "" => if posted { .None } else { .Some(today(req)?) },
+        "offline" => if posted { .None } else { .Some(on_this_device(req)?) },
         "bar" => .Some(admin_bar(req)?),
         "find" => .Some(find_anything(req)?),
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
@@ -55,6 +56,15 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     if found is .Some(res) { return res }
     let c = open_admin(req)?
     not_found(mut c)?
+}
+
+/// Whether the app is only saving this for later (sw.js), so that nobody has seen it.
+pub fn is_ahead(req: artery.Request) -> bool needs { artery.RequestData } { req.header("x-ichor-ahead").is_some() }
+
+/// What the app saved, and what still has to go out. Its script fills it in, also when there is no connection.
+priv fn on_this_device(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    show(req, mut c, "site_admin/offline.html", "/admin/offline/")?
 }
 
 /// The site for a screen of the admin. The theme has no say here, nor has a preview of one.

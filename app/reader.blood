@@ -301,7 +301,7 @@ priv fn front_page(req: artery.Request) -> artery.Response needs { Db, Files, ar
     if count("FROM feeds WHERE level <> 'gone'", [])? == 0 { return first_page(req, mut c)? }
     let t = timetable()?
     let latest = t.latest(c.r.heap, c.now)
-    if t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, mut c, t, latest)? is .Some(res) { return res } }
+    if !is_ahead(req) && t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, mut c, t, latest)? is .Some(res) { return res } }
     show_edition(req, mut c, t, latest, latest)?
 }
 
@@ -316,6 +316,7 @@ priv fn edition_page(req: artery.Request, day: i64) -> Option<artery.Response> n
 /// Sets what tells one edition from another: its day, and those beside it.
 priv fn name_edition(mut c: Ctx, t: Timetable, e: Edition, latest: Edition) {
     c.set_text("day_name", day_name(e.day))
+    c.set_text("day_url", "$READER${day_text(e.day)}/")
     c.r.set("day", dtl.Value.Date(date_of(e.day)))
     let before = t.before(e.day)
     let after = t.after(e.day)
@@ -342,7 +343,7 @@ priv fn show_edition(req: artery.Request, mut c: Ctx, t: Timetable, e: Edition, 
     c.r.set("kept_count", dtl.Value.Int(count("FROM entries WHERE kept_at IS NOT NULL", [])?))
     c.r.set("sends_webmentions", dtl.Value.Bool(count("FROM site WHERE sends_webmentions = 1", [])? > 0))
     arrange(mut c, all)
-    if e.day == latest.day && coming == 0 { let _ = Db.run("UPDATE reader SET read_at = $NOW", [])? }
+    if e.day == latest.day && coming == 0 && !is_ahead(req) { let _ = Db.run("UPDATE reader SET read_at = $NOW", [])? }
     let res = show(req, mut c, "site_admin/reader/edition.html", READER)?
     if coming > 0 { with_work(move res) } else { res }
 }
@@ -520,12 +521,17 @@ priv fn act_on(req: artery.Request, id: i64, what: str) -> Option<artery.Respons
             }
             let said: str = dtl.normalize_newlines(field(form, "content")).trim()
             if said.len() == 0 { return .Some(cant(req, form, READER, "Write something first.")) }
-            let d = new_post("reply")?
-            d.put("content", said)
-            d.put("in_reply_to", url)
-            d.publish_at("")?
-            d.save(ADMIN, "create", "create reply from the reader")?
-            .Some(with_work(done(req, form, READER, undo_with(req, [("on", "0"), ("slug", d.text("slug"))], "Your reply is on your site.", true))))
+            // When the answer to the first try got lost, the same words come again. They are one reply.
+            let same = Db.query("SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = ? AND content = ? AND deleted = 0 LIMIT 1", [text(url), text(said)])?
+            let slug: str = if same.len() > 0 { same[0].text("slug") } else {
+                let d = new_post("reply")?
+                d.put("content", said)
+                d.put("in_reply_to", url)
+                d.publish_at("")?
+                d.save(ADMIN, "create", "create reply from the reader")?
+                d.text("slug")
+            }
+            .Some(with_work(done(req, form, READER, undo_with(req, [("on", "0"), ("slug", slug)], "Your reply is on your site.", true))))
         }
         _ => .None,
     }

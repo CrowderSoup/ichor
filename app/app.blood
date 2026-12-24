@@ -130,8 +130,17 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         let name = dtl.sub(path, 8, path.len())
         let mine: str = "themes/$BUILTIN/"
         let found = if name.starts_with("${mine}static/") { ichor.builtin.theme_file(dtl.sub(name, mine.len(), name.len())) } else { ichor.builtin.site_static(name) }
-        let .Some(body) = found else { return artery.Response.not_found() }
-        return cached(content_type(name), body, 3600)
+        if found is .Some(body) {
+            let res = cached(content_type(name), body, 3600)
+            // It looks after the admin, and nothing else of the site.
+            if name == "site_admin/sw.js" { res.headers.set("service-worker-allowed", "/admin/") }
+            return res
+        }
+        let .Some(picture) = ichor.builtin.site_picture(name) else { return artery.Response.not_found() }
+        let res = cached(content_type(name), "", 86400)
+        let bytes = std.enc.base64_decode_vec(picture, .Standard) catch { _ => return artery.Response.not_found() }
+        res.body = std.bytes.Bytes.from_vec(move bytes)
+        return res
     }
     if path.starts_with("/media/") {
         let res = Files.serve(req, artery.url_decode(dtl.sub(path, 1, path.len()), false))?
@@ -221,6 +230,7 @@ pub fn content_type(path: str) -> str {
         ".css" => "text/css; charset=utf-8",
         ".js" => "text/javascript; charset=utf-8",
         ".json" => "application/json",
+        ".webmanifest" => "application/manifest+json",
         ".png" => "image/png",
         ".jpg" | ".jpeg" => "image/jpeg",
         ".webp" => "image/webp",

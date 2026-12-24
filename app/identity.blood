@@ -82,6 +82,8 @@ pub fn logout(req: artery.Request) -> artery.Response needs { Db, artery.Request
     let _ = Db.run("DELETE FROM sessions WHERE hash = ?", [text(sha256_hex(get_cookie(req, "ichor_session")))])?
     let res = moved(302, "/")
     set_cookie(req, mut res, "ichor_session", "", 0)
+    // What the app saved on this device to read without a connection.
+    res.headers.set("clear-site-data", "\"storage\"")
     res
 }
 
