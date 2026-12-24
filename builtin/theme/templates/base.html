@@ -46,7 +46,7 @@
         --site-admin-bar-hamburger-bg: {{ theme.settings.muted_color|default:"#5a605f" }};
         --bg-start: {{ theme.settings.gradient_start_color|default:"#f5efe6" }};
         --bg-end: {{ theme.settings.gradient_end_color|default:"#fbfaf7" }};
-        --bg-pattern: {% if theme.settings.show_background_pattern != False %}url("{% theme_static 'img/pattern.svg' %}"){% else %}none{% endif %};
+        --bg-pattern: {% if theme.settings.show_background_pattern %}url("{% theme_static 'img/pattern.svg' %}"){% else %}none{% endif %};
         --font-body: {{ theme.settings.font_body|default:"\"IBM Plex Sans\", \"Avenir\", \"Trebuchet MS\", sans-serif"|safe }};
         --font-heading: {{ theme.settings.font_heading|default:"\"Fraunces\", \"Iowan Old Style\", \"Palatino\", serif"|safe }};
         --font-mono: {{ theme.settings.font_mono|default:"\"IBM Plex Mono\", \"Menlo\", \"Consolas\", \"Courier New\", monospace"|safe }};

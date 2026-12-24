@@ -113,7 +113,7 @@
       "show_background_pattern": {
         "type": "boolean",
         "label": "Show background pattern",
-        "default": true
+        "default": false
       }
     }
   }
