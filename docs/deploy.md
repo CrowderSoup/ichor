@@ -84,6 +84,8 @@ npm run online owner-key
 
 **Check:** open your address with `/admin/` after it, and paste the key. You come to a page called Today.
 
+Then go to **Site**, write the site's whole address, `https://` included, in **Address**, and save. Feeds and other sites use it.
+
 ## 6. Set the time zone
 
 ```sh

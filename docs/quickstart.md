@@ -89,6 +89,7 @@ Choose one:
   ```
 
   The second command shows the owner's key once. Copy it: you sign in with it.
+  The site is on UTC until you run `npm run time-zone America/Denver` with [your own zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 
 **Check:** a list of files ending in `.sql`, each with ✅.
 
