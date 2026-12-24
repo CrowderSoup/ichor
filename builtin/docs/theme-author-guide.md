@@ -29,7 +29,7 @@ If something affects how data is fetched, stored, or processed, it does not belo
 
 A theme has a published revision, which visitors see when the theme is active, and at most one draft.
 
-1. Save changes to the draft, by asking Claude or by uploading a zip in **Site → Theme**. The whole theme is checked first. When something is wrong nothing is saved, and the message names the file and line.
+1. Save changes to the draft, by asking Claude or by uploading a zip on the **Themes** page (under **Site**). The whole theme is checked first. When something is wrong nothing is saved, and the message names the problem and, where known, the file and line.
 2. Open the preview link. Each save makes a new link.
 3. Publish. If the theme is active, visitors see it on their next page.
 4. If it was a mistake, go back to an earlier revision, from the same page or with `revert_theme`.
@@ -49,7 +49,7 @@ templates/
 ```
 
 - The theme's **slug** is set when it is created, and `theme.json` must not name another one
-- Templates and static assets are only used when the theme is active
+- Templates and static assets are used on the live site only when the theme is active
 
 You can safely assume:
 
@@ -76,7 +76,7 @@ Use it to:
 }
 ```
 
-This is a valid theme.
+This is a valid `theme.json`. A zip uploaded in the admin also needs a top-level `slug`; `create_theme` fills it in from its `slug` argument.
 
 ---
 
@@ -113,13 +113,9 @@ To change the value, edit its `default` and publish. There is no settings form. 
 
 ## Template Tag Loading
 
-The `theme` tag library (`theme_static`) is always loaded — you do **not** need `{% load theme %}` in your templates. `theme_static` is always available.
+The template tags themes use, including `theme_static`, `static`, `author_hcard_name` and `get_static_prefix`, are always available. You do not need to load their libraries; `{% load static author %}` is accepted for compatibility with Django templates.
 
-The `author` tag library (`author_hcard_name`) **must** be explicitly loaded:
-
-```html
-{% load author %}
-```
+`theme_static` and `author_hcard_name` are described in the Theme Spec.
 
 ---
 
@@ -141,8 +137,8 @@ Available on most views:
 - `footer_menu_items` — list of `MenuItem` objects for the footer menu, or `None`
 - `feed_url` — absolute URL to the posts RSS feed, or `None`
 - `home_feed_mode` — `"home"` or `"blog"` (from **Site** in the admin)
-- `posts_index_url` — absolute URL to the posts listing (`/stream/` when the theme has it, the homepage when `home_feed_mode` is `"home"`, otherwise `/blog/`)
-- `theme_pages` — URLs of the [pages your theme switches on](#pages-your-theme-switches-on), by name
+- `posts_index_url` — path to the posts listing (`/stream/` when the theme has it, the homepage when `home_feed_mode` is `"home"`, otherwise `/blog/`)
+- `theme_pages` — paths of the [pages your theme switches on](#pages-your-theme-switches-on), by name
 - `live_commit` — the newest commit of a public project (`project`, `subject`, `url`, `authored_at`), or `None`
 - `site_author_hcard` — the primary `HCard` object for the site author, or `None`
 - `site_author_display_name` — resolved display name string for the site author
@@ -159,15 +155,15 @@ Available on most views:
 
 ### `SiteConfiguration` fields
 
-The `settings` object in templates is the `SiteConfiguration` singleton. Fields available:
+The `settings` object in templates holds the site's settings. Fields available:
 
 - `settings.title` — site name
 - `settings.tagline` — site tagline
-- `settings.home_page` — a `Page` object if a custom home page is set, or `None`
-- `settings.favicon` — a `File` object if a favicon is configured, or `None`
-- `settings.site_author` — the designated author user, or `None`
+- `settings.favicon` — when a favicon is configured, an object with `file.url` (for example `{{ settings.favicon.file.url }}`)
 - `settings.comments_enabled` — boolean
 - `settings.activity_units` — `"imperial"` or `"metric"`
+
+The custom home page is the top-level `home_page` on the home page template, and the site author is `site_author_hcard`.
 
 ### `MenuItem` fields
 
@@ -240,16 +236,14 @@ Relations and helpers:
 - `post.tags` — many-to-many; use `post.tags.all` in templates
 - `post.attachments` — generic relation; use `post.attachments.all`
 - `post.photo_attachments` — property: attachments filtered to `role="photo"`
-- `post.gpx_attachment` — property: first attachment with `role="gpx"`, or `None`
-- `post.html()` — markdown rendered to safe HTML (fenced code blocks supported). Headings get ids like `p12-getting-started`, where 12 is the post's id
-- `post.toc` — list of the headings in `post.html()`, in order, for an "On this page" list. Each has `level` (1–6), `id`, and `title` (plain text); empty when there are none:
+- `post.html` — markdown rendered to safe HTML (fenced code blocks supported). Headings get ids like `p12-getting-started`, where 12 is the post's id
+- `post.toc` — list of the headings in `post.html`, in order, for an "On this page" list. Each has `level` (1–6), `id`, and `title` (plain text); empty when there are none:
   `{% for entry in post.toc %}<a href="#{{ entry.id }}">{{ entry.title }}</a>{% endfor %}`
-- `post.summary()` — plain-text excerpt, max ~500 chars
+- `post.summary` — plain-text excerpt, max ~500 chars
 - `post.reading_minutes` — whole minutes, at least 1
 - `post.photos` — list of its photos in order; prefer it in listings
 - `post.via` — where a collected post came from (`source`, `label`, `url`), or `None` for one written here
-- `post.is_published()` — boolean; `True` when `published_on` is set
-- `post.get_absolute_url()` — URL to the post detail page
+- `post.get_absolute_url` — URL to the post detail page
 
 ### Activity context
 
@@ -418,7 +412,7 @@ The page template lives at `core/page.html` and receives:
 - `page.author` — user; may be `None`
 - `page.author.hcards` — prefetched; use for author display
 - `page.attachments` — generic relation; use `page.attachments.all`
-- `page.html()` — markdown rendered to safe HTML
+- `page.html` — markdown rendered to safe HTML
 
 ---
 
@@ -455,7 +449,7 @@ Both posts and pages use `Attachment` objects linked to `File` assets:
 - `attachment.asset.caption` — caption string
 - `attachment.asset.kind` — `"image"`, `"doc"`, or `"video"`
 - `attachment.role` — theme-defined role like `"photo"`, `"hero"`, `"inline"`, `"gallery"`, `"gpx"`
-- `attachment.sort_order` — integer; attachments are pre-sorted by this
+- `attachment.sort_order` — integer sort order on post attachments; attachments for both posts and pages are already pre-sorted by it
 
 ---
 
@@ -463,16 +457,14 @@ Both posts and pages use `Attachment` objects linked to `File` assets:
 
 ### Author h-cards
 
-The `site_author_hcard` context variable is an `HCard` model instance. Notable fields:
+The `site_author_hcard` context variable is the site author's h-card. Notable fields:
 
 - `site_author_hcard.name` — display name
 - `site_author_hcard.note` — bio text (markdown)
 - `site_author_hcard.note_html` — bio rendered to safe HTML (rendered already)
-- `site_author_hcard.photos` — related `HCardPhoto` objects
-- `site_author_hcard.primary_photo` — the first `HCardPhoto`, or `None`
+- `site_author_hcard.photos` — list of the author's photos, each with `url` and `value`
 - `site_author_hcard.primary_photo_url` — URL string of the primary photo, or `""`
-- `site_author_hcard.urls` — related `HCardUrl` objects
-- `site_author_hcard.emails` — related `HCardEmail` objects
+- `site_author_hcard.urls` — list of the author's links, with the `HCardUrl` fields below
 
 `HCardUrl` fields:
 
@@ -483,8 +475,6 @@ The `site_author_hcard` context variable is an `HCard` model instance. Notable f
 Use the `author_hcard_name` template tag instead of accessing h-card name directly:
 
 ```html
-{% load author %}
-
 <p>By {% author_hcard_name post.author %}</p>
 ```
 
@@ -531,7 +521,7 @@ You are not required to use this pattern, but it keeps templates readable.
 
 ### Error templates
 
-Keep the error templates (`400.html`, `403.html`, `404.html`, `500.html`) simple. They normally get the usual context, but they are also what visitors see when the database is down, so don't rely on `settings`, `theme`, or `menu_items` without a fallback.
+`404.html` is rendered for a missing address. Keep it simple, and don't rely on `settings`, `theme`, or `menu_items` without a fallback. The other error templates (`400.html`, `403.html`, `500.html`) are not used for runtime failures; a server failure shows a plain built-in error page.
 
 ### Base template blocks
 
@@ -605,7 +595,7 @@ If you find yourself needing logic, stop and reconsider the design.
 
 ## Testing Your Theme
 
-Before publishing, open the draft's preview link. It shows the whole site with the draft, and only to people who have the link. In the preview:
+Before publishing, open the draft's preview link. It shows the revision on the page you open, for a week, and only to people who have the link. Links inside the preview drop the token, so add the same `?theme_preview=...` to the address of each page you want to check. In the preview:
 
 - Test missing content (no title, no author, no menu items)
 - Test all post kinds: article, note, photo, activity, like, reply, repost, event, rsvp, checkin, bookmark, release, digest

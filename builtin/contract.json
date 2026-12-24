@@ -47,7 +47,7 @@
  },
  "theme_json": {
   "required": "label (or name).",
-  "optional": "slug (must be the theme's own), version (a string), author, description and settings. Templates can read all of it as theme.metadata.",
+  "optional": "slug (must be the theme's own; a zip uploaded through the admin needs it), version (a string), author, description and settings. Templates can read all of it as theme.metadata.",
   "settings": "Constants for templates: {\"fields\": {\"accent\": {\"type\": \"color\", \"default\": \"#cc3368\"}}} makes {{ theme.settings.accent }} render #cc3368. To change a value, edit its default. There is no form for them.",
   "setting_types": [
    "boolean",
@@ -321,23 +321,19 @@
    }
   },
   "context_on_every_page": {
-   "request": "The request.",
+   "request": "The request: path, GET, user, get_full_path.",
    "user": "The signed-in user, or an anonymous one.",
-   "perms": "Django permissions of the user.",
-   "messages": "Notices to show once, such as after sending a comment.",
-   "DEFAULT_MESSAGE_LEVELS": "Django message levels.",
-   "csrf_token": "Use {% csrf_token %} in every form that posts.",
-   "settings": "Site configuration: title, tagline, favicon, home_page, comments_enabled, activity_units (imperial or metric) and more. Not the theme's settings.",
+   "settings": "Site configuration: title, tagline, favicon (with file.url), comments_enabled, activity_units (imperial or metric) and more. Not the theme's settings. The custom home page is home_page on the index template; the author is site_author_hcard.",
    "menu_items": "Main menu items (text, url), or None.",
    "footer_menu_items": "Footer menu items (text, url), or None.",
    "feed_url": "Absolute URL of the RSS feed.",
    "home_feed_mode": "home when the full posts feed is on the homepage, otherwise blog. Always blog with a stream.",
-   "posts_index_url": "Where the full posts feed is.",
+   "posts_index_url": "Path of the full posts feed: /stream/, /, or /blog/.",
    "site_author_hcard": "The site author's h-card (name, note_html, primary_photo_url, urls), or None.",
    "site_author_display_name": "The site author's name.",
    "og_default_image": "Absolute URL of the image to use when a page has none.",
    "request_url": "Absolute URL of this page.",
-   "theme_pages": "URLs of the pages this theme switches on by having a template for them: projects, stream, writing, now, about. Empty for one it doesn't have, so {% if theme_pages.now %} works in a menu.",
+   "theme_pages": "Paths of the pages this theme switches on by having a template for them: projects, stream, writing, now, about. Empty for one it doesn't have, so {% if theme_pages.now %} works in a menu.",
    "live_commit": "The newest commit of a public project, or None: project, subject, url, authored_at.",
    "active_theme": "The theme being rendered. theme_static needs it.",
    "theme": "slug, label, metadata (all of theme.json), settings (the defaults in theme.json)."
@@ -348,10 +344,13 @@
    "404.html",
    "500.html",
    "base.html",
+   "blog/_preview_banner.html",
+   "blog/_social_replies.html",
    "blog/feed_item.html",
    "blog/post.html",
    "blog/posts.html",
    "blog/social_responses.html",
+   "core/_theme_preview_banner.html",
    "core/index.html",
    "core/page.html",
    "core/svg/bluesky.svg",
@@ -402,7 +401,7 @@
   ]
  },
  "template_tags": {
-  "always_available": "Django's built-in tags and filters, and theme_static.",
+  "always_available": "Django's built-in tags and filters, and theme_static, static, author_hcard_name, get_static_prefix and csrf_token; none needs {% load %}.",
   "loadable": {
    "author": {
     "tags": [
@@ -441,7 +440,7 @@
    }
   },
   "rule": "{% load %} of anything else is refused.",
-  "note": "i18n, l10n, tz and cache can be loaded but have no tags here yet."
+  "note": "i18n, l10n, tz and cache can be loaded but have no tags here yet. widgets and humanize are accepted for compatibility; render_widget_area parses and shows nothing."
  },
  "static_files": {
   "in_templates": "{% theme_static 'css/theme.css' %} gives the URL of static/css/theme.css.",

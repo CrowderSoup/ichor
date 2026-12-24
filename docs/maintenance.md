@@ -176,7 +176,7 @@ There is no delete-site button in the admin. Do the external connections first.
 6. Remove any custom domain or DNS record pointing at the Worker. If leaving Cloudflare for the domain, change nameservers back at the registrar. **You, not your agent:** DNS and registrar changes are yours to do.
 7. Delete local `deploy.env`, `secrets.json`, any `export*` folders and, if you used the local site, `.cloudflare/state`. Cancel Workers Paid only if this was the last Worker on the account.
 
-If Ichor was only at `workers.dev` while a webstead kept the domain, deleting these leaves the old site untouched. See [moving-from-webstead.md](moving-from-webstead.md#how-to-go-back).
+If Ichor was only at `workers.dev` while a webstead kept the domain, deleting these leaves the old site untouched. See [moving-from-webstead.md](moving-from-webstead.md#after-the-move-and-how-to-go-back).
 
 ## If something goes wrong
 

@@ -49,17 +49,18 @@ No single template is required: a page that a theme leaves out comes from the si
 
 Per-kind post templates (`article.html`, `note.html`, etc.) are optional. The dispatcher in `blog/post.html` typically uses `{% include %}` to compose them; themes are free to structure this however they like.
 
-Keep the error templates (`400.html`, `403.html`, `404.html`, `500.html`) simple. They must still render when something else is broken.
+Keep the error templates (`400.html`, `403.html`, `404.html`, `500.html`) simple. `404.html` is rendered for a missing address; the other error templates are not used for runtime failures, which show a plain built-in error page.
 
 ## Checks
 
 A theme is checked as a whole before it is saved, and nothing is saved when a check fails:
 
 - Every template must compile. A template named by a plain string in `{% extends %}` or `{% include %}` must exist, in the theme, in the site's own templates, or in the built-in theme.
-- `{% load %}` may only name `static`, `i18n`, `l10n`, `tz`, `cache`, `author`, or `theme`.
-- Files under `templates/` must be UTF-8 text ending in `.html`, `.htm`, `.txt`, `.xml`, `.md`, `.css`, `.js`, `.json`, or `.svg`, and at most 256 KB each.
+- `{% load %}` may only name `static`, `i18n`, `l10n`, `tz`, `cache`, `author`, or `theme`. The theme tags work without loading them.
+- `theme.json` must be UTF-8 text ending in `.json` and at most 256 KB. Files under `templates/` must be UTF-8 text ending in `.html`, `.htm`, `.txt`, `.xml`, `.md`, `.css`, `.js`, `.json`, or `.svg`, and at most 256 KB each.
 - Files under `static/` may also be `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.woff2`, or `.ico`, and at most 5 MB each.
 - A theme has at most 300 files and 25 MB.
+- Paths are at most 200 characters. Parts cannot be empty, `.`, or `..`, and cannot start with a dot.
 
 Files under `static/` are public and cached for a year. Every revision has its own URLs, so a change is never hidden by a cache. Refer to other static files with relative URLs in CSS. Templates and `theme.json` are not public.
 
@@ -73,7 +74,7 @@ Files under `static/` are public and cached for a year. Every revision has its o
 
 ### Optional fields
 
-- `slug` (string): If provided, it must slugify to a URL-safe lowercase value and must match the theme's slug.
+- `slug` (string): If provided, it must slugify to a URL-safe lowercase value and must match the theme's slug. A zip uploaded through the admin must include it; `create_theme` over MCP fills it in from its `slug` argument.
 - `version` (string): Theme version for display. The site numbers revisions itself.
 - `author` (string): Theme author for display.
 - `description` (string): Short description for display.
@@ -95,7 +96,7 @@ There is no form for these. To change one, change its `default` in `theme.json` 
 ### Validation notes
 
 - `theme.json` must exist and be valid JSON.
-- If `slug` is provided, it must match the theme's slug.
+- If `slug` is provided, it must match the theme's slug. A zip uploaded through the admin must include `slug`.
 - `version` must be a string if present.
 - If `settings` is present, it must be an object.
 - If `settings` is present, `settings.fields` must be an object.
@@ -156,11 +157,13 @@ Returns the URL of a file in the active theme's `static/` folder. A file that do
 ##### Notes
 
 - Accepts paths with or without a leading slash.
-- If the theme prefix is already included in the path, it will not be double-prepended.
+- The path is relative to the theme's `static/` folder; the theme's storage prefix is always prepended.
 
 ---
 
-### `author` library (must be loaded explicitly)
+### `author` library (available without loading)
+
+`author_hcard_name` is always available; `{% load author %}` is accepted but not needed.
 
 #### Purpose
 
@@ -176,21 +179,16 @@ Returns a display name for an author, in this order:
 
 1. the first named h-card associated with the passed-in user
 2. `site_author_hcard` from context (if present)
-3. `settings.site_author` h-card (if configured)
-4. empty string
+3. empty string
 
 ###### Usage
 
 ```html
-{% load author %}
-
 <p>By {% author_hcard_name user %}</p>
 ```
 
-If you omit the user argument, only the context and settings fallbacks are used:
+If you omit the user argument, only the context fallback is used:
 
 ```html
-{% load author %}
-
 <p>By {% author_hcard_name %}</p>
 ```
