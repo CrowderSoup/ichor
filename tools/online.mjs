@@ -59,6 +59,7 @@ if (what === "deploy") {
 	if (unnamed.length) stop(`secrets.json has ${unnamed.join(", ")}, which ICHOR_SECRETS in deploy.env doesn't name. Add the name there, or take it out of secrets.json.`);
 	const missing = names.filter((n) => !secrets[n]);
 	if (missing.length) console.error(`Note: secrets.json has no value for ${missing.join(", ")}. That only works if this site already has one from an earlier deploy.`);
+	if (!dry && spawnSync(process.execPath, [join(root, "tools/packages.mjs")], { stdio: "inherit" }).status !== 0) process.exit(1);
 	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID]);
 	run("artery", ["deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 } else if (what === "owner-key") {

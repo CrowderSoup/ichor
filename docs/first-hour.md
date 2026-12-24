@@ -32,7 +32,7 @@ Replace `America/Denver` with your zone. You should see `The site is on the time
 ## Name your site and add your author card
 
 1. Select `Site` in the sidebar.
-2. Under `Basics`, fill `Site name`, `Tagline` and `Address`. `Address` must include `https://` and be the address the site answers at now, such as your `workers.dev` address or `https://example.com`. Keep `Distances` at `Imperial (mi, ft)` unless you want `Metric (km, m)`. Leave `Whose site it is` on `owner`.
+2. Under `Basics`, fill `Site name`, `Tagline` and `Address`. `Address` is the whole address the site answers at now: `https://example.com`, your `workers.dev` address with `https://` before it, or `http://localhost:8787` on your computer. Keep `Distances` at `Imperial (mi, ft)` unless you want `Metric (km, m)`. Leave `Whose site it is` on `owner`.
 3. Fill `You`: `Name`, optional `Town`, and `Short bio`. Expand `Photo, links and contact details` for a photo, links and email. Under `Links`, choose the kind (`X/Twitter`, `BSky`, `Email`, `Mastodon/ActivityPub`, `GitHub`, `Instagram` or `Other`); use the `Email` rows for email addresses. Leave `Your address on the web` empty and Ichor uses the site's address.
 4. Select `Save`.
 
@@ -78,7 +78,7 @@ On a new database the only installed theme is the built-in `Webstead Default 202
 3. On the draft card select `Preview the draft`. The site opens with `Theme preview: <slug> isn't the live theme.`
 4. When it looks right, select `Publish and switch to it` and confirm.
 
-The theme is marked `on your site`, and `/` shows it to visitors. The built-in theme has `Switch to this` to go back. Changes wait as drafts until published. An AI agent can edit themes too; see [agents.md](agents.md).
+The theme is marked `on your site`, and `/` shows it to visitors. The built-in theme then has `Switch to this`, to go back. Changes wait as drafts until published. An AI agent can edit themes too; see [agents.md](agents.md).
 
 ## Add a site icon
 
@@ -127,7 +127,7 @@ An `Ichor` icon opens `/admin/` in its own window. After the admin loads once, t
 | --- | --- | --- |
 | `This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.` | No key is in the site's database yet. | Run the command for your site. Stop `npm run dev` first locally. The key is shown once. |
 | `That isn't the key.` | It was mistyped, or a newer key replaced it. | Paste the exact key. If it is lost, make a new one with the same command; every browser is signed out. |
-| Save on `Site` shows `Nothing was saved yet.` | A marked field failed its check. | Fix it. `Address` needs a full URL starting with `https://`; a link needs a URL unless its kind is `Email`. |
+| Save on `Site` shows `Nothing was saved yet.` | A marked field failed its check. | Fix it. `Address` needs `https://` (or `http://` on your computer) at the start; a link needs a URL unless its kind is `Email`. |
 | `Site icon` only offers `None`. | Nothing is in Media yet. | Upload an image under `Content` > `Media`, then reload `Site`. |
 | An upload says `isn't a kind of file this site keeps` or `isn't an image this site can show`. | That file type is not accepted; SVG is not accepted in Media. | Use PNG, JPG, GIF, WebP, AVIF or HEIC. |
 | Adding a menu link says `Start it with / for a page here, or https:// for another site.` or `That address is already in this menu.` | The address is not a site path or URL, or it is already in that menu. | Use `/blog/`, `/page/about/` (with the real slug) or a full `https://` address. |

@@ -29,7 +29,12 @@ sudo apt update
 sudo apt install -y git curl clang lld
 ```
 
-Then install Node from [nodejs.org/en/download](https://nodejs.org/en/download). The Node that `apt` has is usually too old.
+Then Node, from [NodeSource](https://github.com/nodesource/distributions), since the one that Ubuntu has is too old:
+
+```sh
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+sudo apt install -y nodejs
+```
 
 **On both**, install Blood:
 
@@ -38,7 +43,7 @@ curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install
 sh install.sh --version 0.0.22
 ```
 
-It ends by showing a line that begins with `export PATH=`. Add that line to the file your terminal reads when it opens, so that it finds Blood:
+Then tell your terminal where Blood is, each time it opens:
 
 ```sh
 echo 'export PATH="$HOME/.blood/bin:$PATH"' >> ~/.zshrc     # on a Mac
@@ -88,7 +93,7 @@ Choose one:
   npm run owner-key
   ```
 
-  The second command shows the owner's key once. Copy it: you sign in with it.
+  If the first asks whether to continue, type `y`. The second shows the owner's key once. Copy it: you sign in with it.
   The site is on UTC until you run `npm run time-zone America/Denver` with [your own zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones).
 
 **Check:** a list of files ending in `.sql`, each with ✅.
@@ -118,7 +123,8 @@ This only touches the site on your computer, never one that is online.
 
 | What you see | What to do |
 |---|---|
-| `couldn't run blood` or `blood: command not found` | The terminal can't find Blood. Add the `export PATH` line from step 1, and open a new terminal. |
+| `Blood isn't installed`, `couldn't run blood` or `blood: command not found` | The terminal can't find Blood. Run the `echo` line for your computer from step 1, and open a new terminal. |
+| `missing or invalid package provenance receipt` | Run `blood pkg fetch`, then the command you wanted again. |
 | `exceeds its package.blood edge` | This Blood is too old to follow the version Ichor asks for. Install Blood as in step 1. |
 | `clang` or `wasm-ld` isn't found | Do step 1 again. On a Mac, `wasm-ld` comes with `brew install lld`. |
 | `artery: not found` | `npm install` didn't finish. Run it again. |

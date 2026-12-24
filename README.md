@@ -82,7 +82,7 @@ It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-la
     npm run dev:db      # makes a local database with a small site in it
     npm run dev         # http://localhost:8787
 
-In the local database, `local-dev-token` is an MCP token and `local-owner-key` the owner's key. A real key is long and random
+In the local database, `local-dev-token` is an MCP token with `read` and `themes`, which allow 20 of the 41 tools, and `local-owner-key` the owner's key. A real key is long and random
 because a Worker has no time to hash a password slowly.
 
 `worker.js` wraps Artery's Worker. It runs background work after a response and once a minute, and
