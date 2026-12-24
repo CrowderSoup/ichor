@@ -63,9 +63,15 @@ pub fn post_of(mut c: Ctx, row: artery.Row) -> dtl.Value {
     post
 }
 
+priv fn no_code_url(mut h: dtl.Heap, d: dtl.Value, key: str) {
+    if is_code_url(text_at(h, d, key), false) { set_text(mut h, d, key, "") }
+}
+
 priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
     let id: i64 = if h.get(post, "id") is .Some(.Int(n)) { n } else { 0 }
     let kind = text_at(h, post, "kind")
+    // Apps can send any text as an address. One that runs code when it is clicked isn't one here.
+    for k in ["like_of", "repost_of", "in_reply_to", "bookmark_of", "source_url"] { no_code_url(mut h, post, k) }
     let content = text_at(h, post, "content")
     let made = markdown_with_ids(content, "p$id-")
     let toc: Vec<dtl.Value> = []
@@ -122,6 +128,7 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value) {
     h.set(post, "via", via)
 
     let mf2 = h.get(post, "mf2") ?? dtl.Value.None
+    for k in ["event", "checkin"] { if h.get(mf2, k) is .Some(.Dict(d)) { no_code_url(mut h, dtl.Value.Dict { id: d }, "url") } }
     match kind {
         "event" => h.set(post, "event_data", h.get(mf2, "event") ?? dtl.Value.None),
         "rsvp" => h.set(post, "rsvp_value", h.get(mf2, "rsvp") ?? dtl.Value.None),

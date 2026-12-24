@@ -5,6 +5,12 @@
 import { FOR, isForAnyone, tidy } from "../edge.js";
 import { isCounted, visitOf } from "../visit.js";
 
+/** Whether a browser still has the very page that is about to be sent to it. */
+function hasIt(asked, etag) {
+	const bare = (x) => x.trim().replace(/^W\//, "");
+	return !!asked && !!etag && asked.split(",").some((x) => bare(x) === bare(etag));
+}
+
 export default {
 	async fetch(request, env, ctx) {
 		const path = new URL(request.url).pathname;
@@ -15,7 +21,7 @@ export default {
 		let answer;
 		if (anyone) {
 			// What is kept for everyone is made without knowing who asked first.
-			for (const name of ["cookie", "referer", "x-forwarded-host", "x-host", "x-original-url", "x-rewrite-url", "forwarded"]) headers.delete(name);
+			for (const name of ["if-none-match", "if-modified-since", "cookie", "referer", "x-forwarded-host", "x-host", "x-original-url", "x-rewrite-url", "forwarded"]) headers.delete(name);
 			const url = tidy(request.url);
 			answer = await env.SITE.fetch(new Request(url, { method: request.method, headers, redirect: "manual" }), { cf: { cacheKey: `${url.host}${url.pathname}${url.search}` } });
 		} else {
@@ -26,6 +32,12 @@ export default {
 		const status = answer.status === 304 ? 200 : answer.status;
 		if (!uncounted && isCounted(path, status)) {
 			ctx.waitUntil(env.VISITS.note(visitOf(request, path, status)).catch((error) => console.error("visit not counted:", error)));
+		}
+		if (anyone && answer.status === 200 && hasIt(request.headers.get("if-none-match"), answer.headers.get("etag"))) {
+			ctx.waitUntil(answer.body?.cancel() ?? Promise.resolve());
+			const headers = new Headers(answer.headers);
+			for (const name of ["content-length", "content-type", "content-encoding", "x-ichor-uncounted"]) headers.delete(name);
+			return new Response(null, { status: 304, headers });
 		}
 		if (!uncounted) return answer;
 		const out = new Response(answer.body, answer);

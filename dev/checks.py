@@ -13,6 +13,8 @@ import zlib
 from pathlib import Path
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
+# With the Worker in front (front/) at the first address, the site itself is the second: only that one has a schedule.
+BEHIND = sys.argv[2] if len(sys.argv) > 2 else BASE
 PORT = 8799
 # By number, because a site isn't told about its own host.
 THERE = f"http://127.0.0.1:{PORT}"
@@ -124,7 +126,7 @@ opener.addheaders = [("User-Agent", AGENT)]
 
 def http_(path, form=None, headers=None, method=None):
     """Sends a form (or bytes as they are) and doesn't follow redirects."""
-    url = path if path.startswith("http") else BASE + path
+    url = path if path.startswith("http") else (BEHIND if path.startswith("/cdn-cgi/") else BASE) + path
     data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
     try:
         with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:

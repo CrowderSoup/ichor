@@ -156,8 +156,12 @@ check("refreshing swaps both", status == 200 and works(u["access_token"]) and no
 check("a used one ends the connection", refresh(t["refresh_token"])[1]["error"] == "invalid_grant" and not works(u["access_token"]) and refresh(u["refresh_token"])[0] == 400)
 status, t = trade(code(remember="1", **mcp), redirect_uri=port)
 check("revoking by the refresh token", http_("/indieauth/revoke", {"token": t["refresh_token"]})[0] == 200 and not works(t["access_token"]))
-check("a remembered app isn't asked about", http_(asking(**mcp), headers=owner)[0] == 302 and http_(asking(prompt="consent", **mcp), headers=owner)[0] == 200)
-check("but one that asks for more is", http_(asking(**{**mcp, "scope": "read themes delete"}), headers=owner)[0] == 200)
+check("an app on the owner's computer is asked about each time", http_(asking(**mcp), headers=owner)[0] == 200 and 'name="remember"' not in body)
+web = {"resource": MCP, "scope": "read themes", "client_id": "https://app.example/client.json", "redirect_uri": "https://app.example/back"}
+pages["/app.example/client.json"] = (200, json.dumps({"client_id": web["client_id"], "client_name": "On the web", "redirect_uris": [web["redirect_uri"]]}).encode(), {"X-Kind": "json"})
+code(remember="1", **web)
+check("a remembered app isn't asked about", http_(asking(**web), headers=owner)[0] == 302 and http_(asking(prompt="consent", **web), headers=owner)[0] == 200)
+check("but one that asks for more is", http_(asking(**{**web, "scope": "read themes delete"}), headers=owner)[0] == 200)
 
 # --- A visitor
 me = THERE + "/"
