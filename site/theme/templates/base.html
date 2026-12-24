@@ -16,8 +16,8 @@
   <link rel="micropub" href="{% url 'micropub-endpoint' %}">
   <link rel="webmention" href="{% url 'webmention-endpoint' %}">
   <meta property="og:site_name" content="{{ settings.title }}">
-  <meta property="og:title" content="{{ og_title|default:settings.title }}">
-  <meta property="og:description" content="{{ og_description|default:settings.tagline }}">
+  <meta property="og:title" content="{% block og_title %}{{ og_title|default:settings.title }}{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}{{ og_description|default:settings.tagline }}{% endblock %}">
   <meta property="og:url" content="{{ og_url|default:request_url }}">
   {% block head %}{% endblock %}
 </head>

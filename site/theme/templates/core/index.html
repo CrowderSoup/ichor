@@ -1,8 +1,9 @@
 {% extends "base.html" %}{% load theme %}
 {% block head %}<script src="{% theme_static 'js/copy.js' %}" defer></script>{% endblock %}
+{% block og_title %}{{ settings.title }}: {{ settings.tagline }}{% endblock %}{% block og_description %}Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky, activities from Strava, releases from GitHub. All of it lands on a site you own.{% endblock %}
 {% block content %}
 <section class="hero">
-  <h1>Go make things. Your website will keep up.</h1>
+  <h1>Go make things. <span>Your website will keep up.</span></h1>
   <p class="lead">Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky, activities from Strava, releases from GitHub. All of it lands on a site you own.</p>
   <div class="code get" data-code><pre><code>curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh</code></pre></div>
   <p class="acts"><a class="button" href="/page/quickstart/">Get started</a> <a href="/page/docs/">Read the docs</a></p>

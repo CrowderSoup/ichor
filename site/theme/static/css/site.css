@@ -68,4 +68,4 @@ th{font-weight:650}
 .posts{max-width:46rem;padding-top:2rem}.posts h1{font-size:clamp(2.1rem,4.5vw,3rem);font-weight:750;letter-spacing:-.035em}
 .posts li{margin:2rem 0}.posts ul{list-style:none;padding:0}.posts h2{font-size:1.4rem}.posts time{color:var(--muted);font-size:.95rem}.posts p{margin:.5rem 0 0}
 .get{max-width:52rem;margin:2rem 0 0}.get pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:.6rem;padding:1rem 5.5rem 1rem 1.1rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.get .copy{top:.75rem;right:.75rem}.get+.acts{margin-top:1.4rem}
-.shot+.agents{margin-top:4.5rem}.hero h1{max-width:15ch}
+.shot+.agents{margin-top:4.5rem}.hero h1{max-width:none}.hero h1 span{display:block}
