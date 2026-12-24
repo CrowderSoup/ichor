@@ -96,7 +96,9 @@ Use your own zone from [this list](https://en.wikipedia.org/wiki/List_of_tz_data
 
 Skip this if the `workers.dev` address is enough.
 
-1. **You, not your agent:** [add the domain to your Cloudflare account](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/) and point its nameservers there.
+1. **You, not your agent:** [add the domain to your Cloudflare account](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/). Cloudflare then shows
+   two nameservers. Enter those two where you bought the domain. Don't copy them from another domain of yours: they can differ, and the wrong pair doesn't work.
+   Wait until Cloudflare shows the domain as active.
    If the domain has email or other sites, check that Cloudflare copied all its DNS records first.
 2. If the domain already shows a website, that site is replaced. Delete its `A`, `AAAA` or `CNAME` record for this exact name in Cloudflare's DNS page: the deploy refuses while it is there.
 3. In `deploy.env`, set `ICHOR_DOMAINS=example.com`, with your domain.
@@ -119,6 +121,7 @@ Skip this if the `workers.dev` address is enough.
 | `secrets.json has ..., which ICHOR_SECRETS in deploy.env doesn't name` | Add that name to `ICHOR_SECRETS`, or take it out of `secrets.json`. |
 | Not allowed, or an authentication error | Your terminal may have a token for something else. Run `unset CLOUDFLARE_API_TOKEN`, then do step 1 again. |
 | The deploy says a DNS record already exists | See step 7, part 2. |
+| The domain stays "pending" in Cloudflare | The nameservers where you bought it aren't the two that Cloudflare shows for this domain. |
 | 404 right after the first deploy | Wait five minutes. |
 | `This site has no owner key yet` | Do step 5. |
 | Anything else | `npx wrangler login`, then `npx wrangler tail ichor` shows errors as they happen. Use your `ICHOR_NAME` if it isn't `ichor`. |
