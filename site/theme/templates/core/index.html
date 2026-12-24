@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% load theme %}
+{% block content %}
+<section class="hero">
+  <h1>A website that’s yours, and part of the web.</h1>
+  <p class="lead">Ichor is a home for your posts, photos and projects, on your own domain. Follow other people’s sites from it, answer them, and hear back.</p>
+  <p class="acts"><a class="button" href="/page/quickstart/">Try it on your computer</a> <a href="/page/deploy/">Put it online</a></p>
+  <p class="small">Free and open source. It runs on your own Cloudflare account, which costs about $5 a month.</p>
+</section>
+<figure class="shot"><img src="{% theme_static 'img/today.webp' %}" alt="The Today page of Ichor’s admin: a box to write in, comments that wait for an answer, posts that came in from Strava and Mastodon, drafts, and goals" width="1280" height="760"></figure>
+<section class="parts">
+  <div><h2>Write</h2><p>Notes, articles, photos, bookmarks and replies. Drafts save as you type, also without a connection. Every change can be undone, and pictures lose the place they were taken.</p><a href="/page/writing/">Writing</a></div>
+  <div><h2>Read</h2><p>Follow blogs by their address and get one edition a day. It has an end, and nothing counts what you didn’t read. A like or a reply there is a post on your own site.</p><a href="/page/reader-and-inbox/">Reader and inbox</a></div>
+  <div><h2>Bring it together</h2><p>Copy your posts from Mastodon and Bluesky, your runs from Strava, and releases from GitHub or Forgejo. Your site keeps them if those go away.</p><a href="/page/connections/">Connections</a></div>
+</section>
+<section class="agents">
+  <div><h2>Let an agent help, on your terms</h2>
+  <p>Ichor has an MCP server built in. Claude and other agents can draft posts, tidy pages and redesign the whole site. You choose what each one may do. What everyone would see at once takes a second, confirming step, and a log shows what was done.</p>
+  <p><a href="/page/agents/">Agents and apps</a></p></div>
+  <pre><code>claude mcp add --transport http my-site https://example.com/mcp
+
+&gt; Draft a post about this week’s ride. Look at my last few posts first.
+&gt; Make my theme’s headings larger, and show me a preview.</code></pre>
+</section>
+<section class="plain">
+  <h2>What to know first</h2>
+  <p>Ichor is young. It’s written in Blood, on the Artery framework, and both are pre-alpha. Nobody has audited them or their crypto. It has run its author’s own site since December 23, 2026. Keep backups, and <a href="https://github.com/CrowderSoup/ichor/issues">say so</a> when something breaks.</p>
+</section>
+{% endblock %}

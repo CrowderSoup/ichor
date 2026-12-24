@@ -1,0 +1,36 @@
+{% load static theme %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}{{ settings.title }}: {{ settings.tagline }}{% endblock %}</title>
+  <meta name="description" content="{% block description %}A website of your own that talks to the rest of the web. Free software for Cloudflare.{% endblock %}">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="{% theme_static 'img/logo-mark.svg' %}">
+  <link rel="preload" href="{% theme_static 'fonts/schibsted-grotesk.woff2' %}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{% theme_static 'css/site.css' %}">
+  {% if feed_url %}<link rel="alternate" type="application/rss+xml" href="{{ feed_url }}" title="{{ settings.title }}">{% endif %}
+  <link rel="indieauth-metadata" href="{% url 'indieauth-metadata' %}">
+  <link rel="authorization_endpoint" href="{% url 'indieauth-authorize' %}">
+  <link rel="token_endpoint" href="{% url 'indieauth-token' %}">
+  <link rel="micropub" href="{% url 'micropub-endpoint' %}">
+  <link rel="webmention" href="{% url 'webmention-endpoint' %}">
+  <meta property="og:site_name" content="{{ settings.title }}">
+  <meta property="og:title" content="{{ og_title|default:settings.title }}">
+  <meta property="og:description" content="{{ og_description|default:settings.tagline }}">
+  <meta property="og:url" content="{{ og_url|default:request_url }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="/" aria-label="Ichor, home"><img class="on-light" src="{% theme_static 'img/logo-light.svg' %}" alt="" height="34"><img class="on-dark" src="{% theme_static 'img/logo-dark.svg' %}" alt="" height="34"></a>
+    <nav aria-label="Main"><a href="/page/docs/">Docs</a><a href="/blog/">News</a><a href="https://github.com/CrowderSoup/ichor">Source</a></nav>
+  </header>
+  <main id="content">{% block content %}{% endblock %}</main>
+  <footer class="foot">
+    <p>This site runs on Ichor. Its docs are pages, published from the repo by a script over MCP.</p>
+    <nav aria-label="Footer"><a href="/page/quickstart/">Quickstart</a><a href="/page/docs/">Docs</a><a href="/blog/feed/">RSS</a><a href="https://github.com/CrowderSoup/ichor/issues">Report a problem</a></nav>
+  </footer>
+</body>
+</html>
