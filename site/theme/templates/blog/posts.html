@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}News · {{ settings.title }}{% endblock %}
 {% block content %}<section class="docs h-feed" style="display:block"><div class="posts"><h1 class="p-name">News</h1>
-<ul>{% for post in posts %}<li class="h-entry"><h2><a class="u-url p-name" href="{% url 'post' slug=post.slug %}">{{ post.title|default:post.summary }}</a></h2><time class="dt-published" datetime="{{ post.published_on|date:"c" }}">{{ post.published_on|date:"F j, Y" }}</time>{% if post.title and post.summary %}<p class="p-summary">{{ post.summary }}</p>{% endif %}</li>
+<ul>{% for post in posts %}<li class="h-entry"><h2><a class="u-url p-name" href="{% url 'post' slug=post.slug %}">{{ post.title|default:post.summary }}</a></h2><time class="dt-published" datetime="{{ post.published_on|date:"c" }}">{{ post.published_on|date:"F j, Y" }}</time>{% if post.title and post.summary %}<p class="p-summary">{{ post.summary|truncatewords:20 }}</p>{% endif %}</li>
 {% empty %}<li>Nothing yet. <a href="{{ feed_url }}">Subscribe</a> to hear about new versions.</li>{% endfor %}</ul>
 <nav class="turn" aria-label="Pages">{% if posts.has_previous %}<a href="?page={{ posts.previous_page_number }}">← Newer</a>{% endif %}{% if posts.has_next %}<a href="?page={{ posts.next_page_number }}">Older →</a>{% endif %}</nav></div></section>{% endblock %}
