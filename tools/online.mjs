@@ -31,7 +31,7 @@ if (env.CLOUDFLARE_API_TOKEN) console.error("Note: CLOUDFLARE_API_TOKEN is set, 
 
 function run(command, given, quiet = false) {
 	if (dry) return console.log(`would run: ${command} ${given.map((a) => (a.length > 60 ? `'${a.slice(0, 40)}...'` : a)).join(" ")}`);
-	const r = spawnSync(join(root, "node_modules/.bin", command), given, { cwd: root, env, stdio: quiet ? ["inherit", "pipe", "inherit"] : "inherit", encoding: "utf8" });
+	const r = spawnSync(join(root, "node_modules/.bin", command), given, { cwd: root, env, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8" });
 	if (r.error) stop(`Couldn't run ${command}: ${r.error.message}. Has \`npm install\` been run?`);
 	if (r.status !== 0) {
 		if (quiet) console.error(r.stdout);
@@ -60,7 +60,9 @@ if (what === "deploy") {
 	const missing = names.filter((n) => !secrets[n]);
 	if (missing.length) console.error(`Note: secrets.json has no value for ${missing.join(", ")}. That only works if this site already has one from an earlier deploy.`);
 	if (!dry && spawnSync(process.execPath, [join(root, "tools/packages.mjs")], { stdio: "inherit" }).status !== 0) process.exit(1);
-	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID]);
+	// Without a terminal to ask in, cf applies them right away.
+	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID], true);
+	if (!dry) console.log("The database is up to date.");
 	run("artery", ["deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");
