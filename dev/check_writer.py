@@ -8,7 +8,7 @@ import html
 import json
 import re
 
-from checks import BASE, THERE, check, db, done, http_, one, pages, png
+from checks import BASE, THERE, check, db, done, http_, one, pages, png, taken_somewhere
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 NEW = "/admin/posts/new/"
@@ -93,6 +93,8 @@ check("until you say so, and then it is kept", post(note["slug"])["content"] == 
 # --- Photos
 photo = send("/admin/posts/upload-photo/", 200, {}, [("photo", "a.png", png())])
 check("a photo arrives", http_(photo["url"])[0] == 200)
+phone = http_(send("/admin/posts/upload-photo/", 200, {}, [("photo", "phone.jpg", taken_somewhere())])["url"])[1]
+check("where it was taken isn't in it anymore, and which way is up is", len(phone) > 80 and "\x12\x01\x03\0\x01\0\0\0\x06" in phone and "\x28\0\0\0\x01" not in phone, phone)
 send("/admin/posts/upload-photo/", 400, {}, [("photo", "a.svg", b"<svg onload='alert(1)'/>")])
 sent = {"uploaded_ids": photo["id"], "uploaded_positions": 0, "uploaded_alts": "Soup", "uploaded_captions": "Hot"}
 a = auto(kind="photo", **sent)

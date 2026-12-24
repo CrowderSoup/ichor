@@ -33,6 +33,15 @@ def png():
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"\0\xff\0\0")) + chunk(b"IEND", b"")
 
 
+def taken_somewhere():
+    """A JPEG from a phone: turned on its side, at 40 degrees north."""
+    entry = lambda tag, kind, count, value: struct.pack("<HHI", tag, kind, count) + value
+    tiff = b"II*\0" + struct.pack("<IH", 8, 2) + entry(0x0112, 3, 1, struct.pack("<HH", 6, 0)) + entry(0x8825, 4, 1, struct.pack("<I", 38)) + bytes(4)
+    tiff += struct.pack("<H", 1) + entry(2, 5, 3, struct.pack("<I", 56)) + bytes(4) + struct.pack("<6I", 40, 1, 30, 1, 15, 1)
+    app1 = b"Exif\0\0" + tiff
+    return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9"
+
+
 class Other(http.server.BaseHTTPRequestHandler):
     def reply(self, status, body=b"", kind="text/html; charset=utf-8", **headers):
         self.send_response(status)

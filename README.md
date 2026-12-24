@@ -35,6 +35,8 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
   Posts from before that are counted first, and brought in if you say so.
   Connect Mastodon in the admin; for Bluesky, set `BLUESKY_HANDLE`.
+- Pictures and films lose the place they were taken before they are stored (`packages/photo`). Everything else in
+  the file stays.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
   500 meters at both ends, and where an activity began and ended isn't kept or shown, which webstead does.

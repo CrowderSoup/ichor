@@ -297,7 +297,8 @@ priv fn file_create(req: artery.Request) -> artery.Response needs { Db, Files, a
         kinds.push(kind)
     }
     if kinds.len() == 0 { return cant(req, sent.fields, home, "Choose a file first.") }
-    for i in 0..kinds.len() { let _ = store_file(sent.files[i].bytes, kinds[i].0, kinds[i].1, "")? }
+    // Taken, not copied: a film can be most of the memory there is.
+    for i in 0..kinds.len() { let _ = store_file(std.mem.take(mut sent.files[i].bytes), kinds[i].0, kinds[i].1, "")? }
     done(req, sent.fields, home, Outcome { text: if kinds.len() == 1 { "Uploaded ${sent.files[0].name}." } else { "Uploaded ${kinds.len()} files." } })
 }
 

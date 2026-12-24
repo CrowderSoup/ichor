@@ -102,12 +102,20 @@ async function visited(request, path, status, env, ctx) {
 	}
 }
 
+// What a page shows where a picture isn't there anymore. Browsers show a picture that comes with a 404,
+// and everything else that asks still hears that there is none.
+async function lostPicture(request, env, ctx) {
+	const picture = await app.fetch(new Request(new URL("/static/lost-picture.svg", request.url)), env, ctx);
+	return new Response(picture.body, { status: 404, headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } });
+}
+
 export default {
 	async fetch(request, env, ctx) {
 		pretend = env.PRETEND ?? "";
 		const path = new URL(request.url).pathname;
 		if (path.startsWith("/_ichor/")) return new Response("Not Found\n", { status: 404 });
 		const response = await app.fetch(request, env, ctx);
+		if (response.status === 404 && path.startsWith("/media/") && request.headers.get("sec-fetch-dest") === "image") return lostPicture(request, env, ctx);
 		const uncounted = response.headers.has("x-ichor-uncounted");
 		// The page that a redirect leads to is the visit.
 		if (!uncounted && (response.status < 300 || response.status >= 400) && !UNCOUNTED.some((start) => path.startsWith(start))) {

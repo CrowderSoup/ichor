@@ -1,0 +1,15 @@
+namespace photo_run
+
+fn main() {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try {
+            let read = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(a[0], mut read)?
+            let b = read.into_vec()
+            let changed = photo.forget_place(mut b)
+            std.sys.Fs.write_atomic(a[1], b)?
+            std.sys.Stdio.eprintln(if changed { "changed" } else { "same" })
+        } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("failed") } }
+    }
+}

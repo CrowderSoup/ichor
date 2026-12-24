@@ -1,0 +1,203 @@
+/// Where a picture was taken, taken out of its file. Everything is overwritten where it is, so the
+/// picture, its colours, its rotation and what else the camera wrote stay exactly as they were.
+namespace photo
+
+const EXIF_GPS: u64 = 0x8825
+/// Words in an XMP packet that say it has a place in it.
+const PLACES: [str; 6] = ["GPS", ":Location", "photoshop:City", "photoshop:State", "photoshop:Country", "CountryCode"]
+
+/// Whether there was something to forget.
+pub fn forget_place(mut b: Vec<u8>) -> bool {
+    let changed = forget_exif(mut b)
+    if forget_xmp(mut b) { changed = true }
+    if forget_iptc(mut b) { changed = true }
+    if b.len() > 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+        if tidy_png(b) is .Some(png) { b = png; changed = true }
+    }
+    changed
+}
+
+/// The same for a film, where phones write it as text: +37.1234-122.1234+010.000/
+pub fn forget_film_place(mut b: Vec<u8>) -> bool {
+    let changed = false
+    let i: u64 = 0
+    while i + 12 < b.len() {
+        let end = if b[i] == '+' || b[i] == '-' { place_ends(b, i) } else { 0 }
+        if end == 0 { i += 1; continue }
+        for k in i..end { if is_digit(b[k]) && b[k] != '0' { b[k] = '0'; changed = true } }
+        i = end
+    }
+    changed
+}
+
+@inline priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The end of a place in ISO 6709 that begins here, or 0.
+priv fn place_ends(b: [u8], from: u64) -> u64 {
+    let i = from
+    for whole in [2u64, 3] {
+        if i >= b.len() || (b[i] != '+' && b[i] != '-') { return 0 }
+        i += 1
+        let digits: u64 = 0
+        while i < b.len() && is_digit(b[i]) && digits < 8 { i += 1; digits += 1 }
+        if digits != whole || i >= b.len() || b[i] != '.' { return 0 }
+        i += 1
+        let after = i
+        while i < b.len() && is_digit(b[i]) && i < after + 12 { i += 1 }
+        if i == after { return 0 }
+    }
+    // The height, and which map.
+    let last = std.num.min(b.len(), i + 40)
+    for k in i..last {
+        if b[k] == '/' { return k + 1 }
+        if b[k] < ' ' || b[k] > 'z' { break }
+    }
+    i
+}
+
+// --- Exif -----------------------------------------------------------------------------------
+
+/// A TIFF directory's numbers, in the byte order of its file. 0 past the end.
+priv struct Tiff { at: u64, is_little: bool }
+
+priv fn Tiff.short(t: Tiff, b: [u8], from: u64) -> u64 {
+    let i = t.at + from
+    if i + 2 > b.len() { return 0 }
+    let x = b[i].to_u64()
+    let y = b[i + 1].to_u64()
+    if t.is_little { y * 256 + x } else { x * 256 + y }
+}
+
+priv fn Tiff.long(t: Tiff, b: [u8], from: u64) -> u64 {
+    let x = t.short(b, from)
+    let y = t.short(b, from + 2)
+    if t.is_little { y * 65536 + x } else { x * 65536 + y }
+}
+
+priv fn size_of_type(t: u64) -> u64 {
+    match t { 3 | 8 => 2, 4 | 9 | 11 => 4, 5 | 10 | 12 => 8, _ => 1 }
+}
+
+/// Cameras put Exif in a JPEG, a PNG, a WebP or a HEIC in different wrappers, but what is inside
+/// always begins the same way. A file can have more than one: the small picture for HDR has its own.
+priv fn forget_exif(mut b: Vec<u8>) -> bool {
+    let changed = false
+    for little in [true, false] {
+        let mark: Vec<u8> = if little { ['I', 'I', 42, 0] } else { ['M', 'M', 0, 42] }
+        let from: u64 = 0
+        while from < b.len() {
+            let at = std.bytes.find(b, from, b.len(), mark)
+            if at >= b.len() { break }
+            from = at + 4
+            if forget_tiff(mut b, Tiff { at: at, is_little: little }) { changed = true }
+        }
+    }
+    changed
+}
+
+priv fn forget_tiff(mut b: Vec<u8>, t: Tiff) -> bool {
+    let changed = false
+    let dir = t.long(b, 4)
+    for _ in 0..4 {
+        let count = t.short(b, dir)
+        if dir < 8 || count == 0 || count > 400 || t.at + dir + 2 + count * 12 > b.len() { break }
+        for k in 0..count {
+            let entry = dir + 2 + k * 12
+            if t.short(b, entry) != EXIF_GPS || t.short(b, entry + 2) != 4 { continue }
+            if clear_directory(mut b, t, t.long(b, entry + 8)) { changed = true }
+        }
+        dir = t.long(b, dir + 2 + count * 12)
+    }
+    changed
+}
+
+priv fn clear_directory(mut b: Vec<u8>, t: Tiff, dir: u64) -> bool {
+    let count = t.short(b, dir)
+    if dir < 8 || count == 0 || count > 64 || t.at + dir + 2 + count * 12 > b.len() { return false }
+    for k in 0..count {
+        let entry = dir + 2 + k * 12
+        let size = size_of_type(t.short(b, entry + 2)) * t.long(b, entry + 4)
+        if size > 4 && size <= 1024 { zero(mut b, t.at + t.long(b, entry + 8), size, 0) }
+    }
+    zero(mut b, t.at + dir, 2 + count * 12, 0)
+    true
+}
+
+priv fn zero(mut b: Vec<u8>, from: u64, size: u64, with: u8) {
+    for i in std.num.min(from, b.len())..std.num.min(from + size, b.len()) { b[i] = with }
+}
+
+// --- XMP and IPTC ---------------------------------------------------------------------------
+
+priv fn forget_xmp(mut b: Vec<u8>) -> bool {
+    let changed = false
+    let from: u64 = 0
+    while from < b.len() {
+        let at = std.bytes.find(b, from, b.len(), "<x:xmpmeta")
+        if at >= b.len() { break }
+        let end = std.bytes.find(b, at, b.len(), "</x:xmpmeta>")
+        // One without an end goes on in another part of the file.
+        let to = if end >= b.len() { std.num.min(at + 65000, b.len()) } else { end + 12 }
+        let has_place = false
+        for w in PLACES { if std.bytes.find(b, at, to, w) < to { has_place = true } }
+        if has_place && end < b.len() { zero(mut b, at, to - at, ' '); changed = true }
+        from = to
+    }
+    changed
+}
+
+/// What Photoshop and its like write: city, part of the city, state, country.
+priv fn forget_iptc(mut b: Vec<u8>) -> bool {
+    let changed = false
+    let from: u64 = 0
+    while from < b.len() {
+        let at = std.bytes.find(b, from, b.len(), ['8', 'B', 'I', 'M', 4, 4])
+        if at + 12 > b.len() { break }
+        // A name, padded to an even length, and then a size.
+        let name = b[at + 6].to_u64() + 1
+        let i = at + 6 + name + name % 2
+        let t = Tiff { at: 0, is_little: false }
+        let end = std.num.min(i + 4 + t.long(b, i), b.len())
+        i += 4
+        from = at + 6
+        while i + 5 <= end && b[i] == 0x1C {
+            let size = t.short(b, i + 3)
+            if b[i + 1] == 2 && (b[i + 2] == 90 || b[i + 2] == 92 || b[i + 2] == 95 || b[i + 2] == 100 || b[i + 2] == 101) && size > 0 && size < 1024 {
+                zero(mut b, i + 5, std.num.min(size, end - i - 5), ' ')
+                changed = true
+            }
+            i += 5 + size
+        }
+    }
+    changed
+}
+
+// --- PNG ------------------------------------------------------------------------------------
+
+/// A PNG's parts each have a checksum, which is wrong after a change. Exif and XMP can also be in
+/// there compressed, and those parts go. None when nothing is to be done.
+priv fn tidy_png(b: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    out.push_bytes(b[0..8])
+    let t = Tiff { at: 0, is_little: false }
+    let i: u64 = 8
+    let changed = false
+    while i + 12 <= b.len() {
+        let size = t.long(b, i)
+        if i + 12 + size > b.len() { break }
+        let kind = b[i + 4..i + 8]
+        let data = b[i + 8..i + 8 + size]
+        let is_text = kind == b"iTXt" || kind == b"zTXt" || kind == b"tEXt"
+        let hidden = is_text && (data.starts_with(b"Raw profile type") || (kind == b"iTXt" && size > 19 && data.starts_with(b"XML:com.adobe.xmp") && data[18] == 1))
+        if hidden { changed = true } else {
+            out.push_bytes(b[i..i + 8 + size])
+            let sum = if kind == b"eXIf" || kind == b"iTXt" { std.hash.crc32(b[i + 4..i + 8 + size]).to_u64() } else { t.long(b, i + 8 + size) }
+            if sum != t.long(b, i + 8 + size) { changed = true }
+            out.push_u32_be(sum.to_u32())
+        }
+        i += 12 + size
+    }
+    if !changed { return .None }
+    out.push_bytes(b[i..b.len()])
+    .Some(out.into_vec())
+}

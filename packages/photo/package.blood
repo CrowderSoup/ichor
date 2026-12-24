@@ -1,0 +1,4 @@
+/// photo: what is inside picture files. Knows nothing about the site, so it can run in a browser too.
+Package {
+    name: "photo"
+}

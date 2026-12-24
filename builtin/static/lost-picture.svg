@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300" role="img" aria-label="This picture has been lost">
+  <rect x="1.5" y="1.5" width="797" height="297" rx="12" fill="#808080" fill-opacity=".1" stroke="#808080" stroke-opacity=".5" stroke-width="2" stroke-dasharray="8 8"/>
+  <g fill="none" stroke="#7a7a7a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M438 78h-84a10 10 0 0 0-10 10v72M352 176h94a10 10 0 0 0 10-10V94"/>
+    <path d="m345 160 28-28 18 18M404 146l12-12 40 34"/>
+    <path d="m336 188 128-122"/>
+  </g>
+  <text x="400" y="236" text-anchor="middle" font-family="system-ui, sans-serif" font-size="24" fill="#7a7a7a">This picture has been lost</text>
+</svg>

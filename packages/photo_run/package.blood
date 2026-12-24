@@ -1,0 +1,6 @@
+/// Takes the place out of files: `photo_run FROM TO`. For pictures that were stored before the site did it.
+Package {
+    name: "photo_run"
+    entry: "photo_run.main"
+    deps: [Dep { name: "photo" }]
+}
