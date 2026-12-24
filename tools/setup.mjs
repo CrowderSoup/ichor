@@ -130,7 +130,7 @@ async function freeName() {
 	for (;;) {
 		const name = await ask("A short name for the site on Cloudflare:", guess);
 		if (!/^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$/.test(name)) say("Use small letters, digits and dashes.");
-		else if (taken.has(name)) say(`Your account has a ${name} already, and this would replace it. Take another name.`);
+		else if (taken.has(name)) say(`Your account has something called ${name} already, which this would replace. Take another name.`);
 		else return name;
 	}
 }
