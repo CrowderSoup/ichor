@@ -61,43 +61,36 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
 ## What doesn't yet
 
-- `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is only set by the importer.
+- `{% load i18n %}`, `l10n`, `tz` and `cache` work, but their tags don't. The time zone is set with a command, not in the admin.
 - Theme files that no revision uses any more are never deleted from storage.
 
-## Running it
+## Getting started
+
+**[The docs](docs/README.md)** go from nothing to a site of your own:
+
+- [Quickstart](docs/quickstart.md): Ichor on your own computer.
+- [Put it online](docs/deploy.md): on Cloudflare, with your own domain if you have one.
+- [Your first hour](docs/first-hour.md), [writing](docs/writing.md), [reader and inbox](docs/reader-and-inbox.md),
+  [connections](docs/connections.md), [agents](docs/agents.md) and [themes](docs/themes.md).
+- [Configuration](docs/configuration.md), [maintenance](docs/maintenance.md) and [moving from webstead](docs/moving-from-webstead.md).
+
+## Working on Ichor
+
+It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.22, which `workspace.blood` pins.
 
     npm install
     npm run dev:db      # makes a local database with a small site in it
     npm run dev         # http://localhost:8787
 
-In the local database, `local-dev-token` is an MCP token and `local-owner-key` the owner's key.
-`npm run owner-key` makes a real key. It is long and random because a Worker has no time to hash a
-password slowly.
+In the local database, `local-dev-token` is an MCP token and `local-owner-key` the owner's key. A real key is long and random
+because a Worker has no time to hash a password slowly.
 
 `worker.js` wraps Artery's Worker. It runs background work after a response and once a minute, and
 every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`
 doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
 
-## Bringing a webstead over
-
-    python tools/export_webstead.py --webstead ../webstead --out export   # where webstead's environment is
-    node tools/load.mjs export                                            # with `npm run dev` stopped
-
-When webstead's uploads are public, `--links` lists their addresses instead of copying them, and
-`python3 tools/fetch_uploads.py export` downloads them afterwards.
-
-The site keeps webstead's time zone, with its clock changes until 2100. Markdown is CommonMark, which
-differs a little from webstead's Python-Markdown: lists nest at two spaces, a list can follow a line
+Markdown is CommonMark, which differs a little from webstead's Python-Markdown: lists nest at two spaces, a list can follow a line
 of text directly, and `#tag` is not a heading.
-
-The export only reads. It takes posts with their history, pages, projects, themes with their revisions, uploads, goals
-settings, comments, webmentions and reactions, and lists what it leaves behind. It has drafts,
-private projects and email addresses in it, so keep it to yourself; git ignores `export*/`. Loading
-replaces the content of the local Ichor.
-
-## Putting it online
-
-[DEPLOY.md](DEPLOY.md) has the steps, from an empty Cloudflare account to moving the domain.
 
 ## Checking it
 

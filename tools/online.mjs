@@ -5,7 +5,7 @@
 //     npm run online time-zone America/Denver
 //     npm run online load <export folder>              replaces its content; it asks first
 //
-// `-- --dry-run` after any of them shows what would be run, and changes nothing.
+// `-- --dry-run` after any of them but load shows what would be run, and changes nothing.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

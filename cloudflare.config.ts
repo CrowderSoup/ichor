@@ -1,8 +1,8 @@
 import { bindings, defineConfig } from "cf/config";
 
-// `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. DEPLOY.md has the whole of it.
+// `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. docs/deploy.md has the whole of it.
 
-// Secrets are only named here. Their values go along with `artery deploy --secrets-file`.
+// Secrets are only named here. Their values go along with `npm run deploy`, from secrets.json.
 const secrets = (process.env.ICHOR_SECRETS ?? "").split(/[\s,]+/).filter(Boolean);
 // Two sites on one account need two names. The database and the bucket are named after it.
 const name = process.env.ICHOR_NAME || "ichor";

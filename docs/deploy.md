@@ -28,6 +28,9 @@ npx cf auth login
 
 ## 2. Make the database and the bucket
 
+**Is there an Ichor on this Cloudflare account already?** Then this one needs another name, such as `studio`. Write `studio` and `studio-files` in place of
+`ichor` and `ichor-files` below. With the same name, the new site would replace the old one.
+
 Pick the code that is nearest to you: `wnam` or `enam` for western or eastern North America, `weur` or `eeur` for western or eastern Europe,
 `apac` for Asia, `oc` for Oceania. Put it in place of `wnam`:
 
@@ -38,8 +41,6 @@ npx cf r2 buckets create --name ichor-files --location-hint wnam
 
 **Check:** the first shows a `uuid`, which looks like `6f1c2d3e-4b5a-4c6d-8e7f-901234567890`. That is your database's id. You need it in the next step.
 
-**Already have an Ichor on this account?** Pick another name, such as `studio`, and use `studio` and `studio-files` here. With the same name the new site
-would replace the old one.
 
 ## 3. Write down the settings
 
