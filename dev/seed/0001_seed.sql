@@ -1,5 +1,5 @@
 -- A small site to look at locally. Never run this against a real one.
-INSERT INTO users (id, username, first_name, last_name) VALUES (1, 'reader', 'Avery', 'Example');
+UPDATE users SET username = 'reader', first_name = 'Avery', last_name = 'Example', is_staff = 0 WHERE id = 1;
 INSERT INTO menus (id, title) VALUES (1, 'Main'), (2, 'Footer');
 INSERT INTO menu_items (menu_id, text, url, weight) VALUES (1, 'Blog', '/blog/', 1), (1, 'Colophon', '/page/colophon/', 2), (2, 'Feed', '/blog/feed/', 1);
 UPDATE site SET title = 'Ichor', tagline = 'What the gods bleed', site_author_id = 1, main_menu_id = 1, footer_menu_id = 2, robots_txt = 'User-agent: *' || char(10) || 'Allow: /' || char(10);
