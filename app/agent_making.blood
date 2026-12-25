@@ -305,7 +305,7 @@ priv fn tool_upsert_goal(req: artery.Request, who: Caller) -> str needs { Db, Fi
 priv fn goal_named(slug: str) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
     let rows = Db.query("SELECT id, slug, title, mode FROM goals WHERE slug = ?", [text(slug)])?
     if rows.len() == 0 { fail Refused { message: "No goal with slug ${quoted(slug)}. list_goals shows them." } }
-    artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    rows[0].clone()
 }
 
 priv fn tool_add_goal_item(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {

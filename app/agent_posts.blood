@@ -44,21 +44,8 @@ pub fn Caller.when(who: Caller, c: Ctx, name: str) -> str fails { Refused } {
     if at.has_time { c.to_store(given, "") } else { moment(c.r.heap, day_of(at), 0) }
 }
 
-/// None when a change was confirmed, otherwise the plan to show. `state` is what the plan depended on:
-/// the token stops working when that changes.
-pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str) -> Option<str> fails { Refused } {
-    let signed = confirm_message(who, name, state)
-    let given = who.arg("confirm_token")
-    if given.len() > 0 {
-        if unseal(who.secret, given, who.now) is .Some(m) { if m == signed { return .None } }
-        fail Refused { message: "confirm_token is expired, or doesn't match these arguments or what they would change now. Call again without confirm_token to get a fresh plan and token." }
-    }
-    let o = Obj.new()
-    o.text("message", "Nothing changed yet. $message To go ahead, call $name again with confirm_token.")
-    o.raw("plan", plan)
-    o.text("confirm_token", seal(who.secret, signed, who.now + 600))
-    .Some(o.done())
-}
+/// The same for what can't be looked at beforehand.
+pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str) -> Option<str> fails { Refused } { waiting(who, name, state, plan, message, "")? }
 
 // --- Which post ------------------------------------------------------------------------------
 
@@ -86,7 +73,7 @@ pub fn post_row(who: Caller, row: artery.Row) -> Obj {
 pub fn which_post(id: i64, url: str) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
     let rows = if id != 0 { Db.query("$TOOL_POST WHERE p.id = ?", [int(id)])? } else { Db.query("$TOOL_POST WHERE p.slug = ? AND p.slug <> ''", [text(slug_in(url))])? }
     if rows.len() == 0 { fail Refused { message: if id != 0 { "No post with id $id. Use search_posts to find it." } else { "$url isn't a post on this site. Use search_posts to find it." } } }
-    artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    rows[0].clone()
 }
 
 priv fn asked_post(who: Caller) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {

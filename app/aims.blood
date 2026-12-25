@@ -244,8 +244,6 @@ priv fn stored_goal(c: Ctx, id: i64) -> Option<Filled> needs { Db } fails { arte
     .Some(f)
 }
 
-priv fn is_day(s: str) -> bool { s.len() == 10 && dtl.DateTime.parse(s).is_some() }
-
 /// The types someone listed, as Strava spells them. One it doesn't have is a problem of the field.
 priv fn sport_types(mut f: Filled) -> Vec<str> {
     let out: Vec<str> = []

@@ -13,7 +13,7 @@ pub fn back_to(req: artery.Request, given: str, home: str) -> str { if given.sta
 
 priv fn count(sql: str, params: Vec<artery.Value>) -> i64 needs { Db } fails { artery.BindingError } { Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
 
-pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if n == 1 { return if posted { .None } else { .Some(post_list(req)?) } }
     if n == 2 {

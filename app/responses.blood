@@ -28,7 +28,7 @@ priv fn in_order(all: Vec<Said>, newest_first: bool) -> Vec<dtl.Value> {
         try sorted.insert(i, x.clone())
     }
     let out: Vec<dtl.Value> = []
-    for x in sorted { out.push(x.d.clone()) }
+    for x in sorted { out.push(x.d) }
     out
 }
 
@@ -89,7 +89,7 @@ pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { artery.
     }
     let social = social_of(mut c, id)?
     let shown = Shown { likes: social.likes.clone(), reposts: social.reposts.clone(), replies: social.replies.clone(), reply_count: social.reply_count }
-    set_shown(mut c, "social_responses", social, copies.clone())
+    set_shown(mut c, "social_responses", social, copies)
 
     // Webmentions, as they are and as responses.
     let likes: Vec<dtl.Value> = []

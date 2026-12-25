@@ -41,9 +41,7 @@ pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
         c.r.set("last_check", dtl.Value.Date(at))
         c.set_text("last_check_ago", c.ago(at))
     }
-    let hidden: Vec<dtl.Value> = []
-    for row in Db.query("SELECT $PROJECT AS project__json FROM hidden_repos x JOIN projects pr ON pr.id = x.project_id WHERE pr.is_public = 1", [])? { hidden.push(from_row(mut c.r.heap, row)) }
-    set_list(mut c, "hidden_repos", move hidden)
+    hidden_repos(mut c)?
 
     came_in(mut c)?
     let drafts = admin_posts(mut c, "WHERE p.deleted = 0 AND p.published_on IS NULL ORDER BY edited__at DESC NULLS LAST, p.id DESC LIMIT 5", [])?
@@ -58,6 +56,13 @@ pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
     let visits = visitors_today(c)?
     c.r.set("visits", visits)
     show(req, mut c, "site_admin/today/index.html", "/admin/")?
+}
+
+/// Public projects whose repo turned private, for the owner to look at.
+pub fn hidden_repos(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    let hidden: Vec<dtl.Value> = []
+    for row in Db.query("SELECT $PROJECT AS project__json FROM hidden_repos x JOIN projects pr ON pr.id = x.project_id WHERE pr.is_public = 1", [])? { hidden.push(from_row(mut c.r.heap, row)) }
+    set_list(mut c, "hidden_repos", move hidden)
 }
 
 pub fn collector_label(name: str) -> str {

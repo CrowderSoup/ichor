@@ -88,7 +88,12 @@ pub fn titles(c: Ctx, paths: Vec<str>) -> Vec<(str, str)> needs { Db } fails { a
     out
 }
 
-pub fn numbers(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn numbers_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    if at.len() == 1 && req.method != "POST" { return .Some(numbers(req)?) }
+    .None
+}
+
+priv fn numbers(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let kept = std.num.parse_i64(c.r.heap.show(c.r.heap.get(c.settings, "analytics_retention_days") ?? dtl.Value.None)) ?? 90
     let longest = if kept <= 0 || kept > LONGEST { LONGEST } else { kept }

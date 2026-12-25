@@ -23,19 +23,28 @@ pub fn moment(h: dtl.Heap, day: i64, seconds: i64) -> str {
     "${day_text(days)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}:${dtl.pad(rest % 60, 2)}.000+00:00"
 }
 
+/// The site's clock as the database has it: from when on, and how many minutes east of UTC it is then.
+pub fn clock_of(changes: str) -> Vec<(i64, i32)> {
+    let h = dtl.Heap.new()
+    let list = from_json(mut h, changes)
+    let clock: Vec<(i64, i32)> = []
+    for i in 0..h.list_len(list) {
+        let x = h.at(list, i)
+        if h.at(x, 0) is .Int(from) { if h.at(x, 1) is .Int(offset) { clock.push((from, offset.to_i32())) } }
+    }
+    clock
+}
+
 /// A heap that knows the site's clock, for work without a page, and this moment.
 pub fn site_clock() -> (dtl.Heap, str) needs { Db } fails { artery.BindingError } {
     let rows = Db.query("SELECT clock_changes, $NOW AS now FROM site", [])?
     let h = dtl.Heap.new()
-    let changes = from_json(mut h, rows[0].text("clock_changes"))
-    let clock: Vec<(i64, i32)> = []
-    for i in 0..h.list_len(changes) {
-        let x = h.at(changes, i)
-        if h.at(x, 0) is .Int(from) { if h.at(x, 1) is .Int(offset) { clock.push((from, offset.to_i32())) } }
-    }
-    h.clock = move clock
+    h.clock = clock_of(rows[0].text("clock_changes"))
     (h, rows[0].text("now"))
 }
+
+/// Whether a field has a date in it and nothing more.
+pub fn is_day(s: str) -> bool { s.len() == 10 && dtl.DateTime.parse(s).is_some() }
 
 /// The day of a date as the database writes it.
 pub fn day_in(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { day_of(at) } else { 0 } }
@@ -64,8 +73,8 @@ pub fn hours_minutes(seconds: i64) -> str {
     "${minutes / 60}:${dtl.pad(minutes % 60, 2)}"
 }
 
-const METERS_PER_MILE: f64 = 1609.34
-const FEET_PER_METER: f64 = 3.28084
+pub const METERS_PER_MILE: f64 = 1609.34
+pub const FEET_PER_METER: f64 = 3.28084
 
 /// Meters in the site's units, and the unit.
 pub fn distance_value(meters: f64, units: str) -> (f64, str) { if units == "metric" { (meters / 1000.0, "km") } else { (meters / METERS_PER_MILE, "mi") } }

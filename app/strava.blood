@@ -12,8 +12,6 @@ namespace ichor
 const STRAVA: str = "https://www.strava.com/"
 const STRAVA_PAGE: str = "/admin/connections/strava/"
 const STRAVA_IMPORT: str = "/admin/connections/strava/import/"
-const METERS_IN_MILE: f64 = 1609.34
-const FEET_IN_METER: f64 = 3.28084
 /// Cut from both ends of a track, in meters.
 const HIDDEN_ENDS: f64 = 500.0
 
@@ -219,7 +217,7 @@ priv fn knows_address(a: Account, path: str) -> bool {
 }
 
 /// /strava/webhook/<word>/: Strava checks that this site wants to hear from it, or says that something happened.
-pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.Vars } fails { artery.BindingError } {
     let .Some(a) = account("strava")? else { return forbidden() }
     if !knows_address(a, req.path()) { return forbidden() }
     let h = dtl.Heap.new()
@@ -232,7 +230,7 @@ pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.Re
         return private_json(200, o.done())
     }
     if req.body.len() > 10000 { return private_json(413, "{\"error\": \"too large\"}") }
-    let d = from_json(mut h, lossy_text(req.body.clone()))
+    let d = from_json(mut h, lossy_text(req.body))
     if !(d is .Dict(_)) { return private_json(400, "{\"error\": \"invalid JSON\"}") }
     let id = id_at(h, d, "object_id")
     let ours = a.webhook.len() > 0 && id_at(h, d, "subscription_id") == a.webhook && id_at(h, d, "owner_id") == a.id
@@ -331,7 +329,7 @@ priv fn activity_summary(h: dtl.Heap, d: dtl.Value, units: str) -> str {
     let kind = sport_of(h, d)
     let said: str = if kind.len() == 0 { "Did an activity" } else { "Did a $kind" }
     for v in VERBS { if v.0 == kind { said = v.1.clone() } }
-    let far = amount(h, d, "distance") / (if metric { 1000.0 } else { METERS_IN_MILE })
+    let far = amount(h, d, "distance") / (if metric { 1000.0 } else { METERS_PER_MILE })
     let time = amount(h, d, "moving_time")
     if far > 0.0 { said.push(" ${std.text.fmt_f64_fixed(far, 1)} $unit") }
     if time > 0.0 {
@@ -339,7 +337,7 @@ priv fn activity_summary(h: dtl.Heap, d: dtl.Value, units: str) -> str {
         if far > 0.0 { said.push(" (${how_long(dtl.round_even(time / far))}/$unit pace)") }
     }
     let climb = amount(h, d, "total_elevation_gain")
-    if climb > 0.0 { said.push(", ${if metric { "${dtl.round_even(climb)} m" } else { "${dtl.round_even(climb * FEET_IN_METER)} ft" }} elevation gain") }
+    if climb > 0.0 { said.push(", ${if metric { "${dtl.round_even(climb)} m" } else { "${dtl.round_even(climb * FEET_PER_METER)} ft" }} elevation gain") }
     "$said."
 }
 

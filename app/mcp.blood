@@ -181,7 +181,7 @@ priv fn shown_to(list: str, scopes: Vec<str>, keys: Vec<str>) -> str {
 }
 
 /// A prompt, filled in. What is wrong with asking for it is an error of the protocol, not of a tool.
-priv fn get_prompt(req: artery.Request, id: str, mut who: Caller, name: str) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn get_prompt(req: artery.Request, id: str, mut who: Caller, name: str) -> str needs { Db } fails { artery.BindingError } {
     let all = from_json(mut who.h, ichor.builtin.prompts())
     let its = dtl.Value.None
     for i in 0..who.h.list_len(all) { if text_at(who.h, who.h.at(all, i), "name") == name { its = who.h.at(all, i) } }

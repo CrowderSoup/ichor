@@ -207,7 +207,7 @@ priv fn poll_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingErro
         WHERE id = (SELECT id FROM feeds WHERE next_try_at <= $NOW AND level NOT IN ('paused', 'gone') ORDER BY next_try_at LIMIT 1) RETURNING *, $NOW AS now
         """, [])?
     if rows.len() == 0 { return false }
-    let f = artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    let f = rows[0].clone()
     let id = f.int("id")
     let problem = poll(f)?
     if problem.len() > 0 { let _ = Db.run("UPDATE feeds SET last_error = ? WHERE id = ?", [text(problem), int(id)])? }

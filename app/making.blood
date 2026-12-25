@@ -159,7 +159,7 @@ priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.Bindin
     for s in PROJECT_STATUSES { if s.0 == f.of("status") { known = true } }
     if !known { f.bad("status", "Choose one from the list.") }
     if f.of("color").len() > 0 && !is_color(f.of("color")) { f.bad("color", "Use a hex color like #d56b30.") }
-    if f.of("started_on").len() > 0 && (f.of("started_on").len() != 10 || dtl.DateTime.parse(f.of("started_on")).is_none()) { f.bad("started_on", "Enter a valid date.") }
+    if f.of("started_on").len() > 0 && !is_day(f.of("started_on")) { f.bad("started_on", "Enter a valid date.") }
     if f.of("live_url").len() > 0 && !html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
     let stack = stack_of(f.of("stack_text"))
     let long = stack.len() > 20
@@ -215,7 +215,6 @@ priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> 
     f.values = []
     for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "description" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
     let name = f.of("name")
-    let wanted = f.of("slug")
     check_project(mut f, id)?
 
     // A repo that nobody touched stays as it was, whatever this site can read from now.

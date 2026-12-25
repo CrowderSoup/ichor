@@ -63,12 +63,8 @@ pub fn Draft.publish_at(mut d: Draft, given: str) needs { Db } fails { artery.Bi
     if !t.aware {
         // A time without a zone is the site's.
         let site = Db.query("SELECT clock_changes FROM site", [])?
-        let clock = from_json(mut d.h, site[0].text("clock_changes"))
         let offset: i64 = 0
-        for i in 0..d.h.list_len(clock) {
-            let x = d.h.at(clock, i)
-            if d.h.at(x, 0) is .Int(from) { if d.h.at(x, 1) is .Int(minutes) { if from <= seconds - minutes * 60 { offset = minutes } } }
-        }
+        for x in clock_of(site[0].text("clock_changes")) { if x.0 <= seconds - x.1.to_i64() * 60 { offset = x.1.to_i64() } }
         seconds -= offset * 60
     }
     let rows = Db.query("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, 'unixepoch') AS at", [int(seconds)])?

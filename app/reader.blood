@@ -428,7 +428,7 @@ pub fn edition_card(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     let warm = warmths()?
     let rows: Vec<(i64, artery.Row)> = []
     for r in Db.query("SELECT e.title, e.words, iif(f.level = 'passing', 'passing', e.shape) AS shape, f.name AS who, f.photo AS face, f.level, f.site_url, f.address FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? {
-        rows.push((rank_of(warm, r.text("level"), r.text("site_url"), r.text("address")), artery.Row { columns: r.columns.clone(), values: r.values.clone() }))
+        rows.push((rank_of(warm, r.text("level"), r.text("site_url"), r.text("address")), r.clone()))
     }
     if rows.len() == 0 { return }
     rows.sort_by { a, b => b.0.cmp(a.0) }
@@ -492,7 +492,7 @@ priv fn respond(kind: str, url: str, title: str, on: bool) needs { Db } fails { 
     d.save(ADMIN, "create", "create $kind from the reader")?
 }
 
-priv fn undo_with(req: artery.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> Outcome needs { artery.RequestData } { Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
+priv fn undo_with(req: artery.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> Outcome { Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
 
 /// What can be done to a post. `on` is 0 to take it back.
 priv fn act_on(req: artery.Request, id: i64, what: str) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
@@ -690,7 +690,7 @@ priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files
         SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
           SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately, COUNT(e.id) AS kept
         FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
-        """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), artery.Row { columns: r.columns.clone(), values: r.values.clone() })) }
+        """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), r.clone())) }
     rows.sort_by { a, b => b.0.cmp(a.0) }
     let levels: Vec<dtl.Value> = []
     let waiting = false
@@ -772,7 +772,7 @@ priv fn set_timetable(req: artery.Request) -> artery.Response needs { Db, artery
 // --- Lists from and for other readers -------------------------------------------------------
 
 /// The list as OPML, which every feed reader can take.
-priv fn opml_out(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn opml_out(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
     let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Following</title></head>\n  <body>\n"
     for l in LEVELS {
         let rows = Db.query("SELECT name, site_url, feed_url, address FROM feeds WHERE level = ? ORDER BY name COLLATE NOCASE", [text(l.0)])?

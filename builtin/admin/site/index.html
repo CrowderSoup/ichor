@@ -5,7 +5,7 @@
 <div class="wb-set">
 <nav class="wb-setnav wb-swipe" aria-label="On this page"><a href="#you">You</a><a href="#basics">Basics</a><a href="#menus">Menus</a><a href="#feeds">What shows where</a><a href="#theme">Theme</a><a href="#comments">Comments</a><a href="#redirects">Redirects</a><a href="#advanced">Advanced</a></nav>
 <div class="wb-stack">
-  {% if has_errors %}<div class="wb-problems" role="alert"><b>Nothing was saved yet.</b> Fix what's marked below.{{ site.non_field_errors }}{{ you.non_field_errors }}</div>{% endif %}
+  {% if has_errors %}<div class="wb-problems" role="alert"><b>Nothing was saved yet.</b> Fix what's marked below.{{ you.non_field_errors }}</div>{% endif %}
   <section class="wb-card" id="you"><h2>You</h2>
     <div class="wb-fields wb-detail-body">{% include "site_admin/_field.html" with field=you.name %}{% include "site_admin/_field.html" with field=you.locality %}{% include "site_admin/_field.html" with field=you.note wide=True %}</div>
     <details{% if you.errors or urls.total_error_count or emails.total_error_count %} open{% endif %}><summary class="wb-link">Photo, links and contact details</summary>

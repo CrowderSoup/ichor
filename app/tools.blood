@@ -559,8 +559,9 @@ priv fn confirm_message(who: Caller, name: str, state: str) -> str {
     "confirm:${sha256_hex("${who.token_id}\n$name\n${std.text.join(parts, ",")}\n$state")}"
 }
 
-/// None when the call may go ahead, otherwise the plan to show.
-priv fn waiting(who: Caller, name: str, state: str, plan: str, message: str, preview: str) -> Option<str> fails { Refused } {
+/// None when a change was confirmed, otherwise the plan to show, with somewhere to look at it if there is a `preview`.
+/// `state` is what the plan depended on: the token stops working when that changes.
+pub fn waiting(who: Caller, name: str, state: str, plan: str, message: str, preview: str) -> Option<str> fails { Refused } {
     let signed = confirm_message(who, name, state)
     let given = who.arg("confirm_token")
     if given.len() > 0 {
@@ -568,9 +569,9 @@ priv fn waiting(who: Caller, name: str, state: str, plan: str, message: str, pre
         fail Refused { message: "confirm_token is expired, or doesn't match these arguments or what they would change now. Call again without confirm_token to get a fresh plan and token." }
     }
     let o = Obj.new()
-    o.text("message", "Nothing changed yet. $message Preview: $preview To go ahead, call $name again with the same arguments plus confirm_token.")
+    o.text("message", "Nothing changed yet. $message ${if preview.len() > 0 { "Preview: $preview " } else { "" }}To go ahead, call $name again with the same arguments plus confirm_token.")
     o.raw("plan", plan)
-    o.text("preview_url", preview)
+    if preview.len() > 0 { o.text("preview_url", preview) }
     o.text("confirm_token", seal(who.secret, signed, who.now + 600))
     .Some(o.done())
 }

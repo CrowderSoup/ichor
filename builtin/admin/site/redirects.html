@@ -9,7 +9,7 @@
     {% include "site_admin/content/_pages.html" %}
   </section>
   <div class="wb-stack">
-    <form method="post" class="wb-card wb-stack"><h2>{% if current %}Change it{% else %}Add one{% endif %}</h2>{% csrf_token %}{{ form.non_field_errors }}{% for field in form %}{% include "site_admin/_field.html" %}{% endfor %}<div class="wb-bar"><button class="wb-btn">Save</button>{% if current %}<a class="wb-link" href="{% url 'site_admin:redirect_list' %}">Cancel</a>{% endif %}</div></form>
+    <form method="post" class="wb-card wb-stack"><h2>{% if current %}Change it{% else %}Add one{% endif %}</h2>{% csrf_token %}{% for field in form %}{% include "site_admin/_field.html" %}{% endfor %}<div class="wb-bar"><button class="wb-btn">Save</button>{% if current %}<a class="wb-link" href="{% url 'site_admin:redirect_list' %}">Cancel</a>{% endif %}</div></form>
     {% if missing %}<section class="wb-card"><h2>Asked for, not found</h2>{% include "site_admin/site/_missing.html" %}</section>{% endif %}
   </div>
 </div>

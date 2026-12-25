@@ -824,7 +824,7 @@ priv fn worth_telling(rows: Vec<artery.Row>, most: u64) -> Vec<str> {
 }
 
 /// The title and author of a page that someone is about to answer, like or save.
-pub fn write_link(req: artery.Request) -> artery.Response needs { artery.RequestData, artery.Fetch } {
+pub fn write_link(req: artery.Request) -> artery.Response needs { artery.Fetch } {
     let url: str = (req.query("url") ?? "").trim()
     let out = Obj.new()
     let found: (str, str, str) = ("", "", "")
@@ -839,7 +839,7 @@ pub fn write_link(req: artery.Request) -> artery.Response needs { artery.Request
 }
 
 /// Places of earlier check-ins within 5 km, nearest first.
-pub fn nearby_places(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn nearby_places(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
     let lat = (try std.num.parse_f64((req.query("lat") ?? "").trim())).ok()
     let lng = (try std.num.parse_f64((req.query("lng") ?? "").trim())).ok()
     let found: Vec<(f64, str)> = []

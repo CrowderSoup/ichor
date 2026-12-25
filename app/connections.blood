@@ -152,9 +152,7 @@ priv fn overview(req: artery.Request) -> artery.Response needs { Db, Files, arte
     set_list(mut c, "problems", move problems)
     let crashed = broken_pages(mut c)?
     set_list(mut c, "broken_pages", move crashed)
-    let hidden: Vec<dtl.Value> = []
-    for row in Db.query("SELECT $PROJECT AS project__json FROM hidden_repos x JOIN projects pr ON pr.id = x.project_id WHERE pr.is_public = 1", [])? { hidden.push(from_row(mut c.r.heap, row)) }
-    set_list(mut c, "hidden_repos", move hidden)
+    hidden_repos(mut c)?
     c.r.set("failed_requests", dtl.Value.Int(count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?))
     let changes = agent_changes(mut c, 6)?
     set_list(mut c, "changes", move changes)
@@ -180,7 +178,7 @@ priv fn check_now(req: artery.Request) -> artery.Response needs { Db, artery.Req
     with_work(done(req, form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
 }
 
-priv fn mastodon_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn mastodon_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let c = open_admin(req)?
     show_account(mut c, "mastodon")?
     show(req, mut c, "site_admin/connections/mastodon.html", MASTODON_PAGE)?
@@ -282,19 +280,12 @@ pub fn said_url(url: str) -> str {
     s
 }
 
-/// The query without its page, for the links to other pages.
-priv fn query_without_page(c: Ctx) -> str {
-    let kept: Vec<(str, str)> = []
-    for p in c.params { if p.0 != "page" { kept.push((p.0.clone(), p.1.clone())) } }
-    query_of(kept)
-}
-
 /// The page of a list that was asked for, as `page`, and its rows. `from` is SQL from FROM on.
 priv fn rows_of_page(mut c: Ctx, select: str, from: str, order: str, params: Vec<artery.Value>) -> (Vec<artery.Row>, i64, i64, i64) needs { Db } fails { artery.BindingError } {
-    let total = count(from, params.clone())?
+    let total = count(from, params)?
     let last = std.num.max(1i64, (total + 29) / 30)
     let number = page_number(c, last)
-    c.set_text("pages_query", query_without_page(c))
+    c.set_text("pages_query", other_query(c))
     (Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, number, last, total)
 }
 

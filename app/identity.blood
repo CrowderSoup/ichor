@@ -110,7 +110,7 @@ pub fn token_row(raw: str) -> Option<artery.Row> needs { Db } fails { artery.Bin
     if raw.len() == 0 { return .None }
     let rows = Db.query("SELECT *, client_id = 'urn:ichor:pat' AS personal, CAST(strftime('%s', created_at) AS INTEGER) AS iat, CAST(strftime('%s', expires_at) AS INTEGER) AS exp, last_used_at IS NULL OR last_used_at < ${in_minutes(-1)} AS stale FROM tokens WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > $NOW)", [text(sha256_hex(raw))])?
     if rows.len() == 0 { return .None }
-    .Some(artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() })
+    .Some(rows[0].clone())
 }
 
 pub fn note_use(token: artery.Row) needs { Db } fails { artery.BindingError } {

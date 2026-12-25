@@ -20,13 +20,11 @@ pub fn forge_hook(req: artery.Request) -> artery.Response needs { Db, artery.Req
     let signature: str = if own { req.header("x-forgejo-signature") ?? req.header("x-gitea-signature") ?? "" } else { req.header("x-hub-signature-256") ?? "" }
     if !own { signature = if signature.starts_with("sha256=") { dtl.sub(signature, 7, signature.len()) } else { "" } }
     let secret = artery.Vars.get(if own { "FORGEJO_WEBHOOK_SECRET" } else { "GITHUB_WEBHOOK_SECRET" }) ?? ""
-    let expected: str = ""
-    std.enc.push_hex_in(mut expected, std.crypto.hmac_sha256(secret, req.body.clone()), 32, .Lower)
-    if secret.len() == 0 || !std.crypto.ct_eq(expected, signature) { return artery.Response.text(403, "The signature doesn't match.") }
+    if secret.len() == 0 || !std.crypto.ct_eq(sign(secret, req.body), signature) { return artery.Response.text(403, "The signature doesn't match.") }
     // GitHub's default is a form; its delivery log shows this answer.
     if !(req.header("content-type") ?? "").lower().starts_with("application/json") { return artery.Response.text(415, "Set the webhook's content type to application/json.") }
     let h = dtl.Heap.new()
-    let payload = from_json(mut h, lossy_text(req.body.clone()))
+    let payload = from_json(mut h, lossy_text(req.body))
     if !(payload is .Dict(_)) { return artery.Response.text(400, "The payload isn't a JSON object.") }
     if h.get(payload, "repository") is .Some(.Dict(_)) {
         let random = Db.query("SELECT lower(hex(randomblob(12))) AS key", [])?

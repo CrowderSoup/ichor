@@ -17,7 +17,7 @@ pub fn queue_mentions(id: i64) needs { Db } fails { artery.BindingError } {
     // What a collector brought here was announced where it comes from.
     let rows = Db.query("SELECT p.slug, p.content, p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, s.site_url FROM site s, posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.source = 'manual' AND s.sends_webmentions = 1 AND $LIVE", [int(id)])?
     if rows.len() == 0 { return }
-    let p = artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    let p = rows[0].clone()
     let site: str = p.text("site_url").trim_bytes({ b => b == '/' || b == ' ' })
     if !html.is_web(site) { return }
     let out: Vec<str> = []

@@ -106,7 +106,7 @@ pub fn inbox(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
 }
 
 /// Approve, reject, mark as spam, delete, or put back with `action=restore`.
-pub fn moderate(req: artery.Request, kind: str, id: i64) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn moderate(req: artery.Request, kind: str, id: i64) -> artery.Response needs { Db, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let here: str = "/admin/inbox/"
     let form = form_of(req)
     let action = field(form, "action")

@@ -125,7 +125,7 @@ priv fn check_site(mut f: Filled) needs { Db } fails { artery.BindingError } {
         if dtl.char_count(f.of(x.0)) > x.1 { f.bad(x.0, "Use at most ${x.1} characters.") }
     }
     for name in ["site_url", "uid"] { if f.of(name).len() > 0 && !html.is_web(f.of(name)) { f.bad(name, "Enter a valid URL.") } }
-    for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && (f.of(name).len() != 10 || dtl.DateTime.parse(f.of(name)).is_none()) { f.bad(name, "Enter a valid date.") } }
+    for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && !is_day(f.of(name)) { f.bad(name, "Enter a valid date.") } }
     if f.of("activity_units") != "imperial" && f.of("activity_units") != "metric" { f.bad("activity_units", "Choose one.") }
     if f.of("home_feed_mode") != "blog" && f.of("home_feed_mode") != "home" { f.bad("home_feed_mode", "Choose one.") }
     let days: u64 = (try std.num.parse_u64(f.of("analytics_retention_days"))).ok() ?? 99999999

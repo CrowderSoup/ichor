@@ -262,12 +262,6 @@ priv struct Asked {
     challenge: str
 }
 
-priv fn param(all: Vec<(str, str)>, name: str) -> str {
-    let last: str = ""
-    for p in all { if p.0 == name { last = p.1.clone() } }
-    last
-}
-
 priv fn refuse(req: artery.Request, why: str) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let c = open_site(req)?
     c.prepare("indieauth/error.html")?
@@ -279,24 +273,24 @@ priv fn refuse(req: artery.Request, why: str) -> artery.Response needs { Db, Fil
 
 /// Checks a request, from its address or from the consent form.
 priv fn read_asked(req: artery.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { Db, artery.Fetch } fails { artery.BindingError } {
-    let id = param(all, "client_id")
+    let id = param_of(all, "client_id")
     let .Some(c) = client(id)? else { return .Err("Invalid client_id") }
-    let to = param(all, "redirect_uri")
+    let to = param_of(all, "redirect_uri")
     if !may_redirect(id, c.redirect_uris, to) { return .Err("Invalid redirect_uri") }
-    let me = param(all, "me")
+    let me = param_of(all, "me")
     // OAuth clients don't send one: it is this site.
     let tidy = tidy_me(if me.len() > 0 { me } else { "${origin_of(req.url)}/" })
     let ok = if tidy is .Some(m) { is_me(req, m)? } else { false }
     if !ok { return .Err("Invalid or unauthorized me URL") }
-    let challenge = param(all, "code_challenge")
-    if challenge.len() == 0 || challenge.len() > 255 || param(all, "code_challenge_method") != "S256" { return .Err("PKCE code challenge required") }
-    .Ok(Asked { client: c, redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(param(all, "scope")), " "), state: param(all, "state"), challenge })
+    let challenge = param_of(all, "code_challenge")
+    if challenge.len() == 0 || challenge.len() > 255 || param_of(all, "code_challenge_method") != "S256" { return .Err("PKCE code challenge required") }
+    .Ok(Asked { client: c, redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(param_of(all, "scope")), " "), state: param_of(all, "state"), challenge })
 }
 
 pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
     if req.method == "POST" { return authorize_post(req)? }
     let all = parse_query(req.query_string())
-    if param(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
+    if param_of(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
     // First of all, so that nobody else can have this site ask others for something or send anyone there.
     if !is_owner(req)? { return to_sign_in(req) }
     let a = match read_asked(req, all)? {
@@ -314,7 +308,7 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
     }
     // Any program on the owner's computer can listen there, and say it is this app. So that one is always asked about.
     let here = is_loopback(html.split_url(a.redirect_uri).host())
-    if param(all, "prompt") != "consent" && !here {
+    if param_of(all, "prompt") != "consent" && !here {
         let before = Db.query("UPDATE auth_consents SET last_used_at = $NOW WHERE client_id = ? AND scope = ? AND resource = ? RETURNING granted", [text(a.client.id), text(a.scope), text(resource)])?
         if before.len() > 0 { return grant(req, a, before[0].text("granted"), resource)? }
     }
@@ -409,7 +403,7 @@ priv fn redeem(form: Vec<(str, str)>) -> Result<artery.Row, artery.Response> nee
     if wanted.len() > 0 && canonical(wanted) != known[0].text("resource") { return .Err(oauth_error(400, "invalid_target", "resource doesn't match the authorization request")) }
     let rows = Db.query("UPDATE auth_codes SET used_at = $NOW WHERE hash = ? AND used_at IS NULL RETURNING *", [text(sha256_hex(code))])?
     if rows.len() == 0 { return .Err(oauth_error(400, "invalid_grant", "")) }
-    .Ok(artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() })
+    .Ok(rows[0].clone())
 }
 
 /// An hour for MCP, which refreshes. Thirty days for everything else.
@@ -472,7 +466,7 @@ priv fn refresh(form: Vec<(str, str)>) -> artery.Response needs { Db } fails { a
     let hash = sha256_hex(raw)
     let rows = Db.query("SELECT t.*, r.used_at, r.expires_at <= $NOW AS late FROM refresh_tokens r JOIN tokens t ON t.id = r.token_id WHERE r.hash = ?", [text(hash)])?
     if rows.len() == 0 { return oauth_error(400, "invalid_grant", "unknown refresh token") }
-    let t = artery.Row { columns: rows[0].columns.clone(), values: rows[0].values.clone() }
+    let t = rows[0].clone()
     let reused = !t.is_null("used_at")
     if !reused {
         if t.int("late") == 1 || t.int("revoked") == 1 { return oauth_error(400, "invalid_grant", "refresh token expired or revoked") }

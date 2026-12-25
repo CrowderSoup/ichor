@@ -9,7 +9,7 @@ const MOST_READ: i64 = 30
 
 /// Notes one visit. worker.js tells of each once its page is out: path, status, referrer, whether a person's browser
 /// opened it, address and country. The address only becomes a code, and nothing else is kept of who it was.
-pub fn note_visit(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn note_visit(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
     let h = dtl.Heap.new()
     let v = from_json(mut h, req.text())
     let path = text_at(h, v, "path")
@@ -39,14 +39,3 @@ pub fn forget_visits() -> bool needs { Db } fails { artery.BindingError } {
 
 /// A time some days ago, in SQL.
 pub fn days_ago(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$n days')" }
-
-pub fn pair_of(mut c: Ctx, one: str, two: str) -> dtl.Value {
-    let a = c.r.heap.text(one.clone())
-    let b = c.r.heap.text(two.clone())
-    c.r.heap.list([a, b])
-}
-
-pub fn numbers_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
-    if at.len() == 1 && req.method != "POST" { return .Some(numbers(req)?) }
-    .None
-}

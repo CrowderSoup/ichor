@@ -2,7 +2,7 @@
 /// anything to go live. What each is called and takes is in builtin/prompts.json.
 namespace ichor
 
-priv fn prompt_text(req: artery.Request, who: Caller, name: str) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn prompt_text(req: artery.Request, who: Caller, name: str) -> str needs { Db } fails { artery.BindingError, Refused } {
     match name {
         "new-post-from-notes" => from_notes(who)?,
         "weekly-recap" => weekly_recap(who)?,

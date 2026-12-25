@@ -57,6 +57,7 @@ pub const POST: str = """
 pub const LIVE: str = "p.deleted = 0 AND p.published_on <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AND (p.kind NOT IN ('release', 'digest') OR p.project_id IS NULL OR pr.is_public = 1)"
 
 /// What takes some work to know about a post or a project, and which of it is needed.
+@derive(Copy)
 pub struct Parts {
     html: bool = true
     toc: bool = true

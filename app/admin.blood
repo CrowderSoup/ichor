@@ -242,7 +242,7 @@ priv fn admin_bar(req: artery.Request) -> artery.Response needs { Db, Files, art
 }
 
 /// Posts, pages and projects by name, for the palette.
-priv fn find_anything(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn find_anything(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
     if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
     // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
