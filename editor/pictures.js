@@ -1,6 +1,6 @@
 // Pictures in the text: shown where they are, described right under them, and there from the moment someone drops them,
 // while they are still on their way to the site.
-import { redo, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { Facet, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { blockOf, leave, pick, remove, writeAfter } from "./blocks.js";
@@ -219,7 +219,7 @@ function replacePicture(view, figure) {
     try {
       const { url } = await work;
       const found = sheetOf(view.state).pictures.find((one) => one.address === address);
-      if (found) view.dispatch({ changes: { ...found.url, insert: asAddress(url) }, userEvent: "input" });
+      if (found) view.dispatch({ changes: { ...found.url, insert: asAddress(url) }, annotations: isolateHistory.of("full"), userEvent: "input" });
     } catch (error) {
       toast({ level: "error", text: `${file.name}: ${error.message}` });
     } finally {
@@ -345,6 +345,7 @@ function send(view, id) {
     }
     const item = view.state.field(onTheirWay).find((one) => one.id === id);
     if (!item) return; // taken out meanwhile
+    const { asks } = files.get(id);
     const box = boxOf(view, id);
     const at = box && box === document.activeElement ? box.selectionStart : undefined;
     const { state } = view;
@@ -355,8 +356,8 @@ function send(view, id) {
     // A cursor that waited there has the picture picked now, and doesn't end up inside of it.
     const { main } = state.selection;
     const selection = main.empty && main.head === place ? { anchor: start, head: start + insert.trim().length } : undefined;
-    view.dispatch({ changes: { from: place, insert }, selection, effects: drop.of(id), userEvent: "input.upload" });
-    if (at !== undefined) describe(view, start, at);
+    view.dispatch({ changes: { from: place, insert }, selection, effects: drop.of(id), annotations: isolateHistory.of("full"), userEvent: "input.upload" });
+    if (at !== undefined || asks) describe(view, start, at ?? 0);
     URL.revokeObjectURL(item.preview);
     files.delete(id);
   })();
@@ -386,7 +387,15 @@ export async function insertPictures(view, list, pos = view.state.selection.main
       EditorView.scrollIntoView(place, { y: "center" }),
     ],
   });
-  requestAnimationFrame(() => boxOf(view, ids[0])?.focus());
+  // One that arrives before its box is drawn is asked about once it is in the text.
+  const first = files.get(ids[0]);
+  first.asks = true;
+  requestAnimationFrame(() => {
+    const box = boxOf(view, ids[0]);
+    if (!box) return;
+    first.asks = false;
+    box.focus();
+  });
   // One at a time, so that they stay in order.
   const all = (async () => {
     for (const id of ids) if (files.has(id)) await send(view, id);

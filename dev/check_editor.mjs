@@ -166,6 +166,22 @@ await run(`${PICTURE} const data = new DataTransfer(); data.items.add(await pict
 await check("a file is dropped where the line shows", await arrived(2));
 await is("between two paragraphs", matches("![](MEDIA)\n\nTop\n\nMiddle\n\nBottom\n\n![Moved](/media/x.png)"));
 
+// As fast as it goes: what is typed the moment a picture arrives is a change of its own.
+await start("Fast");
+await paste("data.items.add(await picture('fast.png', 60, 40, '#14713b'))");
+await run("while (document.querySelector('[data-waiting]') || !document.querySelector('.cm-picture')) await new Promise((done) => setTimeout(done)); const box = document.querySelector('.cm-picture textarea'); box.value = 'Words'; box.dispatchEvent(new Event('input', { bubbles: true }))");
+await is("words for a picture that just arrived", matches("Fast\n\n![Words](MEDIA)"));
+await run("document.querySelector('.cm-content').focus()");
+await press("Ctrl+z");
+await is("undoing them leaves the picture", matches("Fast\n\n![](MEDIA)"));
+// One that arrives before anything was drawn
+await start("");
+await run("window.laterFrame = window.requestAnimationFrame; window.requestAnimationFrame = (act) => laterFrame(() => setTimeout(act, 700))");
+await paste("data.items.add(await picture('faster.png', 60, 40, '#14713b'))");
+await check("arrives at once", await arrived(1));
+await check("and is asked about all the same", await until("return document.activeElement.closest('.cm-alt')"));
+await run("window.requestAnimationFrame = window.laterFrame");
+
 await start("End");
 await run("window.realUrl = JSON.parse(document.getElementById('writer-data').textContent).uploadUrl; const { open } = XMLHttpRequest.prototype; XMLHttpRequest.prototype.open = function (method, url) { open.call(this, method, window.isBroken ? '/admin/nothing/' : url) }; window.isBroken = true");
 await paste("data.items.add(await picture('lost.png', 60, 40, '#000'))");
