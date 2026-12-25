@@ -8,7 +8,7 @@
 {% if repo_is_private %}<p class="wb-problems wb-below">Its repo turned private, so nothing new is collected. What the site already shows is still up.</p>{% endif %}
 <div class="wb-two">
   <form method="post" enctype="multipart/form-data" class="wb-stack" data-dirty data-project-form>{% csrf_token %}
-    {% if form.errors %}<div class="wb-problems" role="alert"><b>Nothing was saved.</b> Fix what's marked below.{{ form.non_field_errors }}</div>{% endif %}
+    {% if form.errors %}<div class="wb-problems" role="alert"><b>Nothing was saved.</b> Fix what's marked below.</div>{% endif %}
     <section class="wb-card"><h2>What people see</h2><div class="wb-fields wb-detail-body">
       {% include "site_admin/_field.html" with field=form.name %}{% include "site_admin/_field.html" with field=form.status %}
       <div class="wb-field wb-wide"><label class="wb-label" for="{{ form.description.id_for_label }}">What it is</label>{{ form.description }}{{ form.description.errors }}<small class="wb-muted">Cards show the start of it. Its own page shows all of it, Markdown included.</small></div>

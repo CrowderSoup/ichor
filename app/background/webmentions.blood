@@ -1,0 +1,233 @@
+/// Webmentions: telling other sites that a post links to them, and hearing it from them.
+namespace ichor
+
+// --- Sending ----------------------------------------------------------------------------------
+
+/// Marks a post that has become public, and has its mentions sent. That is once ever: a post that
+/// goes back to being a draft and out again was already announced.
+pub fn post_gone_live() -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("UPDATE posts SET went_live_at = $NOW WHERE id = (SELECT p.id FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.went_live_at IS NULL AND $LIVE LIMIT 1) RETURNING id", [])?
+    if rows.len() == 0 { return false }
+    queue_mentions(rows[0].int("id"))?
+    true
+}
+
+/// Queues mentions of everything a public post links to and hasn't told yet.
+pub fn queue_mentions(id: i64) needs { Db } fails { artery.BindingError } {
+    // What a collector brought here was announced where it comes from.
+    let rows = Db.query("SELECT p.slug, p.content, p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, s.site_url FROM site s, posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.id = ? AND p.source = 'manual' AND s.sends_webmentions = 1 AND $LIVE", [int(id)])?
+    if rows.len() == 0 { return }
+    let p = rows[0].clone()
+    let site: str = p.text("site_url").trim_bytes({ b => b == '/' || b == ' ' })
+    if !html.is_web(site) { return }
+    let out: Vec<str> = []
+    for x in told(p, site) {
+        let o = Obj.new()
+        o.text("kind", x.0)
+        o.text("target", x.1)
+        out.push(o.done())
+    }
+    let _ = Db.run("""
+        INSERT INTO webmentions (source, target, kind, status, incoming, post_id, created_at, updated_at, next_try_at)
+        SELECT ?, j.value ->> 'target', j.value ->> 'kind', 'queued', 0, ?, $NOW, $NOW, $NOW FROM json_each(?) j WHERE 1
+        ON CONFLICT (source, target) DO UPDATE SET status = 'queued', kind = excluded.kind, error = '', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE status IN ('rejected', 'timed_out')
+        """, [text("$site/blog/post/${p.text("slug")}/"), int(id), text(array(out))])?
+}
+
+/// The other sites' pages that a post mentions, from a row with its text and what it is about: (kind, address).
+pub fn told(p: artery.Row, site: str) -> Vec<(str, str)> {
+    let host = host_of(site)
+    let out: Vec<(str, str)> = []
+    for x in mentioned(p.text("content"), [("like", p.text("like_of")), ("repost", p.text("repost_of")), ("reply", p.text("in_reply_to")), ("bookmark", p.text("bookmark_of"))]) {
+        if host_of(x.1) != host && html.is_web(x.1) { out.push((x.0.clone(), x.1.clone())) }
+    }
+    out
+}
+
+/// What a post is about, and every address in its text: (kind, address), each address once.
+pub fn mentioned(content: str, about: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    for a in about {
+        if a.1.len() == 0 || seen.contains(a.1) { continue }
+        seen.push(a.1.clone())
+        out.push((a.0.clone(), a.1.clone()))
+    }
+    let i: u64 = 0
+    while (try content.find_from("http", i)).ok() is .Some(at) {
+        i = at + 4
+        let web = std.text.matches_at(content, at, "http://") || std.text.matches_at(content, at, "https://")
+        if !web { continue }
+        let end = at
+        while end < content.len() {
+            let b = content.byte(end)
+            if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == ')' || b == '<' || b == '>' || b == '"' { break }
+            end += 1
+        }
+        let url: str = dtl.sub(content, at, end)
+        while url.ends_with(".") || url.ends_with(",") || url.ends_with(";") || url.ends_with(":") { url = dtl.sub(url, 0, url.len() - 1) }
+        i = std.num.max(end, i)
+        if !seen.contains(url) {
+            seen.push(url.clone())
+            out.push(("mention", url))
+        }
+    }
+    out
+}
+
+/// Where a page takes webmentions.
+priv fn endpoint_of(target: str) -> Option<str> needs { artery.Fetch } {
+    let page = get_page(target)
+    if page.status < 200 || page.status >= 400 { return .None }
+    if html.link_header(page.link, "webmention") is .Some(u) { return .Some(html.join_url(page.url, u)) }
+    if !page.content_type.contains("html") { return .None }
+    let links = html.parse(page.body).links("webmention")
+    if links.len() == 0 { return .None }
+    .Some(html.join_url(page.url, links[0]))
+}
+
+pub fn is_sending() -> bool needs { Db } fails { artery.BindingError } { Db.query("SELECT 1 AS n FROM site WHERE sends_webmentions = 1", [])?.len() > 0 }
+
+/// Sends the mention that has waited longest.
+pub fn send_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    if !is_sending()? { return false }
+    let .Some(row) = take("webmentions", "id", "incoming = 0 AND $NOT_GIVEN_UP")? else { return false }
+    let _ = attempt(row)?
+    true
+}
+
+/// Tells another site about a link, and keeps what came of it: (status, error).
+pub fn attempt(row: artery.Row) -> (str, str) needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let source = row.text("source")
+    let target = row.text("target")
+    let result = ("rejected", "No webmention endpoint found")
+    if endpoint_of(target) is .Some(to) {
+        result = deliver(to, [("source", source.clone()), ("target", target.clone()), ("wm-property", row.text("kind"))])
+        // Some don't take more than they know.
+        if result.0 == "rejected" {
+            let again = deliver(to, [("source", source), ("target", target)])
+            if again.0 == "accepted" || again.0 == "pending" { result = again }
+        }
+    }
+    let more = result.0 == "timed_out" && row.int("tries") < MOST_TRIES
+    let _ = Db.run("UPDATE webmentions SET status = ?, error = ?, updated_at = $NOW, next_try_at = ${if more { in_minutes(1) } else { "NULL" }} WHERE id = ?", [text(result.0), text(result.1), int(row.int("id"))])?
+    result
+}
+
+priv fn deliver(to: str, fields: Vec<(str, str)>) -> (str, str) needs { artery.Fetch } {
+    let r = post_form(to, fields)
+    if r.refused { return ("rejected", r.problem) }
+    if r.problem.len() > 0 { return ("timed_out", r.problem) }
+    match r.status {
+        202 => ("pending", ""),
+        _ => if r.status >= 200 && r.status < 300 { ("accepted", "") } else { ("rejected", "Unexpected status ${r.status}") },
+    }
+}
+
+// --- Receiving --------------------------------------------------------------------------------
+
+/// The post or page of this site that an address is for: its id if it is a post.
+priv fn target_of(req: artery.Request, target: str) -> Result<Option<i64>, str> needs { Db } fails { artery.BindingError } {
+    let u = html.split_url(target)
+    let here = html.split_url(req.url)
+    if u.netloc.lower() != here.netloc.lower() || !u.has_netloc { return .Err("Target host is not allowed") }
+    if u.scheme != "http" && u.scheme != "https" { return .Err("Target scheme is not allowed") }
+    let parts = u.path.split("/")
+    let last: str = if parts.len() > 3 { parts[3].clone() } else { "" }
+    if u.path.starts_with("/blog/post/") && last.len() > 0 && (parts.len() == 4 || parts.len() == 5 && parts[4].len() == 0) {
+        let rows = Db.query("SELECT p.id FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.slug = ? AND $LIVE", [text(last)])?
+        return if rows.len() == 0 { .Err("Target post not found") } else { .Ok(.Some(rows[0].int("id"))) }
+    }
+    if parts.len() == 4 && parts[1] == "page" && last.len() == 0 {
+        let rows = Db.query("SELECT 1 AS n FROM pages WHERE slug = ?", [text(parts[2])])?
+        return if rows.len() == 0 { .Err("Target page not found") } else { .Ok(.None) }
+    }
+    .Err("Target path is not recognized")
+}
+
+/// Still to be checked. One that is shown already stays so meanwhile.
+const TO_CHECK: str = "incoming = 1 AND status IN ('pending', 'accepted') AND next_try_at IS NOT NULL AND $NOT_GIVEN_UP"
+
+/// Takes in a mention, to be checked. A repeated one is checked again, except when the owner turned it down: nobody else can undo that.
+pub fn take_in(req: artery.Request, source: str, target: str, kind: str) -> Option<str> needs { Db } fails { artery.BindingError } {
+    if source.len() == 0 || target.len() == 0 { return .Some("Missing source or target") }
+    if source.len() > 2000 || target.len() > 2000 || !html.is_web(source) { return .Some("Source is not a web address") }
+    match target_of(req, target)? {
+        .Err(why) => .Some(why),
+        .Ok(id) => {
+            // Anyone can send these, and each has this site ask another one for a page.
+            let u = html.split_url(source)
+            let start = "${u.scheme}://${u.netloc}/"
+            let waiting = Db.query("SELECT COUNT(*) AS n, COALESCE(SUM(substr(source, 1, length(?1)) = ?1), 0) AS its FROM webmentions WHERE $TO_CHECK AND NOT (source = ?2 AND target = ?3)", [text(start), text(source), text(target)])?[0]
+            if waiting.int("n") >= 500 || waiting.int("its") >= 20 { return .Some("Too many mentions are waiting to be checked. Try again later") }
+            let known = kind == "mention" || kind == "reply" || kind == "repost" || kind == "like" || kind == "bookmark"
+            // An outgoing mention with the same addresses would be this site's own, so it is left alone.
+            let _ = Db.run("""
+                INSERT INTO webmentions (source, target, kind, status, incoming, post_id, created_at, updated_at, next_try_at) VALUES (?, ?, ?, 'pending', 1, ?, $NOW, $NOW, $NOW)
+                ON CONFLICT (source, target) DO UPDATE SET kind = excluded.kind, status = iif(status = 'accepted', status, 'pending'), post_id = excluded.post_id, error = '', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE incoming = 1 AND NOT (status = 'rejected' AND error = '')
+                """, [text(source), text(target), text(if known { kind } else { "mention" }), if id is .Some(n) { int(n) } else { artery.Value.Null }])?
+            .None
+        }
+    }
+}
+
+pub fn receive_webmention(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    if take_in(req, field(form, "source"), field(form, "target"), field(form, "wm-property"))? is .Some(why) { return artery.Response.text(400, why) }
+    with_work(artery.Response.text(202, ""))
+}
+
+/// Deletes mentions that turned out not to be any, after a while. What the owner turned down stays, so that it isn't asked again.
+pub fn forget_mentions() -> bool needs { Db } fails { artery.BindingError } {
+    Db.run("DELETE FROM webmentions WHERE id IN (SELECT id FROM webmentions WHERE incoming = 1 AND status = 'rejected' AND error <> '' AND updated_at < ${in_minutes(-43200)} LIMIT 500)", [])?.changes >= 500
+}
+
+/// An address without what doesn't tell pages apart.
+priv fn bare(url: str) -> str {
+    let u = html.split_url(url)
+    "${u.scheme}://${u.netloc.lower()}${u.path}${if u.path.ends_with("/") { "" } else { "/" }}"
+}
+
+/// Checks that the source of a mention links here. One from a trusted site is then shown, and
+/// others wait for the owner.
+pub fn check_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let .Some(row) = take("webmentions", "id", TO_CHECK)? else { return false }
+    let id = row.int("id")
+    let was = row.text("status")
+    let source = row.text("source")
+    let page = get_page(source)
+    let why: str = ""
+    let later = false
+    if page.refused || page.status == 410 { why = if page.refused { page.problem } else { "Source is gone (410)" } }
+    else if page.problem.len() > 0 || page.status != 200 {
+        why = if page.problem.len() > 0 { page.problem } else { "Source answered with status ${page.status}" }
+        later = true
+    } else if !page.content_type.contains("html") { why = "Source is not HTML" }
+    else if !links_to(page, row.text("target")) { why = "Source does not link to target" }
+    if later {
+        let _ = Db.run("UPDATE webmentions SET error = ?, next_try_at = ${if row.int("tries") < MOST_TRIES { in_minutes(1) } else { "NULL" }} WHERE id = ? AND status = ?", [text(why), int(id), text(was)])?
+        return true
+    }
+    let status: str = if why.len() > 0 { "rejected" } else if was == "accepted" || is_trusted(host_of(source))? { "accepted" } else { "pending" }
+    // If the owner decided in the meantime, that stands.
+    let _ = Db.run("UPDATE webmentions SET status = ?, error = ?, updated_at = $NOW, next_try_at = NULL WHERE id = ? AND status = ?", [text(status), text(why), int(id), text(was)])?
+    if why.len() == 0 { remember(source, page)? }
+    true
+}
+
+priv fn links_to(page: Reply, target: str) -> bool {
+    let doc = html.parse(page.body)
+    let wanted = bare(target)
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].tag != "a" { continue }
+        if doc.attr(i, "href") is .Some(h) { if bare(html.join_url(page.url, h)) == wanted { return true } }
+    }
+    false
+}
+
+priv fn is_trusted(host: str) -> bool needs { Db } fails { artery.BindingError } {
+    for row in Db.query("SELECT lower(j.value) AS name FROM site, json_each(site.trusted_domains) j", [])? {
+        if host == row.text("name") || host.ends_with(".${row.text("name")}") { return true }
+    }
+    false
+}

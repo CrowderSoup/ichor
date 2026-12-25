@@ -1,0 +1,404 @@
+/// The tools for posts. Every write goes through `Draft`, so it follows the same rules and leaves the
+/// same history as one from Micropub or the admin.
+namespace ichor
+
+const CHANGEABLE: [str; 6] = ["content", "name", "category", "location", "photo", "post-status"]
+/// Those that hold several values, which can come and go one by one. A post always has the others.
+const LISTS: [str; 2] = ["category", "photo"]
+
+/// A post as other tools' results name it, before `iso` and the links.
+const TOOL_POST: str = """
+    SELECT p.id, p.slug, p.title, p.kind, p.source, p.source_id, p.source_url, p.published_on, p.went_live_at, p.content, p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of,
+      CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > $NOW THEN 'scheduled' ELSE 'published' END AS status,
+      (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags,
+      iif(pr.id IS NULL, 'null', json_object('slug', pr.slug, 'name', pr.name, 'visibility', iif(pr.is_public, 'public', 'private'))) AS project,
+      (SELECT username FROM users WHERE id = p.author_id) AS author, (SELECT MAX(id) FROM post_revisions WHERE post_id = p.id) AS revision_id
+    FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id
+    """
+
+/// A time as the tools give it, or null. The database keeps thousandths, which are nearly always none.
+pub fn iso(row: artery.Row, name: str) -> str { if row.is_null(name) || row.text(name).len() == 0 { "null" } else { quoted(row.text(name).replace(".000+", "+")) } }
+
+pub fn Caller.has(who: Caller, name: str) -> bool { who.h.get(who.args, name).is_some() }
+
+/// A whole number, or `otherwise` when it wasn't given.
+pub fn Caller.number(who: Caller, name: str, otherwise: i64) -> i64 { if who.h.get(who.args, name) is .Some(.Int(n)) { n } else { otherwise } }
+
+pub fn Caller.actor(who: Caller) -> Actor { Actor { source: "mcp", token_id: who.token_id, client_id: who.client_id.clone() } }
+
+/// Refuses what no scope of this token allows.
+pub fn Caller.require(who: Caller, any: Vec<str>, action: str) fails { Refused } {
+    let names: Vec<str> = []
+    for s in any {
+        if who.scopes.contains(s) { return }
+        names.push("`$s`")
+    }
+    fail Refused { message: "This token can't $action: that needs the ${std.text.join(names, " or ")} scope. Ask the site owner to do it, or to use a token with that scope." }
+}
+
+/// A date or time that was given, as the database writes it. One without a zone is the site's.
+pub fn Caller.when(who: Caller, c: Ctx, name: str) -> str fails { Refused } {
+    let given: str = who.arg(name).trim()
+    if given.len() == 0 { return "" }
+    let .Some(at) = dtl.DateTime.parse(given) else { fail Refused { message: "$name must be an ISO 8601 date or datetime, e.g. 2026-10-08T09:00:00-06:00" } }
+    if at.has_time { c.to_store(given, "") } else { moment(c.r.heap, day_of(at), 0) }
+}
+
+/// The same for what can't be looked at beforehand.
+pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str) -> Option<str> fails { Refused } { waiting(who, name, state, plan, message, "")? }
+
+// --- Which post ------------------------------------------------------------------------------
+
+priv fn post_link(who: Caller, slug: str) -> str { "${who.origin}/blog/post/$slug/" }
+
+pub fn post_row(who: Caller, row: artery.Row) -> Obj {
+    let o = Obj.new()
+    o.int("id", row.int("id"))
+    o.text("url", post_link(who, row.text("slug")))
+    for x in ["title", "kind", "status"] { o.text(x, row.text(x)) }
+    o.raw("published", iso(row, "published_on"))
+    o.raw("tags", row.text("tags"))
+    o.raw("project", row.text("project"))
+    o.text("source", row.text("source"))
+    if row.text("source_id").len() > 0 {
+        o.text("source_id", row.text("source_id"))
+        o.text("source_url", row.text("source_url"))
+    }
+    let s = row.text("status")
+    if s == "draft" || s == "scheduled" { o.text("preview_url", "${post_link(who, row.text("slug"))}?preview=${seal(who.secret, "post:${row.int("id")}", who.now + 7 * 86400)}") }
+    o
+}
+
+/// The post with an id, or with 0 for that the one at an address on this site.
+pub fn which_post(id: i64, url: str) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
+    let rows = if id != 0 { Db.query("$TOOL_POST WHERE p.id = ?", [int(id)])? } else { Db.query("$TOOL_POST WHERE p.slug = ? AND p.slug <> ''", [text(slug_in(url))])? }
+    if rows.len() == 0 { fail Refused { message: if id != 0 { "No post with id $id. Use search_posts to find it." } else { "$url isn't a post on this site. Use search_posts to find it." } } }
+    rows[0].clone()
+}
+
+priv fn asked_post(who: Caller) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
+    if who.has("id") == (who.arg("url").len() > 0) { fail Refused { message: "Pass exactly one of id or url." } }
+    if who.has("id") && who.number("id", 0) == 0 { fail Refused { message: "No post with id 0. Use search_posts to find it." } }
+    which_post(who.number("id", 0), who.arg("url"))?
+}
+
+priv fn draft_of(row: artery.Row) -> Draft needs { Db } fails { artery.BindingError, Refused } {
+    let .Some(d) = post_to_change(row.text("slug"))? else { fail Refused { message: "That post is gone." } }
+    d
+}
+
+priv fn not_deleted(row: artery.Row) fails { Refused } { if row.text("status") == "deleted" { fail Refused { message: "That post is deleted. Restore it with undelete_post first." } } }
+
+/// A post again after a change, with the entry in its history that undoes it.
+priv fn now_as(who: Caller, id: i64) -> (artery.Row, Obj) needs { Db } fails { artery.BindingError, Refused } {
+    let row = which_post(id, "")?
+    let o = post_row(who, row)
+    o.int("revision_id", row.int("revision_id"))
+    (row, o)
+}
+
+/// Whom a post tells when it goes live, and whether this site tells anyone at all.
+priv fn on_going_live(row: artery.Row) -> str needs { Db } fails { artery.BindingError } {
+    let site = Db.query("SELECT site_url, sends_webmentions FROM site", [])?
+    let out: Vec<str> = []
+    for x in told(row, site[0].text("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
+    out.sort()
+    "{\"webmention_targets\":${text_array(out)},\"sends_webmentions\":${if site[0].int("sends_webmentions") == 1 { "true" } else { "false" }}}"
+}
+
+// --- Reading ---------------------------------------------------------------------------------
+
+priv fn tool_search_posts(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+    let c = open_site(req)?
+    if who.arg("project").len() > 0 { let _ = project_id(who.arg("project"))? }
+    let limit = who.number("limit", 20)
+    let cursor = who.arg("cursor")
+    if cursor.len() > 0 && !is_digits(cursor) { fail Refused { message: "cursor must be the next_cursor value from a previous search_posts call." } }
+    let offset = std.num.parse_i64(cursor) ?? 0
+    // instr and not LIKE: D1 takes at most 50 bytes in a pattern.
+    let rows = Db.query("""
+        SELECT * FROM ($TOOL_POST) WHERE iif(?1 = '', status <> 'deleted', status = ?1) AND (?2 = '' OR instr(lower(title), lower(?2)) OR instr(lower(content), lower(?2))) AND (?3 = '' OR kind = ?3)
+          AND (?4 = '' OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?4)) AND (?5 = '' OR project ->> 'slug' = ?5) AND (?6 = '' OR published_on >= ?6) AND (?7 = '' OR published_on < ?7)
+        ORDER BY published_on DESC NULLS FIRST, id DESC LIMIT ?8 OFFSET ?9
+        """, [text(who.arg("status")), text(who.arg("query")), text(who.arg("kind")), text(if who.arg("tag").len() > 0 { dtl.slugify(who.arg("tag")) } else { "" }), text(who.arg("project")), text(who.when(c, "since")?), text(who.when(c, "until")?), int(limit + 1), int(offset)])?
+    let out: Vec<str> = []
+    for r in rows { if out.len().to_i64() < limit { out.push(post_row(who, r).done()) } }
+    let o = Obj.new()
+    o.text("message", "${out.len()} post(s).")
+    o.raw("posts", array(out))
+    if rows.len().to_i64() > limit { o.text("next_cursor", "${offset + limit}") }
+    o.done()
+}
+
+priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { Db } fails { artery.BindingError } {
+    let out: Vec<str> = []
+    for r in Db.query("SELECT id, created_at, action, summary, source, client_id, snapshot IS NOT NULL AS can_revert FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT ?", [int(id), int(most)])? {
+        let o = Obj.new()
+        o.int("id", r.int("id"))
+        o.raw("created_at", iso(r, "created_at"))
+        o.text("action", r.text("action"))
+        o.text("summary", r.text("summary"))
+        o.text("by", r.text("source"))
+        o.text("client_id", r.text("client_id"))
+        o.bool("can_revert", r.int("can_revert") == 1)
+        out.push(o.done())
+    }
+    out
+}
+
+priv fn tool_get_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    let id = row.int("id")
+    let o = post_row(who, row)
+    let its = Obj.new()
+    for p in properties_of(draft_of(row)?, who.origin)? { its.raw(p.0, p.1) }
+    o.raw("properties", its.done())
+    o.raw("author", nullable(row.text("author")))
+    o.raw("went_live_at", iso(row, "went_live_at"))
+    let files: Vec<str> = []
+    for a in Db.query("SELECT a.file_id, a.role, f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? ORDER BY a.sort_order, a.id", [int(id)])? {
+        let f = Obj.new()
+        f.int("id", a.int("file_id"))
+        f.text("role", a.text("role"))
+        f.text("url", "${who.origin}/media/${a.text("key")}")
+        f.text("alt", a.text("alt_text"))
+        files.push(f.done())
+    }
+    o.raw("attachments", array(files))
+    let toot: str = ""
+    for r in Db.query("SELECT url FROM social_posts WHERE post_id = ? AND network = 'mastodon' AND url <> '' ORDER BY id LIMIT 1", [int(id)])? { toot = r.text("url") }
+    o.raw("mastodon", "{\"tooted\":${nullable(toot)}}")
+    if true_at(who.h, who.args, "include_revisions") { o.raw("revisions", array(revision_rows(id, 20)?)) }
+    o.text("message", "${row.text("kind")} $id (${row.text("status")}).")
+    o.done()
+}
+
+priv fn tool_list_revisions(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let id = asked_post(who)?.int("id")
+    let rows = revision_rows(id, who.number("limit", 20))?
+    let o = Obj.new()
+    o.text("message", "${rows.len()} revision(s) of post $id.")
+    o.int("post_id", id)
+    o.raw("revisions", array(rows))
+    o.done()
+}
+
+// --- Writing ---------------------------------------------------------------------------------
+
+const RESPONDS_TO: [(str, str); 4] = [("reply", "in_reply_to"), ("like", "like_of"), ("repost", "repost_of"), ("bookmark", "bookmark_of")]
+
+priv fn tool_create_post(req: artery.Request, mut who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+    let public = who.arg("status") == "published"
+    if public { who.require(["create"], "publish (create it as a draft instead and share the preview_url)")? }
+    let at = who.arg("published_at")
+    if at.len() > 0 && !public { fail Refused { message: "published_at only applies with status=published." } }
+    if at.len() > 0 { at = who.when(open_site(req)?, "published_at")? }
+    let kind = who.arg("kind")
+    let name: str = who.arg("name").trim()
+    let geo = read_geo(who.arg("location"))
+    if who.arg("location").len() > 0 {
+        if kind != "checkin" { fail Refused { message: "location only applies to check-ins (kind=checkin)." } }
+        if geo.is_none() { fail Refused { message: "location must be a geo: URI like geo:39.7392,-104.9903" } }
+    }
+    let about: str = ""
+    for x in RESPONDS_TO {
+        if kind != x.0 { continue }
+        about = who.arg(x.1)
+        if about.len() == 0 { fail Refused { message: "A $kind needs ${x.1}." } }
+    }
+    if ["note", "article", "release", "digest"].to_vec().contains(kind) && who.arg("content").trim().len() == 0 { fail Refused { message: "A $kind needs content." } }
+
+    let code = code_problem(who.scopes, "", who.arg("content"))
+    if code.len() > 0 { fail Refused { message: code } }
+    let d = new_post(kind)?
+    d.put("title", name)
+    d.put("content", if who.arg("content").len() > 0 { who.arg("content") } else { default_content(kind, about) })
+    for x in RESPONDS_TO { d.put(x.1, who.arg(x.1)) }
+    if geo is .Some(g) {
+        let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
+        set_checkin(mut d.h, mf2, g, name)
+    }
+    if who.arg("project").len() > 0 { d.h.set(d.state, "project", dtl.Value.Int(project_id(who.arg("project"))?)) }
+    let tags: Vec<str> = []
+    for t in who.items("tags") { tags.push(who.h.str_of(t)) }
+    d.set_tags(tags)
+    if public { d.publish_at(at)? }
+    d.want_slug(who.arg("slug"))?
+    add_photos(mut d, who.h, who.h.get(who.args, "photos") ?? dtl.Value.None)?
+    d.save(who.actor(), "create", "create $kind as ${if public { "published" } else { "draft" }}")?
+
+    let now = now_as(who, d.id)?
+    let o = now.1
+    let row = now.0
+    match row.text("status") {
+        "draft" => o.text("message", "Draft created. Nothing is public yet; share the preview_url."),
+        "scheduled" => {
+            o.text("message", "Scheduled for ${row.text("published_on").replace(".000+", "+")}. It goes live (and sends) then.")
+            o.raw("on_go_live", on_going_live(row)?)
+        }
+        _ => {
+            o.text("message", "Published.")
+            o.raw("sent", on_going_live(row)?)
+        }
+    }
+    o.done()
+}
+
+priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    not_deleted(row)?
+    // What each says, as Micropub's own reading leaves it: a list of what was sent.
+    let said = who.h.dict()
+    let names: Vec<str> = []
+    for op in ["replace", "add", "delete"] {
+        let given = who.h.get(who.args, op) ?? dtl.Value.None
+        if given is .Dict(id) {
+            for prop in who.h.dicts[id].keys() {
+                if !CHANGEABLE.to_vec().contains(prop) { fail Refused { message: "$op.$prop isn't supported. Properties: ${std.text.join(CHANGEABLE.to_vec(), ", ")}." } }
+                if prop == "post-status" && op != "replace" { fail Refused { message: "post-status can only be replaced. Or use publish_post / unpublish_post." } }
+                if op != "replace" && !LISTS.to_vec().contains(prop) { fail Refused { message: "$op only works on ${std.text.join(LISTS.to_vec(), " and ")}. Use replace for $prop." } }
+                if !(who.h.get(given, prop) is .Some(.List(_))) { fail Refused { message: "$op.$prop must be a list, e.g. [\"value\"]." } }
+                if prop == "location" && read_geo(who.h.str_of(who.h.at(who.h.get(given, prop) ?? dtl.Value.None, 0))).is_none() { fail Refused { message: "replace.location must be a geo: URI like [\"geo:39.7392,-104.9903\"]." } }
+                if !names.contains(prop) { names.push(prop.clone()) }
+            }
+            let one = who.h.list([given])
+            who.h.set(said, op, one)
+        } else {
+            for i in 0..who.h.list_len(given) {
+                let prop = who.h.str_of(who.h.at(given, i))
+                if !LISTS.to_vec().contains(prop) { fail Refused { message: "delete only works on ${std.text.join(LISTS.to_vec(), " and ")}." } }
+                if !names.contains(prop) { names.push(prop) }
+            }
+            who.h.set(said, op, given)
+        }
+    }
+    if who.has("project") { names.push("project") }
+    if names.len() == 0 { fail Refused { message: "Nothing to change: pass replace, add, delete, or project." } }
+    names.sort()
+    let status = row.text("status")
+    if status == "draft" { who.require(["update", "draft"], "edit this post")? } else { who.require(["update"], "edit this post (it isn't a draft)")? }
+
+    let none = who.h.dict()
+    let replace = changes(mut who.h, said, "replace") ?? none
+    let add = changes(mut who.h, said, "add") ?? none
+    let delete = changes(mut who.h, said, "delete") ?? none
+    let wanted = one(who.h, replace, "post-status")
+    if wanted.len() > 0 && wanted != status { who.require(["create"], "change a post's status to $wanted")? }
+    let project = dtl.Value.None
+    if who.arg("project").len() > 0 { project = dtl.Value.Int(project_id(who.arg("project"))?) }
+
+    let d = draft_of(row)?
+    let was = d.text("content")
+    let why = apply_changes(mut d, mut who.h, replace, add, delete)?
+    if why.len() == 0 { why = code_problem(who.scopes, was, d.text("content")) }
+    if why.len() > 0 { fail Refused { message: why } }
+    if who.has("project") { d.h.set(d.state, "project", project) }
+    d.save(who.actor(), "update", std.text.join(names, ", "))?
+    let o = now_as(who, d.id)?.1
+    let entry = Db.query("SELECT MAX(id) AS id FROM post_revisions WHERE post_id = ?", [int(d.id)])?[0].int("id")
+    o.text("message", "Updated ${std.text.join(names, ", ")}. Revert with revert_post(revision_id=$entry) to undo.")
+    o.done()
+}
+
+priv fn tool_publish_post(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    not_deleted(row)?
+    let before = row.text("status")
+    let went = !row.is_null("went_live_at")
+    let at: str = if who.arg("at").len() > 0 { who.when(open_site(req)?, "at")? } else { "" }
+    let d = draft_of(row)?
+    // One that is out already keeps its date.
+    if at.len() > 0 || before != "published" { d.publish_at(at)? }
+    d.save(who.actor(), "status", "set status to published${if at.len() > 0 { " at $at" } else { "" }}")?
+    let now = now_as(who, d.id)?
+    let o = now.1
+    let effects = on_going_live(now.0)?
+    if now.0.text("status") == "scheduled" {
+        o.text("message", "Scheduled for ${now.0.text("published_on").replace(".000+", "+")}. Nothing is sent until then.")
+        o.raw("on_go_live", effects)
+    } else if before == "published" && at.len() > 0 { o.text("message", "It was already live, and now has the date you gave.") }
+    else if before == "published" { o.text("message", "It was already live. New links in it get their webmentions; nothing else changed.") }
+    else if went { o.text("message", "Published again. It went live before, so only sites it hasn't told get a webmention.") }
+    else {
+        o.text("message", "Published.")
+        o.raw("sent", effects)
+    }
+    o.done()
+}
+
+priv fn tool_unpublish_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    if row.text("status") == "draft" { fail Refused { message: "That post is already a draft." } }
+    not_deleted(row)?
+    let d = draft_of(row)?
+    d.unpublish()
+    d.save(who.actor(), "status", "set status to draft")?
+    let o = now_as(who, d.id)?.1
+    o.text("message", "Back to draft. Anything already sent (webmentions, toots) stays sent.")
+    o.done()
+}
+
+priv fn tool_delete_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    if row.text("status") == "deleted" { fail Refused { message: "That post is already deleted." } }
+    let plan = "{\"action\":\"delete\",\"post\":${post_row(who, row).done()}}"
+    let what = "This would delete ${row.text("kind")} ${row.int("id")} (${row.text("status")}): \"${row.text("title")}\". It disappears from the site, its feed, and the sitemap; webmentions already sent aren't retracted."
+    if asking_first(who, "delete_post", "${row.int("id")},${row.text("status")}", plan, what)? is .Some(w) { return w }
+    let d = draft_of(row)?
+    d.set_deleted(who.actor(), true)?
+    let o = now_as(who, d.id)?.1
+    o.text("message", "Deleted. undelete_post restores it.")
+    o.done()
+}
+
+priv fn tool_undelete_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    if row.text("status") != "deleted" { fail Refused { message: "That post isn't deleted." } }
+    let d = draft_of(row)?
+    d.set_deleted(who.actor(), false)?
+    let now = now_as(who, d.id)?
+    let o = now.1
+    let status = now.0.text("status")
+    let late: str = if status == "published" && now.0.is_null("went_live_at") { " Its time has passed, so it is live now and sends its webmentions within a minute." } else { "" }
+    o.text("message", "Restored as $status.$late")
+    o.done()
+}
+
+priv fn tool_revert_post(mut who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+    let row = asked_post(who)?
+    let revision = who.number("revision_id", 0)
+    let rows = Db.query("SELECT snapshot FROM post_revisions WHERE id = ? AND post_id = ?", [int(revision), int(row.int("id"))])?
+    if rows.len() == 0 { fail Refused { message: "No such revision for this post. Use list_revisions." } }
+    if rows[0].is_null("snapshot") { fail Refused { message: "That's the post's creation; there's nothing before it. Use delete_post instead." } }
+    let d = draft_of(row)?
+    let before = from_json(mut d.h, rows[0].text("snapshot"))
+    let changed: Vec<str> = []
+    if before is .Dict(id) {
+        for k in d.h.dicts[id].keys() {
+            // An old one can have what posts no longer do.
+            if d.h.get(d.state, k) is .Some(now) { if dtl.json_text(d.h, now) != dtl.json_text(d.h, d.h.get(before, k) ?? dtl.Value.None) { changed.push(k.clone()) } }
+        }
+    }
+    changed.sort()
+    // Going back can also publish a post, or take it away, which takes more than changing it.
+    let then = Draft { id: d.id, h: dtl.Heap.new(), state: dtl.Value.None, now: d.now.clone(), at: d.at }
+    then.state = from_json(mut then.h, rows[0].text("snapshot"))
+    if then.status() != d.status() {
+        if d.status() == "deleted" { who.require(["undelete"], "restore this post, which that revision would")? }
+        if then.status() == "deleted" { who.require(["delete"], "delete this post, which that revision would")? }
+        if then.status() == "published" || then.status() == "scheduled" || d.status() == "published" || d.status() == "scheduled" { who.require(["create"], "change a post's status from ${d.status()} to ${then.status()}, which that revision would")? }
+    }
+    let code = code_problem(who.scopes, d.text("content"), then.text("content"))
+    if code.len() > 0 { fail Refused { message: code } }
+    let what: str = if changed.len() > 0 { "Reverting would change: ${std.text.join(changed, ", ")}." } else { "The post already matches that revision." }
+    if asking_first(who, "revert_post", "${row.int("revision_id")}", "{\"action\":\"revert\",\"revision_id\":$revision,\"changes\":${text_array(changed)}}", what)? is .Some(w) { return w }
+    let gone: u64 = 0
+    match d.go_back(who.actor(), revision)? {
+        .Ok(n) => { gone = n }
+        .Err(why) => fail Refused { message: "It can't go back there: $why." },
+    }
+    let o = now_as(who, d.id)?.1
+    if gone > 0 { o.int("missing_files", gone.to_i64()) }
+    o.text("message", "Reverted to before revision $revision.${if gone > 0 { " $gone file(s) had been deleted from Media and couldn't come back." } else { "" }}")
+    o.done()
+}

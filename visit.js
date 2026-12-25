@@ -9,7 +9,7 @@ export const isCounted = (request, path, status) => (status < 300 || status >= 4
 /**
  * Whether a browser opened this as a page of its own, which every one says since 2023. There is no list of bots
  * here that gets old: whatever doesn't say so isn't counted as a person. A bot that lies about it, or that runs a real
- * browser, still is, unless it is too fast (app/visits.blood).
+ * browser, still is, unless it is too fast (app/site/visits.blood).
  */
 const isPerson = (headers) => headers.get("sec-fetch-mode") === "navigate" && headers.get("sec-fetch-dest") === "document";
 

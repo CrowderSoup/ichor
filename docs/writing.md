@@ -86,7 +86,7 @@ A GPX file is a GPS track log from a watch, phone or fitness app. Activity posts
 2. In **What did you do?**, enter a type such as `Hike`, `Run` or `Bike ride`. It is required.
 3. Under **GPX track, for the map**, choose a `.gpx` file. Its name must end in `.gpx` and it must be readable GPX XML, or you get "GPX uploads must use a .gpx file." or "That isn't a GPX file this site can read."
 4. Under **Before the track is saved**:
-   - **Cut the first and last** is checked by default and cuts **500** meters each end; change the number to cut more or less. Shorter tracks lose a quarter each end; two far-apart points keep one. It must be zero or more: "GPX trim distance must be a number of meters, zero or greater."
+   - **Cut the first and last** is checked by default and cuts **500** meters each end; change the number to cut more or less. Shorter tracks lose a quarter each end; each track or route in the file loses its own ends, and marked places (waypoints) go. A track with no points far enough from its ends keeps none. It must be zero or more: "GPX trim distance must be a number of meters, zero or greater."
    - **Blur the route by 5 to 20 meters** moves each point by a random offset.
    - **Remove the times** removes every `<time>` element.
 5. Add photos if wanted, then **Publish** or **Schedule it**. Drafts may lack a track, but publishing or scheduling requires one; an Activity already published without one can save without it.

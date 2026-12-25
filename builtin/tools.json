@@ -772,7 +772,7 @@
  {
   "name": "update_post",
   "title": "Update a post",
-  "description": "Change a post with Micropub update semantics. `replace`, `add`, and `delete` map properties (content, name, category, location, photo, post-status) to lists of values; `delete` can also be a list of property names to clear. Example: {\"id\": 12, \"replace\": {\"content\": [\"New text\"]}, \"add\": {\"category\": [\"travel\"]}}. `project` sets the post's project by slug, or clears it with null. Every change is saved as a revision and can be reverted. Editing a live post re-sends its webmentions.",
+  "description": "Change a post with Micropub update semantics. `replace` maps properties (content, name, category, location, photo, post-status) to lists of values. `add` and `delete` do the same for category and photo; `delete` can also be a list of those names, to clear them. Example: {\"id\": 12, \"replace\": {\"content\": [\"New text\"]}, \"add\": {\"category\": [\"travel\"]}}. `project` sets the post's project by slug, or clears it with null. Every change is saved as a revision and can be reverted. Editing a live post re-sends its webmentions.",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -173,9 +173,10 @@ pub fn parse(s: str) -> Doc {
         if has(VOID, tag) { continue }
         if tag == "script" || tag == "style" || tag == "title" || tag == "textarea" {
             let stop = i
+            let bytes = std.bytes.of_str(s)
             while stop < s.len() {
                 stop = (try s.find_from("</", stop)).ok() ?? s.len()
-                if stop + 2 + tag.len() <= s.len() { if s[stop + 2..stop + 2 + tag.len()].lower() == tag { break } }
+                if std.bytes.eq_ignore_ascii_case(bytes, std.num.min(stop + 2, s.len()), std.num.min(stop + 2 + tag.len(), s.len()), tag) { break }
                 stop = std.num.min(stop + 2, s.len())
             }
             let inside = dtl.sub(s, i, stop)

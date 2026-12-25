@@ -1,7 +1,7 @@
 {% extends "site_admin/base.html" %}
 {% comment %}A full screen to write in: a bar of buttons, the text, and a tray of details. The script is editor.js.{% endcomment %}
 {% block frame %}
-<form id="writer" class="wb-writer" method="post" enctype="multipart/form-data" novalidate{% block form_attrs %}{% endblock %}>
+<form id="writer" class="wb-writer" method="post" enctype="multipart/form-data" novalidate>
   {% csrf_token %}
   <div class="wb-wbar">
     <a class="wb-btn wb-ghost wb-sm" href="{{ back_url }}" aria-label="Back to the list">←</a>

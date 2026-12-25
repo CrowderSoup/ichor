@@ -141,7 +141,7 @@ async function loadLocal() {
 		}
 		const ready = ({ sql, params = [] }) => db.prepare(sql).bind(...params);
 		await db.batch(content(withVisits).map(ready));
-		for (const { name, rows } of counted) {
+		for (const { name, rows } of tables) {
 			const n = await db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).first("n");
 			if (n !== rows.length) throw new Error(`${name} has ${n} rows and the export ${rows.length}`);
 		}
@@ -192,8 +192,8 @@ async function loadRemote() {
 			wrangler(["r2", "bulk", "put", `${site}-files`, "--filename", list, "--content-type", kind, "--force"]);
 		}
 		wrangler(["d1", "execute", site, "--yes", "--file", rows], true);
-		const found = ask(`SELECT ${counted.map(({ name }) => `(SELECT COUNT(*) FROM ${name}) AS ${name}`).join(", ")}`)[0];
-		for (const t of counted) if (found[t.name] !== t.rows.length) throw new Error(`${t.name} has ${found[t.name]} rows and the export ${t.rows.length}`);
+		const found = ask(`SELECT ${tables.map(({ name }) => `(SELECT COUNT(*) FROM ${name}) AS ${name}`).join(", ")}`)[0];
+		for (const t of tables) if (found[t.name] !== t.rows.length) throw new Error(`${t.name} has ${found[t.name]} rows and the export ${t.rows.length}`);
 		console.log(summary());
 		if (withVisits) {
 			const list = join(work, "visits.sql");

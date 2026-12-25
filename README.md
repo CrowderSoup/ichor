@@ -103,20 +103,29 @@ of text directly, and `#tag` is not a heading.
 
 ## Checking it
 
-    npm test                        # the parts that need no database
-    python3 dev/check_mcp.py        # a theme's whole life over MCP, against `npm run dev`
+    npm test                 # the parts that need no database
+    npm run check            # everything else in dev/check_*.py, each with its own site and database
+    npm run check -- reader  # only that one
 
-    python3 dev/check_agent.py      # the other tools (needs dev:pretend)
-
-    npm run dev:pretend             # sends every request for another site to the checks instead
-    python3 dev/check_sign_in.py    # and the other checks in dev/, each on a fresh database
-                                    # (check_social.py needs BLUESKY_HANDLE=@Alice.example)
+`npm run check` builds the app once, starts what it needs and cleans up after itself, so `npm run dev` can stay open. To
+look around in a site that a check talks to, run `npm run dev:pretend`, which sends every request for another site to
+the check, and then for example `python3 dev/check_sign_in.py`. That needs a fresh local database, and
+`check_social.py` also needs `BLUESKY_HANDLE=@Alice.example`.
 
 ## Where things are
 
-- `app/`: the site. `site.blood` is what every page gets, `pages.blood`, `stream.blood` and
-  `projects.blood` the pages, `store.blood` and `bundle.blood` themes, `mcp.blood` and `tools.blood` the MCP server,
-  with its other tools in `agent_*.blood`.
+- `app/`: the site. `app.blood` sends each request to its screen. The folders are only for finding things: all of it is
+  one namespace, so a file can move without changing any other.
+  - `site/`: what visitors see. `site.blood` is what every page gets, `pages.blood` and `stream.blood` the pages.
+  - `admin/`: the owner's screens, one file for each: `today.blood`, `writer.blood`, `reader.blood`, ...
+  - `agents/`: the MCP server (`mcp.blood`) and its tools, by what they work on.
+  - `apps/`: signing in with other apps, and what those may do: IndieAuth and Micropub.
+  - `collect/`: what comes from other sites: forges, Strava, social networks and feeds.
+  - `themes/`: rendering a theme, and keeping its revisions.
+  - `background/`: work that waits its turn, and webmentions.
+  - `base/`: dates, forms, database rows, GPX and other things that know nothing about pages.
+  - `app_tests.blood`: the tests that need no database.
+- `packages/`: the template language, HTML parsing and photos, which know nothing about Ichor.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `migrations/`: the D1 database. `dev/seed/` is only for local use.

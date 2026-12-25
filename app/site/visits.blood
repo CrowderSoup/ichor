@@ -1,0 +1,41 @@
+/// Visits: noting them down once a page is out, and leaving out what isn't a person.
+namespace ichor
+
+/// Never counted: the admin, and what machines call.
+const UNTRACKED: str = "path NOT GLOB '/admin*' AND path NOT GLOB '/analytics*' AND path NOT GLOB '/mcp*' AND path NOT GLOB '/strava/webhook*'"
+
+/// Whoever asks for more pages than this in a minute isn't reading them.
+const MOST_READ: i64 = 30
+
+/// Notes one visit. worker.js tells of each once its page is out: path, status, referrer, whether a person's browser
+/// opened it, address and country. The address only becomes a code, and nothing else is kept of who it was.
+pub fn note_visit(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let h = dtl.Heap.new()
+    let v = from_json(mut h, req.text())
+    let path = text_at(h, v, "path")
+    let done = artery.Response.text(200, "ok")
+    if path.len() == 0 { return done }
+    let address = text_at(h, v, "address")
+    let visitor: str = if address.len() == 0 { "" } else { dtl.sub(sha256_hex(std.bytes.of_str("visitor:${Db.query("SELECT secret FROM site", [])?[0].text("secret")}:$address")), 0, 16) }
+    let country = text_at(h, v, "country")
+    // One that asks this fast is a bot, whatever it says it is.
+    let fast: str = "(?4 <> '' AND (SELECT COUNT(*) FROM visits WHERE visitor = ?4 AND started_at >= $A_MINUTE_AGO) >= $MOST_READ)"
+    let bot = Db.query("INSERT INTO visits (path, referrer, is_bot, visitor, country, status, started_at) VALUES (?1, ?2, ?3 OR $fast, ?4, ?5, ?6, $NOW) RETURNING is_bot", [
+        text(dtl.truncate_with(path, 512, "")), text(dtl.truncate_with(text_at(h, v, "referrer"), 1000, "")), int(if true_at(h, v, "person") { 0 } else { 1 }), text(visitor), text(if country.len() == 2 { country } else { "" }), int(number_at(h, v, "status")),
+    ])?[0].int("is_bot") == 1
+    // And so it was with the pages just before.
+    if bot && visitor.len() > 0 {
+        let _ = Db.run("UPDATE visits SET is_bot = 1 WHERE visitor = ?1 AND started_at >= $A_MINUTE_AGO AND is_bot = 0 AND (SELECT COUNT(*) FROM visits WHERE visitor = ?1 AND started_at >= $A_MINUTE_AGO) > $MOST_READ", [text(visitor)])?
+    }
+    done
+}
+
+const A_MINUTE_AGO: str = "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 minute')"
+
+/// Deletes visits that are older than the owner wants. Whether there may be more.
+pub fn forget_visits() -> bool needs { Db } fails { artery.BindingError } {
+    Db.run("DELETE FROM visits WHERE id IN (SELECT v.id FROM visits v, site s WHERE s.analytics_retention_days > 0 AND v.started_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-' || s.analytics_retention_days || ' days') ORDER BY v.started_at LIMIT 2000)", [])?.changes >= 2000
+}
+
+/// A time some days ago, in SQL.
+pub fn days_ago(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$n days')" }

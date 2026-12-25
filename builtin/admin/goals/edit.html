@@ -20,7 +20,7 @@
     {% include "site_admin/_field.html" with field=form.note label="A note about it" wide=True %}
   </section>
   <section class="wb-card" data-goal-mode="items">
-    <h2>Logged so far</h2>{{ formset.management_form }}{{ formset.non_form_errors }}
+    <h2>Logged so far</h2>{{ formset.management_form }}
     {% for item_form in formset %}<div class="wb-item">{{ item_form.id }}
       {% include "site_admin/_field.html" with field=item_form.title %}<div class="wb-field"><label class="wb-label" for="{{ item_form.creator.id_for_label }}">Who made it</label>{{ item_form.creator }}{{ item_form.creator.errors }}</div>{% include "site_admin/_field.html" with field=item_form.date %}{% include "site_admin/_field.html" with field=item_form.url %}
       {% if item_form.instance.pk %}<label class="wb-check">{{ item_form.DELETE }} Remove</label>{% endif %}

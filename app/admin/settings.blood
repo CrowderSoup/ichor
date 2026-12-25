@@ -1,0 +1,551 @@
+/// The Site part of the admin: who the owner is, what shows where, menus and redirects.
+namespace ichor
+
+const FORM_ID: str = "site-form"
+
+/// Everything under /admin/site/.
+pub fn site_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let posted = req.method == "POST"
+    let n = at.len()
+    if n == 1 { return .Some(site_page(req)?) }
+    if at[1] == "sections" && n == 2 { return .Some(section_list(req)?) }
+    if at[1] == "themes" { return themes_section(req, at)? }
+    if at[1] == "redirects" {
+        let id: i64 = if n > 2 { std.num.parse_i64(at[2]) ?? -1 } else { 0 }
+        if n < 4 { return redirect_list(req, id)? }
+        return if posted && n == 4 && at[3] == "remove" { redirect_delete(req, id)? } else { .None }
+    }
+    if at[1] != "menus" || !posted || n < 4 { return .None }
+    if at[2] == "items" { return if n == 4 { menu_item_edit(req, std.num.parse_i64(at[3]) ?? 0)? } else if n == 5 && at[4] == "remove" { menu_item_remove(req, std.num.parse_i64(at[3]) ?? 0)? } else { .None } }
+    if n != 4 { return .None }
+    match at[3] {
+        "add" => .Some(menu_add(req, at[2])?),
+        "order" => menu_order(req, std.num.parse_i64(at[2]) ?? 0)?,
+        "use" => menu_use(req, std.num.parse_i64(at[2]) ?? 0)?,
+        _ => .None,
+    }
+}
+
+// --- The page -------------------------------------------------------------------------------
+
+const UNITS: [(str, str); 2] = [("imperial", "Imperial (mi, ft)"), ("metric", "Metric (km, m)")]
+const FEED_MODES: [(str, str); 2] = [("blog", "Posts live at /blog/"), ("home", "Full posts feed on the homepage")]
+const LINK_KINDS: [(str, str); 7] = [("x", "X/Twitter"), ("bsky", "BSky"), ("email", "Email"), ("mastodon", "Mastodon/ActivityPub"), ("github", "GitHub"), ("instagram", "Instagram"), ("other", "Other")]
+const SHOWN: [str; 3] = ["main_feed", "stream_only", "hidden"]
+
+/// (column, label, what it is for)
+const CARD: [(str, str, str); 12] = [
+    ("name", "Name", ""), ("nickname", "Nickname", ""), ("note", "Short bio", ""), ("uid", "Your address on the web", "Usually this site's homepage."), ("org_name", "Where you work", ""), ("job_title", "Job title", ""),
+    ("role", "Role", ""), ("locality", "Town", ""), ("region", "State or region", ""), ("country_name", "Country", ""), ("bday", "Birthday", ""), ("anniversary", "Anniversary", ""),
+]
+
+/// (column, label, what it is for)
+const BASICS: [(str, str, str); 13] = [
+    ("title", "Site name", ""), ("tagline", "Tagline", ""), ("site_url", "Address", "Used for links in feeds and messages to other sites."), ("activity_units", "Distances", ""), ("favicon", "Site icon", "Any image in Media."),
+    ("site_author", "Whose site it is", "Their card is shown to visitors and other sites."), ("home_page", "Page to show on the homepage", ""), ("home_feed_mode", "All your posts are at", "A theme with a stream page decides this itself."),
+    ("home_feed_redirect", "Send /blog/ to the homepage", ""), ("comments_enabled", "Comments", ""), ("show_social_replies", "Show Mastodon and Bluesky replies", ""),
+    ("analytics_retention_days", "Keep visits for (days)", "Older ones are deleted. 0 keeps them all."), ("robots_txt", "robots.txt", "Tells crawlers what to leave alone."),
+]
+
+/// The owner's card, or 0 when there is none yet.
+priv fn card_id() -> i64 needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT h.id FROM hcards h JOIN site s ON h.user_id = s.site_author_id ORDER BY h.id LIMIT 1", [])?
+    if rows.len() > 0 { rows[0].int("id") } else { 0 }
+}
+
+/// Links or addresses of the card as rows of a form: `urls-0-value`.
+priv fn card_rows(mut f: Filled, prefix: str, card: i64) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, value, ${if prefix == "urls" { "kind" } else { "''" }} AS kind FROM hcard_$prefix WHERE hcard_id = ? ORDER BY id", [int(card)])?
+    for i in 0..rows.len() { for x in ["id", "value", "kind"] { f.values.push(("$prefix-$i-$x", if x == "id" { "${rows[i].int("id")}" } else { rows[i].text(x) })) } }
+    // One more, to add one.
+    f.values.push(("$prefix-TOTAL_FORMS", "${rows.len() + 1}"))
+    f.values.push(("$prefix-INITIAL_FORMS", "${rows.len()}"))
+    f.values.push(("$prefix-${rows.len()}-kind", "other"))
+}
+
+priv fn row_count(f: Filled, prefix: str) -> i64 { std.num.max(0i64, std.num.min(100i64, std.num.parse_i64(f.of("$prefix-TOTAL_FORMS")) ?? 0)) }
+
+pub fn site_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let card = card_id()?
+    if req.method != "POST" {
+        let f = Filled { values: [] }
+        let row = Db.query("SELECT title, tagline, site_url, activity_units, COALESCE(favicon_id, '') AS favicon, COALESCE(site_author_id, '') AS site_author, COALESCE(home_page_id, '') AS home_page, home_feed_mode, iif(home_feed_redirect, 'on', '') AS home_feed_redirect, iif(comments_enabled, 'on', '') AS comments_enabled, iif(show_social_replies, 'on', '') AS show_social_replies, CAST(analytics_retention_days AS TEXT) AS analytics_retention_days, robots_txt FROM site", [])?
+        for x in BASICS { f.values.push((x.0.clone(), shown_text(row[0], x.0))) }
+        let cards = Db.query("SELECT * FROM hcards WHERE id = ?", [int(card)])?
+        if cards.len() > 0 { for x in CARD { f.values.push((x.0.clone(), shown_text(cards[0], x.0))) } }
+        for k in KINDS { f.values.push(("placement_${k.0}", placement(c, k.0))) }
+        card_rows(mut f, "urls", card)?
+        card_rows(mut f, "emails", card)?
+        return show_site(req, mut c, f, card)?
+    }
+
+    let sent = read_form(req)
+    let f = Filled { values: [] }
+    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "robots_txt" { dtl.normalize_newlines(x.1) } else if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
+    check_site(mut f)?
+    let photos = sent_photos(sent, mut f)
+    if f.problems.len() > 0 { return show_site(req, mut c, f, card)? }
+
+    let stored = from_json(mut c.r.heap, c.setting("feed_placement"))
+    let places = Obj.new()
+    for k in KINDS {
+        let now = placement(c, k.0)
+        let wanted = f.of("placement_${k.0}")
+        // A kind that keeps its place keeps following the defaults.
+        if wanted.len() > 0 && wanted != now { places.text(k.0, wanted) } else if text_at(c.r.heap, stored, k.0).len() > 0 { places.text(k.0, now) }
+    }
+    let _ = Db.run("UPDATE site SET title = ?, tagline = ?, site_url = ?, activity_units = ?, favicon_id = ?, site_author_id = ?, home_page_id = ?, home_feed_mode = ?, home_feed_redirect = ?, comments_enabled = ?, show_social_replies = ?, analytics_retention_days = ?, robots_txt = ?, feed_placement = ?", [
+        text(f.of("title")), text(f.of("tagline")), text(f.of("site_url")), text(f.of("activity_units")), id_or_null(f, "favicon"), id_or_null(f, "site_author"), id_or_null(f, "home_page"), text(f.of("home_feed_mode")),
+        flag(f, "home_feed_redirect"), flag(f, "comments_enabled"), flag(f, "show_social_replies"), int(std.num.parse_i64(f.of("analytics_retention_days")) ?? 90), text(f.of("robots_txt")), text(places.done()),
+    ])?
+    save_card(f, card, "${c.origin}/", photos)?
+    done(req, [], "/admin/site/", Outcome { text: "Saved." })
+}
+
+priv fn id_or_null(f: Filled, name: str) -> artery.Value { if f.of(name).len() > 0 { text(f.of(name)) } else { artery.Value.Null } }
+
+priv fn flag(f: Filled, name: str) -> artery.Value { int(if f.of(name).len() > 0 { 1 } else { 0 }) }
+
+/// A column as text. Numbers, too, as the ids here are.
+priv fn shown_text(row: artery.Row, name: str) -> str {
+    for i in 0..row.columns.len() {
+        if row.columns[i] != name { continue }
+        match row.values[i] {
+            .Int { value } => return "$value",
+            .Text { value } => return value.clone(),
+            _ => return "",
+        }
+    }
+    ""
+}
+
+priv fn check_site(mut f: Filled) needs { Db } fails { artery.BindingError } {
+    for x in [("title", 255u64), ("tagline", 1024), ("name", 255), ("nickname", 255), ("org_name", 255), ("job_title", 255), ("role", 255), ("locality", 255), ("region", 255), ("country_name", 255)] {
+        if dtl.char_count(f.of(x.0)) > x.1 { f.bad(x.0, "Use at most ${x.1} characters.") }
+    }
+    for name in ["site_url", "uid"] { if f.of(name).len() > 0 && !html.is_web(f.of(name)) { f.bad(name, "Enter a valid URL.") } }
+    for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && !is_day(f.of(name)) { f.bad(name, "Enter a valid date.") } }
+    if f.of("activity_units") != "imperial" && f.of("activity_units") != "metric" { f.bad("activity_units", "Choose one.") }
+    if f.of("home_feed_mode") != "blog" && f.of("home_feed_mode") != "home" { f.bad("home_feed_mode", "Choose one.") }
+    let days: u64 = (try std.num.parse_u64(f.of("analytics_retention_days"))).ok() ?? 99999999
+    if days > 100000 { f.bad("analytics_retention_days", "Enter a whole number of days, or 0.") }
+    for x in [("favicon", "files", "That image isn't in Media any more."), ("site_author", "users", "There is no such person."), ("home_page", "pages", "That page doesn't exist any more.")] {
+        if f.of(x.0).len() > 0 && Db.query("SELECT 1 AS n FROM ${x.1} WHERE id = ?", [text(f.of(x.0))])?.len() == 0 { f.bad(x.0, x.2) }
+    }
+    for k in KINDS {
+        let v = f.of("placement_${k.0}")
+        if v.len() > 0 && !SHOWN.to_vec().contains(v) { f.bad("placement_${k.0}", "Choose where it shows.") }
+    }
+    for prefix in ["urls", "emails"] {
+        for i in 0..row_count(f, prefix) {
+            let value = f.of("$prefix-$i-value")
+            if f.of("$prefix-$i-DELETE").len() > 0 { continue }
+            if value.len() == 0 {
+                if f.of("$prefix-$i-id").len() > 0 { f.bad("$prefix-$i-value", "Fill this in, or remove it.") }
+                continue
+            }
+            let mail = prefix == "emails" || f.of("$prefix-$i-kind") == "email"
+            if mail && !is_email(value) { f.bad("$prefix-$i-value", "Enter a valid email address.") }
+            if !mail && !html.is_web(value) { f.bad("$prefix-$i-value", "Enter a valid URL.") }
+        }
+    }
+}
+
+priv fn save_card(f: Filled, given: i64, home: str, photos: Vec<(Vec<u8>, str)>) needs { Db, Files } fails { artery.BindingError } {
+    let card = given
+    let any = photos.len() > 0
+    for x in CARD { if f.of(x.0).len() > 0 { any = true } }
+    for prefix in ["urls", "emails"] { for i in 0..row_count(f, prefix) { if f.of("$prefix-$i-value").len() > 0 { any = true } } }
+    // Someone without a card doesn't get an empty one.
+    if card == 0 && !any { return }
+    if card == 0 { card = Db.run("INSERT INTO hcards (user_id) VALUES ((SELECT site_author_id FROM site))", [])?.last_row_id }
+    let sets: Vec<str> = []
+    let values: Vec<artery.Value> = []
+    for x in CARD {
+        // A date that isn't there is NULL.
+        sets.push(if x.0 == "bday" || x.0 == "anniversary" { "${x.0} = NULLIF(?, '')" } else { "${x.0} = ?" })
+        values.push(text(if x.0 == "uid" && f.of("uid").len() == 0 { home } else { f.of(x.0) }))
+    }
+    values.push(int(card))
+    let _ = Db.run("UPDATE hcards SET ${std.text.join(sets, ", ")} WHERE id = ?", values)?
+    for prefix in ["urls", "emails"] {
+        for i in 0..row_count(f, prefix) {
+            let value = f.of("$prefix-$i-value")
+            let id = std.num.parse_i64(f.of("$prefix-$i-id")) ?? 0
+            // A kind this form doesn't offer is kept as it is.
+            let kind: str = ""
+            for k in LINK_KINDS { if k.0 == f.of("$prefix-$i-kind") { kind = k.0.clone() } }
+            if f.of("$prefix-$i-DELETE").len() > 0 { let _ = Db.run("DELETE FROM hcard_$prefix WHERE id = ? AND hcard_id = ?", [int(id), int(card)])? }
+            else if value.len() == 0 { continue }
+            else if prefix == "urls" {
+                if id > 0 { let _ = Db.run("UPDATE hcard_urls SET value = ?, kind = COALESCE(NULLIF(?, ''), kind) WHERE id = ? AND hcard_id = ?", [text(value), text(kind), int(id), int(card)])? } else { let _ = Db.run("INSERT INTO hcard_urls (hcard_id, value, kind) VALUES (?, ?, ?)", [int(card), text(value), text(if kind.len() > 0 { kind } else { "other" })])? }
+            } else if id > 0 { let _ = Db.run("UPDATE hcard_emails SET value = ? WHERE id = ? AND hcard_id = ?", [text(value), int(id), int(card)])? } else { let _ = Db.run("INSERT INTO hcard_emails (hcard_id, value) VALUES (?, ?)", [int(card), text(value)])? }
+        }
+    }
+    // The files stay in Media. The first photo is the main one.
+    let gone: Vec<str> = []
+    for x in all_of(f.values, "photo_remove") { gone.push("${std.num.parse_i64(x) ?? 0}") }
+    if gone.len() > 0 { let _ = Db.run("DELETE FROM hcard_photos WHERE hcard_id = ? AND id IN (SELECT value FROM json_each(?))", [int(card), text(array(gone))])? }
+    for p in photos {
+        let id = store_image(p.0, p.1, "")?
+        let _ = Db.run("INSERT INTO hcard_photos (hcard_id, file_id, value, sort_order) SELECT ?, id, '/media/' || key, 1000 FROM files WHERE id = ?", [int(card), int(id)])?
+    }
+    let _ = Db.run("UPDATE hcard_photos SET sort_order = n.place FROM (SELECT id, row_number() OVER (ORDER BY id = ?2 DESC, sort_order, id) - 1 AS place FROM hcard_photos WHERE hcard_id = ?1) n WHERE hcard_photos.id = n.id", [int(card), int(std.num.parse_i64(f.of("photo_main")) ?? 0)])?
+}
+
+/// The page has forms of its own between these fields, so each names the one it is in.
+priv fn of_form(widget: str) -> str {
+    for tag in ["<input ", "<select ", "<textarea "] { if widget.starts_with(tag) { return "${tag}form=\"$FORM_ID\" ${dtl.sub(widget, tag.len(), widget.len())}" } }
+    widget.clone()
+}
+
+priv fn choices_of(sql: str, none: str) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+    let out: Vec<(str, str)> = [("", none.clone())]
+    for row in Db.query(sql, [])? { out.push(("${row.int("id")}", row.text("name"))) }
+    out
+}
+
+priv fn list_of(rows: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for x in rows { out.push((x.0.clone(), x.1.clone())) }
+    out
+}
+
+/// A field with a hint below it.
+priv fn hinted(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, hint: str, widget: str) {
+    show_field(mut c, form, f, name, label, of_form(widget))
+    if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "help_text", hint.clone()) }
+}
+
+priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let site = c.r.heap.dict()
+    for x in BASICS {
+        let v = f.of(x.0)
+        let widget: str = match x.0 {
+            "activity_units" => select(x.0, v, list_of(UNITS)),
+            "home_feed_mode" => select(x.0, v, list_of(FEED_MODES)),
+            "favicon" => select(x.0, v, choices_of("SELECT id, key AS name FROM files WHERE kind = 'image' ORDER BY created_at DESC, id DESC", "None")?),
+            "site_author" => select(x.0, v, choices_of("SELECT id, username AS name FROM users ORDER BY username", "Nobody")?),
+            "home_page" => select(x.0, v, choices_of("SELECT id, title AS name FROM pages ORDER BY title", "None, just your posts")?),
+            "home_feed_redirect" => checkbox(x.0, v.len() > 0, ""),
+            "comments_enabled" | "show_social_replies" => checkbox(x.0, v.len() > 0, " class=\"wb-switch\" role=\"switch\""),
+            "analytics_retention_days" => input("number", x.0, v, " min=\"0\""),
+            "robots_txt" => text_area(x.0, v, " rows=\"6\" class=\"wb-code\""),
+            "site_url" => input("url", x.0, v, " placeholder=\"https://\""),
+            _ => input("text", x.0, v, ""),
+        }
+        hinted(mut c, site, f, x.0, x.1, x.2, widget)
+    }
+    let kinds: Vec<dtl.Value> = []
+    for k in KINDS {
+        let name: str = "placement_${k.0}"
+        let options: Vec<dtl.Value> = []
+        for s in SHOWN {
+            let o = c.r.heap.dict()
+            set_text(mut c.r.heap, o, "choice_label", placement_label(s))
+            let tag = c.r.heap.safe("<input type=\"radio\" name=\"$name\" value=\"$s\" form=\"$FORM_ID\"${if f.of(name) == s { " checked" } else { "" }}>")
+            c.r.heap.set(o, "tag", tag)
+            options.push(o)
+        }
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "label", k.1.clone())
+        let list = c.r.heap.list(move options)
+        c.r.heap.set(d, "__iter__", list)
+        kinds.push(d)
+    }
+    let placements = c.r.heap.list(move kinds)
+    c.r.heap.set(site, "placement_fields", placements)
+
+    let you = c.r.heap.dict()
+    let fields: Vec<dtl.Value> = []
+    let wrong = false
+    for x in CARD {
+        let v = f.of(x.0)
+        let widget: str = match x.0 {
+            "note" => text_area(x.0, v, " rows=\"3\""),
+            "bday" | "anniversary" => input("date", x.0, v, ""),
+            "uid" => input("url", x.0, v, " placeholder=\"https://\""),
+            _ => input("text", x.0, v, " maxlength=\"255\""),
+        }
+        hinted(mut c, you, f, x.0, x.1, x.2, widget)
+        if c.r.heap.get(you, x.0) is .Some(d) { fields.push(d) }
+        for p in f.problems { if p.0 == x.0 { wrong = true } }
+    }
+    let list = c.r.heap.list(move fields)
+    c.r.heap.set(you, "__iter__", list)
+    c.r.heap.set(you, "errors", dtl.Value.Bool(wrong))
+    // Photos that aren't pictures.
+    let general: str = ""
+    for p in f.problems { if p.0 == "__all__" { general.push("<li>${dtl.escape(p.1)}</li>") } }
+    let shown = c.r.heap.safe(if general.len() > 0 { "<ul class=\"errorlist nonfield\">$general</ul>" } else { "" })
+    c.r.heap.set(you, "non_field_errors", shown)
+
+    for prefix in ["urls", "emails"] {
+        let rows: Vec<dtl.Value> = []
+        let bad: i64 = 0
+        for i in 0..row_count(f, prefix) {
+            let row = c.r.heap.dict()
+            let start: str = "$prefix-$i"
+            let id = f.of("$start-id")
+            hinted(mut c, row, f, "$start-value", "", "", if prefix == "urls" { input("text", "$start-value", f.of("$start-value"), " placeholder=\"https:// or you@example.com\" aria-label=\"Link\"") } else { input("email", "$start-value", f.of("$start-value"), " placeholder=\"you@example.com\" aria-label=\"Email\"") })
+            if c.r.heap.get(row, "$start-value") is .Some(v) { c.r.heap.set(row, "value", v) }
+            for p in f.problems { if p.0 == "$start-value" { bad += 1 } }
+            let hidden = c.r.heap.safe(of_form(input("hidden", "$start-id", id, "")))
+            c.r.heap.set(row, "id", hidden)
+            if prefix == "urls" {
+                let choices = list_of(LINK_KINDS)
+                let kind = f.of("$start-kind")
+                let known = kind.len() == 0
+                for k in LINK_KINDS { if k.0 == kind { known = true } }
+                if !known { choices.push((kind.clone(), kind.clone())) }
+                let widget = c.r.heap.safe(of_form(select("$start-kind", if kind.len() > 0 { kind } else { "other" }, choices)))
+                c.r.heap.set(row, "kind", widget)
+            }
+            if id.len() > 0 {
+                let instance = c.r.heap.dict()
+                set_text(mut c.r.heap, instance, "pk", id)
+                c.r.heap.set(row, "instance", instance)
+            }
+            let remove = c.r.heap.safe(of_form(checkbox("$start-DELETE", f.of("$start-DELETE").len() > 0, "")))
+            c.r.heap.set(row, "DELETE", remove)
+            rows.push(row)
+        }
+        let set = c.r.heap.dict()
+        let list = c.r.heap.list(move rows)
+        c.r.heap.set(set, "__iter__", list)
+        c.r.heap.set(set, "total_error_count", dtl.Value.Int(bad))
+        let count = c.r.heap.safe("${input("hidden", "$prefix-TOTAL_FORMS", "${row_count(f, prefix)}", "")}${input("hidden", "$prefix-INITIAL_FORMS", f.of("$prefix-INITIAL_FORMS"), "")}")
+        c.r.heap.set(set, "management_form", count)
+        c.r.set(prefix, set)
+    }
+    c.r.set("site", site)
+    c.r.set("you", you)
+    c.r.set("has_errors", dtl.Value.Bool(f.problems.len() > 0))
+    c.set_text("FORM_ID", FORM_ID.clone())
+    let photos: Vec<dtl.Value> = []
+    for row in Db.query("SELECT p.id AS pk, COALESCE('/media/' || f.key, p.value) AS url FROM hcard_photos p LEFT JOIN files f ON f.id = p.file_id WHERE p.hcard_id = ? ORDER BY p.sort_order, p.id", [int(card)])? { photos.push(from_row(mut c.r.heap, row)) }
+    set_list(mut c, "photos", move photos)
+
+    let menus: Vec<dtl.Value> = []
+    for place in PLACES_OF_MENUS {
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "key", place.0.clone())
+        set_text(mut c.r.heap, d, "label", place.1.clone())
+        let items: Vec<dtl.Value> = []
+        for row in Db.query("SELECT m.id AS pk, m.title FROM site s JOIN menus m ON m.id = s.${place.0}_id", [])? {
+            let menu = from_row(mut c.r.heap, row)
+            c.r.heap.set(d, "menu", menu)
+            for item in Db.query("SELECT id AS pk, text, url, weight FROM menu_items WHERE menu_id = ? ORDER BY weight, id", [int(row.int("pk"))])? { items.push(from_row(mut c.r.heap, item)) }
+        }
+        let list = c.r.heap.list(move items)
+        c.r.heap.set(d, "items", list)
+        menus.push(d)
+    }
+    set_list(mut c, "menus", move menus)
+    let others: Vec<dtl.Value> = []
+    for row in Db.query("SELECT m.id AS pk, m.title FROM menus m, site s WHERE m.id <> COALESCE(s.main_menu_id, 0) AND m.id <> COALESCE(s.footer_menu_id, 0) ORDER BY m.id", [])? { others.push(from_row(mut c.r.heap, row)) }
+    set_list(mut c, "other_menus", move others)
+    destinations(mut c)?
+    live_theme(mut c)?
+    missing_pages(mut c, 5)?
+    show(req, mut c, "site_admin/site/index.html", "/admin/site/")?
+}
+
+/// Every address on the site that a redirect or a menu could lead to, with its name.
+pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+    let known: Vec<(str, str)> = [("/", "Home")]
+    for name in THEME_PAGES { if c.is_on(name) { known.push(("/$name/", dtl.title(name))) } }
+    for row in Db.query("SELECT slug, title FROM pages ORDER BY title", [])? { known.push((c.page_url(row.text("slug")), row.text("title"))) }
+    for row in Db.query("SELECT DISTINCT url FROM menu_items WHERE url LIKE '/%'", [])? { known.push((row.text("url"), "")) }
+    for row in Db.query("SELECT p.slug, p.title FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE ORDER BY p.published_on DESC", [])? { known.push(("/blog/post/${row.text("slug")}/", row.text("title"))) }
+    known
+}
+
+pub fn destinations(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    let all = c.r.heap.dict()
+    for x in known_places(c)? { if c.r.heap.get(all, x.0).is_none() { set_text(mut c.r.heap, all, x.0, x.1.clone()) } }
+    c.r.set("destinations", all)
+}
+
+// --- Menus ----------------------------------------------------------------------------------
+
+const PLACES_OF_MENUS: [(str, str); 2] = [("main_menu", "Top"), ("footer_menu", "Footer")]
+const SITE_PAGE: str = "/admin/site/"
+
+priv fn is_place(name: str) -> bool { name == "main_menu" || name == "footer_menu" }
+
+/// What is wrong with a link for a menu, or "".
+priv fn link_problem(form: Vec<(str, str)>, menu: i64, item: i64) -> str needs { Db } fails { artery.BindingError } {
+    let name: str = field(form, "text").trim()
+    let url: str = field(form, "url").trim()
+    if name.len() == 0 { return "Give it a name." }
+    if url.len() == 0 { return "Say where it goes." }
+    if name.len() > 512 || url.len() > 2000 { return "That is too long." }
+    if Db.query("SELECT 1 AS n FROM menu_items WHERE menu_id = ? AND url = ? AND id <> ?", [int(menu), text(url), int(item)])?.len() > 0 { return "That address is already in this menu." }
+    for start in ["/", "#", "https://", "http://", "mailto:"] { if url.starts_with(start) { return "" } }
+    "Start it with / for a page here, or https:// for another site."
+}
+
+/// Adds a link to the top menu or the footer, or puts a removed one back.
+priv fn menu_add(req: artery.Request, place: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    if !is_place(place) { return cant(req, form, SITE_PAGE, "There is no such menu.") }
+    let menu: i64 = Db.query("SELECT COALESCE(${place}_id, 0) AS id FROM site", [])?[0].int("id")
+    let why = link_problem(form, menu, 0)?
+    if why.len() > 0 { return cant(req, form, SITE_PAGE, why) }
+    if menu == 0 {
+        menu = Db.run("INSERT INTO menus (title) VALUES (?)", [text(if place == "main_menu" { "Main" } else { "Footer" })])?.last_row_id
+        let _ = Db.run("UPDATE site SET ${place}_id = ?", [int(menu)])?
+    }
+    let weight = (try std.num.parse_i64(field(form, "weight"))).ok()
+    let name: str = field(form, "text").trim()
+    let _ = Db.run("INSERT INTO menu_items (menu_id, text, url, weight) VALUES (?1, ?2, ?3, COALESCE(?4, (SELECT MAX(weight) + 1 FROM menu_items WHERE menu_id = ?1), 0))", [int(menu), text(name), text(field(form, "url").trim()), if weight is .Some(w) { int(w) } else { artery.Value.Null }])?
+    done(req, form, SITE_PAGE, Outcome { text: "$name is in the menu." })
+}
+
+priv fn menu_item_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let rows = Db.query("SELECT menu_id FROM menu_items WHERE id = ?", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let why = link_problem(form, rows[0].int("menu_id"), id)?
+    if why.len() > 0 { return .Some(cant(req, form, SITE_PAGE, why)) }
+    let name: str = field(form, "text").trim()
+    let _ = Db.run("UPDATE menu_items SET text = ?, url = ? WHERE id = ?", [text(name), text(field(form, "url").trim()), int(id)])?
+    .Some(done(req, form, SITE_PAGE, Outcome { text: "Saved $name." }))
+}
+
+priv fn menu_item_remove(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let rows = Db.query("DELETE FROM menu_items WHERE id = ? RETURNING menu_id, text, url, weight", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let r = rows[0]
+    let o = Outcome { text: "${r.text("text")} is out of the menu." }
+    let site = Db.query("SELECT COALESCE(main_menu_id, 0) AS main, COALESCE(footer_menu_id, 0) AS footer FROM site", [])?
+    let place: str = if site[0].int("main") == r.int("menu_id") { "main_menu" } else if site[0].int("footer") == r.int("menu_id") { "footer_menu" } else { "" }
+    if place.len() > 0 {
+        o.undo = "/admin/site/menus/$place/add/"
+        o.undo_fields = [("text", r.text("text")), ("url", r.text("url")), ("weight", "${r.int("weight")}")]
+    }
+    .Some(done(req, form_of(req), SITE_PAGE, o))
+}
+
+priv fn menu_order(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    if Db.query("SELECT 1 AS n FROM menus WHERE id = ?", [int(id)])?.len() == 0 { return .None }
+    let ids: Vec<str> = []
+    for x in field(form, "order").split(",") { ids.push("${std.num.parse_i64(x.trim()) ?? 0}") }
+    // One added meanwhile isn't in the list; it goes last.
+    let _ = Db.run("""
+        UPDATE menu_items SET weight = n.place FROM (
+          SELECT i.id, row_number() OVER (ORDER BY j.key IS NULL, j.key, i.weight, i.id) - 1 AS place FROM menu_items i LEFT JOIN json_each(?2) j ON j.value = i.id WHERE i.menu_id = ?1) n
+        WHERE menu_items.id = n.id
+        """, [int(id), text(array(ids))])?
+    .Some(done(req, form, SITE_PAGE, Outcome { text: "Order saved." }))
+}
+
+/// Swaps in, or deletes, a menu that isn't on the site.
+priv fn menu_use(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let form = form_of(req)
+    let rows = Db.query("SELECT title FROM menus WHERE id = ?", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let title = rows[0].text("title")
+    let action = field(form, "action")
+    if is_place(action) {
+        let _ = Db.run("UPDATE site SET ${action}_id = ?", [int(id)])?
+        return .Some(done(req, form, SITE_PAGE, Outcome { text: "$title is on your site now." }))
+    }
+    if action == "delete" && Db.run("DELETE FROM menus WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM site WHERE main_menu_id = ?1 OR footer_menu_id = ?1)", [int(id)])?.changes > 0 { return .Some(done(req, form, SITE_PAGE, Outcome { text: "Deleted $title." })) }
+    .Some(cant(req, form, SITE_PAGE, "That menu is on your site, so it was kept."))
+}
+
+// --- Redirects ------------------------------------------------------------------------------
+
+const REDIRECTS: str = "/admin/site/redirects/"
+
+/// What is wrong with an address to lead away from, or "".
+pub fn from_problem(path: str) -> str {
+    if !path.starts_with("/") || path.starts_with("//") || dtl.word_count(path) != 1 || path.contains("?") || path.contains("#") || path.contains("\\") {
+        return "from must be a site path starting with /, with no scheme, query, or fragment. It matches the request path exactly, including any trailing slash."
+    }
+    if path.len() > 2000 { return "from must be at most 2000 characters." }
+    let reserved = ["/healthz", "/favicon.ico", "/robots.txt", "/sitemap.xml"].to_vec().contains(path)
+    // These keep the site itself working.
+    for start in ["/mcp", "/.well-known", "/indieauth", "/admin", "/_ichor"] { if path == start || path.starts_with("$start/") { reserved = true } }
+    if reserved { "$path is reserved and can't be redirected." } else { "" }
+}
+
+pub fn to_problem(target: str) -> str {
+    if target.len() > 2000 { return "to must be at most 2000 characters." }
+    let plain = dtl.word_count(target) == 1 && !target.contains("\\")
+    if plain && (target.starts_with("/") && !target.starts_with("//") || html.is_web(target)) { "" } else { "to must be a site path starting with / or an http(s) URL." }
+}
+
+/// Every redirect. A POST adds one, or saves the one that is open.
+priv fn redirect_list(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let f = Filled { values: [("from_path", c.param("from")), ("to_path", ""), ("redirect_type", "permanently")] }
+    c.set_none(["current"])
+    if id != 0 {
+        let rows = Db.query("SELECT id AS pk, from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type FROM redirects WHERE id = ?", [int(id)])?
+        if rows.len() == 0 { return .None }
+        let current = from_row(mut c.r.heap, rows[0])
+        c.r.set("current", current)
+        f.values = [("from_path", rows[0].text("from_path")), ("to_path", rows[0].text("to_path")), ("redirect_type", rows[0].text("redirect_type"))]
+    }
+    if req.method == "POST" {
+        f.values = []
+        for x in form_of(req) { f.values.push((x.0.clone(), x.1.trim())) }
+        let from = f.of("from_path")
+        let to = f.of("to_path")
+        let why = from_problem(from)
+        if why.len() == 0 && Db.query("SELECT 1 AS n FROM redirects WHERE from_path = ? AND id <> ?", [text(from), int(id)])?.len() > 0 { why = "$from already goes somewhere." }
+        if why.len() > 0 { f.bad("from_path", why) }
+        why = if from == to { "It can't lead to itself." } else { to_problem(to) }
+        if why.len() > 0 { f.bad("to_path", why) }
+        let kind = f.of("redirect_type")
+        if kind != "permanently" && kind != "temporary" { f.bad("redirect_type", "Choose one.") }
+        if f.problems.len() == 0 {
+            let forever = int(if kind == "permanently" { 1 } else { 0 })
+            let o = Outcome { text: "$from now goes to $to." }
+            if id == 0 {
+                let made = Db.run("INSERT INTO redirects (from_path, to_path, permanent) VALUES (?, ?, ?)", [text(from), text(to), forever])?.last_row_id
+                o.undo = "$REDIRECTS$made/remove/"
+            } else { let _ = Db.run("UPDATE redirects SET from_path = ?, to_path = ?, permanent = ? WHERE id = ?", [text(from), text(to), forever, int(id)])? }
+            return .Some(done(req, [], REDIRECTS, o))
+        }
+        if wants_json(req) { return .Some(cant(req, [], REDIRECTS, f.problems[0].1)) }
+    }
+    let form = c.r.heap.dict()
+    show_field(mut c, form, f, "from_path", "From", input("text", "from_path", f.of("from_path"), " placeholder=\"/old/\" required"))
+    show_field(mut c, form, f, "to_path", "To", input("text", "to_path", f.of("to_path"), " placeholder=\"/new/ or https://\" list=\"destinations\" required"))
+    show_field(mut c, form, f, "redirect_type", "For how long", select("redirect_type", f.of("redirect_type"), [("permanently", "For good (301)"), ("temporary", "For now (307)")]))
+    let fields: Vec<dtl.Value> = []
+    for name in ["from_path", "to_path", "redirect_type"] { fields.push(c.r.heap.get(form, name) ?? dtl.Value.None) }
+    let all = c.r.heap.list(move fields)
+    c.r.heap.set(form, "__iter__", all)
+    c.r.set("form", form)
+
+    let query: str = c.param("q").trim()
+    let like = text(query)
+    let which: str = "FROM redirects WHERE ?1 = '' OR instr(lower(from_path), lower(?1)) OR instr(lower(to_path), lower(?1))"
+    let total = Db.query("SELECT COUNT(*) AS n $which", [like.clone()])?[0].int("n")
+    let last = std.num.max(1i64, (total + 49) / 50)
+    let number = page_number(c, last)
+    let found: Vec<dtl.Value> = []
+    for row in Db.query("SELECT id AS pk, from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type $which ORDER BY from_path, id LIMIT 50 OFFSET ${(number - 1) * 50}", [like])? { found.push(from_row(mut c.r.heap, row)) }
+    let page = page_of(mut c, move found, number, last, total, 50)
+    c.r.set("page", page)
+    c.set_text("query", query)
+    c.set_text("pages_query", other_query(c))
+    missing_pages(mut c, 20)?
+    destinations(mut c)?
+    .Some(show(req, mut c, "site_admin/site/redirects.html", REDIRECTS)?)
+}
+
+priv fn redirect_delete(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+    let rows = Db.query("DELETE FROM redirects WHERE id = ? RETURNING from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type", [int(id)])?
+    if rows.len() == 0 { return .None }
+    let fields: Vec<(str, str)> = []
+    for name in ["from_path", "to_path", "redirect_type"] { fields.push((name.clone(), rows[0].text(name))) }
+    .Some(done(req, form_of(req), REDIRECTS, Outcome { text: "${rows[0].text("from_path")} doesn't go anywhere now.", undo: REDIRECTS, undo_fields: fields }))
+}

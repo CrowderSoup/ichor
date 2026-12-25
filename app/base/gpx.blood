@@ -1,0 +1,273 @@
+/// GPX tracks, made safe to show: without their ends, their times, or their exact line.
+namespace ichor
+
+@derive(Copy)
+pub struct Hiding {
+    /// Meters to cut from both ends, or 0.
+    trim: f64
+    blur: bool
+    no_times: bool
+}
+
+/// A point of a track: where it is in the text, where its opening tag ends, and on Earth.
+@derive(Copy)
+struct Point {
+    /// Which track or route it is part of. Each has ends of its own.
+    line: u64
+    from: u64
+    tag_end: u64
+    to: u64
+    lat: f64
+    lon: f64
+}
+
+/// A part of the text to replace.
+struct Change {
+    from: u64
+    to: u64
+    text: str
+}
+
+const NOT_XML: str = "That isn't a GPX file this site can read."
+const EARTH: f64 = 6371000.0
+const DEGREE: f64 = 0.017453292519943295
+
+/// The track with what should stay private taken out, or why it can't be read. `seed` is for the blur.
+pub fn hide_track(source: str, how: Hiding, seed: i64) -> Result<str, str> {
+    let points: Vec<Point> = []
+    let edits: Vec<Change> = []
+    // Open elements: (name, where it begins, where its opening tag ends)
+    let open: Vec<(str, u64, u64)> = []
+    let roots: i64 = 0
+    let lines: u64 = 0
+    let at: u64 = 0
+    let n = source.len()
+    while at < n {
+        if source.byte(at) != '<' {
+            at += 1
+            continue
+        }
+        let from = at
+        // What isn't an element goes: a comment can say anything.
+        let skipped: Option<str> = if starts_at(source, at, "<?") { .Some("?>") } else if starts_at(source, at, "<!--") { .Some("-->") } else { .None }
+        if skipped is .Some(mark) {
+            let past = find_after(source, mark, at)
+            if past == 0 { return .Err(NOT_XML) }
+            at = past
+            edits.push(Change { from, to: at, text: "" })
+            continue
+        }
+        if starts_at(source, at, "<![CDATA[") {
+            at = find_after(source, "]]>", at)
+            if at == 0 { return .Err(NOT_XML) }
+            continue
+        }
+        // A document type can define its own text to stand for other text.
+        if starts_at(source, at, "<!") { return .Err(NOT_XML) }
+        let end = tag_end(source, at)
+        if end == 0 { return .Err(NOT_XML) }
+        at = end
+        if source.byte(from + 1) == '/' {
+            let name: str = dtl.sub(source, from + 2, end - 1).trim()
+            if open.len() == 0 { return .Err(NOT_XML) }
+            let last = open[open.len() - 1].clone()
+            if last.0 != name { return .Err(NOT_XML) }
+            open.truncate(open.len() - 1)
+            closed(source, last.0, last.1, last.2, end, how, lines, mut points, mut edits)
+            continue
+        }
+        let name = name_at(source, from + 1)
+        if name.len() == 0 { return .Err(NOT_XML) }
+        if open.len() == 0 { roots += 1 }
+        if own_name(name) == "trk" || own_name(name) == "rte" { lines += 1 }
+        if source.byte(end - 2) == '/' { closed(source, name, from, end, end, how, lines, mut points, mut edits) } else { open.push((name, from, end)) }
+    }
+    if open.len() > 0 || roots != 1 { return .Err(NOT_XML) }
+
+    let stays: Vec<bool> = []
+    while stays.len() < points.len() {
+        let first = stays.len()
+        let line: Vec<Point> = []
+        for i in first..points.len() {
+            if points[i].line != points[first].line { break }
+            line.push(points[i])
+        }
+        let keep = kept(line, how.trim)
+        for i in 0..line.len() { stays.push(i >= keep.0 && i < keep.1) }
+    }
+    let r = Dice { state: seed.to_u64() | 1 }
+    for i in 0..points.len() {
+        let p = points[i]
+        if !stays[i] {
+            let to = p.to
+            while to < n && dtl.is_space(source.byte(to)) { to += 1 }
+            edits.push(Change { from: p.from, to, text: "" })
+        } else if how.blur {
+            let moved_ = offset_by(p.lat, p.lon, 5.0 + 15.0 * r.roll(), 6.283185307179586 * r.roll())
+            for x in [("lat", moved_.0), ("lon", moved_.1)] {
+                let v = attribute(source, p.from, p.tag_end, x.0)
+                edits.push(Change { from: v.0, to: v.1, text: std.text.fmt_f64_fixed(x.1, 7) })
+            }
+        }
+    }
+    edits.sort_by({ a, b => if a.from == b.from { b.to.cmp(a.to) } else { a.from.cmp(b.from) } })
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    let done_to: u64 = 0
+    for e in edits {
+        // Inside something that went already.
+        if e.from < done_to { continue }
+        out.push(source[done_to..e.from])
+        out.push(e.text)
+        done_to = e.to
+    }
+    out.push(source[done_to..n])
+    .Ok(out)
+}
+
+priv fn starts_at(s: str, at: u64, what: str) -> bool { at + what.len() <= s.len() && s[at..at + what.len()] == what }
+
+/// The end of the next `what`, or 0.
+priv fn find_after(s: str, what: str, at: u64) -> u64 { if (try s.find_from(what, at)).ok() is .Some(i) { i + what.len() } else { 0 } }
+
+/// Where a tag ends. A `>` in quotes doesn't count.
+priv fn tag_end(s: str, at: u64) -> u64 {
+    let quote: u8 = 0
+    for i in at + 1..s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' { quote = b } else if b == '<' { return 0 } else if b == '>' { return i + 1 }
+    }
+    0
+}
+
+priv fn name_at(s: str, at: u64) -> str {
+    let to = at
+    while to < s.len() && !dtl.is_space(s.byte(to)) && s.byte(to) != '>' && s.byte(to) != '/' { to += 1 }
+    dtl.sub(s, at, to)
+}
+
+/// Where the value of an attribute is, without its quotes. (0, 0) if there is none.
+priv fn attribute(s: str, from: u64, to: u64, name: str) -> (u64, u64) {
+    let i = from + 1 + name_at(s, from + 1).len()
+    while i < to {
+        while i < to && (dtl.is_space(s.byte(i)) || s.byte(i) == '/' || s.byte(i) == '>') { i += 1 }
+        let start = i
+        while i < to && s.byte(i) != '=' { i += 1 }
+        if i >= to { return (0, 0) }
+        let key: str = dtl.sub(s, start, i).trim()
+        i += 1
+        while i < to && dtl.is_space(s.byte(i)) { i += 1 }
+        if i >= to { return (0, 0) }
+        let quote = s.byte(i)
+        if quote != '"' && quote != '\'' { return (0, 0) }
+        let value = i + 1
+        i = value
+        while i < to && s.byte(i) != quote { i += 1 }
+        if key == name { return (value, i) }
+        i += 1
+    }
+    (0, 0)
+}
+
+/// A name without its namespace.
+priv fn own_name(name: str) -> str { if (try name.find(":")).ok() is .Some(i) { dtl.sub(name, i + 1, name.len()) } else { name.clone() } }
+
+priv fn closed(s: str, name: str, from: u64, tag_end: u64, to: u64, how: Hiding, line: u64, mut points: Vec<Point>, mut edits: Vec<Change>) {
+    let own = own_name(name)
+    // A place that was marked by hand can be anywhere, also at home.
+    if own == "time" && how.no_times || (own == "bounds" || own == "wpt") && (how.trim > 0.0 || how.blur) { edits.push(Change { from, to, text: "" }) }
+    if own != "trkpt" && own != "rtept" { return }
+    let lat = attribute(s, from, tag_end, "lat")
+    let lon = attribute(s, from, tag_end, "lon")
+    let y = (try std.num.parse_f64(dtl.sub(s, lat.0, lat.1).trim())).ok()
+    let x = (try std.num.parse_f64(dtl.sub(s, lon.0, lon.1).trim())).ok()
+    if y is .Some(a) { if x is .Some(b) { if std.f64.is_finite(a) && std.f64.is_finite(b) { points.push(Point { line, from, tag_end, to, lat: a, lon: b }) } } }
+}
+
+/// Which points of a line stay: from the first of these up to the second. None do when it never gets far enough from its ends.
+priv fn kept(points: Vec<Point>, trim: f64) -> (u64, u64) {
+    let n = points.len()
+    if trim <= 0.0 { return (0, n) }
+    let far: Vec<f64> = [0.0]
+    for i in 1..n { far.push(far[i - 1] + meters_between(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon)) }
+    let whole = far[far.len() - 1]
+    if whole <= 0.0 { return (0, 0) }
+    // A short one keeps its middle half.
+    let cut = if whole <= 2.0 * trim { whole / 4.0 } else { trim }
+    let first: u64 = 0
+    while first < n && far[first] < cut { first += 1 }
+    let last = n
+    while last > first && whole - far[last - 1] < cut { last -= 1 }
+    (first, last)
+}
+
+pub fn meters_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let a = std.f64.sin((lat2 - lat1) * DEGREE / 2.0)
+    let b = std.f64.sin((lon2 - lon1) * DEGREE / 2.0)
+    let h = a * a + std.f64.cos(lat1 * DEGREE) * std.f64.cos(lat2 * DEGREE) * b * b
+    2.0 * EARTH * std.f64.asin(std.f64.sqrt(if h > 1.0 { 1.0 } else { h }))
+}
+
+priv fn offset_by(lat: f64, lon: f64, meters: f64, bearing: f64) -> (f64, f64) {
+    let y = lat * DEGREE
+    let d = meters / EARTH
+    let to = std.f64.asin(std.f64.sin(y) * std.f64.cos(d) + std.f64.cos(y) * std.f64.sin(d) * std.f64.cos(bearing))
+    let x = lon * DEGREE + std.f64.atan2(std.f64.sin(bearing) * std.f64.sin(d) * std.f64.cos(y), std.f64.cos(d) - std.f64.sin(y) * std.f64.sin(to))
+    (to / DEGREE, x / DEGREE)
+}
+
+/// Random enough to blur a line: xorshift, from a seed the database made.
+@derive(Copy)
+struct Dice { state: u64 }
+
+/// From 0 to 1.
+priv fn Dice.roll(mut d: Dice) -> f64 {
+    d.state = d.state ^ (d.state << 13)
+    d.state = d.state ^ (d.state >> 7)
+    d.state = d.state ^ (d.state << 17)
+    (d.state >> 12).to_f64() / 4503599627370496.0
+}
+
+const TRACK: str = "<?xml version=\"1.0\"?><!-- home --><gpx><metadata><time>2026-01-01T00:00:00Z</time><bounds minlat=\"0\"/></metadata><trk><name>A > B</name><trkseg><trkpt lat=\"0\" lon=\"0\"><time>1</time></trkpt>\n<trkpt lat='0' lon='0.01'><ele>5</ele><time>2</time></trkpt>\n<trkpt lon=\"0.02\" lat=\"0\"/><trkpt lat=\"0\" lon=\"0.03\"></trkpt></trkseg></trk></gpx>"
+
+priv fn hidden(source: str, trim: f64, blur: bool, no_times: bool) -> str {
+    match hide_track(source, Hiding { trim, blur, no_times }, 7) {
+        .Ok(s) => s,
+        .Err(e) => "no: $e",
+    }
+}
+
+test "a track loses its ends, and what tells where they were" {
+    let s = hidden(TRACK, 500.0, false, false)
+    assert !s.contains("lon=\"0\"") && !s.contains("0.03") && s.contains("lon='0.01'") && s.contains("0.02")
+    assert !s.contains("bounds") && !s.contains("home") && s.contains("<time>2</time>") && s.contains("A > B")
+}
+
+test "a short track keeps its middle, and two points don't both stay" {
+    let s = hidden(TRACK, 5000.0, false, false)
+    assert s.contains("0.01") && s.contains("0.02") && !s.contains("0.03")
+    let two = hidden("<gpx><trkpt lat=\"0\" lon=\"0\"/><trkpt lat=\"0\" lon=\"1\"/></gpx>", 500.0, false, false)
+    assert !two.contains("lon=\"0\"") && !two.contains("lon=\"1\"")
+    // One that stays where it is, is all ends.
+    assert !hidden("<gpx><trkpt lat=\"7\" lon=\"7\"/></gpx>", 500.0, false, false).contains("trkpt")
+}
+
+test "every track loses its ends, and marked places go" {
+    let line: str = "<trkpt lat=\"0\" lon=\"0\"/><trkpt lat=\"0\" lon=\"0.01\"/><trkpt lat=\"0\" lon=\"0.02\"/>"
+    let source = "<gpx><wpt lat=\"7\" lon=\"7\"><name>Home</name></wpt><rte>${line.replace("trkpt", "rtept")}</rte><trk><trkseg>$line</trkseg></trk></gpx>"
+    let s = hidden(source, 500.0, false, false)
+    assert s.contains("<rte><rtept lat=\"0\" lon=\"0.01\"/></rte>") && s.contains("<trkseg><trkpt lat=\"0\" lon=\"0.01\"/></trkseg>")
+    assert !s.contains("Home") && !hidden(source, 0.0, true, false).contains("Home") && hidden(source, 0.0, false, true).contains("Home")
+}
+
+test "times go, and a blur moves points a little" {
+    assert !hidden(TRACK, 0.0, false, true).contains("<time>")
+    let s = hidden(TRACK, 0.0, true, false)
+    assert s.contains("lon='0.0") && !s.contains("lon='0.01'") && s.contains("<ele>5</ele>")
+}
+
+test "what isn't a track is refused" {
+    for s in ["", "hello", "<gpx>", "<gpx></trk>", "<gpx/><gpx/>", "<!DOCTYPE x [<!ENTITY a \"b\">]><gpx/>", "<gpx a=\"</gpx>"] { assert hidden(s, 500.0, false, false).starts_with("no: ") }
+    assert !hidden("<gpx></gpx>", 500.0, false, false).starts_with("no: ")
+}

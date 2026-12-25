@@ -44,18 +44,18 @@ def clock_changes(name):
     """When a time zone's clocks change until 2100: [[seconds since 1970, minutes east of UTC from then on], ..]."""
     zone = ZoneInfo(name)
 
-    def offset(hour):
-        return int(datetime.fromtimestamp(hour * 3600, zone).utcoffset().total_seconds() // 60)
+    def offset(half):
+        return int(datetime.fromtimestamp(half * 1800, zone).utcoffset().total_seconds() // 60)
 
     changes = [[-(1 << 40), offset(0)]]
-    for start in range(0, 130 * 366 * 24, 24 * 7):
-        low, high = start, start + 24 * 7
+    for start in range(0, 130 * 366 * 48, 48 * 7):
+        low, high = start, start + 48 * 7
         while offset(high) != changes[-1][1]:
-            a, b = low, high  # clocks change on a UTC hour; find it between them
+            a, b = low, high  # clocks change on a UTC hour, or half past one; find it between them
             while b - a > 1:
                 middle = (a + b) // 2
                 a, b = (middle, b) if offset(middle) == changes[-1][1] else (a, middle)
-            changes.append([b * 3600, offset(b)])
+            changes.append([b * 1800, offset(b)])
             low = b
     return [] if changes == [[-(1 << 40), 0]] else changes
 

@@ -1,0 +1,510 @@
+/// What every page needs: the site's settings, its theme, and the variables all templates get.
+namespace ichor
+
+/// One request for a page.
+pub struct Ctx {
+    r: dtl.Render
+    loaded: Loaded
+    theme: Theme
+    /// https://example.com, from the request.
+    origin: str
+    path: str
+    /// The query string's parameters, decoded, in order.
+    params: Vec<(str, str)>
+    /// The query string as it was sent, with its `?`, or nothing.
+    query: str
+    secret: str
+    /// This moment, as the database writes it.
+    now: str
+    settings: dtl.Value
+    /// The owner is signed in, and can see what isn't public.
+    staff: bool = false
+    previewing: bool = false
+    /// The website that a visitor signed in with, or "".
+    visitor: str = ""
+    /// Something to put in the log, though the page works.
+    problem: str = ""
+}
+
+/// The site's row, and with it everything that nearly every page needs.
+priv const SITE: str = """
+    SELECT s.*, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AS now,
+      (SELECT json_group_array(json_object('id', id, 'text', text, 'url', url, 'weight', weight, '__str__', text) ORDER BY weight, id)
+        FROM menu_items WHERE menu_id = s.main_menu_id) AS main_items,
+      (SELECT json_group_array(json_object('id', id, 'text', text, 'url', url, 'weight', weight, '__str__', text) ORDER BY weight, id)
+        FROM menu_items WHERE menu_id = s.footer_menu_id) AS footer_items,
+      (SELECT key FROM files WHERE id = s.favicon_id) AS favicon_key,
+      u.username, trim(u.first_name || ' ' || u.last_name) AS full_name,
+      t.slug, v.id AS revision_id, v.metadata, v.bundle
+    FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN themes t ON t.slug = s.active_theme
+      LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
+    WHERE s.id = 1
+    """
+
+priv const HCARD: str = """
+    SELECT h.*,
+      (SELECT json_group_array(json_object('kind', kind, 'value', value, '__str__', value,
+          'get_kind_display', CASE kind WHEN 'x' THEN 'X/Twitter' WHEN 'bsky' THEN 'BSky' WHEN 'mastodon' THEN 'Mastodon/ActivityPub' WHEN 'github' THEN 'GitHub'
+            WHEN 'email' THEN 'Email' WHEN 'instagram' THEN 'Instagram' WHEN 'other' THEN 'Other' ELSE kind END,
+          'href', CASE WHEN kind = 'email' AND value <> '' AND value NOT LIKE 'mailto:%' THEN 'mailto:' || value ELSE value END) ORDER BY id)
+        FROM hcard_urls WHERE hcard_id = h.id) AS urls__json,
+      (SELECT json_group_array(json_object('url', CASE WHEN f.id IS NULL THEN p.value ELSE '/media/' || f.key END, 'value', p.value) ORDER BY p.sort_order, p.id)
+        FROM hcard_photos p LEFT JOIN files f ON f.id = p.file_id WHERE p.hcard_id = h.id) AS photos__json
+    FROM hcards h WHERE h.user_id = ? ORDER BY h.id LIMIT 1
+    """
+
+/// `a=1&b=2`, decoded.
+pub fn parse_query(query: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for pair in query.split("&") {
+        if pair.len() == 0 { continue }
+        let eq = (try pair.find("=")).ok() ?? pair.len()
+        let value: str = if eq < pair.len() { artery.url_decode(dtl.sub(pair, eq + 1, pair.len()), true) } else { "" }
+        out.push((artery.url_decode(dtl.sub(pair, 0, eq), true), value))
+    }
+    out
+}
+
+/// A parameter of a query, or "". The last one counts when there are several.
+pub fn param_of(params: Vec<(str, str)>, name: str) -> str {
+    let last: str = ""
+    for p in params { if p.0 == name { last = p.1.clone() } }
+    last
+}
+
+pub fn Ctx.param(c: Ctx, name: str) -> str { param_of(c.params, name) }
+
+/// The values of `?kind=a,b&kind=c`: lower case, each once.
+pub fn Ctx.filter_values(c: Ctx, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in c.params {
+        if p.0 != name { continue }
+        for x in p.1.split(",") {
+            let v: str = x.trim().lower()
+            if v.len() > 0 && out.len() < 20 && !out.contains(v) { out.push(v) }
+        }
+    }
+    out
+}
+
+pub fn Ctx.absolute(c: Ctx, url: str) -> str {
+    if url.len() == 0 || url.contains("://") { return url.clone() }
+    if url.starts_with("//") { return "https:$url" }
+    "${c.origin}$url"
+}
+
+/// `https://host` of a URL.
+pub fn origin_of(url: str) -> str {
+    let from = ((try url.find("://")).ok() ?? 0) + 3
+    let end = (try url.find_from("/", from)).ok() ?? url.len()
+    dtl.sub(url, 0, end)
+}
+
+/// Reads what a page needs before its own query. `?theme_preview=` picks another theme.
+pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let rows = Db.query(SITE, [])?
+    if rows.len() == 0 { fail artery.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
+    let row = rows[0].clone()
+    let params = parse_query(req.query_string())
+    let query: str = if req.query_string().len() > 0 { "?${dtl.quote(req.query_string(), "/#%[]=:;$$&()+,!?*@'~")}" } else { "" }
+    let now = row.text("now")
+    let at = dtl.DateTime.parse(now) ?? dtl.DateTime { year: 2026, month: 1, day: 1 }
+    let secret = row.text("secret")
+    let theme: Option<Theme> = .None
+    let previewing = false
+    for p in params {
+        if p.0 != "theme_preview" { continue }
+        if unseal(secret, p.1, at.seconds()) is .Some(what) {
+            if what == "theme:0" { theme = .Some(builtin_theme()) }
+            else if what.starts_with("theme:") {
+                let id = std.num.parse_i64(dtl.sub(what, 6, what.len())) ?? 0
+                let found = Db.query("SELECT t.slug, v.id AS revision_id, v.metadata, v.bundle FROM theme_revisions v JOIN themes t ON t.id = v.theme_id WHERE v.id = ?", [int(id)])?
+                if found.len() > 0 { theme = load_theme(found[0]) }
+            }
+            previewing = theme.is_some()
+        }
+    }
+    let problem: str = ""
+    if theme.is_none() {
+        theme = load_theme(row)
+        if theme.is_none() && !row.is_null("revision_id") { problem = "The theme ${row.text("slug")} can't be read from storage, so the built-in one is showing." }
+    }
+    let r = dtl.Render.new(at)
+    r.heap.clock = clock_of(row.text("clock_changes"))
+    r.now = r.heap.local(at)
+    let settings = from_row(mut r.heap, row)
+    r.heap.set(settings, "clock_changes", dtl.Value.None)
+    r.heap.set(settings, "secret", dtl.Value.None)
+    let c = Ctx {
+        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret: secret.clone(), now, settings, previewing, problem, staff: is_owner(req)?,
+        visitor: opened(secret, at.seconds(), "visitor", get_cookie(req, "ichor_visitor")) ?? ""
+    }
+    c
+}
+
+/// The pages a theme switches on by having a template for them. A project's own page is one more,
+/// "project", whose address takes a slug.
+pub const THEME_PAGES: [str; 5] = ["projects", "stream", "writing", "now", "about"]
+
+pub fn Ctx.is_on(c: Ctx, page: str) -> bool {
+    match page {
+        "projects" => c.theme.has("projects/index.html"),
+        "project" => c.theme.has("projects/detail.html"),
+        "stream" => c.theme.has("blog/stream.html"),
+        "writing" => c.theme.has("blog/archive.html"),
+        "now" => c.theme.has("core/now.html"),
+        "about" => c.theme.has("core/about.html"),
+        _ => false,
+    }
+}
+
+/// Whether the page with this slug is shown at /<slug>/ and not at /page/<slug>/.
+pub fn Ctx.has_moved(c: Ctx, slug: str) -> bool { (slug == "projects" || slug == "now" || slug == "about") && c.is_on(slug) }
+
+pub fn Ctx.setting(c: Ctx, name: str) -> str { text_at(c.r.heap, c.settings, name) }
+
+/// Whether the homepage has the full listing. With a stream, that is the only one.
+pub fn Ctx.home_feed(c: Ctx) -> bool { !c.is_on("stream") && c.setting("home_feed_mode") == "home" }
+
+pub fn Ctx.posts_index(c: Ctx) -> str { if c.is_on("stream") { "/stream/" } else if c.home_feed() { "/" } else { "/blog/" } }
+
+/// A 302 that takes some of the query along, and a theme preview.
+pub fn Ctx.redirect_keeping(c: Ctx, url: str, names: Vec<str>) -> artery.Response {
+    let kept: Vec<(str, str)> = []
+    let all: Vec<str> = names.clone()
+    all.push("theme_preview")
+    for n in all { for p in c.params { if p.0 == n { kept.push((n.clone(), p.1.clone())) } } }
+    moved(302, if kept.len() > 0 { "$url?${query_of(kept)}" } else { url.clone() })
+}
+
+/// `a=1&b=x,y`, encoded.
+pub fn query_of(pairs: Vec<(str, str)>) -> str {
+    let out: Vec<str> = []
+    for p in pairs { out.push("${p.0}=${dtl.quote(p.1, ", ").replace(" ", "+")}") }
+    std.text.join(out, "&")
+}
+
+pub fn Ctx.set_text(mut c: Ctx, name: str, move s: str) {
+    let v = c.r.heap.text(move s)
+    c.r.set(name, v)
+}
+
+pub fn Ctx.set_none(mut c: Ctx, names: Vec<str>) { for n in names { c.r.set(n, dtl.Value.None) } }
+
+pub fn Ctx.set_empty(mut c: Ctx, names: Vec<str>) {
+    for n in names {
+        let v = c.r.heap.list([])
+        c.r.set(n, v)
+    }
+}
+
+pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt: str, url: str, kind: str) {
+    c.set_text("og_title", title.clone())
+    c.set_text("og_description", description.clone())
+    c.set_text("og_image", c.absolute(image))
+    c.set_text("og_image_alt", if alt.len() > 0 { alt.clone() } else { title.clone() })
+    c.set_text("og_url", c.absolute(url))
+    c.set_text("og_type", kind.clone())
+}
+
+/// Compiles the page's templates. Then `loaded.uses(..)` says what the page needs.
+pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
+
+/// The variables of every page.
+priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+    let s = c.settings
+    let h = std.mem.replace(mut c.r.heap, dtl.Heap.new())
+    let author = h.get(s, "site_author_id") ?? dtl.Value.None
+    let display: str = text_at(h, s, "full_name")
+    if display.len() == 0 { display = text_at(h, s, "username") }
+    let card = dtl.Value.None
+    let photo: str = ""
+    if author is .Int(id) {
+        let rows = Db.query(HCARD, [int(id)])?
+        if rows.len() > 0 {
+            card = from_row(mut h, rows[0])
+            if text_at(h, card, "name").len() > 0 { display = text_at(h, card, "name") }
+            let photos = h.get(card, "photos") ?? dtl.Value.None
+            if h.list_len(photos) > 0 { photo = text_at(h, h.at(photos, 0), "url") }
+            set_text(mut h, card, "primary_photo_url", photo.clone())
+            let note = h.safe(markdown(text_at(h, card, "note")))
+            h.set(card, "note_html", note)
+        }
+    }
+    let favicon: str = text_at(h, s, "favicon_key")
+    if favicon.len() > 0 {
+        let holder = h.dict()
+        let file = h.dict()
+        set_text(mut h, file, "url", "/media/$favicon")
+        h.set(holder, "file", file)
+        h.set(s, "favicon", holder)
+    }
+    let main_items = from_json(mut h, text_at(h, s, "main_items"))
+    let footer_items = from_json(mut h, text_at(h, s, "footer_items"))
+    let has_main = true_at(h, s, "main_menu_id")
+    let has_footer = true_at(h, s, "footer_menu_id")
+    let comments = dtl.Value.Bool(true_at(h, s, "comments_enabled"))
+    h.set(s, "comments_enabled", comments)
+
+    let metadata = from_json(mut h, c.theme.metadata)
+    let theme = h.dict()
+    set_text(mut h, theme, "slug", c.theme.slug.clone())
+    set_text(mut h, theme, "label", c.theme.label.clone())
+    set_text(mut h, theme, "static_prefix", c.theme.static_prefix.clone())
+    h.set(theme, "metadata", metadata)
+    h.set(theme, "is_builtin", dtl.Value.Bool(c.theme.is_builtin()))
+    for key in ["author", "version", "description"] { h.set(theme, key, h.get(metadata, key) ?? dtl.Value.None) }
+    // Templates see each setting's default in theme.json.
+    let values = h.dict()
+    let fields = h.get(h.get(metadata, "settings") ?? dtl.Value.None, "fields") ?? dtl.Value.None
+    if fields is .Dict(id) {
+        for name in h.dicts[id].keys() {
+            let field = h.get(fields, name) ?? dtl.Value.None
+            if h.get(field, "default") is .Some(v) { h.set(values, name, v) }
+        }
+    }
+    h.set(theme, "settings", values)
+
+    let pages = h.dict()
+    for name in THEME_PAGES { if c.is_on(name) { set_text(mut h, pages, name, "/$name/") } }
+    let user = h.dict()
+    h.set(user, "is_authenticated", dtl.Value.Bool(c.staff))
+    h.set(user, "is_staff", dtl.Value.Bool(c.staff))
+    h.set(user, "is_anonymous", dtl.Value.Bool(!c.staff))
+    let username: str = if c.staff { text_at(h, s, "username") } else { "" }
+    set_text(mut h, user, "__str__", if c.staff { username.clone() } else { "AnonymousUser" })
+    set_text(mut h, user, "get_username", username)
+    let request = h.dict()
+    set_text(mut h, request, "path", c.path.clone())
+    let given = h.dict()
+    for p in c.params { set_text(mut h, given, p.0, p.1.clone()) }
+    h.set(request, "GET", given)
+    h.set(request, "user", user)
+    set_text(mut h, request, "get_full_path", "${c.path}${c.query}")
+    c.r.heap = h
+    if c.staff {
+        c.set_text("admin_profile_photo_url", photo.clone())
+        c.set_text("admin_profile_display_name", display.clone())
+        c.set_text("admin_profile_initials", initials(display))
+    }
+
+    c.r.set("settings", s)
+    c.r.set("menu_items", if has_main { main_items } else { dtl.Value.None })
+    c.r.set("footer_menu_items", if has_footer { footer_items } else { dtl.Value.None })
+    c.r.set("site_author_hcard", card)
+    c.set_text("site_author_display_name", display)
+    c.set_text("feed_url", "${c.origin}/blog/feed/")
+    c.set_text("home_feed_mode", if c.home_feed() { "home" } else { "blog" })
+    c.set_text("posts_index_url", c.posts_index())
+    let image: str = if photo.len() > 0 { photo } else if favicon.len() > 0 { "/media/$favicon" } else { "/static/favicon.svg" }
+    c.set_text("og_default_image", c.absolute(image))
+    c.set_text("request_url", "${c.origin}${c.path}${c.query}")
+    c.r.set("theme", theme)
+    c.r.set("active_theme", theme)
+    c.r.set("theme_pages", pages)
+    c.r.set("user", user)
+    c.r.set("request", request)
+    c.set_none(["live_commit"])
+    if c.loaded.uses("live_commit") {
+        let newest = commits_where(mut c, "pr.is_public = 1 AND k.authored_at <= $NOW ORDER BY k.authored_at DESC, k.id DESC LIMIT 1", [])?
+        if newest.len() > 0 { c.r.set("live_commit", newest[0]) }
+    }
+}
+
+priv fn initials(name: str) -> str {
+    let out: str = ""
+    for w in dtl.words_of(name) { if dtl.char_count(out) < 2 { out.push(dtl.from_chars(dtl.chars(w), 0, 1)) } }
+    if out.len() == 0 { "U" } else { out.upper() }
+}
+
+/// Renders a page that is prepared and has its variables.
+pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { artery.BindingError, dtl.Error } {
+    every_page(mut c)?
+    provide { dtl.Site.Ichor } {
+        let tries: u64 = 0
+        while true {
+            tries += 1
+            let failed: Option<dtl.Error> = .None
+            let html: str = c.loaded.render(mut c.r, name) catch {
+                dtl.Error { kind, message, template, line } => {
+                    failed = .Some(dtl.Error { kind, message: message.clone(), template: template.clone(), line })
+                    ""
+                }
+            }
+            let .Some(e) = failed else { return html }
+            // A template whose name only the page's data gives, as in {% include name %}.
+            let more = e.kind == dtl.ErrorKind.MissingTemplate && tries < 20
+            if !more || !c.loaded.load(c.theme, e.message)? {
+                fail dtl.Error { kind: e.kind, message: e.message.clone(), template: e.template.clone(), line: e.line }
+            }
+        }
+        ""
+    }
+}
+
+// --- URLs ---------------------------------------------------------------------------------
+
+/// Where each URL name leads. {} takes an argument.
+priv fn pattern(name: str, count: u64) -> Option<str> {
+    let found: str = match name {
+        "index" => "/",
+        "page" => "/page/{slug}/",
+        "projects" => "/projects/",
+        "project" => "/projects/{slug}/",
+        "stream" => "/stream/",
+        "writing" => "/writing/",
+        "now" => "/now/",
+        "about" => "/about/",
+        "favicon" => "/favicon.ico",
+        "healthz" => "/healthz",
+        "robots_txt" => "/robots.txt",
+        "sitemap" => "/sitemap.xml",
+        "llms-txt" => "/llms.txt",
+        "posts" => "/blog/",
+        "post" => "/blog/post/{slug}/",
+        "delete_post" => "/blog/post/{slug}/delete/",
+        "comment_create" => "/blog/post/{slug}/comment/",
+        "posts_by_tag" => "/blog/tag/{tag}",
+        "posts_feed" => "/blog/feed/",
+        "tag_suggestions" => "/blog/tags/suggest/",
+        "suggest_tags_for_content" => "/blog/tags/suggest-for-content/",
+        "indieauth-metadata" => "/indieauth/metadata",
+        "indieauth-oauth-authorization-server" => "/.well-known/oauth-authorization-server",
+        "indieauth-authorize" => "/indieauth/authorize",
+        "indieauth-token" => "/indieauth/token",
+        "indieauth-introspect" => "/indieauth/introspect",
+        "indieauth-revoke" => "/indieauth/revoke",
+        "indieauth-userinfo" => "/indieauth/userinfo",
+        "indieauth-login" => "/indieauth/login",
+        "indieauth-callback" => "/indieauth/callback",
+        "micropub-endpoint" => "/micropub",
+        "micropub-media" => "/micropub/media",
+        "microsub-endpoint" => "/microsub",
+        "microsub-websub-callback" => "/microsub/websub/callback/{subscription_id}/",
+        "webmention-endpoint" => "/webmention",
+        "webmention-submit" => "/webmention/submit",
+        "mastodon_oauth_start" => "/mastodon/auth/start/",
+        "mastodon_oauth_callback" => "/mastodon/auth/callback/",
+        "strava_oauth_start" => "/strava/auth/start/",
+        "strava_oauth_callback" => "/strava/auth/callback/",
+        "strava_webhook" => "/strava/webhook/",
+        "mcp-protected-resource" => "/.well-known/oauth-protected-resource/mcp",
+        "mcp-protected-resource-root" => "/.well-known/oauth-protected-resource",
+        "forge_webhook" => "/collect/forge",
+        "site_admin:login" => "/admin/login/",
+        "site_admin:logout" => "/admin/logout/",
+        "site_admin:admin_bar" => "/admin/bar/",
+        "site_admin:dashboard" => "/admin/",
+        "site_admin:find" => "/admin/find/",
+        "site_admin:quick_post" => "/admin/quick-post/",
+        "site_admin:skip_write_up" => "/admin/projects/{slug}/skip-write-up/",
+        "site_admin:inbox" => "/admin/inbox/",
+        "site_admin:inbox_moderate" => "/admin/inbox/{kind}/{pk}/",
+        "site_admin:numbers" => "/admin/numbers/",
+        "site_admin:site_settings" => "/admin/site/",
+        "site_admin:menu_add" => "/admin/site/menus/{place}/add/",
+        "site_admin:menu_item_edit" => "/admin/site/menus/items/{item_id}/",
+        "site_admin:menu_item_remove" => "/admin/site/menus/items/{item_id}/remove/",
+        "site_admin:menu_order" => "/admin/site/menus/{menu_id}/order/",
+        "site_admin:menu_use" => "/admin/site/menus/{menu_id}/use/",
+        "site_admin:redirect_list" => "/admin/site/redirects/",
+        "site_admin:redirect_edit" => "/admin/site/redirects/{redirect_id}/",
+        "site_admin:redirect_delete" => "/admin/site/redirects/{redirect_id}/remove/",
+        "site_admin:section_list" => "/admin/site/sections/",
+        "site_admin:theme_settings" => "/admin/site/themes/",
+        "site_admin:page_list" => "/admin/pages/",
+        "site_admin:page_create" => "/admin/pages/new/",
+        "site_admin:page_delete" => "/admin/pages/{slug}/delete/",
+        "site_admin:page_edit" => "/admin/pages/{slug}/",
+        "site_admin:project_list" => "/admin/projects/",
+        "site_admin:project_create" => "/admin/projects/new/",
+        "site_admin:project_from_repo" => "/admin/projects/from-repo/",
+        "site_admin:project_order" => "/admin/projects/order/",
+        "site_admin:project_feature" => "/admin/projects/{slug}/feature/",
+        "site_admin:project_visibility" => "/admin/projects/{slug}/visibility/",
+        "site_admin:project_logo_from_repo" => "/admin/projects/{slug}/logo/",
+        "site_admin:project_edit" => "/admin/projects/{slug}/",
+        "site_admin:project_delete" => "/admin/projects/{slug}/delete/",
+        "site_admin:write_commits" => "/admin/write/commits/",
+        "site_admin:write_link" => "/admin/write/link/",
+        "site_admin:post_upload_photo" => "/admin/posts/upload-photo/",
+        "site_admin:post_delete_photo" => "/admin/posts/delete-photo/",
+        "site_admin:nearby_checkin_places" => "/admin/posts/nearby-places/",
+        "site_admin:post_list" => "/admin/posts/",
+        "site_admin:trash_list" => "/admin/trash/",
+        "site_admin:post_bulk_action" => "/admin/posts/bulk/",
+        "site_admin:post_create" => "/admin/posts/new/",
+        "site_admin:post_trash" => "/admin/posts/{slug}/trash/",
+        "site_admin:post_history" => "/admin/posts/{slug}/history/",
+        "site_admin:post_go_back" => "/admin/posts/{slug}/history/{revision_id}/",
+        "site_admin:post_permanent_delete" => "/admin/posts/{slug}/delete-permanent/",
+        "site_admin:post_edit" => "/admin/posts/{slug}/",
+        "site_admin:file_list" => "/admin/files/",
+        "site_admin:file_create" => "/admin/files/upload/",
+        "site_admin:file_delete" => "/admin/files/{file_id}/delete/",
+        "site_admin:file_edit" => "/admin/files/{file_id}/",
+        "site_admin:goal_list" => "/admin/goals/",
+        "site_admin:goal_create" => "/admin/goals/new/",
+        "site_admin:goal_start_year" => "/admin/goals/start-year/",
+        "site_admin:goal_log" => "/admin/goals/{goal_id}/log/",
+        "site_admin:goal_count" => "/admin/goals/{goal_id}/count/",
+        "site_admin:goal_edit" => "/admin/goals/{goal_id}/",
+        "site_admin:goal_delete" => "/admin/goals/{goal_id}/delete/",
+        "site_admin:connections" => "/admin/connections/",
+        "site_admin:check_now" => "/admin/connections/check/",
+        "site_admin:webmention_list" => "/admin/connections/webmentions/",
+        "site_admin:webmention_retry" => "/admin/connections/webmentions/retry/",
+        "site_admin:webmention_resend" => "/admin/connections/webmentions/{mention_id}/resend/",
+        "site_admin:webmention_delete" => "/admin/connections/webmentions/{mention_id}/delete/",
+        "site_admin:app_list" => "/admin/connections/apps/",
+        "site_admin:app_create" => "/admin/connections/apps/new/",
+        "site_admin:apps_remove_unused" => "/admin/connections/apps/unused/",
+        "site_admin:app_edit" => "/admin/connections/apps/{client_pk}/",
+        "site_admin:app_remove" => "/admin/connections/apps/{client_pk}/remove/",
+        "site_admin:token_revoke" => "/admin/connections/tokens/{token_id}/revoke/",
+        "site_admin:agent_log" => "/admin/connections/agents/",
+        "site_admin:request_log" => "/admin/connections/requests/",
+        "site_admin:mastodon_settings" => "/admin/connections/mastodon/",
+        "site_admin:mastodon_disconnect" => "/admin/connections/mastodon/disconnect/",
+        "site_admin:strava_settings" => "/admin/connections/strava/",
+        "site_admin:strava_disconnect" => "/admin/connections/strava/disconnect/",
+        "site_admin:strava_import" => "/admin/connections/strava/import/",
+        "site_admin:theme_download" => if count == 2 { "/admin/site/themes/{slug}/{revision_id}.zip" } else { "/admin/site/themes/{slug}.zip" },
+        _ => return .None,
+    }
+    .Some(found)
+}
+
+pub layer dtl.Site.Ichor: dtl.Site {
+    fn url(name: str, args: Vec<str>, kwargs: Vec<dtl.NamedArg>) -> Option<str> {
+        let .Some(p) = pattern(name, args.len() + kwargs.len()) else { return .None }
+        let out: str = ""
+        let at: u64 = 0
+        let used: u64 = 0
+        while (try p.find_from("{", at)).ok() is .Some(open) {
+            let close = (try p.find_from("}", open)).ok() ?? open
+            let value: str = ""
+            if used < args.len() { value = args[used].clone() }
+            for k in kwargs { if k.name == dtl.sub(p, open + 1, close) { value = k.value.clone() } }
+            // Every argument is a slug or a number.
+            if value.len() == 0 { return .None }
+            for c in value.chars() {
+                let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+                if !ok { return .None }
+            }
+            out.push(dtl.sub(p, at, open))
+            out.push(value)
+            used += 1
+            at = close + 1
+        }
+        if used != args.len() + kwargs.len() { return .None }
+        out.push(dtl.sub(p, at, p.len()))
+        .Some(out)
+    }
+    fn static_url(path: str) -> str { "/static/${dtl.quote(path, "/")}" }
+    fn theme_static_url(prefix: str, path: str) -> str {
+        let at: u64 = 0
+        while at < path.len() && path.byte(at) == '/' { at += 1 }
+        "$prefix${dtl.quote(dtl.sub(path, at, path.len()), "/~!*()'")}"
+    }
+}

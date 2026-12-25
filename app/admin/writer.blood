@@ -1,0 +1,576 @@
+/// Where posts and pages are written. A post that nobody can see yet saves itself while its author types.
+namespace ichor
+
+const AUTOSAVE: str = "autosave"
+
+/// A form as it was filled in: what each field holds, and what is wrong with it.
+pub struct Filled {
+    values: Vec<(str, str)>
+    problems: Vec<(str, str)> = []
+}
+
+pub fn Filled.of(f: Filled, name: str) -> str { field(f.values, name) }
+
+pub fn Filled.bad(mut f: Filled, name: str, why: str) { f.problems.push((name.clone(), why.clone())) }
+
+/// A moment from a form, which has no zone of its own and means the site's.
+pub fn Ctx.moment(c: Ctx, given: str) -> Option<dtl.DateTime> {
+    let .Some(t) = dtl.DateTime.parse(given.trim()) else { return .None }
+    let at = t
+    if at.aware || !at.has_time { return .Some(at) }
+    let near = c.r.heap.offset_at(at.seconds())
+    at.offset = c.r.heap.offset_at(at.seconds() - near.to_i64() * 60)
+    at.aware = true
+    .Some(at)
+}
+
+/// A stored moment for such a form, or "".
+pub fn Ctx.for_input(c: Ctx, stored: str) -> str {
+    let .Some(t) = dtl.DateTime.parse(stored) else { return "" }
+    let s = dtl.iso(c.r.heap.local(t), "T")
+    dtl.sub(s, 0, std.num.min(s.len(), 16))
+}
+
+/// What to store for a moment from a form. The form drops seconds, so one that nobody touched stays as it was.
+pub fn Ctx.to_store(c: Ctx, given: str, before: str) -> str {
+    if before.len() > 0 && c.for_input(before) == given.trim() { return before.clone() }
+    if c.moment(given) is .Some(at) { dtl.iso(dtl.shift(at, 0), "T") } else { "" }
+}
+
+/// A slug has letters, numbers, underscores and hyphens.
+priv fn slug_problem(slug: str) -> str {
+    if slug.len() > 255 { return "Use a shorter address." }
+    for i in 0..slug.len() {
+        let b = slug.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { return "Use only letters, numbers, underscores and hyphens in the address." }
+    }
+    ""
+}
+
+priv fn problems_json(problems: Vec<(str, str)>) -> artery.Response {
+    let errors = Obj.new()
+    let seen: Vec<str> = []
+    for p in problems {
+        if seen.contains(p.0) { continue }
+        seen.push(p.0.clone())
+        let all: Vec<str> = []
+        for x in problems { if x.0 == p.0 { all.push(x.1.clone()) } }
+        errors.raw(p.0, text_array(all))
+    }
+    let out = Obj.new()
+    out.text("text", problems[0].1)
+    out.text("level", "error")
+    out.raw("errors", errors.done())
+    private_json(400, out.done())
+}
+
+/// Someone else changed it meanwhile. Saving again writes over that, and the history keeps it.
+priv fn changed_elsewhere(version: str, text: str) -> artery.Response {
+    let out = Obj.new()
+    out.text("text", text)
+    out.text("level", "warning")
+    out.text("version", version)
+    out.bool("changed", true)
+    private_json(409, out.done())
+}
+
+/// Something that differs whenever the post does. Photos don't count.
+priv fn post_version(id: i64) -> str needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE id = ?", [int(id)])?
+    if rows.len() == 0 { return "" }
+    let s: str = rows[0].text("state")
+    sha256_hex(std.bytes.of_str(s))
+}
+
+priv fn page_version(id: i64) -> str needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE id = ?", [int(id)])?
+    if rows.len() == 0 { return "" }
+    let s: str = rows[0].text("state")
+    sha256_hex(std.bytes.of_str(s))
+}
+
+/// The list to go back to, with its filters if that is where they came from.
+priv fn back_url(req: artery.Request, c: Ctx, home: str) -> str { back_to(req, c.param("next"), home) }
+
+// --- Posts ----------------------------------------------------------------------------------
+
+const LINKS: [(str, str, str); 4] = [
+    ("like", "like_of", "Provide a URL for the like."), ("repost", "repost_of", "Provide a URL for the repost."),
+    ("reply", "in_reply_to", "Provide a URL for the reply."), ("bookmark", "bookmark_of", "Provide a URL to bookmark."),
+]
+
+/// A copy of a dict without some of its keys.
+priv fn without(mut h: dtl.Heap, d: dtl.Value, gone: Vec<str>) -> dtl.Value {
+    let out = h.dict()
+    if d is .Dict(id) {
+        let keys: Vec<str> = []
+        for k in h.dicts[id].keys() { if !gone.contains(k) { keys.push(k.clone()) } }
+        for k in keys { h.set(out, k, h.get(d, k) ?? dtl.Value.None) }
+    }
+    out
+}
+
+/// The properties of a post's activity, as microformats have them.
+priv fn activity_properties(h: dtl.Heap, mf2: dtl.Value) -> dtl.Value {
+    let item = h.get(mf2, "activity") ?? dtl.Value.None
+    if item is .List(_) { item = h.at(item, 0) }
+    h.get(item, "properties") ?? dtl.Value.None
+}
+
+priv fn activity_type(h: dtl.Heap, mf2: dtl.Value) -> str {
+    let p = activity_properties(h, mf2)
+    for key in ["activity-type", "name", "category"] {
+        let v = h.get(p, key) ?? dtl.Value.None
+        let s = h.str_of(if v is .List(_) { h.at(v, 0) } else { v })
+        if s.len() > 0 { return s }
+    }
+    ""
+}
+
+/// The form for a post as it is.
+priv fn filled_from(c: Ctx, d: Draft) -> Filled {
+    let v: Vec<(str, str)> = []
+    for name in ["slug", "kind", "content", "like_of", "repost_of", "in_reply_to", "bookmark_of"] { v.push((name.clone(), d.text(name))) }
+    let title = d.text("title")
+    v.push(("title", if is_made_up(title, d.text("kind")) { "" } else { title }))
+    v.push(("published_on", c.for_input(d.text("published_on"))))
+    v.push(("project", if d.h.get(d.state, "project") is .Some(.Int(id)) { "$id" } else { "" }))
+    v.push(("tags_text", std.text.join(d.tags(), ", ")))
+    let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
+    v.push(("activity_type", activity_type(d.h, mf2)))
+    let event = d.h.get(mf2, "event") ?? dtl.Value.None
+    for x in ["start", "end"] { v.push(("event_$x", c.for_input(text_at(d.h, event, x)))) }
+    for x in ["location", "url"] { v.push(("event_$x", text_at(d.h, event, x))) }
+    v.push(("rsvp_value", text_at(d.h, mf2, "rsvp")))
+    let place = d.h.get(mf2, "checkin") ?? dtl.Value.None
+    v.push(("checkin_name", text_at(d.h, place, "name")))
+    for x in ["latitude", "longitude"] {
+        let n = d.h.get(place, x) ?? dtl.Value.None
+        v.push(("checkin_$x", if n is .None { "" } else { d.h.show(n) }))
+    }
+    Filled { values: move v }
+}
+
+/// What is wrong with the fields themselves, whatever happens to the post next.
+priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
+    if dtl.char_count(f.of("title")) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
+    let known = false
+    for k in KINDS { if k.0 == f.of("kind") { known = true } }
+    if !known { f.bad("kind", "Choose a kind of post.") }
+    for name in ["like_of", "repost_of", "in_reply_to", "bookmark_of", "event_url"] {
+        let url: str = f.of(name).trim()
+        // Posts of this site can be given without its address.
+        if url.len() > 0 && !html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { f.bad(name, "Enter a valid URL.") }
+    }
+    for name in ["published_on", "event_start", "event_end"] { if f.of(name).trim().len() > 0 && c.moment(f.of(name)).is_none() { f.bad(name, "Enter a valid date and time.") } }
+    for name in ["checkin_latitude", "checkin_longitude"] {
+        let given: str = f.of(name).trim()
+        let most: f64 = if name == "checkin_latitude" { 90.0 } else { 180.0 }
+        if given.len() > 0 && !(std.f64.abs((try std.num.parse_f64(given)).ok() ?? 999.0) <= most) { f.bad(name, "Enter a number from -${std.text.fmt_f64_fixed(most, 0)} to ${std.text.fmt_f64_fixed(most, 0)}.") }
+    }
+    if !["", "yes", "no", "maybe", "interested"].to_vec().contains(f.of("rsvp_value")) { f.bad("rsvp_value", "Select an RSVP response.") }
+    let project = f.of("project")
+    if project.len() > 0 && Db.query("SELECT 1 AS n FROM projects WHERE id = ?", [text(project)])?.len() == 0 { f.bad("project", "That project doesn't exist any more.") }
+}
+
+/// What this kind of post still needs before anyone can see it.
+priv fn check_complete(mut f: Filled, has_track: bool, has_photos: bool) {
+    let kind = f.of("kind")
+    let content: str = f.of("content").trim()
+    for x in LINKS { if x.0 == kind && f.of(x.1).trim().len() == 0 { f.bad(x.1, x.2) } }
+    match kind {
+        "article" | "note" | "release" | "digest" => if content.len() == 0 { f.bad("content", "Write something first.") },
+        "event" => if f.of("event_start").trim().len() == 0 { f.bad("event_start", "Event start time is required.") },
+        "rsvp" => {
+            if f.of("rsvp_value").len() == 0 { f.bad("rsvp_value", "Select an RSVP response.") }
+            if f.of("in_reply_to").trim().len() == 0 { f.bad("in_reply_to", "Provide the event URL you're responding to.") }
+        }
+        "checkin" => if f.of("checkin_latitude").trim().len() == 0 || f.of("checkin_longitude").trim().len() == 0 { f.bad("checkin_latitude", "Latitude and longitude are required for check-ins.") },
+        "activity" => {
+            if f.of("activity_type").trim().len() == 0 { f.bad("activity_type", "Add an activity type (e.g., hike, bike ride).") }
+            if !has_track { f.bad("__all__", "Add a GPX file for activity posts.") }
+        }
+        "photo" => if content.len() == 0 && !has_photos { f.bad("__all__", "Add a caption or at least one photo for photo posts.") },
+        _ => {}
+    }
+}
+
+/// Something to read when a post is only a link, a place or an answer.
+priv fn stand_in(f: Filled) -> str {
+    let kind = f.of("kind")
+    for x in LINKS { if x.0 == kind { return default_content(kind, f.of(x.1).trim()) } }
+    match kind {
+        "rsvp" => "RSVP ${f.of("rsvp_value")} to ${f.of("in_reply_to").trim()}",
+        "checkin" => if f.of("checkin_name").trim().len() > 0 { "Checked in at ${f.of("checkin_name").trim()}" } else { "Checked in" },
+        "event" => if f.of("title").len() > 0 { f.of("title") } else { "Event" },
+        _ => "",
+    }
+}
+
+/// Keeps what a kind of post has of its own: an event's times, a place, an activity.
+priv fn set_details(c: Ctx, mut d: Draft, f: Filled, track: str) {
+    let kind = f.of("kind")
+    let before = d.h.get(d.state, "mf2") ?? dtl.Value.None
+    let mf2 = without(mut d.h, before, if kind == "activity" { ["event", "rsvp", "checkin"] } else { ["event", "rsvp", "checkin", "activity"] })
+    match kind {
+        "activity" => {
+            let was = activity_type(d.h, before)
+            let given: str = f.of("activity_type").trim()
+            // A collected activity has more than this form does, which stays.
+            let p = without(mut d.h, activity_properties(d.h, before), ["track"])
+            if given.len() > 0 && given != was {
+                for key in ["activity-type", "name"] {
+                    let v = d.h.text(given.clone())
+                    let list = d.h.list([v])
+                    d.h.set(p, key, list)
+                }
+            }
+            if track.len() > 0 {
+                let v = d.h.text(track.clone())
+                let list = d.h.list([v])
+                d.h.set(p, "track", list)
+            }
+            let item = d.h.dict()
+            let type_ = d.h.text("h-activity")
+            let types = d.h.list([type_])
+            d.h.set(item, "type", types)
+            d.h.set(item, "properties", p)
+            let items = d.h.list([item])
+            d.h.set(mf2, "activity", items)
+        }
+        "event" => {
+            let event = d.h.dict()
+            set_text(mut d.h, event, "name", d.text("title"))
+            let old = d.h.get(before, "event") ?? dtl.Value.None
+            for x in ["start", "end"] {
+                let given = f.of("event_$x")
+                if given.trim().len() == 0 { continue }
+                let stored = text_at(d.h, old, x)
+                let at: str = if stored.len() > 0 && c.for_input(stored) == given.trim() { stored } else if c.moment(given) is .Some(t) { dtl.iso(t, "T") } else { "" }
+                set_text(mut d.h, event, x, at)
+            }
+            for x in ["location", "url"] { if f.of("event_$x").trim().len() > 0 { set_text(mut d.h, event, x, f.of("event_$x").trim()) } }
+            d.h.set(mf2, "event", event)
+        }
+        "rsvp" => { if f.of("rsvp_value").len() > 0 { set_text(mut d.h, mf2, "rsvp", f.of("rsvp_value")) } }
+        "checkin" => {
+            let place = d.h.dict()
+            if f.of("checkin_name").trim().len() > 0 { set_text(mut d.h, place, "name", f.of("checkin_name").trim()) }
+            for x in ["latitude", "longitude"] { if (try std.num.parse_f64(f.of("checkin_$x").trim())).ok() is .Some(n) { d.h.set(place, x, dtl.Value.Float(n)) } }
+            d.h.set(mf2, "checkin", place)
+        }
+        _ => {}
+    }
+    d.h.set(d.state, "mf2", mf2)
+}
+
+/// What a save did, in words.
+priv fn said(c: Ctx, d: Draft, before: str) -> str {
+    let now = d.status()
+    if now == before && now != "scheduled" { return "Saved." }
+    if now == "scheduled" {
+        let at = dtl.DateTime.parse(d.text("published_on")) ?? c.r.now
+        return "It goes out ${dtl.format_date(c.r.heap.local(at), "M j, g:i A") ?? ""}."
+    }
+    if now == "published" {
+        return match placement(c, d.text("kind")) { "main_feed" => "Published to the main feed.", "stream_only" => "Published. It's in the stream, not the main feed.", _ => "Published. Only people with the link will find it." }
+    }
+    if before == "published" { "Taken off the site. It's a draft again." } else { "Saved as a draft." }
+}
+
+/// A link that shows a post before it is out, for 7 days. "" for one that is out, or in the trash.
+priv fn preview_link(c: Ctx, d: Draft) -> str {
+    let s = d.status()
+    if d.id == 0 || (s != "draft" && s != "scheduled") { return "" }
+    "${c.origin}/blog/post/${d.text("slug")}/?preview=${seal(c.secret, "post:${d.id}", c.r.now.seconds() + 7 * 86400)}"
+}
+
+/// Writes a post, or with "" for its slug a new one.
+pub fn writer(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let is_new = slug.len() == 0
+    let found: Option<Draft> = if is_new { .Some(new_post("note")?) } else { post_to_change(slug)? }
+    let .Some(d) = found else { return .None }
+    if req.method != "POST" {
+        let f = filled_from(c, d)
+        if is_new { start_with(c, mut f)? }
+        return .Some(show_writer(req, mut c, d, f)?)
+    }
+
+    let sent = read_form(req)
+    let auto = field(sent.fields, "autosave") == "1"
+    let before: str = if is_new { "" } else { d.status() }
+    if auto && (before == "published" || before == "deleted") { return .Some(private_json(409, "{\"text\":\"People can see this, so it saves when you say so.\",\"live\":true}")) }
+    if !is_new && wants_json(req) && field(sent.fields, "version").len() > 0 {
+        let version = post_version(d.id)?
+        if version != field(sent.fields, "version") { return .Some(changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to keep yours, or reload to see it.")) }
+    }
+
+    let action: str = if auto { "" } else { field(sent.fields, "publishing_action") }
+    let f = Filled { values: [] }
+    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
+    check_fields(c, mut f)?
+
+    // While the address follows the title it never clashes, and an empty one leaves a post's address alone.
+    let wanted: str = f.of("slug").trim()
+    if wanted.len() > 0 && f.of("slug_follows") == "1" { d.want_slug(wanted)? } else if wanted.len() > 0 && wanted != d.text("slug") {
+        let why = slug_problem(wanted)
+        if POST_SCREENS.to_vec().contains(wanted) { why = "That address is taken by the admin. Choose another." }
+        if why.len() == 0 && Db.query("SELECT 1 AS n FROM posts WHERE slug = ? AND id <> ?", [text(wanted), int(d.id)])?.len() > 0 { why = "Another post has that address." }
+        if why.len() > 0 { f.bad("slug", why) } else { d.put("slug", wanted) }
+    }
+
+    let photos = photo_changes(sent.fields)
+    let more_photos = if auto { Vec<(Vec<u8>, str)>.new() } else { sent_photos(sent, mut f) }
+    d.arrange(photos.removed, photos.places, photos.added)
+
+    // An activity can be out without a track, as one from a treadmill is. It isn't asked for one now.
+    let never_had = (before == "published" || before == "scheduled") && d.text("kind") == "activity" && d.files("gpx").len() == 0
+    let track: Option<Upload> = .None
+    if !auto { for u in sent.files { if u.field == "gpx_file" { track = .Some(Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } } }
+    if track.is_some() || (!auto && f.of("gpx_remove") == "1") { d.arrange(d.files("gpx"), [], []) }
+
+    // Drafts can be half finished.
+    let out_by_default = action.len() == 0 && !auto && before != "published" && before != "scheduled" && f.of("published_on").trim().len() == 0
+    if !auto && action != "draft" && !out_by_default { check_complete(mut f, never_had || track.is_some() || d.files("gpx").len() > 0, more_photos.len() > 0 || d.files("photo").len() > 0) }
+    let was_due = d.text("published_on")
+    let due: str = if auto || !has_field(sent.fields, "published_on") { was_due.clone() } else { c.to_store(f.of("published_on"), was_due) }
+    if action == "schedule" {
+        if due.len() == 0 { f.bad("published_on", "Choose a date and time to schedule this post.") } else if due <= d.now { f.bad("published_on", "Choose a future date and time.") }
+    }
+    // Before anything is saved, so that a bad file can't leave half a post behind.
+    let safe_track: str = ""
+    if track is .Some(u) {
+        let how = Hiding { trim: 0.0, blur: f.of("gpx_blur") == "1", no_times: f.of("gpx_remove_timestamps") == "1" }
+        if f.of("gpx_trim") == "1" {
+            how.trim = (try std.num.parse_f64(f.of("gpx_trim_distance").trim())).ok() ?? -1.0
+            if !(how.trim >= 0.0) { f.bad("__all__", "GPX trim distance must be a number of meters, zero or greater.") }
+        }
+        if !u.name.lower().ends_with(".gpx") { f.bad("__all__", "GPX uploads must use a .gpx file.") } else if f.problems.len() == 0 {
+            let seed = Db.query("SELECT random() AS n", [])?
+            match hide_track(lossy_text(u.bytes), how, seed[0].int("n")) {
+                .Ok(s) => { safe_track = s.clone() }
+                .Err(why) => f.bad("__all__", why),
+            }
+        }
+    }
+    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_writer(req, mut c, d, f)? }) }
+
+    let old_title = d.text("title")
+    let kind = f.of("kind")
+    d.put("kind", kind)
+    d.put("title", if f.of("title").len() == 0 && is_made_up(old_title, kind) { old_title } else { f.of("title") })
+    for x in LINKS { d.put(x.1, f.of(x.1).trim()) }
+    if has_field(sent.fields, "project") { d.h.set(d.state, "project", if (try std.num.parse_i64(f.of("project"))).ok() is .Some(id) { dtl.Value.Int(id) } else { dtl.Value.None }) }
+    let tags: Vec<str> = []
+    for t in f.of("tags_text").split(",") { tags.push(t.clone()) }
+    d.set_tags(tags)
+
+    if action == "draft" || due.len() == 0 { d.unpublish() } else { d.put("published_on", due) }
+    if action == "publish" { d.publish_at("")? }
+    let content: str = if auto { f.of("content") } else { f.of("content").trim() }
+    let is_out = d.text("published_on").len() > 0
+    d.put("content", if content.len() == 0 && is_out { stand_in(f) } else { content })
+
+    set_words(photos.words)?
+    for p in more_photos { d.attach(store_image(p.0, p.1, "")?, "photo") }
+    if track.is_some() {
+        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+        bytes.push_str(safe_track)
+        d.attach(store_file(bytes.view_of().to_vec(), "doc", "gpx", "")?, "gpx")
+    }
+    let tracks = d.files("gpx")
+    let track_url: str = ""
+    if tracks.len() > 0 { for row in Db.query("SELECT key FROM files WHERE id = ?", [int(tracks[0])])? { track_url = "/media/${row.text("key")}" } }
+    set_details(c, mut d, f, track_url)
+
+    // Autosaves close together share an entry of the history.
+    let recent = auto && !is_new && Db.query("SELECT 1 AS n FROM (SELECT summary, created_at FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT 1) WHERE summary = '$AUTOSAVE' AND created_at > ${in_minutes(-30)}", [int(d.id)])?.len() > 0
+    let summary: str = if auto { AUTOSAVE } else if is_new { "create in admin" } else if action == "draft" && before != "draft" { "set status to draft" } else { "edit in admin" }
+    d.save(ADMIN, if is_new { "create" } else if recent { "" } else { "update" }, if action.len() > 0 && action != "draft" { "$summary ($action)" } else { summary })?
+
+    let words = said(c, d, before)
+    let edit: str = "/admin/posts/${d.text("slug")}/"
+    if !wants_json(req) { return .Some(with_work(done(req, [], edit, Outcome { text: words }))) }
+    // The buttons depend on whether it is out, so then the page is loaded again.
+    let again = !auto && (d.status() != before || words != "Saved." || track.is_some())
+    let out = Obj.new()
+    out.text("text", words)
+    out.text("level", "success")
+    out.text("go", if again { edit.clone() } else { "" })
+    out.text("edit_url", edit)
+    out.text("slug", d.text("slug"))
+    out.text("version", post_version(d.id)?)
+    out.raw("photos", photos_json("post", d.id)?)
+    out.text("preview_url", preview_link(c, d))
+    out.text("history_url", "${edit}history/")
+    out.text("trash_url", "${edit}trash/")
+    let res = private_json(200, out.done())
+    if again { say(req, mut res, "success", words) }
+    .Some(with_work(move res))
+}
+
+priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {
+    for f in form { if f.0 == name { return true } }
+    false
+}
+
+/// `?kind=` is an empty post of a kind, `?project=` an article about a project. `?about=` is the page that a
+/// like, repost, reply or bookmark is of, and `?text=` what it begins with.
+priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
+    let values: Vec<(str, str)> = []
+    for k in KINDS { if k.0 == c.param("kind") { values.push(("kind", k.0.clone())) } }
+    if c.param("project").len() > 0 {
+        let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(c.param("project"))])?
+        if rows.len() > 0 { values = [("kind", "article"), ("project", "${rows[0].int("id")}")] }
+    }
+    for x in LINKS { if x.0 == c.param("kind") && html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
+    if c.param("text").len() > 0 { values.push(("content", c.param("text"))) }
+    // The first value of a name counts.
+    for v in f.values { values.push((v.0.clone(), v.1.clone())) }
+    f.values = move values
+}
+
+/// The Monday of the week that `?week=` is in.
+priv fn week_asked(c: Ctx) -> Option<i64> {
+    let s = c.param("week")
+    if s.len() != 10 || dtl.DateTime.parse(s).is_none() { return .None }
+    .Some(monday(day_in(s)))
+}
+
+/// Whether the address should keep following the title: nobody has the link yet, and nobody chose it.
+priv fn slug_follows(d: Draft, went_live: bool) -> bool {
+    if d.id == 0 { return true }
+    if went_live || d.status() == "published" { return false }
+    let slug = d.text("slug")
+    let title = dtl.slugify(d.text("title"))
+    let short = number_off(slug, 1)
+    // hello-1766400000 and hello-1766400000-2 are made up too.
+    for x in [slug.clone(), short, number_off(slug, 10), number_off(number_off(slug, 1), 10)] { if x.len() == 0 || x == d.text("kind") || x == title || x == number_off(title, 1) { return true } }
+    false
+}
+
+/// A slug without the number at its end, if that has as many digits.
+priv fn number_off(slug: str, digits: u64) -> str {
+    let from = slug.len()
+    while from > 0 && slug.byte(from - 1) >= '0' && slug.byte(from - 1) <= '9' { from -= 1 }
+    if slug.len() - from < digits || from == 0 || slug.byte(from - 1) != '-' { return slug.clone() }
+    dtl.sub(slug, 0, from - 1)
+}
+
+/// A field with its value, which some templates look at.
+pub fn show_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, widget: str) {
+    form_field(mut c, form, name, label, widget, f.problems)
+    if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "value", f.of(name)) }
+}
+
+/// `form.errors`, to go over.
+priv fn show_problems(mut c: Ctx, form: dtl.Value, f: Filled) {
+    let errors = c.r.heap.dict()
+    for p in f.problems {
+        let all: Vec<dtl.Value> = []
+        for x in f.problems { if x.0 == p.0 { all.push(c.r.heap.text(x.1.clone())) } }
+        let list = c.r.heap.list(move all)
+        c.r.heap.set(errors, p.0, list)
+    }
+    c.r.heap.set(form, "errors", errors)
+}
+
+const MORE_KINDS: str = "[\"Respond\",[[\"reply\",\"Reply\"],[\"like\",\"Like\"],[\"repost\",\"Repost\"],[\"rsvp\",\"RSVP\"]]],[\"Places & events\",[[\"checkin\",\"Check-in\"],[\"activity\",\"Activity\"],[\"event\",\"Event\"]]],[\"Save\",[[\"bookmark\",\"Bookmark\"]]]"
+
+priv fn show_writer(req: artery.Request, mut c: Ctx, d: Draft, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let form = c.r.heap.dict()
+    let kind = f.of("kind")
+    show_problems(mut c, form, f)
+    show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))
+    show_field(mut c, form, f, "content", "Content", text_area("content", f.of("content"), " rows=\"8\""))
+    show_field(mut c, form, f, "slug", "Slug", input("text", "slug", f.of("slug"), " maxlength=\"255\""))
+    show_field(mut c, form, f, "kind", "Kind", "")
+    for x in LINKS { show_field(mut c, form, f, x.1, x.1, input("url", x.1, f.of(x.1), " placeholder=\"https://\"")) }
+    for name in ["published_on", "event_start", "event_end"] { show_field(mut c, form, f, name, name, input("datetime-local", name, f.of(name), "")) }
+    show_field(mut c, form, f, "event_location", "Location", input("text", "event_location", f.of("event_location"), ""))
+    show_field(mut c, form, f, "event_url", "Event URL", input("url", "event_url", f.of("event_url"), ""))
+    show_field(mut c, form, f, "rsvp_value", "RSVP", select("rsvp_value", f.of("rsvp_value"), [("", "---"), ("yes", "Yes"), ("no", "No"), ("maybe", "Maybe"), ("interested", "Interested")]))
+    show_field(mut c, form, f, "checkin_name", "Place name", input("text", "checkin_name", f.of("checkin_name"), ""))
+    for name in ["checkin_latitude", "checkin_longitude"] { show_field(mut c, form, f, name, name, input("number", name, f.of(name), " step=\"any\"")) }
+    show_field(mut c, form, f, "activity_type", "Activity type", input("text", "activity_type", f.of("activity_type"), " list=\"activity-type-list\" placeholder=\"Hike\""))
+    show_field(mut c, form, f, "tags_text", "Tags", input("text", "tags_text", f.of("tags_text"), " class=\"tag-input__field\" placeholder=\"Add tags\" autocomplete=\"off\" spellcheck=\"false\""))
+
+    let projects = Db.query("SELECT id, name, is_public FROM projects ORDER BY sort_order, name", [])?
+    let choices: Vec<(str, str)> = [("", "No project")]
+    let known = Obj.new()
+    for p in projects {
+        let public = p.int("is_public") == 1
+        choices.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))
+        let o = Obj.new()
+        o.text("name", p.text("name"))
+        o.bool("public", public)
+        known.raw("${p.int("id")}", o.done())
+    }
+    if projects.len() > 0 { show_field(mut c, form, f, "project", "Project", select("project", f.of("project"), choices)) }
+    let primary = from_json(mut c.r.heap, "[[\"note\",\"Note\"],[\"article\",\"Article\"],[\"photo\",\"Photo\"]]")
+    c.r.heap.set(form, "primary_kind_choices", primary)
+    // Sites without projects see nothing about them.
+    let more = from_json(mut c.r.heap, "[$MORE_KINDS${if projects.len() > 0 || kind == "release" || kind == "digest" { ",[\"Projects\",[[\"release\",\"Release\"],[\"digest\",\"Digest\"]]]" } else { "" }}]")
+    c.r.heap.set(form, "more_kind_groups", more)
+    c.r.set("form", form)
+
+    let status: str = if d.id == 0 { "new" } else { d.status() }
+    let went_live = false
+    c.set_none(["post", "gpx", "last_change"])
+    c.r.set("versions", dtl.Value.Int(0))
+    if d.id > 0 {
+        let post = admin_posts(mut c, "WHERE p.id = ?", [int(d.id)])?
+        c.r.set("post", post[0])
+        went_live = !Db.query("SELECT went_live_at FROM posts WHERE id = ?", [int(d.id)])?[0].is_null("went_live_at")
+        for row in Db.query("SELECT '/media/' || f.key AS url, f.key AS name FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx' LIMIT 1", [int(d.id)])? {
+            let gpx = from_row(mut c.r.heap, row)
+            let parts = row.text("name").split("/")
+            set_text(mut c.r.heap, gpx, "name", parts[parts.len() - 1].clone())
+            c.r.set("gpx", gpx)
+        }
+        let changes = Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 1", [int(d.id)])?
+        if changes.len() > 0 {
+            let last = entry_of(mut c, changes[0])
+            c.r.set("last_change", last)
+            c.r.set("versions", dtl.Value.Int(Db.query("SELECT COUNT(*) AS n FROM post_revisions WHERE post_id = ?", [int(d.id)])?[0].int("n")))
+        }
+    }
+    let posted = req.method == "POST"
+    let trim = !posted || f.of("gpx_trim") == "1"
+    c.r.set("gpx_trim_enabled", dtl.Value.Bool(trim))
+    c.set_text("gpx_trim_distance", if posted { f.of("gpx_trim_distance") } else { "500" })
+    c.r.set("gpx_blur_enabled", dtl.Value.Bool(f.of("gpx_blur") == "1"))
+    c.r.set("gpx_remove_timestamps", dtl.Value.Bool(f.of("gpx_remove_timestamps") == "1"))
+    let preview = preview_link(c, d)
+    c.set_text("status", status.clone())
+    c.set_text("back_url", back_url(req, c, "/admin/posts/"))
+    c.set_text("preview_url", preview.clone())
+
+    let places = Obj.new()
+    for k in KINDS {
+        let shown = placement(c, k.0)
+        let o = Obj.new()
+        o.bool("main", shown == "main_feed")
+        o.text("label", placement_label(shown))
+        places.raw(k.0, o.done())
+    }
+    let data = Obj.new()
+    data.text("version", if d.id > 0 { post_version(d.id)? } else { "" })
+    data.raw("photos", photos_json("post", d.id)?)
+    data.text("uploadUrl", "/admin/posts/upload-photo/")
+    data.text("deleteUrl", "/admin/posts/delete-photo/")
+    data.bool("isPost", true)
+    data.text("status", status)
+    data.text("previewUrl", preview)
+    data.bool("slugFollows", slug_follows(d, went_live))
+    data.text("week", if week_asked(c) is .Some(day) { day_text(day) } else { "" })
+    data.raw("placements", places.done())
+    data.raw("projects", known.done())
+    data.text("commitsUrl", "/admin/write/commits/")
+    data.text("linkUrl", "/admin/write/link/")
+    data.text("placesUrl", "/admin/posts/nearby-places/")
+    let all = from_json(mut c.r.heap, data.done())
+    c.r.set("data", all)
+    show(req, mut c, "site_admin/write/post.html", "/admin/posts/")?
+}

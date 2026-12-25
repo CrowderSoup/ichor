@@ -1,0 +1,617 @@
+/// The owner's posts on Mastodon and Bluesky, as posts here.
+///
+/// - Posts are written through collect_post, so one that was deleted here never returns, and one that
+///   was edited here no longer follows its network. Each part and copy also keeps its row in
+///   social_posts for good, for the same reason.
+/// - A thread by the owner becomes one post: answers to their own post within a day join it. A later one
+///   becomes its own post, so that it isn't missed.
+/// - The same post on both networks is one post here (see runs.blood). The copy only adds its link and
+///   its reactions.
+/// - A post deleted there within two weeks is deleted here too, which can be undone. An older one stays:
+///   old posts mostly disappear because of automatic deletion, and the copy here is the archive.
+///
+/// A run is a job of many small steps, every ten minutes. The first one ever only notes the time.
+namespace ichor
+
+const PARTS: str = "('origin', 'thread')"
+const THREAD_SECONDS: i64 = 86400
+const DELETE_SECONDS: i64 = 1209600
+/// More than this at once looks like a fault, not a decision.
+const MOST_REMOVALS: u64 = 5
+const MOST_PAGES: i64 = 25
+const MOST_READS: i64 = 20
+const MOST_FACES: i64 = 50
+const MOST_PICTURE_TRIES: i64 = 5
+const MOST_PICTURE: u64 = 12000000
+
+/// A row of social_posts, and whether its post is still here.
+struct Link {
+    id: i64
+    network: str
+    remote_id: str
+    url: str
+    role: str
+    /// 0 when it was deleted for good.
+    post: i64
+    deleted: bool
+    published_on: str
+    title: str
+    content: str
+    text: str
+    tags: Vec<str>
+    images: Vec<Picture>
+}
+
+/// A picture of a post there, and its file here, or 0.
+struct Picture {
+    key: str
+    url: str
+    alt: str
+    file: i64 = 0
+    tries: i64 = 0
+}
+
+priv fn pictures_of(json: str) -> Vec<Picture> {
+    let h = dtl.Heap.new()
+    let list = from_json(mut h, json)
+    let out: Vec<Picture> = []
+    for i in 0..h.list_len(list) {
+        let x = h.at(list, i)
+        out.push(Picture { key: text_at(h, x, "key"), url: text_at(h, x, "url"), alt: text_at(h, x, "alt"), file: number_at(h, x, "file"), tries: number_at(h, x, "tries") })
+    }
+    out
+}
+
+priv fn pictures_json(all: Vec<Picture>) -> str {
+    let out: Vec<str> = []
+    for p in all {
+        let o = Obj.new()
+        o.text("key", p.key)
+        o.text("url", p.url)
+        o.text("alt", p.alt)
+        o.raw("file", if p.file > 0 { "${p.file}" } else { "null" })
+        o.int("tries", p.tries)
+        out.push(o.done())
+    }
+    array(out)
+}
+
+priv fn texts_in(json: str) -> Vec<str> {
+    let h = dtl.Heap.new()
+    let list = from_json(mut h, json)
+    let out: Vec<str> = []
+    for i in 0..h.list_len(list) { out.push(h.str_of(h.at(list, i))) }
+    out
+}
+
+priv fn links(rest: str, params: Vec<artery.Value>) -> Vec<Link> needs { Db } fails { artery.BindingError } {
+    let out: Vec<Link> = []
+    for r in Db.query("SELECT s.*, COALESCE(p.id, 0) AS here, COALESCE(p.deleted, 0) AS post_deleted FROM social_posts s LEFT JOIN posts p ON p.id = s.post_id WHERE $rest", params)? {
+        out.push(Link {
+            id: r.int("id"), network: r.text("network"), remote_id: r.text("remote_id"), url: r.text("url"), role: r.text("role"), post: r.int("here"), deleted: r.int("post_deleted") == 1, published_on: r.text("published_on")
+            title: r.text("title"), content: r.text("content"), text: r.text("text"), tags: texts_in(r.text("tags")), images: pictures_of(r.text("images"))
+        })
+    }
+    out
+}
+
+priv fn Link.is_part(l: Link) -> bool { l.role == "origin" || l.role == "thread" }
+
+priv fn seconds_of(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { at.seconds() } else { 0 } }
+
+/// Whether the owner changed a post since a collector last wrote it. One that no collector wrote is the owner's.
+priv fn is_changed_here(post: i64) -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT c.fingerprint, p.title, p.content, COALESCE(p.project_id, 0) AS project FROM posts p JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id WHERE p.id = ?", [int(post)])?
+    rows.len() == 0 || is_edited(rows[0])
+}
+
+// --- Writing ------------------------------------------------------------------------------------------
+
+/// Writes the post that some parts make up, oldest first, and returns its id. Any picture makes it a
+/// photo post, the only kind whose pictures themes show.
+priv fn write_parts(network: str, remote_id: str, url: str, published_on: str, parts: Vec<Link>, more_tags: Vec<str>) -> i64 needs { Db } fails { artery.BindingError } {
+    let kind: str = "note"
+    let content: Vec<str> = []
+    let tags: Vec<str> = []
+    for p in parts {
+        if p.images.len() > 0 { kind = "photo" }
+        if p.content.len() > 0 { content.push(p.content.clone()) }
+        for t in p.tags { tags.push(t.clone()) }
+    }
+    let title = parts[0].title.clone()
+    if title.len() == 0 {
+        let clock = site_clock()?
+        let day: str = if dtl.DateTime.parse(parts[0].published_on) is .Some(at) { dtl.format_date(clock.0.local(at), "F j, Y") catch { _ => "" } } else { "" }
+        title = "${if kind == "photo" { "Photo" } else { "Note" }} from $day"
+    }
+    let made = collect_post(Found {
+        source: network.clone(), source_id: remote_id.clone(), kind: kind.clone(), title, content: std.text.join(content, "\n\n"), published_on: published_on.clone(), source_url: url.clone()
+        slug: "$kind-${seconds_of(published_on)}", tags, more_tags: more_tags.clone(), follow_kind: true
+    })?
+    made.1
+}
+
+/// Writes a post again after its parts changed. `parts` are those it has now.
+priv fn rewrite(post: i64, parts: Vec<Link>, more_tags: Vec<str>) needs { Db } fails { artery.BindingError } {
+    let origin = links("s.post_id = ? AND s.role = 'origin' ORDER BY s.id LIMIT 1", [int(post)])?
+    if origin.len() == 0 || parts.len() == 0 { return }
+    let sorted: Vec<Link> = parts.clone()
+    sorted.sort_by({ a, b => a.published_on.cmp(b.published_on) })
+    let _ = write_parts(origin[0].network, origin[0].remote_id, origin[0].url, origin[0].published_on, sorted, more_tags)?
+}
+
+priv fn live_parts(post: i64, but: i64) -> Vec<Link> needs { Db } fails { artery.BindingError } { links("s.post_id = ? AND s.role IN $PARTS AND s.gone_at IS NULL AND s.id <> ? ORDER BY s.published_on, s.id", [int(post), int(but)])? }
+
+// --- Taking a new one in ----------------------------------------------------------------------------------
+
+/// The slug, if an address is of a post on this site, whether or not it exists.
+priv fn own_post_slug(url: str) -> Option<str> needs { Db } fails { artery.BindingError } {
+    let site = Db.query("SELECT site_url FROM site", [])?
+    if url.len() == 0 || host_of(url) != host_of(site[0].text("site_url")) { return .None }
+    let slug = slug_in(url)
+    if slug.len() == 0 { .None } else { .Some(slug) }
+}
+
+/// The post written here that this is a copy of, if exactly one has the same words as its title or text.
+/// That is for copies without a link back: Bridgy, for one, links a copied bookmark to the bookmarked page.
+priv fn written_here(r: Remote) -> i64 needs { Db } fails { artery.BindingError } {
+    let found: Vec<i64> = []
+    for p in Db.query("SELECT id, title, content FROM posts WHERE source = 'manual' AND abs(julianday(published_on) - julianday(?)) <= 1.0 / 24", [text(r.published_on)])? {
+        if same_words(p.text("title"), r.text) || same_words(plain(markdown(p.text("content"))), r.text) { found.push(p.int("id")) }
+    }
+    if found.len() == 1 { found[0] } else { 0 }
+}
+
+/// The imported post from another network that this is a copy of, if exactly one fits.
+priv fn original_of(n: Network, r: Remote) -> Option<Link> needs { Db } fails { artery.BindingError } {
+    let near = links("s.role IN $PARTS AND s.network <> ?1 AND abs(julianday(s.published_on) - julianday(?2)) <= 1.0 / 24 AND NOT EXISTS (SELECT 1 FROM social_posts x WHERE x.copy_of_id = s.id AND x.network = ?1)", [text(n.name), text(r.published_on)])?
+    let found: Vec<Link> = []
+    for l in near { if same_post(l.text, l.images.len() > 0, r.text, r.images.len() > 0) { found.push(l.clone()) } }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+priv fn add_remote(n: Network, r: Remote) needs { Db } fails { artery.BindingError } {
+    let role: str = "origin"
+    let post: i64 = 0
+    let copy_of: i64 = 0
+    let gone_here = false
+    let joins = false
+    let parent: Vec<Link> = if r.parent.len() > 0 { links("s.network = ? AND s.remote_id = ?", [text(n.name), text(r.parent)])? } else { [] }
+    let copied = if own_post_slug(r.points_to)? is .Some(slug) {
+        let rows = Db.query("SELECT id FROM posts WHERE slug = ?", [text(slug)])?
+        // A copy of a post that isn't here any more stays out.
+        if rows.len() == 0 { return }
+        rows[0].int("id")
+    } else { written_here(r)? }
+    if copied > 0 {
+        role = "syndicated"
+        post = copied
+    } else if r.parent.len() > 0 && parent.len() == 0 { return }
+    else if parent.len() > 0 && parent[0].role == "syndicated" { return }
+    else if parent.len() > 0 && (parent[0].post == 0 || parent[0].deleted) {
+        role = "thread"
+        post = parent[0].post
+        gone_here = true
+    } else if original_of(n, r)? is .Some(o) {
+        role = "crosspost"
+        post = o.post
+        copy_of = o.id
+    } else if parent.len() > 0 {
+        if parent[0].is_part() && seconds_of(r.published_on) - seconds_of(parent[0].published_on) <= THREAD_SECONDS && !is_changed_here(parent[0].post)? {
+            role = "thread"
+            post = parent[0].post
+            joins = true
+        }
+    }
+    let pictures: Vec<Picture> = []
+    if role == "origin" || role == "thread" { for i in r.images { pictures.push(Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }) } }
+    let link = Link { id: 0, network: n.name.clone(), remote_id: r.remote_id.clone(), url: r.url.clone(), role: role.clone(), post, deleted: false, published_on: r.published_on.clone(), title: r.title.clone(), content: r.content.clone(), text: r.text.clone(), tags: r.tags.clone(), images: pictures }
+    // The post is written first. If this stops halfway, doing it again finds it as it should be.
+    if role == "origin" { post = write_parts(n.name, r.remote_id, r.url, r.published_on, [link.clone()], [])? }
+    if joins {
+        let parts = live_parts(post, 0)?
+        parts.push(link.clone())
+        rewrite(post, parts, r.tags)?
+    }
+    let nothing = artery.Value.Null
+    let _ = Db.run("""
+        INSERT OR IGNORE INTO social_posts (network, remote_id, url, role, post_id, copy_of_id, published_on, title, content, text, tags, images, images_pending, counts, next_sync_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, $NOW, $NOW)
+        """, [
+        text(n.name), text(r.remote_id), text(r.url), text(role), if post > 0 { int(post) } else { nothing.clone() }, if copy_of > 0 { int(copy_of) } else { nothing.clone() }, text(r.published_on), text(r.title), text(r.content), text(r.text)
+        text(text_array(r.tags)), text(pictures_json(link.images)), int(if link.images.len() > 0 && !gone_here { 1 } else { 0 }), text(r.counts),
+    ])?
+    // It may have been read as a reply by the owner before.
+    let _ = Db.run("DELETE FROM social_responses WHERE network = ? AND remote_id = ?", [text(n.name), text(r.uri)])?
+}
+
+// --- Edits and deletions there ----------------------------------------------------------------------------
+
+priv fn is_as_before(title: str, content: str, tags: Vec<str>, images: Vec<Picture>, r: Remote) -> bool {
+    if title != r.title || content != r.content || tags != r.tags || images.len() != r.images.len() { return false }
+    for i in 0..images.len() { if images[i].key != r.images[i].key || images[i].alt != r.images[i].alt { return false } }
+    true
+}
+
+/// What a file here says for a picture's description: a short one, and the whole as its caption if it's longer.
+priv fn described(alt: str) -> (str, str) { (dtl.truncate_with(alt, 255, "…"), if dtl.char_count(alt) > 255 { alt.clone() } else { "" }) }
+
+/// Brings a post up to date with an edit there.
+priv fn refresh_remote(l: Link, r: Remote) needs { Db } fails { artery.BindingError } {
+    if !l.is_part() || l.post == 0 || l.deleted || is_as_before(l.title, l.content, l.tags, l.images, r) || is_changed_here(l.post)? { return }
+    let pictures: Vec<Picture> = []
+    let pending = false
+    for i in r.images {
+        let p = Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }
+        for old in l.images {
+            if old.key != i.key { continue }
+            p.file = old.file
+            p.tries = old.tries
+            if old.file > 0 && old.alt != i.alt {
+                // It follows a changed description, unless that was changed here.
+                let was = described(old.alt)
+                let is = described(i.alt)
+                let _ = Db.run("UPDATE files SET alt_text = ?, caption = ? WHERE id = ? AND alt_text = ? AND caption = ?", [text(is.0), text(is.1), int(old.file), text(was.0), text(was.1)])?
+            }
+        }
+        if p.file == 0 { pending = true }
+        pictures.push(p)
+    }
+    // Pictures that were dropped come off the post. The files stay.
+    for old in l.images {
+        let kept = false
+        for p in pictures { if p.key == old.key { kept = true } }
+        if !kept && old.file > 0 { let _ = Db.run("DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ? AND file_id = ?", [int(l.post), int(old.file)])? }
+    }
+    let new_tags: Vec<str> = []
+    for t in r.tags { if !l.tags.contains(t) { new_tags.push(t.clone()) } }
+    let now = l.clone()
+    now.title = r.title.clone()
+    now.content = r.content.clone()
+    now.text = r.text.clone()
+    now.tags = r.tags.clone()
+    now.images = pictures.clone()
+    let parts = live_parts(l.post, l.id)?
+    parts.push(now)
+    rewrite(l.post, parts, new_tags)?
+    let _ = Db.run("UPDATE social_posts SET title = ?, content = ?, text = ?, tags = ?, images = ?, images_pending = ? WHERE id = ?", [text(r.title), text(r.content), text(r.text), text(text_array(r.tags)), text(pictures_json(pictures)), int(if pending { 1 } else { 0 }), int(l.id)])?
+}
+
+/// Handles posts that their network says were deleted. Why nothing was done, if so.
+priv fn remove_gone(n: Network, ids: Vec<str>) -> str needs { Db } fails { artery.BindingError } {
+    if ids.len() == 0 { return "" }
+    let clock = Db.query("SELECT CAST(strftime('%s', 'now') AS INTEGER) AS now", [])?[0].int("now")
+    let recent: Vec<Link> = []
+    for l in links("s.network = ? AND s.gone_at IS NULL AND s.remote_id IN (SELECT value FROM json_each(?))", [text(n.name), text(text_array(ids))])? {
+        if clock - seconds_of(l.published_on) <= DELETE_SECONDS { recent.push(l.clone()) } else { mark_gone(l.id)? }
+    }
+    if recent.len() > MOST_REMOVALS { return "${recent.len()} recent posts are missing at once, so nothing was deleted here. If you deleted them on purpose, delete them here too." }
+    for l in recent {
+        if l.post > 0 && !l.deleted && l.role != "syndicated" && !is_changed_here(l.post)? {
+            let left = count("FROM social_posts WHERE post_id = ? AND role <> 'syndicated' AND gone_at IS NULL AND id <> ?", [int(l.post), int(l.id)])?
+            if left == 0 {
+                let p = Db.query("SELECT source, source_id FROM posts WHERE id = ?", [int(l.post)])?
+                let _ = withdraw_post(p[0].text("source"), p[0].text("source_id"))?
+            } else if l.is_part() {
+                let parts = live_parts(l.post, l.id)?
+                if parts.len() > 0 { rewrite(l.post, parts, [])? }
+            }
+        }
+        mark_gone(l.id)?
+    }
+    ""
+}
+
+priv fn mark_gone(id: i64) needs { Db } fails { artery.BindingError } { let _ = Db.run("UPDATE social_posts SET gone_at = $NOW, next_sync_at = NULL WHERE id = ?", [int(id)])? }
+
+// --- A run ----------------------------------------------------------------------------------------------------
+
+/// Where a run is.
+struct Progress {
+    stage: str = ""
+    /// The next page of posts, and how many were read.
+    page: str = ""
+    pages: i64 = 0
+    since: str = ""
+    /// Whether it goes back to posts from before the network was connected.
+    older: bool = false
+    /// An hour before the run began. The next one looks at that hour again, for posts that show up late.
+    overlap: str = ""
+    /// The picture to go on from: its post's row and its place.
+    link: i64 = 0
+    place: i64 = 0
+    missing: Vec<str> = []
+    gone: Vec<str> = []
+    failed: str = ""
+    count: i64 = 0
+}
+
+priv fn progress_of(json: str) -> Progress {
+    let h = dtl.Heap.new()
+    let d = from_json(mut h, json)
+    let missing: Vec<str> = []
+    let gone: Vec<str> = []
+    for x in list_at(h, d, "missing") { missing.push(h.str_of(x)) }
+    for x in list_at(h, d, "gone") { gone.push(h.str_of(x)) }
+    Progress { stage: text_at(h, d, "stage"), page: text_at(h, d, "page"), pages: number_at(h, d, "pages"), since: text_at(h, d, "since"), older: true_at(h, d, "older"), overlap: text_at(h, d, "overlap"), link: number_at(h, d, "link"), place: number_at(h, d, "place"), missing, gone, failed: text_at(h, d, "failed"), count: number_at(h, d, "count") }
+}
+
+pub fn Progress.more(p: Progress) -> Step {
+    let o = Obj.new()
+    for x in [("stage", p.stage.clone()), ("page", p.page.clone()), ("since", p.since.clone()), ("overlap", p.overlap.clone()), ("failed", p.failed.clone())] { if x.1.len() > 0 { o.text(x.0, x.1) } }
+    for x in [("pages", p.pages), ("link", p.link), ("place", p.place), ("count", p.count)] { if x.1 > 0 { o.int(x.0, x.1) } }
+    if p.older { o.bool("older", true) }
+    if p.missing.len() > 0 { o.raw("missing", text_array(p.missing)) }
+    if p.gone.len() > 0 { o.raw("gone", text_array(p.gone)) }
+    .More { progress: o.done() }
+}
+
+/// What a collector remembers between runs.
+struct Cursor {
+    name: str
+    h: dtl.Heap
+    d: dtl.Value
+}
+
+priv fn cursor_of(name: str) -> Cursor needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT cursor FROM collector_states WHERE name = ?", [text(name)])?
+    let h = dtl.Heap.new()
+    let d = from_json(mut h, if rows.len() > 0 { rows[0].text("cursor") } else { "{}" })
+    if !(d is .Dict(_)) { d = h.dict() }
+    Cursor { name: name.clone(), h, d }
+}
+
+pub fn Cursor.keep(c: Cursor) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("INSERT INTO collector_states (name, cursor) VALUES (?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor", [text(c.name), text(dtl.json_text(c.h, c.d))])?
+}
+
+/// Has the networks that are connected read again, if that was ten minutes ago.
+priv fn social_when_due() needs { Db, artery.Vars } fails { artery.BindingError } {
+    let _ = Db.run("""
+        INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', n.name, $NOW
+        FROM (SELECT 'mastodon' AS name WHERE EXISTS (SELECT 1 FROM accounts WHERE network = 'mastodon') UNION ALL SELECT 'bluesky' WHERE ?) n
+        WHERE NOT EXISTS (SELECT 1 FROM collector_states s WHERE s.name = n.name AND MAX(COALESCE(s.last_success_at, ''), COALESCE(s.last_error_at, '')) > ${in_minutes(-10)})
+        """, [int(if bluesky_handle().len() > 0 { 1 } else { 0 })])?
+}
+
+priv fn say_how(name: str, problem: str) needs { Db } fails { artery.BindingError } { if problem.len() > 0 { went_wrong(name, problem)? } else { went_well(name)? } }
+
+/// Does the next piece of a run: one that asks the network, or writes one post.
+priv fn social_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let name = job.text("key")
+    let .Some(n) = network(name)? else { return .Done }
+    let p = progress_of(job.text("progress"))
+    let c = cursor_of(name)?
+    if n.find(text_at(c.h, c.d, "handle"), text_at(c.h, c.d, "did")) is .Some(t) {
+        went_wrong(name, t.why)?
+        return .Done
+    }
+    let now = Db.query("SELECT $NOW AS now, ${in_minutes(-60)} AS overlap", [])?
+    if p.stage == "" {
+        if text_at(c.h, c.d, "account") != n.account || text_at(c.h, c.d, "since").len() == 0 {
+            set_text(mut c.h, c.d, "account", n.account.clone())
+            set_text(mut c.h, c.d, "since", now[0].text("now"))
+        }
+        if name == "bluesky" {
+            set_text(mut c.h, c.d, "handle", bluesky_handle())
+            set_text(mut c.h, c.d, "did", n.id.clone())
+        }
+        c.keep()?
+        p.stage = "pages"
+        p.since = moment_text(text_at(c.h, c.d, "since"))
+        p.overlap = now[0].text("overlap")
+        let back = asked_for_older(name)?
+        if back.len() > 0 {
+            p.older = true
+            if back < p.since { p.since = back }
+        }
+    }
+    if p.stage == "pages" {
+        match n.posts(p.page, now[0].text("now")) {
+            .Err(t) => {
+                went_wrong(name, t.why)?
+                p.stage = "notes"
+            }
+            .Ok(got) => {
+                p.pages += 1
+                sort_page(n, mut p, got.0)?
+                let old = if got.0.len() == 0 { true } else { got.0[got.0.len() - 1].published_on < p.since }
+                if old || got.1.len() == 0 || p.pages >= (if p.older { MOST_OLD_PAGES } else { MOST_PAGES }) {
+                    // Everything is in line, so the next run can begin where this one did.
+                    if p.overlap > p.since { set_text(mut c.h, c.d, "since", p.overlap.clone()) }
+                    c.keep()?
+                    if p.older { forget_older(name)? }
+                    p.stage = "posts"
+                } else { p.page = got.1 }
+            }
+        }
+        if p.stage != "posts" { return p.more() }
+    }
+    if p.stage == "posts" {
+        if one_waiting(n, mut p)? { return p.more() }
+        p.stage = "photos"
+    }
+    if p.stage == "photos" {
+        if one_picture(n, mut p)? { return p.more() }
+        p.stage = "missing"
+    }
+    if p.stage == "missing" {
+        if p.missing.len() > 0 {
+            let some: Vec<str> = []
+            let rest: Vec<str> = []
+            for id in p.missing { if some.len() < (if name == "mastodon" { 5u64 } else { 25 }) { some.push(id.clone()) } else { rest.push(id.clone()) } }
+            match n.gone(some) {
+                .Ok(gone) => {
+                    for id in gone { p.gone.push(id.clone()) }
+                    p.missing = rest
+                }
+                .Err(t) => {
+                    p.failed = t.why
+                    p.missing = []
+                    p.gone = []
+                }
+            }
+            return p.more()
+        }
+        let kept = remove_gone(n, p.gone)?
+        say_how(name, if kept.len() > 0 { kept } else { p.failed.clone() })?
+        p.gone = []
+        p.stage = "notes"
+    }
+    if p.stage == "notes" {
+        if name == "mastodon" { if one_page_of_notes(n)? { return p.more() } }
+        p.stage = "read"
+        p.count = 0
+        if name == "mastodon" { return p.more() }
+    }
+    if p.stage == "read" {
+        if p.count < MOST_READS {
+            let rows = Db.query("""
+                UPDATE social_posts SET next_sync_at = ${in_minutes(360)} WHERE id = (
+                  SELECT s.id FROM social_posts s JOIN posts p ON p.id = s.post_id WHERE s.network = ?1 AND s.gone_at IS NULL AND p.deleted = 0 AND s.next_sync_at <= $NOW AND substr(s.remote_id, 1, length(?2)) = ?2 ORDER BY s.next_sync_at LIMIT 1)
+                RETURNING id
+                """, [text(name), text(n.mine)])?
+            if rows.len() > 0 {
+                p.count += 1
+                match read_reactions(n, rows[0].int("id"), now[0].text("now"))? {
+                    .Ok(_) => return p.more(),
+                    .Err(t) => {
+                        // It is the first in line again next time.
+                        let _ = Db.run("UPDATE social_posts SET next_sync_at = $NOW WHERE id = ? AND gone_at IS NULL", [int(rows[0].int("id"))])?
+                        p.failed = t.why
+                    }
+                }
+                went_wrong("$name-reactions", p.failed)?
+            } else { went_well("$name-reactions")? }
+        } else { went_well("$name-reactions")? }
+        p.stage = "faces"
+        p.count = 0
+        let _ = Db.run("DELETE FROM social_authors WHERE network = ? AND avatar_key = '' AND NOT EXISTS (SELECT 1 FROM social_responses r WHERE r.author_id = social_authors.id)", [text(name)])?
+    }
+    if p.count < MOST_FACES { if one_face(name)? {
+        p.count += 1
+        return p.more()
+    } }
+    .Done
+}
+
+/// Puts what is new on a page in line, and on the first page also what changed. Notes which posts are missing from that.
+priv fn sort_page(n: Network, mut p: Progress, page: Vec<Remote>) needs { Db } fails { artery.BindingError } {
+    if page.len() == 0 { return }
+    let ids: Vec<str> = []
+    let oldest = page[0].published_on.clone()
+    for r in page {
+        ids.push(r.remote_id.clone())
+        if r.published_on < oldest { oldest = r.published_on.clone() }
+    }
+    let known = Db.query("""
+        SELECT s.id, s.remote_id, s.role, s.title AS title_there, s.content AS content_there, s.tags, s.images, s.counts, s.synced_at, p.id AS post, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, c.fingerprint
+        FROM social_posts s LEFT JOIN posts p ON p.id = s.post_id LEFT JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id
+        WHERE s.network = ? AND s.remote_id IN (SELECT value FROM json_each(?))
+        """, [text(n.name), text(text_array(ids))])?
+    let waiting: Vec<str> = []
+    let due: Vec<str> = []
+    for r in page {
+        if r.skip { continue }
+        let new = true
+        let changed = false
+        for k in known {
+            if k.text("remote_id") != r.remote_id { continue }
+            new = false
+            if p.pages > 1 { continue }
+            // Without synced_at its reactions were never read, and it is in line for that already.
+            if !k.is_null("synced_at") && k.text("counts") != r.counts { due.push("${k.int("id")}") }
+            let part = k.text("role") == "origin" || k.text("role") == "thread"
+            if !part || k.is_null("post") || k.is_null("fingerprint") { continue }
+            changed = k.int("deleted") == 0 && !is_as_before(k.text("title_there"), k.text("content_there"), texts_in(k.text("tags")), pictures_of(k.text("images")), r) && !is_edited(k)
+        }
+        if changed || new && r.published_on >= p.since { waiting.push(remote_json(r)) }
+    }
+    if waiting.len() > 0 {
+        let _ = Db.run("INSERT INTO social_waiting (network, remote_id, published_on, data) SELECT ?1, value ->> 'remote_id', value ->> 'published_on', value FROM json_each(?2) WHERE 1 ON CONFLICT DO UPDATE SET data = excluded.data", [text(n.name), text(array(waiting))])?
+    }
+    if due.len() > 0 { let _ = Db.run("UPDATE social_posts SET next_sync_at = $NOW WHERE id IN (SELECT value FROM json_each(?))", [text(array(due))])? }
+    if p.pages > 1 { return }
+    for row in Db.query("SELECT remote_id FROM social_posts WHERE network = ?1 AND gone_at IS NULL AND substr(remote_id, 1, length(?2)) = ?2 AND published_on > ?3 AND remote_id NOT IN (SELECT value FROM json_each(?4)) LIMIT 100", [text(n.name), text(n.mine), text(oldest), text(text_array(ids))])? { p.missing.push(row.text("remote_id")) }
+}
+
+priv fn remote_json(r: Remote) -> str {
+    let o = Obj.new()
+    for x in [("remote_id", r.remote_id.clone()), ("url", r.url.clone()), ("published_on", r.published_on.clone()), ("uri", r.uri.clone()), ("parent", r.parent.clone()), ("title", r.title.clone()), ("content", r.content.clone()), ("text", r.text.clone()), ("points_to", r.points_to.clone()), ("counts", r.counts.clone())] { o.text(x.0, x.1) }
+    o.raw("tags", text_array(r.tags))
+    let images: Vec<Picture> = []
+    for i in r.images { images.push(Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }) }
+    o.raw("images", pictures_json(images))
+    o.done()
+}
+
+priv fn remote_from(json: str) -> Remote {
+    let h = dtl.Heap.new()
+    let d = from_json(mut h, json)
+    let tags: Vec<str> = []
+    for t in list_at(h, d, "tags") { tags.push(h.str_of(t)) }
+    let images: Vec<SocialImage> = []
+    for i in list_at(h, d, "images") { images.push(SocialImage { key: text_at(h, i, "key"), url: text_at(h, i, "url"), alt: text_at(h, i, "alt") }) }
+    Remote {
+        remote_id: text_at(h, d, "remote_id"), url: text_at(h, d, "url"), published_on: text_at(h, d, "published_on"), uri: text_at(h, d, "uri"), parent: text_at(h, d, "parent"), title: text_at(h, d, "title"), content: text_at(h, d, "content")
+        text: text_at(h, d, "text"), points_to: text_at(h, d, "points_to"), counts: text_at(h, d, "counts"), tags, images
+    }
+}
+
+/// Works the oldest post in line into a post here. One that breaks this every time mustn't hold up the rest.
+priv fn one_waiting(n: Network, mut p: Progress) -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("UPDATE social_waiting SET tries = tries + 1 WHERE network = ?1 AND remote_id = (SELECT remote_id FROM social_waiting WHERE network = ?1 ORDER BY published_on, remote_id LIMIT 1) RETURNING remote_id, data, tries", [text(n.name)])?
+    if rows.len() == 0 { return false }
+    let id = rows[0].text("remote_id")
+    if rows[0].int("tries") > 3 { p.failed = "A post could not be collected: $id" } else {
+        let r = remote_from(rows[0].text("data"))
+        let here = links("s.network = ? AND s.remote_id = ?", [text(n.name), text(id)])?
+        if here.len() > 0 { refresh_remote(here[0], r)? } else { add_remote(n, r)? }
+    }
+    let _ = Db.run("DELETE FROM social_waiting WHERE network = ? AND remote_id = ?", [text(n.name), text(id)])?
+    true
+}
+
+/// Copies the next picture that a post is missing. One that can't be had is tried again on later runs.
+priv fn one_picture(n: Network, mut p: Progress) -> bool needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let found = links("s.network = ? AND s.images_pending = 1 AND s.id >= ? AND p.deleted = 0 ORDER BY s.id LIMIT 1", [text(n.name), int(p.link)])?
+    if found.len() == 0 { return false }
+    let l = found[0].clone()
+    if l.id != p.link { p.place = 0 }
+    p.link = l.id
+    let pictures: Vec<Picture> = l.images.clone()
+    let at = p.place.to_u64()
+    while at < pictures.len() && (pictures[at].file > 0 || pictures[at].tries >= MOST_PICTURE_TRIES) { at += 1 }
+    if at >= pictures.len() {
+        let pending = false
+        for x in pictures { if x.file == 0 && x.tries < MOST_PICTURE_TRIES { pending = true } }
+        if !pending { let _ = Db.run("UPDATE social_posts SET images_pending = 0 WHERE id = ?", [int(l.id)])? }
+        p.link = l.id + 1
+        p.place = 0
+        return true
+    }
+    p.place = at.to_i64() + 1
+    pictures[at].tries += 1
+    let _ = Db.run("UPDATE social_posts SET images = ? WHERE id = ?", [text(pictures_json(pictures)), int(l.id)])?
+    let got = picture_from(pictures[at].url, MOST_PICTURE)
+    if got is .Some(x) {
+        let how = described(pictures[at].alt)
+        let file = store_image(x.0, x.1, how.0)?
+        if how.1.len() > 0 { let _ = Db.run("UPDATE files SET caption = ? WHERE id = ?", [text(how.1), int(file)])? }
+        let part = count("FROM social_posts WHERE post_id = ? AND role IN $PARTS AND published_on < ?", [int(l.post), text(l.published_on)])?
+        let _ = Db.run("INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) VALUES ('post', ?, ?, 'photo', ?)", [int(l.post), int(file), int(part * 100 + at.to_i64())])?
+        pictures[at].file = file
+        let _ = Db.run("UPDATE social_posts SET images = ? WHERE id = ?", [text(pictures_json(pictures)), int(l.id)])?
+    }
+    true
+}
+
+/// A picture at an address, and what kind it is by its own first bytes.
+priv fn picture_from(url: str, most: u64) -> Option<(Vec<u8>, str)> needs { artery.Fetch } {
+    let req = artery.Request { method: "GET", url: url.clone() }
+    req.headers.set("x-ichor-most", "${most + 1}")
+    let got = ask(req)
+    let kind = image_extension(got.bytes)
+    if got.status != 200 || got.bytes.len() > most || kind.len() == 0 || kind == "heic" { return .None }
+    .Some((got.bytes, kind))
+}

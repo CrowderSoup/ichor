@@ -2,9 +2,9 @@
 // what is large has to come from someone who is known here.
 
 const FORM = 256 * 1024;
-// A theme's file (MAX_FILE_BYTES in app/bundle.blood), to an address that is only good for one.
+// A theme's file (MAX_FILE_BYTES in app/themes/bundle.blood), to an address that is only good for one.
 const UPLOAD = 5 * 1024 * 1024;
-// A push with many commits (MOST_HOOK_BYTES in app/collecting.blood), signed.
+// A push with many commits (MOST_HOOK_BYTES in app/collect/forges.blood), signed.
 const HOOK = 5 * 1024 * 1024;
 
 function mostFor(request) {

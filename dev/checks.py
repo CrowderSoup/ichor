@@ -1,6 +1,7 @@
 """What the checks share: a pretend other site, the local database, and a way to say what failed."""
 import http.server
 import json
+import os
 import sqlite3
 import struct
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8787"
 # With the Worker in front (front/) at the first address, the site itself is the second: only that one has a schedule.
 BEHIND = sys.argv[2] if len(sys.argv) > 2 else BASE
-PORT = 8799
+PORT = int(os.environ.get("ICHOR_CHECKS_PORT", 8799))
 # By number, because a site isn't told about its own host.
 THERE = f"http://127.0.0.1:{PORT}"
 passed = 0

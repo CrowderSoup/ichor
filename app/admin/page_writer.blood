@@ -1,0 +1,115 @@
+/// Where pages are written.
+namespace ichor
+
+/// Writes a page, or with "" for its slug a new one. Pages are public at once, so they never save themselves.
+pub fn page_writer(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    let id: i64 = 0
+    let f = Filled { values: [("published_on", c.for_input(c.now))] }
+    let was_due: str = ""
+    if slug.len() > 0 {
+        let rows = Db.query("SELECT id, title, slug, content, published_on, is_gallery FROM pages WHERE slug = ?", [text(slug)])?
+        if rows.len() == 0 { return .None }
+        id = rows[0].int("id")
+        was_due = rows[0].text("published_on")
+        f.values = [("title", rows[0].text("title")), ("slug", rows[0].text("slug")), ("content", rows[0].text("content")), ("published_on", c.for_input(was_due)), ("is_gallery", if rows[0].int("is_gallery") == 1 { "on" } else { "" })]
+    }
+    if req.method != "POST" { return .Some(show_page_writer(req, mut c, id, f)?) }
+
+    let sent = read_form(req)
+    if id > 0 && wants_json(req) && field(sent.fields, "version").len() > 0 {
+        let version = page_version(id)?
+        if version != field(sent.fields, "version") { return .Some(changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to replace it, or reload to see it.")) }
+    }
+    f.values = []
+    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
+    let title = f.of("title")
+    if title.len() == 0 { f.bad("title", "Give the page a title.") } else if dtl.char_count(title) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
+    let content: str = f.of("content").trim()
+    if content.len() == 0 { f.bad("content", "Write something first.") }
+    let due = c.to_store(f.of("published_on"), was_due)
+    if due.len() == 0 { f.bad("published_on", "Enter a valid date and time.") }
+    let to: str = f.of("slug").trim()
+    if to.len() == 0 { to = free_page_slug(title, id)? } else {
+        let why = slug_problem(to)
+        if why.len() == 0 && Db.query("SELECT 1 AS n FROM pages WHERE slug = ? AND id <> ?", [text(to), int(id)])?.len() > 0 { why = "Another page has that address." }
+        // Its own address would lead to this form.
+        if to == "new" { why = "That address is taken by the admin. Choose another." }
+        if why.len() > 0 { f.bad("slug", why) }
+    }
+    let more_photos = sent_photos(sent, mut f)
+    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_page_writer(req, mut c, id, f)? }) }
+
+    let is_new = id == 0
+    let gallery = int(if f.of("is_gallery").len() > 0 { 1 } else { 0 })
+    let at = Db.query("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', ?) AS at", [text(due)])?[0].text("at")
+    if is_new { id = Db.run("INSERT INTO pages (title, slug, author_id, content, published_on, updated_at, is_gallery) VALUES (?, ?, (SELECT site_author_id FROM site), ?, ?, $NOW, ?)", [text(title), text(to), text(content), text(at), gallery])?.last_row_id }
+    else { let _ = Db.run("UPDATE pages SET title = ?, slug = ?, content = ?, published_on = ?, is_gallery = ?, updated_at = $NOW, author_id = COALESCE(author_id, (SELECT site_author_id FROM site)) WHERE id = ?", [text(title), text(to), text(content), text(at), gallery, int(id)])? }
+
+    let photos = photo_changes(sent.fields)
+    set_words(photos.words)?
+    for gone in photos.removed {
+        // Pages have no history that could bring a photo back.
+        if Db.run("DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = ? AND file_id = ?", [int(id), int(gone)])?.changes > 0 { let _ = drop_file(gone)? }
+    }
+    for p in more_photos { photos.added.push((store_image(p.0, p.1, "")?, 1000)) }
+    let places: Vec<str> = []
+    for p in photos.places { places.push("[${p.0},${p.1}]") }
+    for p in photos.added { places.push("[${p.0},${p.1}]") }
+    let added: Vec<str> = []
+    for p in photos.added { added.push("[${p.0},${p.1}]") }
+    if added.len() > 0 { let _ = Db.run("INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'page', ?1, f.id, 'photo', j.value ->> 1 FROM json_each(?2) j JOIN files f ON f.id = j.value ->> 0 WHERE f.id NOT IN (SELECT file_id FROM attachments WHERE owner_type = 'page' AND owner_id = ?1)", [int(id), text(array(added))])? }
+    if places.len() > 0 { let _ = Db.run("UPDATE attachments SET sort_order = j.place FROM (SELECT value ->> 0 AS id, value ->> 1 AS place FROM json_each(?2)) j WHERE owner_type = 'page' AND owner_id = ?1 AND file_id = j.id", [int(id), text(array(places))])? }
+
+    let edit: str = "/admin/pages/$to/"
+    if !wants_json(req) { return .Some(done(req, [], edit, Outcome { text: "Saved." })) }
+    let out = Obj.new()
+    out.text("text", "Saved.")
+    out.text("level", "success")
+    out.text("go", if is_new { edit.clone() } else { "" })
+    out.text("edit_url", edit)
+    out.text("slug", to)
+    out.text("version", page_version(id)?)
+    out.raw("photos", photos_json("page", id)?)
+    let res = private_json(200, out.done())
+    if is_new { say(req, mut res, "success", "Saved.") }
+    .Some(res)
+}
+
+priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+    let base = dtl.slugify(title)
+    base = dtl.sub(base, 0, std.num.min(base.len(), 240)).trim_bytes({ b => b == '-' })
+    if base.len() == 0 || base == "new" { base = "page" }
+    let taken: Vec<str> = []
+    for row in Db.query("SELECT slug FROM pages WHERE id <> ?", [int(id)])? { taken.push(row.text("slug")) }
+    untaken(base, taken)
+}
+
+priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+    let form = c.r.heap.dict()
+    show_problems(mut c, form, f)
+    show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))
+    show_field(mut c, form, f, "content", "Content", text_area("content", f.of("content"), " rows=\"8\""))
+    show_field(mut c, form, f, "slug", "Slug", input("text", "slug", f.of("slug"), " maxlength=\"255\""))
+    show_field(mut c, form, f, "published_on", "Publish time", input("datetime-local", "published_on", f.of("published_on"), " required"))
+    show_field(mut c, form, f, "is_gallery", "Is gallery", checkbox("is_gallery", f.of("is_gallery").len() > 0, ""))
+    c.r.set("form", form)
+    c.set_none(["page"])
+    for row in Db.query("SELECT id, title, slug FROM pages WHERE id = ?", [int(id)])? {
+        let page = from_row(mut c.r.heap, row)
+        c.r.set("page", page)
+    }
+    c.set_text("back_url", back_url(req, c, "/admin/pages/"))
+    let data = Obj.new()
+    data.text("version", if id > 0 { page_version(id)? } else { "" })
+    data.raw("photos", photos_json("page", id)?)
+    data.text("uploadUrl", "/admin/posts/upload-photo/")
+    data.text("deleteUrl", "/admin/posts/delete-photo/")
+    data.bool("isPost", false)
+    // A page that isn't there yet is "new" to the script too: it starts in the title.
+    data.text("status", if id > 0 { "page" } else { "new" })
+    data.bool("slugFollows", id == 0)
+    let all = from_json(mut c.r.heap, data.done())
+    c.r.set("data", all)
+    show(req, mut c, "site_admin/write/page.html", "/admin/pages/")?
+}
