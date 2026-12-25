@@ -218,6 +218,9 @@ check("until that is undone", offered() == ["hike-1"], offered())
 send(f"{GOALS}{hikes}/count/", 404, {"post": 99999, "answer": "yes"})
 send(f"{GOALS}{hikes}/count/", 404, {"post": ids[1], "answer": "maybe"})
 
+db.execute("INSERT INTO goals (title, slug, mode, target, starts_on, ends_on) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30')")
+check("a goal between two dates can be found by its years", all("Long walk" in get(GOALS + f"?year={y}") for y in (2022, 2023)) and "Long walk" not in get(GOALS))
+db.execute("DELETE FROM goals WHERE slug = 'long-walk'")
 today = one("SELECT strftime('%Y-%m', 'now') AS m")["m"]
 if today[5:] >= "11":
     year = int(today[:4]) + 1

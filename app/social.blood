@@ -148,11 +148,8 @@ priv fn live_parts(post: i64, but: i64) -> Vec<Link> needs { Db } fails { artery
 priv fn own_post_slug(url: str) -> Option<str> needs { Db } fails { artery.BindingError } {
     let site = Db.query("SELECT site_url FROM site", [])?
     if url.len() == 0 || host_of(url) != host_of(site[0].text("site_url")) { return .None }
-    let path: str = html.split_url(url).path
-    if !path.starts_with("/blog/post/") { return .None }
-    let slug = dtl.sub(path, 11, path.len())
-    if slug.ends_with("/") { slug = dtl.sub(slug, 0, slug.len() - 1) }
-    if slug.len() == 0 || slug.contains("/") { .None } else { .Some(slug) }
+    let slug = slug_in(url)
+    if slug.len() == 0 { .None } else { .Some(slug) }
 }
 
 /// The post written here that this is a copy of, if exactly one has the same words as its title or text.

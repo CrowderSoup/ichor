@@ -128,16 +128,28 @@ pub fn tidy_runs(runs: Vec<Run>) -> Vec<Run> {
     out
 }
 
-priv fn without_marks(s: str) -> str {
+/// Where a text ends without the marks at its end, none of which is before `from`. They are looked at as bytes,
+/// because what comes before them can be any letter.
+pub fn before_marks(s: str, from: u64, marks: str) -> u64 {
     let end = s.len()
-    while end > 0 && ".,;:!?'\"*_]}".contains(dtl.sub(s, end - 1, end)) { end -= 1 }
-    dtl.sub(s, 0, end)
+    while end > from && std.bytes.of_str(marks).contains(s.byte(end - 1)) { end -= 1 }
+    end
+}
+
+priv fn without_marks(s: str) -> str {
+    dtl.sub(s, 0, before_marks(s, 0, ".,;:!?'\"*_]}"))
 }
 
 priv fn count_byte(s: str, b: u8) -> u64 {
     let n: u64 = 0
     for x in std.bytes.of_str(s) { if x == b { n += 1 } }
     n
+}
+
+test "an address can end in any letter" {
+    assert without_marks("https://a.example/café") == "https://a.example/café"
+    assert without_marks("https://a.example/café.\"") == "https://a.example/café"
+    assert social_links("see https://www.a.example/日本!") == ["a.example/日本"]
 }
 
 /// Without a last line that only has hashtags, since a post lists its tags anyway. It stays if one of
@@ -301,8 +313,7 @@ priv fn social_links(s: str) -> Vec<str> {
     for w in dtl.words_of(s) {
         let at = (try w.find("http")).ok() ?? w.len()
         if at == w.len() || !std.text.matches_at(w, at, "http://") && !std.text.matches_at(w, at, "https://") { continue }
-        let end = w.len()
-        while end > at && ".,;:!?)".contains(dtl.sub(w, end - 1, end)) { end -= 1 }
+        let end = before_marks(w, at, ".,;:!?)")
         let u = html.split_url(dtl.sub(w, at, end))
         let host: str = u.netloc.lower()
         if host.starts_with("www.") { host = dtl.sub(host, 4, host.len()) }

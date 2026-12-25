@@ -74,7 +74,7 @@ pub fn safe_markdown(given: str, most: u64) -> str {
         let text: str = line.trim()
         if fence.len() > 0 {
             out.push("$line\n")
-            if text.starts_with(fence) && text.trim_bytes({ b => b == '`' || b == '~' }).len() == 0 { fence = "" }
+            if closes_fence(text, fence) { fence = "" }
             continue
         }
         let mark = fence_of(line)
@@ -104,6 +104,9 @@ priv fn fence_of(line: str) -> str {
     if end - at < 3 || b == '`' && dtl.sub(line, end, line.len()).contains("`") { return "" }
     dtl.sub(line, at, end)
 }
+
+/// Whether a line, without the spaces around it, ends the block that `fence` opened.
+priv fn closes_fence(line: str, fence: str) -> bool { line.starts_with(fence) && line.trim_bytes({ b => b == '`' || b == '~' }).len() == 0 }
 
 priv fn clean_prose(given: str) -> str {
     let s: str = ""
@@ -250,10 +253,10 @@ priv fn link_addresses(s: str) -> str {
         from = open + 4
         let head: u64 = if std.text.matches_at(s, open, "https://") { 8 } else if std.text.matches_at(s, open, "http://") { 7 } else { 0 }
         if head == 0 { continue }
-        if open > 0 { if (word_byte(s.byte(open - 1)) || s.byte(open - 1) >= 'A' && s.byte(open - 1) <= 'Z') || "(<[\"'=:/".contains(dtl.sub(s, open - 1, open)) { continue } }
+        if open > 0 { if (word_byte(s.byte(open - 1)) || s.byte(open - 1) >= 'A' && s.byte(open - 1) <= 'Z') || std.bytes.of_str("(<[\"'=:/").contains(s.byte(open - 1)) { continue } }
         let end = open + head
         while end < s.len() && !ends_address(s.byte(end)) { end += 1 }
-        while end > open + head && ".,;:!?_".contains(dtl.sub(s, end - 1, end)) { end -= 1 }
+        end = before_marks(s[0..end], open + head, ".,;:!?_")
         if end < open + head + 2 { continue }
         out.push(s[at..open])
         out.push("<${dtl.sub(s, open, end)}>")
@@ -262,6 +265,10 @@ priv fn link_addresses(s: str) -> str {
     }
     out.push(s[at..s.len()])
     out
+}
+
+test "addresses next to letters that aren't ASCII" {
+    assert link_addresses("é https://a.example/café, https://b.example/日本") == "é <https://a.example/café>, <https://b.example/日本>"
 }
 
 priv fn as_plain_text(source: str) -> str {

@@ -88,7 +88,7 @@ pub fn read_feed(source: str, url: str) -> Option<Feed> {
     // A byte order mark.
     if s.len() > 3 && s.byte(0) == 0xEF && s.byte(1) == 0xBB { s = dtl.sub(s, 3, s.len()).trim() }
     if s.starts_with("{") { return json_feed(s, url) }
-    let head: str = dtl.sub(s, 0, std.num.min(s.len(), 3000)).lower()
+    let head: str = dtl.sub(s, 0, std.text.floor_char_boundary(s, std.num.min(s.len(), 3000))).lower()
     if !head.starts_with("<") || !(head.contains("<rss") || head.contains("<feed") || head.contains("<rdf:rdf")) { return .None }
     if head.starts_with("<!doctype html") || head.starts_with("<html") { return .None }
     let d = parse_xml(s)

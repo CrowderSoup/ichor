@@ -52,7 +52,8 @@ pub fn micropub(req: artery.Request) -> artery.Response needs { Db, Files, arter
         "delete" => remove_post(a, first(h, data, "url"))?,
         "undelete" => restore_post(a, first(h, data, "url"))?,
         "update" => change_post(a, mut h, data)?,
-        _ => create_post(a, mut h, data, form)?,
+        "" | "create" => create_post(a, mut h, data, form)?,
+        _ => bad("Unsupported action"),
     }
 }
 
@@ -167,6 +168,7 @@ priv fn set_checkin(mut h: dtl.Heap, mf2: dtl.Value, geo: (str, str), name: str)
 
 priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
     if !a.can(["create", "draft"]) { return no_scope() }
+    if names(h, data).len() == 0 && form.files.len() == 0 { return bad("There is no post in this request") }
     let status = first(h, data, "post-status")
     if status.len() == 0 { status = "published" }
     if status != "draft" && status != "published" { return bad("post-status must be one of: draft, published") }
@@ -400,7 +402,7 @@ priv fn source_of(req: artery.Request, a: Asking) -> artery.Response needs { Db 
     let all = properties_of(d, a.origin)?
     let o = Obj.new()
     for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
-    artery.Response.json(200, "{\"properties\": ${o.done()}}")
+    artery.Response.json(200, "{${if wanted.len() == 0 { "\"type\": [\"h-entry\"], " } else { "" }}\"properties\": ${o.done()}}")
 }
 
 /// The properties of a post as Micropub has them, each a list as JSON.

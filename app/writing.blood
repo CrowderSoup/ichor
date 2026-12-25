@@ -199,15 +199,23 @@ priv fn Draft.file_ids(d: Draft) -> Vec<str> {
     out
 }
 
-/// A slug as wanted, or with a number after it if another post has that.
-priv fn free_slug(wanted: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
-    let base = dtl.sub(wanted, 0, std.num.min(wanted.len(), 240)).trim_bytes({ b => b == '-' })
-    let taken: Vec<str> = []
-    for row in Db.query("SELECT slug FROM posts WHERE id <> ?1 AND (slug = ?2 OR substr(slug, 1, length(?2) + 1) = ?2 || '-')", [int(id), text(base)])? { taken.push(row.text("slug")) }
-    if !taken.contains(base) { return base }
+/// Addresses of screens under /admin/posts/, which no post can have.
+pub const POST_SCREENS: [str; 5] = ["new", "nearby-places", "bulk", "upload-photo", "delete-photo"]
+
+/// A slug, or with a number after it if it is taken.
+pub fn untaken(base: str, taken: Vec<str>) -> str {
+    if !taken.contains(base) { return base.clone() }
     let n: i64 = 2
     while taken.contains("$base-$n") { n += 1 }
     "$base-$n"
+}
+
+/// A slug as wanted, or with a number after it if another post has that.
+priv fn free_slug(wanted: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+    let base = dtl.sub(wanted, 0, std.num.min(wanted.len(), 240)).trim_bytes({ b => b == '-' })
+    let taken: Vec<str> = POST_SCREENS.to_vec()
+    for row in Db.query("SELECT slug FROM posts WHERE id <> ?1 AND (slug = ?2 OR substr(slug, 1, length(?2) + 1) = ?2 || '-')", [int(id), text(base)])? { taken.push(row.text("slug")) }
+    untaken(base, taken)
 }
 
 /// Gives a new post the slug that was asked for, if there is anything in it to use.

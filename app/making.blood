@@ -123,10 +123,7 @@ priv fn free_project_slug(name: str, id: i64) -> str needs { Db } fails { artery
     if base.len() == 0 { base = "project" }
     let taken: Vec<str> = NOT_SLUGS.to_vec()
     for row in Db.query("SELECT slug FROM projects WHERE id <> ?", [int(id)])? { taken.push(row.text("slug")) }
-    if !taken.contains(base) { return base }
-    let n: i64 = 2
-    while taken.contains("$base-$n") { n += 1 }
-    "$base-$n"
+    untaken(base, taken)
 }
 
 priv fn stack_of(typed: str) -> Vec<str> {

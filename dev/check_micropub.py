@@ -63,8 +63,15 @@ check("two that differ", form({"content": "x", "access_token": "other"})[0] == 4
 raw = token(ALL)["Authorization"][7:]
 made(form({"content": "a token in the form", "access_token": raw}, {}))
 check("not enough scope", form({"content": "x"}, token("read"))[0] == 403)
+before = one("SELECT COUNT(*) AS n FROM posts")["n"]
+for body in (b'{"type":["h-entry"],', b"", b"[]", b"{}"):
+    check("what can't be read isn't a post", http_("/micropub", body, {**token(ALL), "Content-Type": "application/json"})[0] == 400)
+check("nor is an action nobody knows", form({"action": "foo", "content": "x"})[0] == 400)
+check("so there are none", one("SELECT COUNT(*) AS n FROM posts")["n"] == before)
 
 # --- Writing
+ask = lambda **q: json.loads(http_("/micropub?" + urllib.parse.urlencode({"q": "source", "url": "/blog/post/hello-from-blood/", **q}), headers=token(ALL))[1])
+check("a post says that it is one", ask()["type"] == ["h-entry"] and "type" not in ask(**{"properties[]": "content"}))
 url = made(form([("h", "entry"), ("content", "Hello *there*"), ("category[]", "Big Things"), ("category[]", "café"), ("category[]", "big-things")]))
 r = row(url)
 check("a note", r["kind"] == "note" and r["content"] == "Hello *there*" and r["title"].startswith("Note: ") and r["slug"].startswith("note-") and r["tags"] == ["big-things", "cafe"] and r["author_id"] == 1, r)

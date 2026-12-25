@@ -19,6 +19,16 @@ test "Atom says which text is markup" {
     assert clean_post(feed.posts[1].html, "https://a.example/", "").html == "<p>x<br>y</p>"
 }
 
+test "text in any language can be anywhere" {
+    // Three bytes a letter, so one of these three is cut inside one.
+    for start in ["", "a", "ab"] {
+        let f = read_feed("<rss><channel><title>$start${"日".repeat(1200)}</title><item><title>x</title><link>https://a.example/x</link></item></channel></rss>", "https://a.example/f")
+        assert f.is_some()
+    }
+    let d = parse("<script>x = \"<p>a</p>日本\"</SCRIPT><p>after</p><title>日</")
+    assert d.nodes[d.nodes[0].kids[1]].tag == "p"
+}
+
 test "what is no feed is none" { for x in ["", "{", "[]", "{\"a\":1}", "<html><rss>", "<!doctype html><feed>", "hello <rss", "<rss></rss>", "<?xml"] { assert read_feed(x, "https://a.example/").is_none() } }
 
 test "nothing in a post can run or reach out" {

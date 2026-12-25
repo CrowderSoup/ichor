@@ -318,6 +318,13 @@ db.execute("UPDATE accounts SET checked_at = ?", (when(61),))
 work()
 same("what the webhook missed is found", (posts(), post_of(20)["title"]), (n + 1, "Missed"))
 db.execute("DELETE FROM posts WHERE id = ?", (post_of(20)["id"],))
+db.execute("UPDATE accounts SET checked_at = ?", (when(61),))
+strava.fail, strava.log = {"/athlete/activities": 403}, []
+work()
+work()
+same("what goes wrong isn't tried again every minute", len([x for x in strava.log if "/athlete/activities" in x]), 1)
+strava.fail = {}
+db.execute("UPDATE collector_states SET last_error = ''")
 db.execute("UPDATE accounts SET checked_at = NULL")
 work()
 same("what was deleted here for good isn't", posts(), n)

@@ -43,6 +43,17 @@ priv fn goal_years() -> Vec<i64> needs { Db } fails { artery.BindingError } {
     out
 }
 
+/// Those years, and the ones that goals between two dates are in. Newest first.
+priv fn listed_years() -> Vec<i64> needs { Db } fails { artery.BindingError } {
+    let out = goal_years()?
+    for row in Db.query("SELECT CAST(substr(starts_on, 1, 4) AS INTEGER) AS first, CAST(substr(ends_on, 1, 4) AS INTEGER) AS last FROM goals WHERE year IS NULL AND starts_on IS NOT NULL AND ends_on IS NOT NULL", [])? {
+        // More years than anyone lists would be a slip of the keyboard.
+        for y in row.int("first")..std.num.min(row.int("last"), row.int("first") + 50) + 1 { if !out.contains(y) { out.push(y) } }
+    }
+    out.sort_by({ a, b => b.cmp(a) })
+    out
+}
+
 /// The year whose goals can start as a copy of the last ones, or 0.
 priv fn year_to_start(c: Ctx, years: Vec<i64>) -> i64 {
     let today = date_of(c.today())
@@ -98,7 +109,7 @@ priv fn might_count(mut c: Ctx, row: artery.Row, its: dtl.Value, since: i64) -> 
 
 priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let years = goal_years()?
+    let years = listed_years()?
     let this = date_of(c.today()).year.to_i64()
     let year: i64 = if years.len() > 0 { years[0] } else { this }
     // The newest that has begun; they are newest first.
@@ -114,7 +125,7 @@ priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, art
     c.r.set("years", list)
     c.r.set("year", dtl.Value.Int(year))
     c.r.set("upcoming", dtl.Value.Bool(year > this))
-    let start = year_to_start(c, years)
+    let start = year_to_start(c, goal_years()?)
     c.r.set("start_year", if start > 0 { dtl.Value.Int(start) } else { dtl.Value.None })
     show(req, mut c, "site_admin/goals/index.html", GOALS_HOME)?
 }
@@ -144,10 +155,7 @@ priv fn free_goal_slug(wanted: str) -> str needs { Db } fails { artery.BindingEr
     if base.len() == 0 { base = "goal" }
     let taken: Vec<str> = []
     for row in Db.query("SELECT slug FROM goals", [])? { taken.push(row.text("slug")) }
-    if !taken.contains(base) { return base }
-    let n: i64 = 2
-    while taken.contains("$base-$n") { n += 1 }
-    "$base-$n"
+    untaken(base, taken)
 }
 
 /// "That's 3 of 12."

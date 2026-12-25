@@ -688,7 +688,7 @@ priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files
     let rows: Vec<(i64, artery.Row)> = []
     for r in Db.query("""
         SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
-          SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately
+          SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately, COUNT(e.id) AS kept
         FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
         """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), artery.Row { columns: r.columns.clone(), values: r.values.clone() })) }
     rows.sort_by { a, b => b.0.cmp(a.0) }
@@ -711,7 +711,7 @@ priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files
                 if l.0 != "paused" { waiting = true }
             }
             else if r.is_null("fetched_at") { often = "nothing yet" }
-            else if often.len() == 0 { often = "nothing new in ${KEEP_DAYS} days" }
+            else if often.len() == 0 { often = if r.int("kept") > 0 { "doesn't say when it posts" } else { "nothing new in ${KEEP_DAYS} days" } }
             if r.text("kind") == "page" { often.push(", read from the page itself") }
             set_text(mut c.r.heap, d, "often", often)
             // One bad hour isn't worth mentioning.

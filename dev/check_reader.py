@@ -129,6 +129,13 @@ check("no edition from the future", http_(f"{READER}{(OUT + timedelta(days=1)).d
 check("Today has it", f"{OUT.strftime('%A')}'s edition" in text(get("/admin/")) and "A long one" in text(get("/admin/")))
 check("on a phone it has a place in the bar", re.findall(r"(Inbox|Reader|Content|More)", page.split('class="wb-tabbar"')[1].split("</nav>")[0]) == ["Inbox", "Reader", "More"])
 
+for n, why in ((1, "doesn't say when it posts"), (0, "nothing new in 90 days")):
+    db.execute("INSERT INTO feeds (id, address, name, added_at, fetched_at) VALUES (?, ?, 'Undated', '2026-01-01', '2026-01-01')", (900 + n, f"https://undated{n}.example/"))
+    if n:
+        db.execute("INSERT INTO entries (feed_id, uid, url, shape, out_at) VALUES (901, 'x', 'https://undated1.example/x', 'note', '2099-01-01')")
+    check("a feed without dates isn't a quiet one", f"undated{n}.example · {why}" in text(get(FOLLOWING)) or why in text(get(FOLLOWING)), text(get(FOLLOWING)))
+db.execute("DELETE FROM feeds WHERE id >= 900")
+
 # --- A feed that changes
 db.execute("UPDATE feeds SET next_try_at = '2020-01-01'")
 pages["/ann.example/feed"] = rss(

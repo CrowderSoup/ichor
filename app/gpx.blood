@@ -1,6 +1,7 @@
 /// GPX tracks, made safe to show: without their ends, their times, or their exact line.
 namespace ichor
 
+@derive(Copy)
 pub struct Hiding {
     /// Meters to cut from both ends, or 0.
     trim: f64
@@ -9,7 +10,10 @@ pub struct Hiding {
 }
 
 /// A point of a track: where it is in the text, where its opening tag ends, and on Earth.
+@derive(Copy)
 struct Point {
+    /// Which track or route it is part of. Each has ends of its own.
+    line: u64
     from: u64
     tag_end: u64
     to: u64
@@ -35,6 +39,7 @@ pub fn hide_track(source: str, how: Hiding, seed: i64) -> Result<str, str> {
     // Open elements: (name, where it begins, where its opening tag ends)
     let open: Vec<(str, u64, u64)> = []
     let roots: i64 = 0
+    let lines: u64 = 0
     let at: u64 = 0
     let n = source.len()
     while at < n {
@@ -68,21 +73,32 @@ pub fn hide_track(source: str, how: Hiding, seed: i64) -> Result<str, str> {
             let last = open[open.len() - 1].clone()
             if last.0 != name { return .Err(NOT_XML) }
             open.truncate(open.len() - 1)
-            closed(source, last.0, last.1, last.2, end, how, mut points, mut edits)
+            closed(source, last.0, last.1, last.2, end, how, lines, mut points, mut edits)
             continue
         }
         let name = name_at(source, from + 1)
         if name.len() == 0 { return .Err(NOT_XML) }
         if open.len() == 0 { roots += 1 }
-        if source.byte(end - 2) == '/' { closed(source, name, from, end, end, how, mut points, mut edits) } else { open.push((name, from, end)) }
+        if own_name(name) == "trk" || own_name(name) == "rte" { lines += 1 }
+        if source.byte(end - 2) == '/' { closed(source, name, from, end, end, how, lines, mut points, mut edits) } else { open.push((name, from, end)) }
     }
     if open.len() > 0 || roots != 1 { return .Err(NOT_XML) }
 
-    let keep = kept(points, how.trim)
+    let stays: Vec<bool> = []
+    while stays.len() < points.len() {
+        let first = stays.len()
+        let line: Vec<Point> = []
+        for i in first..points.len() {
+            if points[i].line != points[first].line { break }
+            line.push(points[i])
+        }
+        let keep = kept(line, how.trim)
+        for i in 0..line.len() { stays.push(i >= keep.0 && i < keep.1) }
+    }
     let r = Dice { state: seed.to_u64() | 1 }
     for i in 0..points.len() {
         let p = points[i]
-        if i < keep.0 || i > keep.1 {
+        if !stays[i] {
             let to = p.to
             while to < n && dtl.is_space(source.byte(to)) { to += 1 }
             edits.push(Change { from: p.from, to, text: "" })
@@ -154,34 +170,36 @@ priv fn attribute(s: str, from: u64, to: u64, name: str) -> (u64, u64) {
     (0, 0)
 }
 
-priv fn closed(s: str, name: str, from: u64, tag_end: u64, to: u64, how: Hiding, mut points: Vec<Point>, mut edits: Vec<Change>) {
-    let colon = (try name.find(":")).ok()
-    let own: str = if colon is .Some(i) { dtl.sub(name, i + 1, name.len()) } else { name.clone() }
-    if own == "time" && how.no_times || own == "bounds" && (how.trim > 0.0 || how.blur) { edits.push(Change { from, to, text: "" }) }
+/// A name without its namespace.
+priv fn own_name(name: str) -> str { if (try name.find(":")).ok() is .Some(i) { dtl.sub(name, i + 1, name.len()) } else { name.clone() } }
+
+priv fn closed(s: str, name: str, from: u64, tag_end: u64, to: u64, how: Hiding, line: u64, mut points: Vec<Point>, mut edits: Vec<Change>) {
+    let own = own_name(name)
+    // A place that was marked by hand can be anywhere, also at home.
+    if own == "time" && how.no_times || (own == "bounds" || own == "wpt") && (how.trim > 0.0 || how.blur) { edits.push(Change { from, to, text: "" }) }
     if own != "trkpt" && own != "rtept" { return }
     let lat = attribute(s, from, tag_end, "lat")
     let lon = attribute(s, from, tag_end, "lon")
     let y = (try std.num.parse_f64(dtl.sub(s, lat.0, lat.1).trim())).ok()
     let x = (try std.num.parse_f64(dtl.sub(s, lon.0, lon.1).trim())).ok()
-    if y is .Some(a) { if x is .Some(b) { if std.f64.is_finite(a) && std.f64.is_finite(b) { points.push(Point { from, tag_end, to, lat: a, lon: b }) } } }
+    if y is .Some(a) { if x is .Some(b) { if std.f64.is_finite(a) && std.f64.is_finite(b) { points.push(Point { line, from, tag_end, to, lat: a, lon: b }) } } }
 }
 
-/// The first and last point that stay.
+/// Which points of a line stay: from the first of these up to the second. None do when it never gets far enough from its ends.
 priv fn kept(points: Vec<Point>, trim: f64) -> (u64, u64) {
-    let all: (u64, u64) = (0, if points.len() > 0 { points.len() - 1 } else { 0 })
-    if trim <= 0.0 || points.len() < 2 { return all }
+    let n = points.len()
+    if trim <= 0.0 { return (0, n) }
     let far: Vec<f64> = [0.0]
-    for i in 1..points.len() { far.push(far[i - 1] + meters_between(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon)) }
+    for i in 1..n { far.push(far[i - 1] + meters_between(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon)) }
     let whole = far[far.len() - 1]
-    if whole <= 0.0 { return all }
+    if whole <= 0.0 { return (0, 0) }
     // A short one keeps its middle half.
     let cut = if whole <= 2.0 * trim { whole / 4.0 } else { trim }
     let first: u64 = 0
-    while first < all.1 && far[first] < cut { first += 1 }
-    let last = all.1
-    while last > 0 && whole - far[last] < cut { last -= 1 }
-    // Two points far apart: there is no middle to show, so a single one is all that stays.
-    if first >= last { (last, last) } else { (first, last) }
+    while first < n && far[first] < cut { first += 1 }
+    let last = n
+    while last > first && whole - far[last - 1] < cut { last -= 1 }
+    (first, last)
 }
 
 pub fn meters_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
@@ -200,6 +218,7 @@ priv fn offset_by(lat: f64, lon: f64, meters: f64, bearing: f64) -> (f64, f64) {
 }
 
 /// Random enough to blur a line: xorshift, from a seed the database made.
+@derive(Copy)
 struct Dice { state: u64 }
 
 /// From 0 to 1.
@@ -229,7 +248,17 @@ test "a short track keeps its middle, and two points don't both stay" {
     let s = hidden(TRACK, 5000.0, false, false)
     assert s.contains("0.01") && s.contains("0.02") && !s.contains("0.03")
     let two = hidden("<gpx><trkpt lat=\"0\" lon=\"0\"/><trkpt lat=\"0\" lon=\"1\"/></gpx>", 500.0, false, false)
-    assert !two.contains("lon=\"0\"") || !two.contains("lon=\"1\"")
+    assert !two.contains("lon=\"0\"") && !two.contains("lon=\"1\"")
+    // One that stays where it is, is all ends.
+    assert !hidden("<gpx><trkpt lat=\"7\" lon=\"7\"/></gpx>", 500.0, false, false).contains("trkpt")
+}
+
+test "every track loses its ends, and marked places go" {
+    let line: str = "<trkpt lat=\"0\" lon=\"0\"/><trkpt lat=\"0\" lon=\"0.01\"/><trkpt lat=\"0\" lon=\"0.02\"/>"
+    let source = "<gpx><wpt lat=\"7\" lon=\"7\"><name>Home</name></wpt><rte>${line.replace("trkpt", "rtept")}</rte><trk><trkseg>$line</trkseg></trk></gpx>"
+    let s = hidden(source, 500.0, false, false)
+    assert s.contains("<rte><rtept lat=\"0\" lon=\"0.01\"/></rte>") && s.contains("<trkseg><trkpt lat=\"0\" lon=\"0.01\"/></trkseg>")
+    assert !s.contains("Home") && !hidden(source, 0.0, true, false).contains("Home") && hidden(source, 0.0, false, true).contains("Home")
 }
 
 test "times go, and a blur moves points a little" {

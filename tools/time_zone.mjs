@@ -15,17 +15,21 @@ try {
 	process.exit(2);
 }
 
-/** Minutes east of UTC at an hour since 1970. */
-function offset(hour) {
-	const p = Object.fromEntries(format.formatToParts(hour * 3_600_000).map((x) => [x.type, Number(x.value)]));
-	return Math.round(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 60_000 - hour * 60);
+// Some clocks change at half past the hour in UTC, as in Adelaide.
+const HALF = 1800;
+const WEEK = 7 * 48;
+
+/** Minutes east of UTC at a half hour since 1970. */
+function offset(half) {
+	const p = Object.fromEntries(format.formatToParts(half * HALF * 1000).map((x) => [x.type, Number(x.value)]));
+	return Math.round(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 60_000 - half * 30);
 }
 
 // The same as clock_changes in export_webstead.py: [[seconds since 1970, minutes east of UTC from then on], ..]
 let changes = [[-(2 ** 40), offset(0)]];
-for (let start = 0; start < 130 * 366 * 24; start += 24 * 7) {
+for (let start = 0; start < 130 * 366 * 48; start += WEEK) {
 	let low = start;
-	const high = start + 24 * 7;
+	const high = start + WEEK;
 	while (offset(high) !== changes.at(-1)[1]) {
 		let [a, b] = [low, high];
 		while (b - a > 1) {
@@ -33,7 +37,7 @@ for (let start = 0; start < 130 * 366 * 24; start += 24 * 7) {
 			if (offset(middle) === changes.at(-1)[1]) a = middle;
 			else b = middle;
 		}
-		changes.push([b * 3600, offset(b)]);
+		changes.push([b * HALF, offset(b)]);
 		low = b;
 	}
 }

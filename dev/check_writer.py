@@ -156,6 +156,11 @@ save(walk["go"], 400, gpx_remove="1", **hike)
 note2 = save(walk["go"], kind="note", content="Up", publishing_action="save")
 check("another kind drops them", json.loads(post(walk["slug"])["mf2"]) == {})
 
+# --- Addresses of screens
+newer = auto(title="New", slug="new", content="A")
+check("a post can't be where the empty writer is", newer["slug"] == "new-2", newer)
+check("nor when that is typed", "slug" in save(newer["edit_url"], 400, title="New", content="A", slug="new", publishing_action="draft")["errors"])
+
 # --- History
 db.execute("INSERT INTO auth_clients (client_id, name, fetched_at) VALUES ('https://claude.example/', 'Claude <i>', '2026-01-01')")
 h = save(NEW, kind="note", slug="hist", content="one two", publishing_action="draft")

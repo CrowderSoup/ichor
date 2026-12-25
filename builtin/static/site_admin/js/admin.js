@@ -122,12 +122,15 @@
     }
   });
 
-  // A switch saves itself, and goes back if that fails
+  // A switch or a choice saves itself, and goes back if that fails. What was saved last is what the form starts with.
   document.addEventListener("change", (event) => event.target.matches("[data-switch]") && event.target.form.requestSubmit());
-  document.addEventListener("quick:failed", (event) => {
-    const box = event.target.querySelector("[data-switch]");
-    if (box) box.checked = !box.checked;
-  });
+  const eachSwitch = (form, act) =>
+    form.querySelectorAll("[data-switch]").forEach((field) => {
+      if (field.options) [...field.options].forEach((option) => act(option, "selected", "defaultSelected"));
+      else act(field, "checked", "defaultChecked");
+    });
+  document.addEventListener("quick:done", (event) => eachSwitch(event.target, (field, now, saved) => (field[saved] = field[now])));
+  document.addEventListener("quick:failed", (event) => eachSwitch(event.target, (field, now, saved) => (field[now] = field[saved])));
 
   // Long forms: a bar to save with once something changed, and a warning before losing it
   document.querySelectorAll("form[data-dirty]").forEach((form) => {
@@ -253,6 +256,11 @@
   document.querySelectorAll("[data-bulk]").forEach((bulk) => {
     const boxes = () => [...bulk.elements].filter((element) => element.type === "checkbox" && !element.closest("tr")?.hidden);
     const all = document.querySelector("[data-bulk-all]");
+    // An empty list has nothing to pick.
+    if (!all) {
+      bulk.querySelector("[data-bulk-bar]").hidden = true;
+      return;
+    }
     const count = () => {
       const picked = boxes().filter((box) => box.checked).length;
       bulk.querySelector("[data-bulk-bar]").hidden = !picked;
@@ -271,21 +279,24 @@
   // Files dropped anywhere on the media page
   document.querySelectorAll("form[data-upload]").forEach((form) => {
     const files = form.querySelector("input[type=file]");
+    const label = form.querySelector("span");
+    const invitation = label.textContent;
     const upload = async (list) => {
       if (!list.length || form.dataset.busy) return;
       form.dataset.busy = "1";
-      form.querySelector("span").textContent = "Uploading…";
+      label.textContent = "Uploading…";
       const data = new FormData();
       [...list].forEach((file) => data.append("files", file));
       try {
         const answer = await send(form.getAttribute("action"), data);
-        if (!answer.ok) throw new Error(answer.text);
-        location.assign(location.pathname);
+        if (answer.ok) return location.assign(location.pathname);
+        pushToast(answer);
       } catch {
         broken();
-        delete form.dataset.busy;
-        form.querySelector("span").textContent = "Drop files here, or click to choose them";
       }
+      delete form.dataset.busy;
+      files.value = "";
+      label.textContent = invitation;
     };
     files.addEventListener("change", () => upload(files.files));
     const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
@@ -413,12 +424,5 @@
     const typing = event.target.closest("input, textarea, select, [contenteditable]");
     if (event.key !== "c" || typing || palette.open || event.metaKey || event.ctrlKey || event.altKey) return;
     location.href = document.body.dataset.writeUrl;
-  });
-
-  // Dates that start as now
-  document.querySelectorAll("input[data-default-now]").forEach((field) => {
-    if (field.value) return;
-    const now = new Date();
-    field.value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   });
 })();

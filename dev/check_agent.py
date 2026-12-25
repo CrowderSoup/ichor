@@ -126,6 +126,10 @@ check("changed", up["tags"] == ["slow-food", "winter"] and "category, content" i
 check("tags cleared by name", call("update_post", id=new["id"], delete=["category"])["tags"] == [])
 for words, bad in ((("Nothing to change",), {}), (("isn't supported",), {"replace": {"slug": ["x"]}}), (("must be a list",), {"replace": {"content": "x"}}), (("only be replaced",), {"add": {"post-status": ["draft"]}}), (("check-in",), {"replace": {"location": ["geo:1,2"]}}), (("one of: draft, published",), {"replace": {"post-status": ["live"]}})):
     refused("a change that can't be", "update_post", *words, id=new["id"], **bad)
+for op in ("add", "delete"):
+    refused(f"nothing to {op} there", "update_post", "only works on category and photo", id=new["id"], **{op: {"content": ["x"]}})
+refused("nor by name", "update_post", "only works on category and photo", id=new["id"], delete=["content"])
+refused("a place that is none", "update_post", "geo:", id=place["id"], replace={"location": ["Denver"]})
 check("a draft token edits a draft", isinstance(call("update_post", "draft", id=new["id"], replace={"name": ["Bone broth, again"]}), dict))
 refused("but not a live post", "update_post", "isn't a draft", scopes="draft", id=like["id"], replace={"content": ["x"]})
 refused("nor publishes", "update_post", "`create` scope", scopes="draft", id=new["id"], replace={"post-status": ["published"]})
@@ -137,7 +141,9 @@ check("a draft again", call("unpublish_post", id=new["id"])["status"] == "draft"
 refused("it is one already", "unpublish_post", "already a draft", id=new["id"])
 check("put off", call("publish_post", id=new["id"], at="2098-01-01T00:00:00-07:00")["published"] == "2098-01-01T07:00:00+00:00")
 refused("no time", "publish_post", "ISO 8601", id=new["id"], at="soon")
-call("publish_post", id=new["id"], at="2026-12-01")
+call("publish_post", id=new["id"], at="2026-12-02")
+check("another date is said", "now has the date" in call("publish_post", id=new["id"], at="2026-12-01")["message"])
+check("and written down", "now has the date" in one("SELECT message FROM agent_log ORDER BY id DESC LIMIT 1")["message"])
 check("a day alone is the site's midnight", call("get_post", id=new["id"])["published"].startswith("2026-12-01T"))
 
 history = call("list_revisions", id=new["id"])["revisions"]
@@ -323,8 +329,9 @@ ask = lambda name, scopes=ALL, /, **a: rpc("prompts/get", {"name": name, "argume
 text = ask("new-post-from-notes", notes="Bones, water.")["result"]["messages"][0]["content"]["text"]
 check("notes, after recent articles", text.endswith("Bones, water.") and "recent published article(s)" in text and "Title: " in text and "\n    " not in text, text)
 db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES ('A recent thing', 'recent-thing', 'note', 'Words.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'))")
+db.execute("INSERT INTO posts (title, slug, kind, content, published_on, project_id) VALUES ('Hidden thing', 'hidden-thing', 'release', 'Shh.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'), 2)")
 text = ask("weekly-recap")["result"]["messages"][0]["content"]["text"]
-check("a recap", "A recent thing (note, published)" in text and "Strava" in text, text)
+check("a recap", "A recent thing (note, published)" in text and "Hidden thing" not in text and "Strava" in text, text)
 text = ask("design-a-theme", vibe="dark\n marrow")["result"]["messages"][0]["content"]["text"]
 check("a theme", text.endswith("Vibe: dark marrow") and "ichor-default" in text, text)
 for name, a, words in (("new-post-from-notes", {}, "notes is required"), ("nope", {}, "Unknown prompt"), ("weekly-recap", {"x": "y"}, "not a known argument")):

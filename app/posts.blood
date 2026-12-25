@@ -253,21 +253,21 @@ priv fn interaction_kind(kind: str) -> Option<(str, str)> {
     }
 }
 
-/// The slug in a URL of this site, or "".
-priv fn local_slug(url: str, origin: str) -> str {
-    let path = url.clone()
-    if url.contains("://") {
-        if origin_of(url) != origin { return "" }
-        path = dtl.sub(url, origin.len(), url.len())
-    }
-    for mark in ["?", "#"] { if (try path.find(mark)).ok() is .Some(i) { path = dtl.sub(path, 0, i) } }
-    let parts = path.split("/")
-    let i = parts.len()
-    while i > 0 {
-        i -= 1
-        if parts[i].len() > 0 { return parts[i].clone() }
-    }
-    ""
+/// The slug in the address of a post, or "". Whose site it is on is for the caller to look at.
+pub fn slug_in(url: str) -> str {
+    let path = html.split_url(url).path
+    if !path.starts_with("/blog/post/") { return "" }
+    let slug = dtl.sub(path, 11, path.len())
+    if slug.ends_with("/") { slug = dtl.sub(slug, 0, slug.len() - 1) }
+    if slug.contains("/") { "" } else { artery.url_decode(slug, false) }
+}
+
+/// The same, of a post on this site. An address without a site is one here.
+priv fn local_slug(url: str, origin: str) -> str { if url.contains("://") && origin_of(url) != origin { "" } else { slug_in(url) } }
+
+test "only a post's address has its slug" {
+    for x in ["https://a.example/blog/post/hello/", "https://a.example/blog/post/hello?x=1#y", "/blog/post/hello"] { assert local_slug(x, "https://a.example") == "hello" }
+    for x in ["https://b.example/blog/post/hello/", "https://a.example/projects/hello/", "https://a.example/blog/post/hello/comment/", "https://a.example/blog/post/", ""] { assert local_slug(x, "https://a.example") == "" }
 }
 
 /// Sets `post.interaction` on likes, replies and such, with details of posts of this site.

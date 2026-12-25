@@ -181,9 +181,8 @@ pub fn strava_import(req: artery.Request) -> artery.Response needs { Db, Files, 
     let path: str = "/athlete/activities?page=$page&per_page=30"
     for name in ["after", "before"] {
         let day = c.param(name)
-        let at = if day.len() == 10 { dtl.DateTime.parse(day) } else { Option<dtl.DateTime>.None }
-        if at is .Some(when) { path.push("&$name=${when.seconds()}") }
-        c.set_text(name, if at.is_some() { day } else { "" })
+        if is_day(day) { path.push("&$name=${seconds_of(moment(c.r.heap, day_in(day), 0))}") }
+        c.set_text(name, if is_day(day) { day } else { "" })
     }
     let list: Vec<dtl.Value> = []
     match ask_strava(a, mut c.r.heap, path)? {
@@ -249,9 +248,9 @@ pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.Re
 
 // --- Jobs ------------------------------------------------------------------------------------------------------
 
-/// Has Strava asked for new activities, if that was an hour ago. It is there for what the webhook missed.
+/// Has Strava asked for new activities, if that was an hour ago, whether or not it went well. It is there for what the webhook missed.
 priv fn strava_when_due() needs { Db } fails { artery.BindingError } {
-    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', $NOW FROM accounts WHERE network = 'strava' AND auto_post = 1 AND COALESCE(checked_at, '') < ${in_minutes(-60)}", [])?
+    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', $NOW FROM accounts WHERE network = 'strava' AND auto_post = 1 AND COALESCE(checked_at, '') < ${in_minutes(-60)} AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'strava' AND last_error <> '' AND last_error_at > ${in_minutes(-60)})", [])?
 }
 
 priv fn strava_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {

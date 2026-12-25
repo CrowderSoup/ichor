@@ -40,11 +40,9 @@ priv fn set_aside(source: str, mut kept: Vec<str>) -> str {
         let line: str = dtl.sub(source, at, end).trim()
         let next = std.num.min(end + 1, source.len())
         if fence.len() > 0 {
-            if line.starts_with(fence) { fence = "" }
-        } else if line.starts_with("```") {
-            fence = "```"
-        } else if line.starts_with("~~~") {
-            fence = "~~~"
+            if closes_fence(line, fence) { fence = "" }
+        } else if fence_of(line).len() > 0 {
+            fence = fence_of(line)
         } else if fresh && line.contains("|") && !source[at..end].starts_with("    ") && !source[at..end].starts_with("\t") {
             if table_at(source, at) is .Some(found) {
                 out.push(source[start..at])

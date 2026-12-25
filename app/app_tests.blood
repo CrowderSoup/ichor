@@ -113,6 +113,8 @@ test "raw HTML goes on past blank lines, to its closing tag" {
     assert markdown("*a*\n\n$raw\n\n*b*") == "<p><em>a</em></p>\n$raw\n<p><em>b</em></p>"
     // Not in code, and not when it is never closed.
     assert markdown("```\n<div>\n\n</div>\n```") == "<pre><code>&lt;div&gt;\n\n&lt;/div&gt;\n</code></pre>"
+    assert markdown("````\n```html\n<div>\n\nx\n</div>\n```\n````") == "<pre><code>```html\n&lt;div&gt;\n\nx\n&lt;/div&gt;\n```\n</code></pre>"
+    assert markdown("```x```\n\n| a |\n| - |\n| b |").contains("<table>")
     assert markdown("<div>\n\n*x*") == "<div>\n<p><em>x</em></p>"
 }
 

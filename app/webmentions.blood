@@ -61,7 +61,7 @@ pub fn mentioned(content: str, about: Vec<(str, str)>) -> Vec<(str, str)> {
         let end = at
         while end < content.len() {
             let b = content.byte(end)
-            if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == ')' { break }
+            if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == ')' || b == '<' || b == '>' || b == '"' { break }
             end += 1
         }
         let url: str = dtl.sub(content, at, end)
@@ -120,8 +120,7 @@ priv fn deliver(to: str, fields: Vec<(str, str)>) -> (str, str) needs { artery.F
     if r.problem.len() > 0 { return ("timed_out", r.problem) }
     match r.status {
         202 => ("pending", ""),
-        200 | 201 => ("accepted", ""),
-        _ => ("rejected", "Unexpected status ${r.status}"),
+        _ => if r.status >= 200 && r.status < 300 { ("accepted", "") } else { ("rejected", "Unexpected status ${r.status}") },
     }
 }
 
@@ -146,7 +145,10 @@ priv fn target_of(req: artery.Request, target: str) -> Result<Option<i64>, str> 
     .Err("Target path is not recognized")
 }
 
-/// Takes in a mention, to be checked. A repeated one is checked again.
+/// Still to be checked. One that is shown already stays so meanwhile.
+const TO_CHECK: str = "incoming = 1 AND status IN ('pending', 'accepted') AND next_try_at IS NOT NULL AND $NOT_GIVEN_UP"
+
+/// Takes in a mention, to be checked. A repeated one is checked again, except when the owner turned it down: nobody else can undo that.
 pub fn take_in(req: artery.Request, source: str, target: str, kind: str) -> Option<str> needs { Db } fails { artery.BindingError } {
     if source.len() == 0 || target.len() == 0 { return .Some("Missing source or target") }
     if source.len() > 2000 || target.len() > 2000 || !html.is_web(source) { return .Some("Source is not a web address") }
@@ -156,13 +158,13 @@ pub fn take_in(req: artery.Request, source: str, target: str, kind: str) -> Opti
             // Anyone can send these, and each has this site ask another one for a page.
             let u = html.split_url(source)
             let start = "${u.scheme}://${u.netloc}/"
-            let waiting = Db.query("SELECT COUNT(*) AS n, COALESCE(SUM(substr(source, 1, length(?1)) = ?1), 0) AS its FROM webmentions WHERE incoming = 1 AND status = 'pending' AND next_try_at IS NOT NULL AND $NOT_GIVEN_UP AND NOT (source = ?2 AND target = ?3)", [text(start), text(source), text(target)])?[0]
+            let waiting = Db.query("SELECT COUNT(*) AS n, COALESCE(SUM(substr(source, 1, length(?1)) = ?1), 0) AS its FROM webmentions WHERE $TO_CHECK AND NOT (source = ?2 AND target = ?3)", [text(start), text(source), text(target)])?[0]
             if waiting.int("n") >= 500 || waiting.int("its") >= 20 { return .Some("Too many mentions are waiting to be checked. Try again later") }
             let known = kind == "mention" || kind == "reply" || kind == "repost" || kind == "like" || kind == "bookmark"
             // An outgoing mention with the same addresses would be this site's own, so it is left alone.
             let _ = Db.run("""
                 INSERT INTO webmentions (source, target, kind, status, incoming, post_id, created_at, updated_at, next_try_at) VALUES (?, ?, ?, 'pending', 1, ?, $NOW, $NOW, $NOW)
-                ON CONFLICT (source, target) DO UPDATE SET kind = excluded.kind, status = 'pending', post_id = excluded.post_id, error = '', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE incoming = 1
+                ON CONFLICT (source, target) DO UPDATE SET kind = excluded.kind, status = iif(status = 'accepted', status, 'pending'), post_id = excluded.post_id, error = '', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE incoming = 1 AND NOT (status = 'rejected' AND error = '')
                 """, [text(source), text(target), text(if known { kind } else { "mention" }), if id is .Some(n) { int(n) } else { artery.Value.Null }])?
             .None
         }
@@ -189,8 +191,9 @@ priv fn bare(url: str) -> str {
 /// Checks that the source of a mention links here. One from a trusted site is then shown, and
 /// others wait for the owner.
 pub fn check_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
-    let .Some(row) = take("webmentions", "id", "incoming = 1 AND status = 'pending' AND $NOT_GIVEN_UP")? else { return false }
+    let .Some(row) = take("webmentions", "id", TO_CHECK)? else { return false }
     let id = row.int("id")
+    let was = row.text("status")
     let source = row.text("source")
     let page = get_page(source)
     let why: str = ""
@@ -202,12 +205,12 @@ pub fn check_one() -> bool needs { Db, artery.Fetch } fails { artery.BindingErro
     } else if !page.content_type.contains("html") { why = "Source is not HTML" }
     else if !links_to(page, row.text("target")) { why = "Source does not link to target" }
     if later {
-        let _ = Db.run("UPDATE webmentions SET error = ?, next_try_at = ${if row.int("tries") < MOST_TRIES { in_minutes(1) } else { "NULL" }} WHERE id = ? AND status = 'pending'", [text(why), int(id)])?
+        let _ = Db.run("UPDATE webmentions SET error = ?, next_try_at = ${if row.int("tries") < MOST_TRIES { in_minutes(1) } else { "NULL" }} WHERE id = ? AND status = ?", [text(why), int(id), text(was)])?
         return true
     }
-    let status: str = if why.len() > 0 { "rejected" } else if is_trusted(host_of(source))? { "accepted" } else { "pending" }
+    let status: str = if why.len() > 0 { "rejected" } else if was == "accepted" || is_trusted(host_of(source))? { "accepted" } else { "pending" }
     // If the owner decided in the meantime, that stands.
-    let _ = Db.run("UPDATE webmentions SET status = ?, error = ?, updated_at = $NOW, next_try_at = NULL WHERE id = ? AND status = 'pending'", [text(status), text(why), int(id)])?
+    let _ = Db.run("UPDATE webmentions SET status = ?, error = ?, updated_at = $NOW, next_try_at = NULL WHERE id = ? AND status = ?", [text(status), text(why), int(id), text(was)])?
     if why.len() == 0 { remember(source, page)? }
     true
 }

@@ -407,6 +407,7 @@ pub fn writer(req: artery.Request, slug: str) -> Option<artery.Response> needs {
     let wanted: str = f.of("slug").trim()
     if wanted.len() > 0 && f.of("slug_follows") == "1" { d.want_slug(wanted)? } else if wanted.len() > 0 && wanted != d.text("slug") {
         let why = slug_problem(wanted)
+        if POST_SCREENS.to_vec().contains(wanted) { why = "That address is taken by the admin. Choose another." }
         if why.len() == 0 && Db.query("SELECT 1 AS n FROM posts WHERE slug = ? AND id <> ?", [text(wanted), int(d.id)])?.len() > 0 { why = "Another post has that address." }
         if why.len() > 0 { f.bad("slug", why) } else { d.put("slug", wanted) }
     }
@@ -749,10 +750,7 @@ priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { artery.B
     if base.len() == 0 || base == "new" { base = "page" }
     let taken: Vec<str> = []
     for row in Db.query("SELECT slug FROM pages WHERE id <> ?", [int(id)])? { taken.push(row.text("slug")) }
-    if !taken.contains(base) { return base }
-    let n: i64 = 2
-    while taken.contains("$base-$n") { n += 1 }
-    "$base-$n"
+    untaken(base, taken)
 }
 
 priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {

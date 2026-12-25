@@ -147,6 +147,8 @@ check("one opens in the form", 'value="/gone/"' in get(f"{REDIRECTS}{pk}/"))
 send(f"{REDIRECTS}{pk}/", 200, {**good, "to_path": "/new/", "redirect_type": "temporary"})
 check("and can change", http_("/gone/")[0] == 307 and http_("/gone/")[2]["Location"] == "/new/")
 undo = send(f"{REDIRECTS}{pk}/remove/", 200, {})["undo"]
+send(REDIRECTS, 200, {**good, "from_path": "/café/"})
+check("one from letters that aren't ASCII", http_("/caf%C3%A9/")[0] == 301)
 check("or go", http_("/gone/")[0] == 404)
 send(undo["url"], 200, undo["fields"])
 check("and come back as it was", http_("/gone/")[0] == 307)

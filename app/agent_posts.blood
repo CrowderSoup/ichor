@@ -3,6 +3,8 @@
 namespace ichor
 
 const CHANGEABLE: [str; 6] = ["content", "name", "category", "location", "photo", "post-status"]
+/// Those that hold several values, which can come and go one by one. A post always has the others.
+const LISTS: [str; 2] = ["category", "photo"]
 
 /// A post as other tools' results name it, before `iso` and the links.
 const TOOL_POST: str = """
@@ -78,15 +80,6 @@ pub fn post_row(who: Caller, row: artery.Row) -> Obj {
     let s = row.text("status")
     if s == "draft" || s == "scheduled" { o.text("preview_url", "${post_link(who, row.text("slug"))}?preview=${seal(who.secret, "post:${row.int("id")}", who.now + 7 * 86400)}") }
     o
-}
-
-/// The slug of a post on this site from its address, or "".
-priv fn slug_in(url: str) -> str {
-    let path = html.split_url(url).path
-    if !path.starts_with("/blog/post/") { return "" }
-    let rest = dtl.sub(path, 11, path.len())
-    if rest.ends_with("/") { rest = dtl.sub(rest, 0, rest.len() - 1) }
-    if rest.contains("/") { "" } else { artery.url_decode(rest, false) }
 }
 
 /// The post with an id, or with 0 for that the one at an address on this site.
@@ -275,8 +268,10 @@ priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.Bin
         if given is .Dict(id) {
             for prop in who.h.dicts[id].keys() {
                 if !CHANGEABLE.to_vec().contains(prop) { fail Refused { message: "$op.$prop isn't supported. Properties: ${std.text.join(CHANGEABLE.to_vec(), ", ")}." } }
-                if !(who.h.get(given, prop) is .Some(.List(_))) { fail Refused { message: "$op.$prop must be a list, e.g. [\"value\"]." } }
                 if prop == "post-status" && op != "replace" { fail Refused { message: "post-status can only be replaced. Or use publish_post / unpublish_post." } }
+                if op != "replace" && !LISTS.to_vec().contains(prop) { fail Refused { message: "$op only works on ${std.text.join(LISTS.to_vec(), " and ")}. Use replace for $prop." } }
+                if !(who.h.get(given, prop) is .Some(.List(_))) { fail Refused { message: "$op.$prop must be a list, e.g. [\"value\"]." } }
+                if prop == "location" && read_geo(who.h.str_of(who.h.at(who.h.get(given, prop) ?? dtl.Value.None, 0))).is_none() { fail Refused { message: "replace.location must be a geo: URI like [\"geo:39.7392,-104.9903\"]." } }
                 if !names.contains(prop) { names.push(prop.clone()) }
             }
             let one = who.h.list([given])
@@ -284,7 +279,7 @@ priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.Bin
         } else {
             for i in 0..who.h.list_len(given) {
                 let prop = who.h.str_of(who.h.at(given, i))
-                if !CHANGEABLE.to_vec().contains(prop) || prop == "post-status" { fail Refused { message: "delete.$prop isn't supported. Properties: ${std.text.join(CHANGEABLE.to_vec(), ", ")}." } }
+                if !LISTS.to_vec().contains(prop) { fail Refused { message: "delete only works on ${std.text.join(LISTS.to_vec(), " and ")}." } }
                 if !names.contains(prop) { names.push(prop) }
             }
             who.h.set(said, op, given)
@@ -334,7 +329,8 @@ priv fn tool_publish_post(req: artery.Request, who: Caller) -> str needs { Db, F
     if now.0.text("status") == "scheduled" {
         o.text("message", "Scheduled for ${now.0.text("published_on").replace(".000+", "+")}. Nothing is sent until then.")
         o.raw("on_go_live", effects)
-    } else if before == "published" { o.text("message", "It was already live. New links in it get their webmentions; nothing else changed.") }
+    } else if before == "published" && at.len() > 0 { o.text("message", "It was already live, and now has the date you gave.") }
+    else if before == "published" { o.text("message", "It was already live. New links in it get their webmentions; nothing else changed.") }
     else if went { o.text("message", "Published again. It went live before, so only sites it hasn't told get a webmention.") }
     else {
         o.text("message", "Published.")

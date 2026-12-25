@@ -19,7 +19,8 @@ pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Fil
 
 /// A page with a banner at its top, kept out of caches, search engines and referrers.
 priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
-    let small = body.lower()
+    // Only ASCII, so that places in it are places in the page.
+    let small = std.text.ascii_lower_str(body)
     let at: u64 = 0
     if (try small.find("<body")).ok() is .Some(i) { at = ((try small.find_from(">", i)).ok() ?? i) + 1 }
     let res = html(status, "${dtl.sub(body, 0, at)}$banner${dtl.sub(body, at, body.len())}")
@@ -143,7 +144,7 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     let number = page_number(c, last)
     let params: Vec<artery.Value> = l.1.clone()
     params.push(int((number - 1) * 10))
-    let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC LIMIT 10 OFFSET ?", params)?
+    let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 10 OFFSET ?", params)?
     attach_interactions(mut c, found)?
     ask_about(mut c, found)?
     let has_activity = false
@@ -478,7 +479,7 @@ pub fn feed(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.Bi
     }
     if !known { kinds = if c.param("all") == "1" { visible } else { main_kinds(c) } }
     let l = listing(kinds, c.filter_values("tag"))
-    let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC LIMIT 50", l.1)?
+    let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 50", l.1)?
     attach_interactions(mut c, found)?
     let title: str = dtl.escape_xml("${c.setting("title")} posts")
     let self_url: str = dtl.escape_xml("${c.origin}${c.path}${c.query}")

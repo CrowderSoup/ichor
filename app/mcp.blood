@@ -141,9 +141,12 @@ priv fn outcome_of(answer: str) -> (str, str) {
         let v = from_json(mut h, answer)
         return ("error", text_at(h, h.get(v, "error") ?? dtl.Value.None, "message"))
     }
-    // The message comes first in what a tool gives, which can be long.
+    // The message mostly comes first in what a tool gives, which can be long.
     let start: str = "\"structuredContent\":{\"message\":"
-    let .Some(at) = (try answer.rfind(start)).ok() else { return ("ok", "") }
+    let .Some(at) = (try answer.rfind(start)).ok() else {
+        let v = from_json(mut h, answer)
+        return ("ok", text_at(h, h.get(h.get(v, "result") ?? dtl.Value.None, "structuredContent") ?? dtl.Value.None, "message"))
+    }
     let from = at + start.len()
     let end = from + 1
     while end < answer.len() && answer.byte(end) != '"' { end += if answer.byte(end) == '\\' { 2 } else { 1 } }

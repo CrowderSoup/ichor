@@ -154,7 +154,8 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
 
     let c = open_site(req)?
-    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path = ? LIMIT 1", [text(path)])?
+    // Whoever makes one writes the letters, and a browser sends their bytes.
+    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(artery.url_decode(path, false))])?
     let theme_has = false
     for name in THEME_PAGES { if path == "/$name/" && c.is_on(name) { theme_has = true } }
     if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }

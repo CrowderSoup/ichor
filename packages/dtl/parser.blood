@@ -71,6 +71,8 @@ priv struct Parser {
     at: u64 = 0
     depth: u64 = 0
     ids: u64 = 0
+    /// The {% cycle %} that was written last.
+    last_cycle: Option<u64> = .None
     cycle_names: Vec<str> = []
     cycle_ids: Vec<u64> = []
     cycle_values: Vec<Vec<Expr>> = []
@@ -367,6 +369,7 @@ priv fn tag(mut p: Parser, given: Vec<str>, line: u64, mut out: Vec<Node>) fails
             if silent { words.truncate(n - 1) }
             let save = save_name(mut words)
             let id = next_id(mut p)
+            p.last_cycle = .Some(id)
             let values = exprs(words, 1, words.len(), line)?
             if save.len() > 0 {
                 p.cycle_names.push(save.clone())
@@ -379,7 +382,10 @@ priv fn tag(mut p: Parser, given: Vec<str>, line: u64, mut out: Vec<Node>) fails
         "resetcycle" => {
             if n > 2 { fail syntax("resetcycle tag accepts at most one argument.", line) }
             if p.cycle_ids.len() == 0 && n == 2 { fail syntax("Named cycle '${words[1]}' does not exist.", line) }
-            if n == 1 { out.push(Node.ResetCycle(p.ids)) } else {
+            if n == 1 {
+                let .Some(id) = p.last_cycle else { fail syntax("No cycles in template.", line) }
+                out.push(Node.ResetCycle(id))
+            } else {
                 for i in 0..p.cycle_names.len() {
                     if p.cycle_names[i] == words[1] {
                         out.push(Node.ResetCycle(p.cycle_ids[i]))
