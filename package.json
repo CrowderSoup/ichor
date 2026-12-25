@@ -14,6 +14,7 @@
 		"online": "node tools/online.mjs",
 		"pretest": "node tools/packages.mjs",
 		"test": "blood test app && blood test packages/dtl && blood test packages/html && blood test packages/photo && node --test dev/*.test.mjs",
+		"check": "node dev/check_all.mjs",
 		"embed": "python3 tools/embed.py",
 		"dev:db": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local && cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local --dir dev/seed --table dev_seeds",
 		"owner-key": "node tools/owner_key.mjs",
