@@ -188,7 +188,7 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 	const files = env.FILES;
 	const FILES = {
 		async get(key, options) {
-			// What the app made of a theme's templates (app/theme.blood). It never leaves this machine's memory.
+			// What the app made of a theme's templates (app/themes/theme.blood). It never leaves this machine's memory.
 			if (key.startsWith(COMPILED)) {
 				const made = compiled.get(key);
 				if (made) keep(compiled, key, made, MOST_COMPILED);
