@@ -16,6 +16,7 @@
 		"test": "blood test app && blood test packages/dtl && blood test packages/html && blood test packages/photo && node --test dev/*.test.mjs",
 		"check": "node dev/check_all.mjs",
 		"embed": "python3 tools/embed.py",
+		"editor": "node tools/editor.mjs",
 		"dev:db": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local && cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local --dir dev/seed --table dev_seeds",
 		"owner-key": "node tools/owner_key.mjs",
 		"time-zone": "node tools/time_zone.mjs",
@@ -28,8 +29,18 @@
 		"layer": "ichor.App.Live"
 	},
 	"devDependencies": {
+		"@codemirror/autocomplete": "6.20.4",
+		"@codemirror/commands": "6.11.1",
+		"@codemirror/lang-markdown": "6.5.2",
+		"@codemirror/language": "6.13.1",
+		"@codemirror/search": "6.7.3",
+		"@codemirror/state": "6.7.6",
+		"@codemirror/view": "6.43.15",
+		"@lezer/common": "1.5.7",
+		"@lezer/markdown": "1.8.1",
 		"artery-workers": "^0.1.0",
 		"cf": "^1.4.0",
+		"esbuild": "0.28.2",
 		"wrangler": "^4.177.0"
 	}
 }

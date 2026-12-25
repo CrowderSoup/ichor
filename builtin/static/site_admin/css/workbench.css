@@ -301,13 +301,144 @@ body:has(.wb-savebar:not([hidden])) .wb-toasts { bottom: 84px; }
 .wb-sheet > * + * { margin-top: 18px; }
 :is(.wb-title, .wb-body) textarea { display: block; width: 100%; border: 0; background: none; padding: 0; field-sizing: content; resize: none; overflow: hidden; box-shadow: none; outline: none; }
 .wb-title textarea { font: 700 40px/1.12 var(--wb-display); letter-spacing: -0.035em; }
-.wb-body textarea { min-height: 460px; font: 18px/1.7 var(--wb-body); }
-.wb-body textarea.wb-over { outline: 2px dashed var(--wb-ember); outline-offset: 8px; border-radius: 4px; }
-.wb-short .wb-body textarea { min-height: 180px; }
+.wb-body > textarea { min-height: 460px; font: 18px/1.7 var(--wb-body); }
+.wb-short .wb-body > textarea { min-height: 180px; }
 .wb-short .wb-title textarea { font-size: 28px; }
-.wb-tools { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -8px; }
-.wb-tools button { min-width: 30px; border: 0; border-radius: 8px; background: none; padding: 3px 8px; color: var(--admin-muted); font: 13px/1.7 var(--wb-mono); cursor: pointer; }
+.wb-tools { position: sticky; top: var(--top, 0px); z-index: 9; display: flex; align-items: center; gap: 2px; margin-inline: -8px; border-bottom: 1px solid var(--admin-border); background: var(--admin-bg); padding: 6px 0; }
+.wb-tools button { flex-shrink: 0; min-width: 30px; border: 0; border-radius: 8px; background: none; padding: 3px 8px; color: var(--admin-muted); font: 13px/1.7 var(--wb-mono); white-space: nowrap; cursor: pointer; }
 .wb-tools button:hover { background: var(--admin-sunk); color: var(--admin-ink); }
+.wb-tools button[aria-pressed="true"] { background: var(--wb-hot-soft); color: var(--admin-accent); }
+.wb-tools .wb-undescribed { background: var(--wb-hot-soft); color: var(--admin-accent); }
+.wb-tools-line { width: 1px; height: 18px; flex-shrink: 0; margin: 0 5px; background: var(--admin-border); }
+.wb-count-words { padding: 0 8px; color: var(--admin-muted); font: 12px/1.7 var(--wb-mono); white-space: nowrap; }
+
+/* The text while it is written (editor/). Three classes, because CodeMirror's own styles have two. */
+.wb-text { cursor: text; }
+.wb-text textarea { min-height: 0; }
+.wb-text .cm-editor { font: 18px/1.7 var(--wb-body); }
+.wb-text .cm-editor.cm-focused { outline: none; }
+.wb-text .cm-editor .cm-scroller { position: relative; overflow: visible; font: inherit; line-height: inherit; }
+.wb-text .cm-editor .cm-content { min-height: 460px; min-width: 0; padding: 0; caret-color: var(--wb-ember); }
+.wb-short .wb-text .cm-editor .cm-content { min-height: 180px; }
+.wb-text .cm-editor .cm-line { position: relative; min-height: 1lh; padding: 0; }
+.wb-text .cm-editor :is(.cm-cursor, .cm-dropCursor) { border-left: 2px solid var(--wb-ember); margin-left: -1px; }
+.wb-text .cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground.cm-selectionBackground { background: color-mix(in srgb, var(--wb-hot) 34%, transparent); }
+.wb-text .cm-editor .cm-placeholder { color: var(--admin-muted); }
+.wb-text .cm-strong { font-weight: 700; }
+.wb-text .cm-em { font-style: italic; }
+.wb-text .cm-code { border-radius: 5px; background: var(--admin-sunk); padding: 1px 4px; font: 0.86em var(--wb-mono); }
+.wb-text .cm-link { text-decoration: underline 1.5px var(--wb-ember); text-underline-offset: 3px; }
+.wb-text .cm-mark { color: var(--admin-muted); font-weight: 400; font-style: normal; text-decoration: none; opacity: 0.75; }
+.wb-text .cm-tag { color: var(--admin-muted); font: 0.8em var(--wb-mono); }
+.wb-text .cm-editor .cm-heading { font-family: var(--wb-display); font-weight: 700; line-height: 1.25; letter-spacing: -0.025em; }
+.wb-text .cm-editor .cm-h1 { font-size: 32px; }
+.wb-text .cm-editor .cm-h2 { font-size: 27px; }
+.wb-text .cm-editor .cm-h3 { font-size: 22px; }
+.wb-text .cm-editor :is(.cm-h4, .cm-h5, .cm-h6) { font-size: 19px; }
+/* Beside the text, which stays where it is when they come and go */
+.wb-text .cm-hang { position: absolute; right: 100%; font: 14px/2.3 var(--wb-mono); letter-spacing: 0; white-space: pre; }
+.wb-text .cm-editor :is(.cm-item, .cm-item-more) { margin-left: calc(var(--depth) * 1.5em); }
+.wb-text .cm-editor .cm-item { text-indent: -1.5em; }
+.wb-text .cm-item > * { text-indent: 0; }
+.wb-text .cm-bullet { display: inline-block; width: 1.5em; color: var(--wb-ember); text-indent: 0; }
+.wb-text .cm-number { font: 0.8em var(--wb-mono); width: calc(1.5em / 0.8); }
+.wb-text .cm-prefix { display: inline-flex; justify-content: flex-end; width: 1.5em; white-space: pre; }
+.wb-text .cm-editor .cm-quote { border-left: 3px solid var(--wb-ember); padding-left: 16px; color: var(--admin-muted); }
+.wb-text .cm-editor .cm-quote-deep { padding-left: 34px; }
+.wb-text .cm-editor .cm-code-line { background: var(--admin-sunk); padding: 0 16px; font: 14px/1.65 var(--wb-mono); }
+.wb-text .cm-editor .cm-code-line.cm-first { border-radius: 10px 10px 0 0; padding-top: 4px; }
+.wb-text .cm-editor .cm-code-line.cm-last { border-radius: 0 0 10px 10px; padding-bottom: 4px; }
+.wb-text .cm-editor .cm-code-line.cm-first.cm-last { border-radius: 10px; }
+.wb-text .cm-label { color: var(--admin-muted); font-size: 12px; }
+.wb-text .cm-editor .cm-html { color: var(--admin-muted); font: 14px/1.65 var(--wb-mono); }
+.wb-text .cm-rule { display: inline-block; width: 100%; height: 2px; background: var(--admin-border); vertical-align: middle; }
+.wb-text .cm-editor.cm-source { font: 15px/1.7 var(--wb-mono); }
+.wb-text .cm-plus { position: absolute; top: 50%; right: calc(100% + 10px); display: grid; place-items: center; width: 26px; height: 26px; transform: translateY(-50%); border: 1px solid var(--admin-border); border-radius: 50%; color: var(--admin-muted); font: 17px/1 var(--wb-display); cursor: pointer; }
+.wb-text .cm-plus:hover { border-color: var(--wb-ember); color: var(--admin-accent); }
+.wb-text .cm-drop-line { position: absolute; left: 0; right: 0; z-index: 5; height: 3px; margin-top: -1px; border-radius: 3px; background: var(--wb-ember); pointer-events: none; }
+.wb-text .cm-inline-picture { display: inline-block; max-height: 260px; width: auto; border-radius: 6px; vertical-align: middle; }
+
+.wb-text .cm-picture { padding: 6px 0; cursor: default; }
+.wb-text .cm-frame { position: relative; width: fit-content; max-width: 100%; border-radius: 12px; overflow: hidden; }
+.wb-text .cm-frame img { width: auto; max-width: 100%; height: auto; max-height: 560px; background: var(--admin-sunk); }
+.wb-text .cm-picture.cm-picked .cm-frame, .wb-text .cm-table.cm-picked:not(:focus-within) { outline: 3px solid var(--wb-hot); outline-offset: 2px; }
+.wb-text .cm-frame .cm-acts { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; opacity: 0; }
+.wb-text :is(.cm-frame:hover, .cm-picked .cm-frame, .cm-frame:focus-within) .cm-acts { opacity: 1; }
+.wb-text :is(.cm-acts, .cm-state) button { border: 1px solid var(--admin-border); border-radius: 99px; background: var(--admin-surface); padding: 3px 11px; color: var(--admin-ink); font: 500 12.5px/1.6 var(--wb-display); cursor: pointer; }
+.wb-text :is(.cm-acts, .cm-state) button:hover { border-color: var(--admin-ink); }
+.wb-text .cm-lost { min-width: 260px; background: var(--admin-sunk); padding: 40px 20px; color: var(--admin-muted); font-size: 14px; overflow-wrap: anywhere; }
+.wb-text .cm-alt { display: flex; align-items: flex-start; gap: 9px; margin-top: 7px; cursor: text; }
+.wb-text .cm-alt span { flex-shrink: 0; border-radius: 5px; background: var(--wb-idle-soft); padding: 0 6px; color: var(--admin-muted); font: 500 11px/20px var(--wb-mono); text-transform: uppercase; }
+.wb-text .cm-alt.cm-missing span { background: var(--wb-hot-soft); color: var(--admin-accent); }
+.wb-text .cm-alt textarea { flex: 1; min-width: 0; border: 0; background: none; padding: 0; color: var(--admin-muted); font: 14.5px/20px var(--wb-body); field-sizing: content; resize: none; overflow: hidden; outline: none; }
+.wb-text .cm-alt textarea:focus { color: var(--admin-ink); }
+.wb-text .cm-alt:focus-within span { background: var(--wb-hot); color: #161413; }
+.wb-text .cm-busy .cm-frame img, .wb-text .cm-waiting .cm-frame img { opacity: 0.55; }
+.wb-text .cm-waiting .cm-frame { min-width: min(260px, 100%); }
+.wb-text .cm-state { position: absolute; inset: auto 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; font-size: 13.5px; }
+.wb-text .cm-state progress { width: 100%; height: 5px; accent-color: var(--wb-ember); }
+.wb-text .cm-failed .cm-state { background: var(--wb-bad); color: #161413; }
+
+.wb-text .cm-table { position: relative; padding: 6px 0; border-radius: 10px; font-size: 16px; line-height: 1.5; }
+.wb-text .cm-table-scroll { overflow: auto hidden; }
+.wb-text .cm-table table { min-width: 50%; }
+.wb-text .cm-table :is(td, th) { position: relative; min-width: 70px; border: 1px solid var(--admin-border); padding: 7px 11px; text-align: left; vertical-align: top; cursor: text; }
+.wb-text .cm-table th { background: var(--admin-sunk); font-weight: 600; }
+.wb-text .cm-table :is(td, th) > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wb-text .cm-table .cm-writing { outline: 2px solid var(--wb-ember); outline-offset: -2px; }
+.wb-text .cm-table .cm-writing > div { visibility: hidden; }
+.wb-text .cm-table textarea { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: none; padding: 7px 11px; font: inherit; line-height: inherit; text-align: inherit; white-space: pre-wrap; overflow-wrap: anywhere; resize: none; overflow: hidden; outline: none; }
+.wb-text .cm-table code { border-radius: 5px; background: var(--admin-sunk); padding: 1px 4px; font: 0.86em var(--wb-mono); }
+.wb-text .cm-table img { display: inline-block; max-height: 80px; }
+.wb-text .cm-table .cm-acts { display: none; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.wb-text .cm-table:is(:focus-within, .cm-picked) .cm-acts { display: flex; }
+
+/* Find, at the bottom of the window */
+.wb-text .cm-editor .cm-panels { z-index: 11; border: 0; background: none; color: var(--admin-ink); }
+.wb-text .cm-editor .cm-panel.cm-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 12px; border: 1px solid var(--admin-border); border-radius: 14px; background: var(--admin-surface); padding: 10px 34px 10px 12px; box-shadow: 0 8px 30px #0002; font: 13px var(--wb-body); }
+.wb-text .cm-editor .cm-search :is(input, button, label) { margin: 0; font-size: 13px; }
+.wb-text .cm-editor .cm-search input.cm-textfield { border: 1px solid var(--admin-border); border-radius: 8px; background: var(--admin-bg); padding: 4px 10px; }
+.wb-text .cm-editor .cm-search .cm-button { border: 1px solid var(--admin-border); border-radius: 99px; background: none; padding: 3px 11px; cursor: pointer; }
+.wb-text .cm-editor .cm-search [name="close"] { top: 10px; right: 12px; font-size: 18px; cursor: pointer; }
+.wb-text .cm-editor .cm-searchMatch { background: var(--wb-hot-soft); }
+.wb-text .cm-editor .cm-searchMatch-selected { background: var(--wb-hot); color: #161413; }
+
+/* What floats at the cursor. It is on the page itself, outside of the form. */
+body .cm-tooltip.wb-float { z-index: 60; border: 1px solid var(--admin-border); border-radius: 12px; background: var(--admin-surface); color: var(--admin-ink); box-shadow: 0 10px 34px #0003; font: 14px/1.5 var(--wb-body); overflow: hidden; }
+body .cm-tooltip.cm-bubble { display: flex; gap: 2px; padding: 4px; }
+.cm-bubble button, .cm-link-card button { border: 0; border-radius: 8px; background: none; padding: 4px 9px; color: var(--admin-ink); font: 500 13.5px/1.5 var(--wb-display); cursor: pointer; }
+.cm-bubble button { min-width: 32px; }
+:is(.cm-bubble, .cm-link-card) button:hover { background: var(--admin-sunk); }
+.cm-bubble button[aria-pressed="true"] { background: var(--wb-hot-soft); color: var(--admin-accent); }
+.cm-bubble .cm-do-bold { font-weight: 700; } .cm-bubble .cm-do-italic { font-style: italic; }
+body .cm-tooltip.cm-link-card { display: flex; align-items: center; gap: 2px; margin-top: 6px; padding: 4px 4px 4px 12px; }
+.cm-link-card a { max-width: min(300px, 50vw); margin-right: 6px; overflow: hidden; color: var(--admin-accent); text-overflow: ellipsis; white-space: nowrap; }
+.cm-link-card a:hover { text-decoration: underline; }
+.cm-link-card button { color: var(--admin-muted); }
+body .cm-tooltip.cm-link-ask { width: min(420px, calc(100vw - 24px)); margin-top: 6px; }
+.cm-link-ask input { width: 100%; border: 0; background: none; padding: 11px 14px; font-size: 15px; outline: none; }
+.cm-link-ask .cm-wrong { color: var(--wb-bad); }
+.cm-link-ask ul { border-top: 1px solid var(--admin-border); padding: 5px; }
+.cm-link-ask li button { display: flex; align-items: baseline; gap: 12px; width: 100%; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer; }
+.cm-link-ask li span { margin-left: auto; color: var(--admin-muted); font: 12px var(--wb-mono); }
+.cm-link-ask :is(.cm-chosen button, li button:hover) { background: var(--admin-sunk); }
+body .wb-float.cm-tooltip.cm-tooltip-autocomplete > ul { min-width: 250px; max-height: 340px; padding: 5px; font: 14.5px/1.5 var(--wb-body); }
+body .wb-float.cm-tooltip.cm-tooltip-autocomplete > ul > li { display: flex; align-items: baseline; gap: 16px; border-radius: 8px; padding: 6px 10px; }
+body .wb-float.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--wb-hot-soft); color: var(--admin-ink); }
+body .wb-float .cm-completionDetail { margin-left: auto; color: var(--admin-muted); font: 12px var(--wb-mono); }
+@media (max-width: 860px) {
+  .wb-text .cm-hang { position: static; font: 0.6em var(--wb-mono); }
+  .wb-text .cm-plus { display: none; }
+  .wb-text .cm-editor .cm-content { min-height: 260px; }
+  .wb-tools { overflow-x: auto; scrollbar-width: none; }
+  .wb-tools button { min-width: 40px; min-height: 40px; }
+}
+@media (hover: none) { .wb-text .cm-frame .cm-acts { opacity: 1; } }
+/* A phone: above the keyboard while someone types */
+@media (pointer: coarse) {
+  .wb-tools { overflow-x: auto; scrollbar-width: none; }
+  .wb-tools.wb-typing { position: fixed; inset: auto 0 var(--keyboard, 0px); z-index: 55; margin: 0; border-top: 1px solid var(--admin-border); border-bottom: 0; background: var(--admin-surface); padding: 4px 8px; }
+}
 .wb-tray { display: grid; gap: 20px; align-content: start; min-width: 0; border-left: 1px solid var(--admin-border); background: var(--admin-surface); padding: 20px; }
 .wb-tray > div:not(.wb-material) { display: grid; gap: 8px; }
 .wb-label, .wb-field > span { color: var(--admin-muted); font: 12px/1.5 var(--wb-mono); }
@@ -489,7 +620,7 @@ a.wb-hbar:hover span:first-child { text-decoration: underline; }
   .wb-kinds { order: 9; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
   .wb-sheet { padding: 24px 18px 60px; }
   .wb-title textarea { font-size: 30px; }
-  .wb-body textarea { min-height: 260px; }
+  .wb-body > textarea { min-height: 260px; }
   .wb-photos li { grid-template-columns: 84px minmax(0, 1fr); }
   .wb-filter form, .wb-filter input { width: 100%; }
   .wb-app { display: block; }

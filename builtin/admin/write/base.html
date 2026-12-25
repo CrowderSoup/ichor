@@ -18,4 +18,5 @@
 {% block after %}{% endblock %}
 {{ data|json_script:"writer-data" }}
 {% endblock %}
-{% block body_end %}<script src="{% admin_static 'site_admin/js/editor.js' %}"></script>{% endblock %}
+{% block body_end %}<script src="{% admin_static 'site_admin/js/text.js' %}"></script>
+    <script src="{% admin_static 'site_admin/js/editor.js' %}"></script>{% endblock %}

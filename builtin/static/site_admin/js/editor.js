@@ -1,5 +1,5 @@
 // The writer, for posts and pages. A post nobody can see yet saves itself while you type.
-// Without this script the page is an ordinary form.
+// Without this script the page is an ordinary form. The text itself is written in text.js, which is made from editor/.
 (() => {
   const form = document.getElementById("writer");
   const page = JSON.parse(document.getElementById("writer-data").textContent);
@@ -19,25 +19,14 @@
     box.style.height = "auto";
     box.style.height = `${box.scrollHeight}px`;
   };
-  [title, body].forEach((box) => {
-    fit(box);
-    box.addEventListener("input", () => fit(box));
-  });
+  fit(title);
+  title.addEventListener("input", () => fit(title));
   title.placeholder = "Title";
   title.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    body.focus();
+    text.focus();
   });
-
-  // Put text at the cursor in a way that Ctrl+Z understands
-  const insert = (box, text) => {
-    box.focus();
-    if (!document.execCommand("insertText", false, text)) {
-      box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
-      box.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  };
 
   // Saving
   let edits = 0;
@@ -71,8 +60,9 @@
     box.hidden = !box.children.length;
     if (box.hidden) return;
     const first = Object.keys(errors).map((name) => field(name)).find((input) => input?.focus && input.type !== "hidden");
+    if (first === body) text.focus();
+    else first?.focus({ preventScroll: true });
     box.scrollIntoView({ block: "center" });
-    first?.focus({ preventScroll: true });
   };
 
   // Without a connection, what was written stays on this device. It becomes a draft when the site can be
@@ -203,7 +193,7 @@
   };
 
   form.addEventListener("input", changed);
-  form.addEventListener("change", (event) => event.target.matches("[data-photo-files], [data-inline-images]") || changed());
+  form.addEventListener("change", (event) => event.target.matches("[data-photo-files]") || changed());
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const buttons = [...form.elements].filter((element) => element.type === "submit");
@@ -211,10 +201,16 @@
     document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
     buttons.forEach((button) => (button.disabled = true));
     await uploading;
-    await save({ action: page.isPost ? action : "" });
+    if (text.waiting()) label.textContent = "Uploading…";
+    if (await text.settled()) await save({ action: page.isPost ? action : "" });
+    else {
+      label.textContent = "Not saved yet";
+      toast({ level: "warning", text: "A picture in the text didn't arrive. Try it again or remove it, then save." });
+    }
     if (!leaving) buttons.forEach((button) => (button.disabled = false));
   });
   addEventListener("beforeunload", (event) => {
+    if (!leaving && text.waiting()) event.preventDefault();
     if (!leaving && edits !== savedEdits && edits !== keptEdits && page.status !== "deleted" && !(page.status === "new" && isEmpty())) event.preventDefault();
   });
   document.addEventListener("visibilitychange", () => {
@@ -225,13 +221,9 @@
     if (event.key === "s") {
       event.preventDefault();
       if (page.status === "deleted") return;
-      save(canAutosave() ? { auto: true } : { action: page.isPost ? "save" : "" });
+      if (canAutosave()) save({ auto: true });
+      else form.requestSubmit();
     }
-    if (event.target !== body) return;
-    const format = { b: "bold", i: "italic" }[event.key];
-    if (!format) return;
-    event.preventDefault();
-    formats[format]();
   });
   // Moving it to the trash means leaving, whatever isn't saved.
   document.querySelectorAll("form:not(#writer)").forEach((other) => other.addEventListener("submit", (event) => {
@@ -329,80 +321,67 @@
       drawPhotos();
       showKind();
     });
-  const inline = (list) =>
-    upload(list, (asset) => {
-      const midLine = body.selectionStart && body.value[body.selectionStart - 1] !== "\n";
-      insert(body, `${midLine ? "\n\n" : ""}![](${asset.url})\n`);
-      // Leave the cursor where the description goes.
-      const at = body.value.lastIndexOf(`![](${asset.url})`) + 2;
-      body.setSelectionRange(at, at);
-      toast({ level: "info", text: "Added. Describe it between the brackets." });
-    });
   files.addEventListener("change", () => {
     attach(images(files.files));
     files.value = "";
   });
   const drop = $("[data-drop]");
-  [[drop, attach], [body, (list) => (usesPhotos() ? attach(list) : inline(list))]].forEach(([target, use]) => {
-    target.addEventListener("dragover", (event) => {
-      if (![...event.dataTransfer.types].includes("Files")) return;
-      event.preventDefault();
-      target.classList.add("wb-over");
-    });
-    target.addEventListener("dragleave", () => target.classList.remove("wb-over"));
-    target.addEventListener("drop", (event) => {
-      target.classList.remove("wb-over");
-      const list = images(event.dataTransfer.files);
-      if (!list.length) return;
-      event.preventDefault();
-      use(list);
-    });
+  drop.addEventListener("dragover", (event) => {
+    if (![...event.dataTransfer.types].includes("Files")) return;
+    event.preventDefault();
+    drop.classList.add("wb-over");
   });
-  body.addEventListener("paste", (event) => {
-    const list = images(event.clipboardData.files);
+  drop.addEventListener("dragleave", () => drop.classList.remove("wb-over"));
+  drop.addEventListener("drop", (event) => {
+    drop.classList.remove("wb-over");
+    const list = images(event.dataTransfer.files);
     if (!list.length) return;
     event.preventDefault();
-    if (usesPhotos()) attach(list);
-    else inline(list);
+    attach(list);
   });
 
-  // Formatting
-  const wrap = (mark, empty) => () => {
-    const chosen = body.value.slice(body.selectionStart, body.selectionEnd);
-    insert(body, `${mark}${chosen || empty}${mark}`);
-    if (!chosen) body.setSelectionRange(body.selectionEnd - mark.length - empty.length, body.selectionEnd - mark.length);
+  // The text. A picture there goes up with a request that can say how far it is.
+  const sendPicture = (file, progress) =>
+    new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      const data = new FormData();
+      data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
+      data.set("photo", file);
+      request.open("POST", page.uploadUrl);
+      request.responseType = "json";
+      request.upload.addEventListener("progress", (event) => event.lengthComputable && progress(event.loaded / event.total));
+      request.addEventListener("load", () => (request.status === 200 && request.response?.url ? resolve(request.response) : reject(new Error(request.response?.error || "The upload didn't work."))));
+      request.addEventListener("error", () => reject(new Error("Your site can't be reached.")));
+      request.send(data);
+    });
+  // What the palette finds, by the address that visitors see
+  const PUBLIC = [["/admin/posts/", "/blog/post/"], ["/admin/pages/", "/page/"], ["/admin/projects/", "/projects/"]];
+  const findOwn = async (words) => {
+    const { results } = await (await fetch(`${document.getElementById("admin-palette").dataset.findUrl}?q=${encodeURIComponent(words)}`)).json();
+    return results.map((item) => {
+      const [from, to] = PUBLIC.find(([start]) => item.url.startsWith(start));
+      return { ...item, url: item.url.replace(from, to) };
+    });
   };
-  const prefix = (mark) => () => {
-    const from = body.value.lastIndexOf("\n", body.selectionStart - 1) + 1;
-    const next = body.value.indexOf("\n", body.selectionEnd);
-    const to = next === -1 ? body.value.length : next;
-    const lines = body.value.slice(from, to).split("\n");
-    const on = lines.every((line) => line.startsWith(mark));
-    body.setSelectionRange(from, to);
-    insert(body, lines.map((line) => (on ? line.slice(mark.length) : mark + line)).join("\n"));
-  };
-  const inlineFiles = $("[data-inline-images]");
-  const formats = {
-    bold: wrap("**", "bold"),
-    italic: wrap("*", "italic"),
-    code: wrap("`", "code"),
-    heading: prefix("## "),
-    list: prefix("- "),
-    quote: prefix("> "),
-    link: () => {
-      const chosen = body.value.slice(body.selectionStart, body.selectionEnd) || "text";
-      insert(body, `[${chosen}](https://)`);
-      body.setSelectionRange(body.selectionEnd - 9, body.selectionEnd - 1);
+  // If it didn't load, the box is there, and so are the words in it.
+  const text = window.ichorText?.mount(body, {
+    tools: $("[data-tools]"),
+    upload: sendPicture,
+    find: findOwn,
+    toast,
+    // A photo post shows its photos on their own, and not in its text.
+    takesFiles: (list) => page.isPost && usesPhotos() && (attach(images(list)), true),
+  }) || {
+    set: (value) => (body.value = value),
+    focus: () => body.focus(),
+    hint: (words) => (body.placeholder = words),
+    append: (lines) => {
+      body.value = [body.value.trimEnd(), ...lines].filter(Boolean).join("\n");
+      body.dispatchEvent(new Event("input", { bubbles: true }));
     },
-    image: () => inlineFiles.click(),
+    waiting: () => false,
+    settled: async () => true,
   };
-  inlineFiles.addEventListener("change", () => {
-    inline(images(inlineFiles.files));
-    inlineFiles.value = "";
-  });
-  $("[data-tools]").hidden = false;
-  $("[data-tools]").addEventListener("mousedown", (event) => event.preventDefault()); // keep the selection
-  $("[data-tools]").addEventListener("click", (event) => formats[event.target.closest("[data-md]")?.dataset.md]?.());
 
   // What each kind of post asks for
   // Three kinds are buttons and the rest are in a menu, so a hidden field holds the choice.
@@ -422,14 +401,14 @@
   const PHOTO_KINDS = ["photo", "activity", "checkin"];
   const TITLED = ["article", "event", "release", "digest", "bookmark", "activity", "photo"];
   const HINTS = {
-    article: "Start anywhere.", note: "Say something.", photo: "Add a caption if you like.", activity: "How was it?",
+    article: "Start anywhere. Type / to add something.", note: "Say something.", photo: "Add a caption if you like.", activity: "How was it?",
     event: "What's happening?", release: "What's new?", digest: "What happened?", reply: "Write your reply.",
     checkin: "Anything to say about it?",
   };
   const usesPhotos = () => !page.isPost || PHOTO_KINDS.includes(kind.value);
   const showKind = () => {
     if (!page.isPost) {
-      body.placeholder = "Start anywhere.";
+      text.hint("Start anywhere. Type / to add something.");
       return;
     }
     const now = kind.value;
@@ -441,14 +420,14 @@
     title.placeholder = ["article", "event", "release", "digest"].includes(now) ? "Title" : "Title, if you like";
     $("[data-photos]").hidden = !usesPhotos() && !photos.length;
     form.classList.toggle("wb-short", now !== "article");
-    body.placeholder = HINTS[now] || "Add a comment if you like.";
+    text.hint(HINTS[now] || "Add a comment if you like.");
     const goes = page.placements[now];
     const pills = [make("span", { className: `wb-pill${goes.main ? " wb-go" : ""}`, textContent: goes.label })];
     const project = page.projects[field("project")?.value];
     if (project?.public) pills.push(make("span", { className: "wb-pill", textContent: `${project.name}'s page` }));
     $("[data-goes-to]").replaceChildren(...pills);
     if (now === "checkin") startMap();
-    [title, body].forEach(fit);
+    fit(title);
   };
 
   // The page someone is answering, liking or saving
@@ -477,12 +456,6 @@
 
   // Commits to write about
   const material = $("[data-material]");
-  const addToEnd = (lines) => {
-    const text = body.value.trimEnd();
-    const inList = /(^|\n)- [^\n]*$/.test(text);
-    body.setSelectionRange(text.length, body.value.length);
-    insert(body, `${text ? (inList ? "\n" : "\n\n") : ""}${lines.join("\n")}`);
-  };
   let asked = 0;
   const showCommits = async () => {
     if (!material) return;
@@ -500,7 +473,7 @@
         add.setAttribute("aria-label", `Add “${commit.subject}”`);
         add.dataset.markdown = commit.markdown;
         add.addEventListener("click", () => {
-          addToEnd([commit.markdown]);
+          text.append([commit.markdown]);
           add.disabled = true;
         });
         return make("li", {}, add, make("span", { textContent: commit.subject }));
@@ -510,7 +483,7 @@
   };
   $("[data-add-all]")?.addEventListener("click", () => {
     const buttons = [...document.querySelectorAll("[data-commits] button:enabled")];
-    if (buttons.length) addToEnd(buttons.map((button) => button.dataset.markdown));
+    if (buttons.length) text.append(buttons.map((button) => button.dataset.markdown));
     buttons.forEach((button) => (button.disabled = true));
   });
 
@@ -601,6 +574,7 @@
         if (page.status === "new" && isEmpty()) return toast({ level: "info", text: "Write something first." });
         const tab = window.open("", "_blank"); // now, or it counts as a pop-up
         await uploading;
+        await text.settled();
         await save({ auto: true });
         if (page.previewUrl && edits === savedEdits) tab.location = page.previewUrl;
         else tab.close();
@@ -640,12 +614,13 @@
       typed.value = (values.get("tags_text") || [""])[0];
       typed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     }
+    text.set(body.value);
     photos.splice(0, photos.length, ...item.photos);
     page.slugFollows = values.has("slug_follows");
     drawPhotos();
     if (kind) setKind(values.get("kind")[0]);
     else showKind();
-    [title, body].forEach(fit);
+    fit(title);
     changed();
   };
   const lookHere = async () => {
@@ -670,7 +645,7 @@
   // An empty page that was saved earlier knows nothing of what its address asks for.
   const wanted = new URLSearchParams(location.search);
   if (window.siteAdmin.isSaved && page.isPost && page.status === "new" && !wanted.has("draft")) {
-    if (wanted.get("text")) body.value = wanted.get("text");
+    if (wanted.get("text")) text.set(wanted.get("text"));
     if (PHOTO_KINDS.concat(TITLED, Object.keys(LINKS), "note").includes(wanted.get("kind"))) setKind(wanted.get("kind"));
     if (LINKS[kind.value] && wanted.get("about")) field(LINKS[kind.value]).value = wanted.get("about");
   }
@@ -692,6 +667,5 @@
   }
   drawPhotos();
   showKind();
-  body.setSelectionRange(body.value.length, body.value.length); // carry on where it ends
-  if (page.status === "new") (page.isPost && $("[data-title]").hidden ? body : title).focus();
+  if (page.status === "new") (page.isPost && $("[data-title]").hidden ? text : title).focus();
 })();
