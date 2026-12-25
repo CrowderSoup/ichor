@@ -57,7 +57,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, goals, connections, and the writer,
-  which saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
+  which shows text, pictures and tables as they will be, and saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
   lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
   a project's logo can be an SVG, and is served so that nothing in it runs.
 - The reader, in the admin: follow blogs by their address (RSS, Atom, JSON Feed, or a page with h-entry markup) and get one
@@ -106,6 +106,7 @@ of text directly, and `#tag` is not a heading.
     npm test                 # the parts that need no database
     npm run check            # everything else in dev/check_*.py, each with its own site and database
     npm run check -- reader  # only that one
+    npm run check -- editor  # the editor and `offline` need Chrome, and run when they are named
 
 `npm run check` builds the app once, starts what it needs and cleans up after itself, so `npm run dev` can stay open. To
 look around in a site that a check talks to, run `npm run dev:pretend`, which sends every request for another site to
@@ -128,6 +129,8 @@ the check, and then for example `python3 dev/check_sign_in.py`. That needs a fre
 - `packages/`: the template language, HTML parsing and photos, which know nothing about Ichor.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
+- `editor/`: what posts and pages are written in, on top of [CodeMirror](https://codemirror.net). `npm run editor` makes
+  `builtin/static/site_admin/js/text.js` from it, and then `npm run embed` takes that along.
 - `migrations/`: the D1 database. `dev/seed/` is only for local use.
 
 ## License

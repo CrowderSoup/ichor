@@ -27,7 +27,7 @@ The top has **Note**, **Article**, **Photo** and a **More…** menu: **Respond**
 | Release | Notes for a project version, usually from a repo tag. | Content. | Main feed |
 | Digest | A weekly project summary, usually automatic. | Content. | Stream only |
 
-**More…** asks for extras. Like, Repost, Reply, RSVP and Bookmark ask for the target URL ("What do you like?", "What are you sharing?", "What are you replying to?", "Which event?", "What are you saving?") and optional content. Event adds **Starts** (required), **Ends, if you know**, **Where** and **Its own page, if it has one**. RSVP adds Yes, No, Maybe or Interested. Check-in adds **Where are you?**, latitude and longitude, **Use my location**, a map and earlier places within 5 km. Activity adds what you did and the GPX file. Photo, Activity and Check-in show Photos; elsewhere use **Image** or paste/drop a picture. An empty **Title** gets a made-up one.
+**More…** asks for extras. Like, Repost, Reply, RSVP and Bookmark ask for the target URL ("What do you like?", "What are you sharing?", "What are you replying to?", "Which event?", "What are you saving?") and optional content. Event adds **Starts** (required), **Ends, if you know**, **Where** and **Its own page, if it has one**. RSVP adds Yes, No, Maybe or Interested. Check-in adds **Where are you?**, latitude and longitude, **Use my location**, a map and earlier places within 5 km. Activity adds what you did and the GPX file. Photo, Activity and Check-in show Photos; elsewhere put pictures [in the text](#pictures-in-the-text). An empty **Title** gets a made-up one.
 
 ### Where each kind appears
 
@@ -60,7 +60,25 @@ The tray's **Project** links the post to a project; articles can show on its pub
 
 ## Markdown
 
-Markdown is plain text with formatting marks. The toolbar has **Bold** (`Ctrl+B`), **Italic** (`Ctrl+I`), **Heading**, **List**, **Quote**, **Link**, **Code** and **Image**; Enter in the title moves to the body.
+What you write is Markdown, plain text with formatting marks, and the editor shows it as it will read. Marks such as `**` appear only where your cursor is. **Markdown**, at the right of the toolbar, shows the source as it is; your browser remembers the choice.
+
+The toolbar stays in reach while you scroll, and sits above the keyboard on a phone. It acts where the cursor is.
+
+| To get | Do this |
+| --- | --- |
+| Anything | Type `/` on an empty line, or click **+** beside it, and pick: Image, Heading, List, Quote, Code, Table, Divider, Link. |
+| Bold, italic, code | `Ctrl+B`, `Ctrl+I`, `Ctrl+E`, or the buttons that appear at a selection. |
+| A link | `Ctrl+K`, then paste an address or type part of the name of something on your site. Pasting an address on selected words works too. With the cursor in a link, a card opens, changes or removes it; `Ctrl` and a click follow it. |
+| Headings | `Ctrl+Alt+2` and `Ctrl+Alt+3`. |
+| Lists, quotes | `Ctrl+Shift+7` (numbers), `Ctrl+Shift+8` (bullets), `Ctrl+Shift+9` (quote). `Tab` and `Shift+Tab` move an item in and out, and Enter on an empty one ends the list. |
+| A line break in a paragraph | `Shift+Enter`. |
+| Find and replace | `Ctrl+F`. |
+
+On a Mac, use `Cmd` for `Ctrl`. Enter in the title moves to the text.
+
+**Tables** are filled in where they stand: `Tab` goes to the next cell and adds a row at the end, and Enter on an empty last row leaves the table. Its buttons add, align and remove rows and columns.
+
+**Pasting** from a website, Google Docs or Word keeps headings, lists, links, bold, italic, code and tables, as Markdown. `Ctrl+Shift+V` pastes only the words.
 
 CommonMark Markdown covers paragraphs, headings, bold, italic, inline and fenced code, bullet and numbered lists, quotes, links, images, rules and tables: `| Name | Value |` above `| --- | --- |` above `| One | 1 |`. Raw HTML passes through because this is your own site, including a `<div>`, `<details>` or `<table>` block that starts a line. Do not paste untrusted HTML. Headings get IDs for in-page links. Comments and other people's text are plain text.
 
@@ -70,7 +88,17 @@ In the tray, type a tag and press `Enter` or `,` to make a chip. Backspace in an
 
 ## Photos, alt text and uploads
 
-In **Photo**, **Activity** and **Check-in**, the Photos box says "Drop photos here" and "or paste them, or choose files". Cards have **Describe it** (alt text, up to 255 characters), **Caption, if you like** (up to 2000), **← Earlier**, **Later →**, **Remove**. Elsewhere **Image**, paste or drop inserts `![description](/media/...)` between brackets.
+In **Photo**, **Activity** and **Check-in**, the Photos box says "Drop photos here" and "or paste them, or choose files". Cards have **Describe it** (alt text, up to 255 characters), **Caption, if you like** (up to 2000), **← Earlier**, **Later →**, **Remove**. 
+
+### Pictures in the text
+
+Everywhere else, pictures go in the text. Paste one, drop it (a line shows where it will go), or use **Image** or `/`. It shows at the cursor right away, and the cursor waits under it, next to **Alt**, for what is on it; you can describe it while it uploads. Enter goes to the next picture without a description, or on to a new paragraph.
+
+Click a picture, or reach it with the arrow keys, to pick it: Backspace removes it, Enter writes below it. Drag it to move it. **Replace** keeps the description. **1 to describe** in the toolbar counts pictures without a description, and goes to the next one.
+
+One that doesn't arrive says so and offers **Try again**; a post isn't published or saved by you until it arrived or is removed. In the source a picture is `![description](/media/...)`. Pages have their Photos box as well, for galleries.
+
+### What is accepted
 
 Pictures accepted by bytes: JPEG, PNG, GIF, WebP, AVIF, HEIC; others get "It isn't an image this site can show." **Content** → **Media** also takes MP4, WebM, MOV, M4V video and PDF, TXT, CSV, ZIP, GPX, EPUB, MP3, M4A, OGG, WAV documents; others get "<name> isn't a kind of file this site keeps." If one batch file is refused, none are stored. Logos: 1 MB; photos and Media have no app-level limit (Cloudflare's own apply).
 
@@ -117,7 +145,7 @@ Moving a post to the trash takes it off the site, feeds and sitemap but keeps it
 Pages are for things like About or a gallery, under **Content** → **Pages**. They have no post kinds, tags, feed placement, comments, drafts, scheduling, history or trash.
 
 1. Click **New page** (`/admin/pages/new/`).
-2. Fill in **Title** and **Content**, both required. The Markdown toolbar works here.
+2. Fill in **Title** and **Content**, both required. The editor is the same as for posts.
 3. Set **Address**: letters, numbers, underscores and hyphens. Empty makes one from the title; `new` is refused; a clash says "Another page has that address."
 4. Set **Goes out**, the page's date. A page with a future date is public at once; it does not schedule the page.
 5. Tick **This is a gallery** if photos should show as a slider in the theme.
@@ -167,6 +195,7 @@ Admin cards show count, target, progress bar, what counted and **Done!** at targ
 | **Publish** or **Schedule it** lists problems. | A required field is missing or invalid. | Fix the listed item or save as a draft. |
 | "Another post has that address." or page clash. | The slug is taken. | Choose another Address, or change the other item first. |
 | Photo or Media file refused. | Unsupported content or extension. | Convert to JPEG, PNG, GIF, WebP, AVIF or HEIC for pictures, or an accepted video or document. Remove a refused file from the batch and retry. |
+| "A picture in the text didn't arrive." | The upload failed. | Click **Try again** on the picture, or **Remove**, then save or publish. |
 | **Not saved yet**, "This changed somewhere else", or **Not saved**. | It is public, another tab saved it, or you are offline. | Click **Save changes** (`Ctrl+S`). Save again keeps yours; reload gets the other. Offline text stays on this device; a new draft returns from `?draft=`. See [Outbox and offline](reader-and-inbox.md#outbox-and-offline). |
 | GPX or Activity refused. | Missing type or track, wrong name, unreadable GPX, or negative trim. | Add the type, export a `.gpx`, or use trim of 0 or more meters. |
 | History revert fails. | Another post has the old address, or photos were deleted. | Change that address and retry; re-upload missing photos. |
