@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write app/builtin.blood: the built-in theme, the site's own templates and static files, and what
-the MCP server says about them. Run it after changing anything in builtin/.
+the MCP server says about them, and the version. Run it after changing anything in builtin/, or the version in package.json.
 
 A Worker has no disk, and these must work when storage doesn't, so they are part of the module.
 """
@@ -45,5 +45,6 @@ out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manife
 for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs."), ("prompts", "The MCP prompts and the scopes each needs.")):
     data = json.loads((SOURCE / f"{name}.json").read_text())
     out += f"/// {doc}\npub fn {name}() -> str {{ {literal(json.dumps(data, ensure_ascii=False))} }}\n\n"
+out += f"/// The version of Ichor, from package.json.\npub fn version() -> str {{ {literal(json.loads((ROOT / 'package.json').read_text())['version'])} }}\n"
 (ROOT / "app/builtin.blood").write_text(out)
 print(f"app/builtin.blood: {len(out)} bytes, {len(theme)} theme files")

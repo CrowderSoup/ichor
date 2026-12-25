@@ -89,7 +89,7 @@ priv fn handle(req: artery.Request) -> artery.Response needs { Db, Files, artery
             let asked = text_at(h, params, "protocolVersion")
             let version: str = VERSIONS[0].clone()
             for v in VERSIONS { if v == asked { version = v.clone() } }
-            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"prompts\":{\"listChanged\":false},\"resources\":{}},\"serverInfo\":{\"name\":\"ichor\",\"title\":\"Ichor\",\"version\":\"0.3.0\"},\"instructions\":${quoted(INSTRUCTIONS)}}")
+            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"prompts\":{\"listChanged\":false},\"resources\":{}},\"serverInfo\":{\"name\":\"ichor\",\"title\":\"Ichor\",\"version\":\"${ichor.builtin.version()}\"},\"instructions\":${quoted(INSTRUCTIONS)}}")
         }
         "ping" => rpc_result(id, "{}"),
         "tools/list" => rpc_result(id, "{\"tools\":${tool_list(scopes)}}"),
