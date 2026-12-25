@@ -1,0 +1,109 @@
+/// What the writer can start from or fill in: commits, a link, places nearby, tags for a text.
+namespace ichor
+
+test "commit subjects in Markdown" {
+    assert escape_markdown("Fix *all*  the <b> & [x]") == "Fix \\*all\\* the &lt;b> &amp; \\[x\\]"
+    assert escape_markdown("1. first") == "1\\. first" && escape_markdown("- x") == "\\- x" && escape_markdown("v1.2") == "v1.2" && escape_markdown("café ☕") == "café ☕"
+}
+
+/// Commits to write about: those of the week asked for, of the last 7 days, or else the latest ones.
+pub fn write_commits(req: artery.Request) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+    let c = open_admin(req)?
+    let project = std.num.parse_i64(c.param("project")) ?? 0
+    if Db.query("SELECT 1 AS n FROM projects WHERE id = ?", [int(project)])?.len() == 0 { return .None }
+    let label: str = "The last 7 days"
+    let rows: Vec<artery.Row> = []
+    let week = week_asked(c)
+    if week is .Some(day) {
+        label = "Week of ${dtl.format_date(date_of(day), "M j") ?? ""}"
+        rows = Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at >= ? AND authored_at < ? ORDER BY authored_at, id LIMIT 200", [int(project), c.midnight(day), c.midnight(day + 7)])?
+    } else {
+        rows = Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') AND authored_at <= $NOW ORDER BY authored_at, id LIMIT 200", [int(project)])?
+    }
+    let found = worth_telling(rows, 200)
+    if found.len() == 0 && week.is_none() {
+        label = "Latest commits"
+        found = worth_telling(Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at <= $NOW ORDER BY authored_at DESC, id DESC LIMIT 20", [int(project)])?, 10)
+    }
+    .Some(private_json(200, "{\"label\":${quoted(label)},\"commits\":${array(found)}}"))
+}
+
+priv fn worth_telling(rows: Vec<artery.Row>, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        if out.len() == most || is_noise(row.text("subject")) { continue }
+        let o = Obj.new()
+        o.text("subject", row.text("subject"))
+        o.text("markdown", "- ${escape_markdown(row.text("subject"))}")
+        out.push(o.done())
+    }
+    out
+}
+
+/// The title and author of a page that someone is about to answer, like or save.
+pub fn write_link(req: artery.Request) -> artery.Response needs { artery.Fetch } {
+    let url: str = (req.query("url") ?? "").trim()
+    let out = Obj.new()
+    let found: (str, str, str) = ("", "", "")
+    if html.is_web(url) && url.len() <= 2000 {
+        let page = get_page(url)
+        if page.status == 200 && page.content_type.contains("html") { if html.about_page(page.body, url, "") is .Some(a) { found = (a.title.clone(), a.author_name.clone(), a.excerpt.clone()) } }
+    }
+    out.text("title", dtl.truncate_with(found.0, 300, ""))
+    out.text("author", dtl.truncate_with(found.1, 200, ""))
+    out.text("excerpt", dtl.truncate_with(found.2, 300, ""))
+    private_json(200, out.done())
+}
+
+/// Places of earlier check-ins within 5 km, nearest first.
+pub fn nearby_places(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let lat = (try std.num.parse_f64((req.query("lat") ?? "").trim())).ok()
+    let lng = (try std.num.parse_f64((req.query("lng") ?? "").trim())).ok()
+    let found: Vec<(f64, str)> = []
+    let names: Vec<str> = []
+    if lat is .Some(y) {
+        if lng is .Some(x) {
+            for row in Db.query("""
+                SELECT COALESCE(NULLIF(mf2 ->> '$$.checkin.name', ''), title) AS name, CAST(mf2 ->> '$$.checkin.latitude' AS TEXT) AS lat, CAST(mf2 ->> '$$.checkin.longitude' AS TEXT) AS lng
+                FROM posts WHERE kind = 'checkin' AND deleted = 0 AND mf2 ->> '$$.checkin.latitude' IS NOT NULL AND mf2 ->> '$$.checkin.longitude' IS NOT NULL ORDER BY id DESC
+                """, [])? {
+                let a = (try std.num.parse_f64(row.text("lat"))).ok() ?? 0.0
+                let b = (try std.num.parse_f64(row.text("lng"))).ok() ?? 0.0
+                let km = meters_between(y, x, a, b) / 1000.0
+                let name = row.text("name")
+                let key: str = name.lower().trim()
+                if !(km <= 5.0) || key.len() == 0 || is_made_up(name, "checkin") || names.contains(key) { continue }
+                names.push(key)
+                let o = Obj.new()
+                o.text("name", name)
+                o.raw("latitude", dtl.plain_float(a))
+                o.raw("longitude", dtl.plain_float(b))
+                o.raw("distance_km", std.text.fmt_f64_fixed(km, 2))
+                found.push((km, o.done()))
+            }
+        }
+    }
+    found.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let out: Vec<str> = []
+    for p in found { if out.len() < 10 { out.push(p.1.clone()) } }
+    private_json(200, "{\"places\":${array(out)}}")
+}
+
+/// Tags that a text mentions, and then the ones used most.
+pub fn tags_for_text(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+    if !is_owner(req)? || !is_own_form(req) { return forbidden() }
+    let h = dtl.Heap.new()
+    let given = from_json(mut h, req.text())
+    let all: str = "${text_at(h, given, "title")} ${text_at(h, given, "content")}".trim().lower()
+    if all.len() == 0 { return private_json(200, "{\"tags\":[]}") }
+    let hits: Vec<str> = []
+    let popular: Vec<str> = []
+    let rows = Db.query("SELECT t.tag, COUNT(x.post_id) AS n FROM tags t LEFT JOIN post_tags x ON x.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.tag", [])?
+    for i in 0..rows.len() {
+        let tag = rows[i].text("tag")
+        if all.contains(tag.lower()) { hits.push(tag) } else if i < 10 { popular.push(tag) }
+    }
+    for t in popular { hits.push(t.clone()) }
+    hits.truncate(std.num.min(hits.len(), 10))
+    private_json(200, "{\"tags\":${text_array(hits)}}")
+}

@@ -1,0 +1,56 @@
+/// When the reader's editions come out.
+namespace ichor
+
+const WEEK: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+pub struct Timetable {
+    days: str
+    minute: i64
+    /// When the owner last read one, or "".
+    read_at: str
+}
+
+/// What came in after `from`, up to and with `to`.
+pub struct Edition {
+    day: i64
+    from: str
+    to: str
+}
+
+pub fn timetable() -> Timetable needs { Db } fails { artery.BindingError } {
+    let r = Db.query("SELECT days, minute, read_at FROM reader", [])?
+    Timetable { days: r[0].text("days"), minute: r[0].int("minute"), read_at: if r[0].is_null("read_at") { "" } else { r[0].text("read_at") } }
+}
+
+priv fn weekday(day: i64) -> i64 { day - monday(day) }
+
+pub fn Timetable.has(t: Timetable, day: i64) -> bool { t.days == "daily" || (t.days == "weekdays" && weekday(day) < 5) || (t.days == "sundays" && weekday(day) == 6) }
+
+pub fn Timetable.before(t: Timetable, day: i64) -> i64 {
+    let d = day - 1
+    while !t.has(d) { d -= 1 }
+    d
+}
+
+pub fn Timetable.after(t: Timetable, day: i64) -> i64 {
+    let d = day + 1
+    while !t.has(d) { d += 1 }
+    d
+}
+
+pub fn Timetable.on(t: Timetable, h: dtl.Heap, day: i64) -> Edition { Edition { day, from: moment(h, t.before(day), t.minute * 60), to: moment(h, day, t.minute * 60) } }
+
+/// The newest edition that is out.
+pub fn Timetable.latest(t: Timetable, h: dtl.Heap, now: str) -> Edition {
+    let day = if dtl.DateTime.parse(now) is .Some(at) { day_of(h.local(at)) } else { 0 }
+    while !t.has(day) || moment(h, day, t.minute * 60) > now { day -= 1 }
+    t.on(h, day)
+}
+
+priv fn day_name(day: i64) -> str { WEEK[weekday(day).to_u64()].clone() }
+
+/// `6:00 AM`
+pub fn clock_text(minute: i64) -> str {
+    let hour = minute / 60
+    "${if hour % 12 == 0 { 12 } else { hour % 12 }}:${dtl.pad(minute % 60, 2)} ${if hour < 12 { "AM" } else { "PM" }}"
+}
