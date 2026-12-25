@@ -4,8 +4,8 @@
 //     npm run check -- writer reader       only check_writer.py and check_reader.py
 //     npm run check -- --jobs 1
 //
-// All of it happens in temporary folders, so the site that `npm run dev` shows stays as it is. check_offline.mjs needs
-// Chrome, and only runs when it is named.
+// All of it happens in temporary folders, so the site that `npm run dev` shows stays as it is. check_offline.mjs and
+// check_editor.mjs need Chrome, and only run when they are named.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
