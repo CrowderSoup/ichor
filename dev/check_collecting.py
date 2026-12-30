@@ -40,15 +40,6 @@ def deliver(payload, event="push", forge="github", secret=None, kind="applicatio
     return http_(HOOK, body, {**headers, "Content-Type": kind})[:2]
 
 
-db.execute("CREATE TABLE zz (at TEXT, name TEXT, why TEXT)")
-for w in ("INSERT", "UPDATE"): db.execute(f"CREATE TRIGGER zz_{w} AFTER {w} ON collector_states WHEN NEW.last_error <> '' BEGIN INSERT INTO zz VALUES (strftime('%H:%M:%f','now'), NEW.name, NEW.last_error); END")
-_check = check
-def check(what, ok, *more):
-    if not ok:
-        print("STATE", one("SELECT strftime('%H:%M:%f','now') AS n")["n"], rows("SELECT key,tries,next_try_at FROM jobs"), rows("SELECT * FROM zz")[-6:], flush=True)
-    _check(what, ok, *more)
-
-
 def settle():
     """Wait until every job that is due is done."""
     for _ in range(80):
