@@ -67,13 +67,31 @@ priv layer Asks: ichor.Db needs { std.sys.Stdio } {
     }
 }
 
-priv layer Tables(p: ichor.Plugin): script.Ask needs { ichor.Db } {
-    fn get(_url: str) -> script.Answer { script.Answer { status: 0, why: "There is no internet." } }
-    fn feed(_url: str) -> script.Answer { script.Answer { status: 0, why: "There is no internet." } }
-    fn data(what: str, given: str) -> script.Answer { p.answer(what, given) }
+/// A site without files, so with the theme that comes with Ichor.
+priv layer NoFiles: ichor.Files {
+    fn get(_key: str) -> Option<cf.Object> fails { cf.BindingError } { .None }
+    fn put(key: str, _body: [u8], _content_type: str) -> cf.ObjectInfo fails { cf.BindingError } { fail cf.BindingError { binding: "FILES", reason: "no $key here" } }
+    fn delete(_key: str) fails { cf.BindingError } {}
+    fn head(_key: str) -> Option<cf.ObjectInfo> fails { cf.BindingError } { .None }
+    fn serve(_key: str) -> cf.Response { cf.Response.not_found() }
 }
 
-/// `{ plugin, make }`, `{ plugin, code }` or `{ plugin, write }`.
+/// What the goals plugin shows, and what Ichor's own goals do, as themes get them.
+priv fn both(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
+    let c = provide { NoFiles } { ichor.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
+    let new: str = match p.show(code, c.r.heap, ichor.day_text(c.today()), c.setting("activity_units")) {
+        .Ok(s) => {
+            let v = ichor.from_json(mut c.r.heap, s)
+            dtl.json_text(c.r.heap, v)
+        }
+        .Err(why) => ichor.quoted(why),
+    }
+    let all = ichor.goals_begun(mut c)?
+    let old = c.r.heap.list(move all)
+    "{\"new\":$new,\"old\":${dtl.json_text(c.r.heap, old)}}"
+}
+
+/// `{ plugin, make }`, `{ plugin, show }` with the code, `{ plugin, code }` for the inside of a function, or `{ plugin, write }`.
 priv fn does(line: str) -> str needs { ichor.Db } {
     try {
         let v = std.json.Value.parse(line)?
@@ -84,8 +102,9 @@ priv fn does(line: str) -> str needs { ichor.Db } {
             if n > 0 { ichor.Db.batch(all)? }
             return "$n"
         }
+        if (try v.get("show")).ok() is .Some(code) { return both(p, code.as_str() ?? "")? }
         if (try v.get("code")).ok() is .Some(code) {
-            return provide { Tables(p) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
+            return provide { ichor.Within_plugin(p, dtl.Heap.new()) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
         }
         match p.write(v.get("write")?)? { .Done => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
     } catch {

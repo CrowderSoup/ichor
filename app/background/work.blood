@@ -11,7 +11,10 @@ const AGENT: str = "Mozilla/5.0 (compatible; Ichor)"
 /// Does one piece. Says "more" if there may be others.
 pub fn work(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let spare = req.query("spare") == .Some("1")
+    // First, or they'd wait for all else that does. And last, for what that changed.
+    if spare { show_plugins()? }
     let did = post_gone_live()? || send_one()? || check_one()? || photo_one()? || job_one(spare)? || poll_one()? || look_one()? || ask_one(spare)? || (spare && (forget_visits()? || forget_entries()? || forget_mentions()?))
+    if !did { show_plugins()? }
     cf.Response.text(200, if did { "more" } else { "done" })
 }
 

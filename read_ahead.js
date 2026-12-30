@@ -20,7 +20,7 @@ const PRIVATE = new Set(
 	mastodon_apps owner_key photo_downloads reader refresh_tokens sessions skipped_write_ups social_waiting tokens uploads visits`.split(/\s+/),
 );
 // When to try again, and how a try went. These change all day while no page does.
-const BOOKKEEPING = /^(tries|next_try_at|next_sync_at|synced_at|avatar_tried_at|counts|updated_at)$/;
+const BOOKKEEPING = /^(tries|next_try_at|next_sync_at|synced_at|avatar_tried_at|counts|updated_at|seen|shown_day)$/;
 
 /** Whether a statement only reads. */
 export const isRead = (sql) => /^\s*(SELECT|WITH)\b/i.test(sql);

@@ -1,4 +1,5 @@
-/// The plugins that come with Ichor. docs/design/plugins.md says what they will be. So far they only have tables.
+/// The plugins that come with Ichor. docs/design/plugins.md says what they will be. So far they have tables, and
+/// what they show is made and kept, but nothing uses it yet.
 namespace ichor
 
 /// Makes the tables of plugins that are new here, or have another version than last time.
@@ -17,13 +18,90 @@ priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
         try {
             let all = p.to_make()?
             if name == "goals" { for x in copied_goals() { all.push(x.clone()) } }
-            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version) VALUES (?, ?) ON CONFLICT DO UPDATE SET version = excluded.version", params: [text(name), text(p.version)] })
+            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version) VALUES (?, ?) ON CONFLICT DO UPDATE SET version = excluded.version, seen = -1", params: [text(name), text(p.version)] })
             all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [text("plugin-$name")] })
             Db.batch(all)?
         } catch {
             BadAsk { why } => went_wrong("plugin-$name", why)?,
             cf.BindingError { reason, .. } => went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
         }
+    }
+}
+
+/// A plugin's own tables, and the site's posts.
+pub layer Within_plugin(p: Plugin, clock: dtl.Heap): script.Ask needs { Db } {
+    fn get(_url: str) -> script.Answer { script.Answer { status: 0, why: "This plugin has no `hosts`, so it can't read other sites." } }
+    fn feed(_url: str) -> script.Answer { script.Answer { status: 0, why: "This plugin has no `hosts`, so it can't read other sites." } }
+    fn data(what: str, given: str) -> script.Answer { p.answer(clock, what, given) }
+}
+
+const MOST_SHOWN: u64 = 500000
+
+/// What `show` of a plugin says the site should show, as JSON that themes can have.
+pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, today: str, units: str) -> Result<str, str> needs { Db } {
+    let site = Obj.new()
+    site.text("today", today)
+    site.text("units", units)
+    match provide { Within_plugin(p, clock) } { script.call("The ${p.name} plugin", code, "show", "{\"site\":${site.done()}}") } {
+        .Failed { why, .. } => .Err(why),
+        .Ok(answer) => {
+            let v = std.json.Value.parse(answer) catch { _ => return .Err("`show` answered with something that isn't JSON.") }
+            if v is .Object { .. } { return .Err(text_in(v, "why")) }
+            let std.json.Value.List { items } = v else { return .Err("`show` answered with nothing.") }
+            let shown = if items.len() == 1 { items.get(0).clone() } else { std.json.Value.Null }
+            try { only_these(shown, "What `show` returns", p.shows)? } catch { BadAsk { why } => return .Err(why) }
+            if unsafe_part(shown) is .Some(why) { return .Err(why) }
+            let out: str = "$shown"
+            if out.len() > MOST_SHOWN { return .Err("`show` returned too much.") }
+            .Ok(out)
+        }
+    }
+}
+
+/// What a page can't have from a plugin: HTML, and links that run something.
+priv fn unsafe_part(v: std.json.Value) -> Option<str> {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { if unsafe_part(items.get(i)) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == "$$safe" { return .Some("A plugin can't give a page HTML.") }
+                if keys.get(i).lower().ends_with("url") {
+                    let url = values.get(i).as_str() ?? ""
+                    if url.len() > 0 && !site_html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { return .Some("\"${dtl.truncate_with(url, 60, "…")}\" isn't an address a page can link to.") }
+                }
+                if unsafe_part(values.get(i)) is .Some(why) { return .Some(why) }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+/// Has plugins say again what the site should show, if something changed since, or a new day began. What is the same isn't
+/// written, because pages are made again after a write.
+priv fn show_plugins() needs { Db } fails { cf.BindingError } {
+    let rows = Db.query("SELECT p.name, p.changes, p.seen, p.shown, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s", [])?
+    for row in rows {
+        let clock = dtl.Heap.new()
+        clock.clock = clock_of(row.text("clock_changes"))
+        let today = local_day(clock, row.text("now"))
+        if row.int("changes") == row.int("seen") && row.text("shown_day") == today { continue }
+        let name = row.text("name")
+        let .Some(code) = ichor.builtin.plugin_file("$name/plugin.js") else { continue }
+        let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => continue }
+        let state: str = "plugin-$name"
+        // A plugin that fails keeps what it showed, and is asked again after the next change.
+        match p.show(code, clock, today, row.text("activity_units")) {
+            .Ok(shown) => {
+                if shown != row.text("shown") { let _ = Db.run("UPDATE plugins SET shown = ? WHERE name = ?", [text(shown), text(name)])? }
+                let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text(state)])?
+            }
+            .Err(why) => went_wrong(state, why)?,
+        }
+        let _ = Db.run("UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", [int(row.int("changes")), text(today), text(name)])?
     }
 }
 

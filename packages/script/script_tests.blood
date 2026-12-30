@@ -31,7 +31,13 @@ test "it can ask its own tables" {
         assert said("return (await total('goals'))[0].asked") == "[\"total\"]"
         assert said("await rows('nowhere')") == "{\"why\":\"There is no nowhere\",\"again\":false,\"missing\":false}"
         assert said("while (true) await rows('goals')").contains("too many times")
+        assert said("return (await posts({ tag: 'x' }))[0]") == "[{\"asked\":\"posts\",\"of\":{\"tag\":\"x\"}}]"
+        assert said("return [date('2026-01-02'), date(null)]") == "[[{\"$$date\":\"2026-01-02\"},null]]"
     }
+}
+
+test "its own names come first" {
+    provide { Pretend } { match call("Example", "const rows = [1]\nasync function posts(x) { return rows.length + x.n }", "posts", "{\"n\":1}") { .Ok(s) => { assert s == "[2]" }, .Failed { .. } => { assert false } } }
 }
 
 test "what isn't caught says why" {

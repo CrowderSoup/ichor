@@ -1,0 +1,117 @@
+/// What of the site a plugin can ask for: posts and activities, as far as everyone can see them. Days are the site's.
+namespace ichor
+
+/// The first moment of a day that was asked for, or of the one after it.
+priv fn begins(clock: dtl.Heap, given: std.json.Value, name: str, after: i64) -> Option<cf.Value> fails { BadAsk } {
+    let day = text_in(given, name)
+    match member(given, name) { .None => return .None, .Some(_) => {} }
+    if !is_day(day) { fail wrong("`$name` has to be a day, like 2026-12-31.") }
+    .Some(text(moment(clock, day_in(day) + after, 0)))
+}
+
+priv fn limit_of(given: std.json.Value) -> i64 fails { BadAsk } {
+    let .Some(v) = member(given, "limit") else { return MOST_ROWS }
+    let n = v.as_i64() ?? 0
+    if n < 1 || n > MOST_ROWS { fail wrong("`limit` is 1 to $MOST_ROWS.") }
+    n
+}
+
+/// A list that was asked for, as JSON.
+priv fn list_of_json(given: std.json.Value, name: str) -> Option<cf.Value> fails { BadAsk } {
+    let .Some(v) = member(given, name) else { return .None }
+    if !(v is .List { .. }) { fail wrong("`$name` has to be a list.") }
+    .Some(text("$v"))
+}
+
+priv fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { day_text(day_of(clock.local(t))) } else { "" } }
+
+/// `posts({ kinds, tag, ids, from, to, limit, after })`, newest first.
+priv fn read_posts(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+    only_these(given, "posts", ["kinds", "tag", "ids", "from", "to", "limit", "after"])?
+    let where: Vec<str> = [LIVE.clone()]
+    let params: Vec<cf.Value> = []
+    for x in [("kinds", "p.kind IN (SELECT value FROM json_each(?))"), ("ids", "p.id IN (SELECT value FROM json_each(?))")] {
+        if list_of_json(given, x.0)? is .Some(v) {
+            where.push(x.1.clone())
+            params.push(v)
+        }
+    }
+    if member(given, "tag").is_some() {
+        where.push("p.id IN (SELECT post_id FROM post_tags WHERE tag_id = (SELECT id FROM tags WHERE tag = ?))")
+        params.push(text(text_in(given, "tag")))
+    }
+    for x in [("from", ">=", 0i64), ("to", "<", 1i64)] {
+        if begins(clock, given, x.0, x.2)? is .Some(v) {
+            where.push("p.published_on ${x.1} ?")
+            params.push(v)
+        }
+    }
+    if member(given, "after") is .Some(last) {
+        if text_in(last, "at").len() == 0 { fail wrong("`after` has to be the last post, as `posts` gave it.") }
+        where.push("(p.published_on, p.id) < (?, ?)")
+        params.push(text(text_in(last, "at")))
+        params.push(int((member(last, "id") ?? std.json.Value.Null).as_i64() ?? 0))
+    }
+    params.push(int(limit_of(given)?))
+    let out: Vec<str> = []
+    for row in Db.query("""
+        SELECT p.id, p.title, p.slug, p.kind, p.published_on, (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags
+        FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
+        """, params)? {
+        let o = Obj.new()
+        o.int("id", row.int("id"))
+        o.text("title", row.text("title"))
+        o.text("url", "/blog/post/${row.text("slug")}/")
+        o.text("kind", row.text("kind"))
+        o.text("at", row.text("published_on"))
+        o.text("day", local_day(clock, row.text("published_on")))
+        o.raw("tags", row.text("tags"))
+        out.push(o.done())
+    }
+    array(out)
+}
+
+/// `activities({ sports, from, to, order, limit })`. `order` is what there is most of; without one the newest come first.
+priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+    only_these(given, "activities", ["sports", "from", "to", "order", "limit"])?
+    let where: Vec<str> = [LIVE.clone(), "a.started_at IS NOT NULL"]
+    let params: Vec<cf.Value> = []
+    if list_of_json(given, "sports")? is .Some(v) {
+        where.push("a.activity_type IN (SELECT value FROM json_each(?))")
+        params.push(v)
+    }
+    for x in [("from", ">=", 0i64), ("to", "<", 1i64)] {
+        if begins(clock, given, x.0, x.2)? is .Some(v) {
+            where.push("a.started_at ${x.1} ?")
+            params.push(v)
+        }
+    }
+    let by: str = match text_in(given, "order") {
+        "" | "-at" => "",
+        "-distance" => "a.distance_m",
+        "-time" => "a.moving_time_s",
+        "-climb" => "a.elevation_m",
+        _ => fail wrong("Activities can be in the order of -at, -distance, -time or -climb."),
+    }
+    if by.len() > 0 { where.push("$by > 0") }
+    params.push(int(limit_of(given)?))
+    let out: Vec<str> = []
+    for row in Db.query("""
+        SELECT p.id, p.title, p.slug, a.activity_type, a.started_at, a.distance_m, a.moving_time_s, a.elevation_m
+        FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN projects pr ON pr.id = p.project_id
+        WHERE ${std.text.join(where, " AND ")} ORDER BY ${if by.len() > 0 { "$by DESC, " } else { "" }}a.started_at DESC, a.id DESC LIMIT ?
+        """, params)? {
+        let o = Obj.new()
+        o.int("post", row.int("id"))
+        o.text("title", row.text("title"))
+        o.text("url", "/blog/post/${row.text("slug")}/")
+        o.text("sport", row.text("activity_type"))
+        o.text("at", row.text("started_at"))
+        o.text("day", local_day(clock, row.text("started_at")))
+        o.raw("distance", as_json(row.get("distance_m")))
+        o.raw("time", as_json(row.get("moving_time_s")))
+        o.raw("climb", as_json(row.get("elevation_m")))
+        out.push(o.done())
+    }
+    array(out)
+}

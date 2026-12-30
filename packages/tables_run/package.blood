@@ -1,6 +1,6 @@
-/// A plugin's tables on a real SQLite, for dev/tables.test.mjs, which has it.
+/// Plugins on a real SQLite, for dev/tables.test.mjs and dev/goals.test.mjs, which have it.
 Package {
     name: "tables_run"
     entry: "tables_run.main"
-    deps: [Dep { name: "cf" }, Dep { name: "ichor" }, Dep { name: "script" }]
+    deps: [Dep { name: "cf" }, Dep { name: "dtl" }, Dep { name: "ichor" }, Dep { name: "script" }]
 }

@@ -1,5 +1,6 @@
 /// Runs one function of a plugin's JavaScript, connectors included. It has the language, and what the caller answers: `get` and
-/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables. `missing` says that something is gone.
+/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables,
+/// `posts` and `activities` for what the site has. `missing` says that something is gone, and `date` makes a day a date for themes.
 /// No clock either: it always says 1970.
 namespace script
 
@@ -8,7 +9,7 @@ pub service Ask {
     fn get(url: str) -> Answer;
     /// A feed of any kind, as JSON: `title`, and `posts` with `url`, `at`, `title`, `html`, `isPart` and `isCopy`.
     fn feed(url: str) -> Answer;
-    /// Its own tables. `what` is `rows` or `total`, and `given` says which, as JSON.
+    /// Its own tables and the site's posts. `what` is `rows`, `total`, `posts` or `activities`, and `given` says which, as JSON.
     fn data(what: str, given: str) -> Answer;
 }
 
@@ -47,17 +48,19 @@ const BEFORE: str = """
       const feed = from(__feed);
       return { get: from(__get), getFeed: async (url) => (await feed(url)).data };
     })();
-    const { rows, row, total } = (() => {
+    const { rows, row, total, posts, activities } = (() => {
       let left = 200;
-      const from = (what) => async (table, more) => {
-        if (!left--) throw new Error(__label + " asked its tables too many times.");
-        const { why, body } = await __data(what, JSON.stringify({ table, ...more }));
+      const from = (what) => async (given) => {
+        if (!left--) throw new Error(__label + " asked the database too many times.");
+        const { why, body } = await __data(what, JSON.stringify(given ?? {}));
         if (why) throw new Error(why);
         return JSON.parse(body);
       };
-      const rows = from("rows");
-      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: from("total") };
+      const of = (ask) => (table, more) => ask({ table, ...more });
+      const rows = of(from("rows"));
+      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: of(from("total")), posts: from("posts"), activities: from("activities") };
     })();
+    const date = (day) => (day ? { $$date: day } : null);
     const missing = (why) => { throw Object.assign(new Error(why ?? "It no longer exists."), { missing: true }) };
 
     """
@@ -83,6 +86,7 @@ priv layer Reach: ps.Host needs { Ask } {
     fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { ps.FetchResponse.Unhandled }
 }
 
+/// What the code names is its own, also where that is the name of something it could ask with.
 /// Calls a function with one argument, which is JSON, and gives what it returns as JSON. `label` is the service's name.
 pub fn call(label: str, code: str, function: str, given: str) -> Said needs { Ask } {
     let spec = ps.run_spec_default()
@@ -91,7 +95,7 @@ pub fn call(label: str, code: str, function: str, given: str) -> Said needs { As
     spec.limits.max_steps = .Some(20000000)
     spec.limits.max_heap_bytes = .Some(67108864)
     spec.limits.max_result_bytes = .Some(8000000)
-    let whole: str = "const __label = \"$label\";\n$BEFORE$code\ntry { return JSON.stringify([await $function($given)]) } catch (e) { return JSON.stringify({ why: String(e?.message ?? e), again: !!e?.again, missing: !!e?.missing }) }"
+    let whole: str = "const __label = \"$label\";\n$BEFORE\ntry { return JSON.stringify([await (() => { $code\nreturn $function })()($given)]) } catch (e) { return JSON.stringify({ why: String(e?.message ?? e), again: !!e?.again, missing: !!e?.missing }) }"
     let out = provide { Reach, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs, std.sys.Clock.Fixed } { ps.run_pure(spec, ps.Script { name: "connector.js", code: whole }) }
     match out.result {
         .Done { value } => .Ok(ps.Value.text(value) ?? ""),

@@ -14,6 +14,11 @@ pub const GOAL: str = """
 
 /// Sets `goals`: those that have begun, and among goals for a year only the newest year's.
 pub fn goals(mut c: Ctx) needs { Db } fails { cf.BindingError } {
+    let all = goals_begun(mut c)?
+    set_list(mut c, "goals", move all)
+}
+
+pub fn goals_begun(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let today = day_text(c.today())
     let year = std.num.parse_i64(dtl.sub(today, 0, 4)) ?? 0
     let rows = Db.query("""
@@ -23,7 +28,7 @@ pub fn goals(mut c: Ctx) needs { Db } fails { cf.BindingError } {
         """, [int(year), text(today), int(year)])?
     let out: Vec<dtl.Value> = []
     for row in rows { out.push(progress(mut c, row)?) }
-    set_list(mut c, "goals", move out)
+    out
 }
 
 priv fn progress(mut c: Ctx, row: cf.Row) -> dtl.Value needs { Db } fails { cf.BindingError } {

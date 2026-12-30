@@ -1,6 +1,6 @@
 # Plugins, starting with goals
 
-A design. Of the steps [below](#getting-there), the first is built. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
+A design. Of the steps [below](#getting-there), the first two are built. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
 to show on the site, and tools for agents. This says how a plugin gets those, with goals as the first one.
 
 ## The idea
@@ -95,15 +95,16 @@ await rows("items", { where: { goal: 3 }, order: "-day", limit: 50 })
 await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last })          // the next page
 await row("goals", 3)                                                                              // or null
 await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // [{ by: "2026-12-01", total: 120 }, ...]
-await posts({ kinds, tag, ids, from, to, like })                                                   // public posts, newest first
+await posts({ kinds, tag, ids, from, to, limit, after })                                            // public posts, newest first
+await activities({ sports, from, to, order: "-distance", limit: 1 })                               // the longest one
 ```
 
 `where` takes a value, null, a list, or `from`, `to` and `before`. `rows` gives 500 at most, and `after` takes the last one of them to go on from. The database
 does the work, so this holds for a hundred thousand rows as well as for four. A name that doesn't exist is an error that says which do.
 
-A post comes as `{ id, title, url, day, kind, tags, activity }`. `activity` has a Strava activity's type, distance, time and climb. Drafts,
-private projects' posts and scheduled posts are never in it. `day` is in the site's time zone, and every call is told
-what day it is today, because a plugin has no clock.
+A post comes as `{ id, title, url, kind, at, day, tags }`, and a Strava activity as `{ post, title, url, sport, at, day, distance, time, climb }`, in meters
+and seconds. Drafts, private projects' posts and scheduled posts are never in them. `day` is in the site's time zone, and so are `from` and `to`, which are
+both included. Every call is told what day it is today, because a plugin has no clock.
 
 **There is no SQL in a plugin.** The tables are next to your drafts and tokens, and D1 has no way to let a query see only some of them. Ichor would have
 to understand any SQL well enough to be sure of it, and one mistake there gives everything away. With names and values instead, Ichor writes the SQL,
@@ -142,13 +143,16 @@ async function show({ site }) {
 }
 ```
 
-Ichor keeps the answer, and a page with `goals` in its theme reads that. It is the same shape as now, so no theme changes.
+Ichor keeps the answer, and a page with `goals` in its theme reads that. It is the same shape as now, so no theme changes. `date("2026-12-31")` makes a day
+a date that themes can write in their own way. HTML, and links that aren't web addresses, are refused.
 
 `show` runs again in the background:
 
 - after something is saved for the plugin,
 - after a public post appears, changes or goes,
 - when a new day begins, because goals start and end.
+
+Triggers in the database notice such changes, so nothing that changes a post has to know about plugins. Drafts don't count.
 
 If the answer is different, it is saved, and like any change that makes Ichor drop its cached pages. If it is the same, nothing happens. So after you publish a
 post, the count can be a few seconds behind. After you log a book it isn't: Ichor runs `show` before it answers you.
@@ -242,8 +246,9 @@ Each step can ship by itself.
 
 1. **Tables.** Done. Making them from `plugin.json`, `rows`, `row`, `total`, and writing in one transaction (`app/plugins/`). A copy of the goals is in
    the tables, with the same ids, to try things on. Nothing reads it yet. `upgrade` comes with the first version that needs it.
-2. **Counting.** `posts` and `show`. Both versions run on real goals and on odd ones, and what themes get has to be the same. For that the goals are copied again. This also
-   shows how long it takes in Cloudflare's runtime.
+2. **Counting.** Done. `posts`, `activities` and `show`. `dev/goals.test.mjs` runs both versions on goals of every kind, in several time zones and on many days,
+   and what themes get is the same. It left out three things of a goal that no theme was told of: `tag_id`, `kinds` and `activity_types`. What the plugin shows is kept
+   up to date on the site, but nothing uses it yet.
 3. **The admin.** `page`, `act` and `today`, the parts that Ichor draws, and undo.
 4. **Agents.** `tool`, with the confirming step.
 5. **The switch.** The goals are copied again, as they are by then, and the plugin takes over. Off is off, the Blood code goes, and `connectors/`

@@ -1,76 +1,7 @@
-// A plugin's tables (app/plugins/tables.blood), on a real SQLite: packages/tables_run asks, and this answers as D1 does.
+// A plugin's tables (app/plugins/tables.blood), on a real SQLite.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
-import { createInterface } from "node:readline";
-import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
-
-const root = join(import.meta.dirname, "..");
-const temp = mkdtempSync(join(tmpdir(), "ichor-tables-"));
-const env = { ...process.env, PATH: [process.env.PATH, join(process.env.HOME ?? "", ".blood/bin")].join(delimiter) };
-const built = spawnSync(process.env.BLOOD ?? "blood", ["build", "tables_run.main", "-o", join(temp, "run")], { cwd: root, env, encoding: "utf8" });
-const running = new Set();
-after(() => {
-	for (const child of running) child.kill();
-	rmSync(temp, { recursive: true, force: true });
-});
-
-const goals = JSON.parse(readFileSync(join(root, "plugins/goals/plugin.json"), "utf8"));
-
-/** A site with posts 1 to 3 and nothing of the plugin yet. */
-function site() {
-	assert.equal(built.status, 0, built.stderr);
-	const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
-	db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3)");
-	const child = spawn(join(temp, "run"), { stdio: ["pipe", "pipe", "inherit"] });
-	running.add(child);
-	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-	const at = { db, sql: [], before: null };
-	/** Does one thing, and gives what came of it. */
-	at.does = async (thing) => {
-		child.stdin.write(`${JSON.stringify(thing)}\n`);
-		while (true) {
-			const { value, done } = await lines.next();
-			assert(!done, "it stopped");
-			const said = JSON.parse(value);
-			if ("done" in said) return said.done;
-			let answer = [];
-			try {
-				if (said.query) {
-					at.sql.push(said.query[0]);
-					answer = db.prepare(said.query[0]).all(...said.query[1]);
-				} else {
-					// Someone else is quicker.
-					at.before?.();
-					at.before = null;
-					db.exec("BEGIN");
-					try {
-						for (const [sql, params] of said.batch) db.prepare(sql).all(...params);
-						db.exec("COMMIT");
-					} catch (e) {
-						db.exec("ROLLBACK");
-						throw e;
-					}
-				}
-			} catch (e) {
-				answer = `D1_ERROR: ${e.message}: SQLITE_ERROR`;
-			}
-			child.stdin.write(`${JSON.stringify(answer)}\n`);
-		}
-	};
-	at.make = (plugin = goals) => at.does({ plugin, make: true });
-	at.write = (write, plugin = goals) => at.does({ plugin, write });
-	/** What the plugin's code returns, or why it stopped. */
-	at.run = async (code, plugin = goals) => {
-		const said = await at.does({ plugin, code });
-		return Array.isArray(said) ? said[0] : said.why;
-	};
-	at.all = (sql) => db.prepare(sql).all().map((r) => ({ ...r }));
-	return at;
-}
+import { test } from "node:test";
+import { goals, site } from "./plugin_site.mjs";
 
 const plain = (tables) => ({ name: "plain", tables });
 const goal = (more) => ({ title: "12 books", slug: "12-books", mode: "items", target: 12, active: true, ...more });
