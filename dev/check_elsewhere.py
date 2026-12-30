@@ -93,6 +93,7 @@ check("the page needs the owner", "/admin/login/" in http_(PAGE)[2].get("Locatio
 check("another site can't connect one", http_(PAGE + "connect/", {"account": "second.example"}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
 page = html.unescape(http_(PAGE, headers={**owner, "Accept": "text/html"})[1])
 check("the page says what link it takes", '<a href="https://blog.example" rel="me">' in page or '<a href="https://blog.example/" rel="me">' in page, page[-2500:])
+check("and leads back to the others", '<a class="wb-link" href="/admin/connections/">← Connections</a>' in page and '"/admin/connections/bluesky/"' in page, page[:4000])
 for me in ("", '<a href="https://blog.example/">me</a>', '<a href="https://blog.example/about/" rel="me">me</a>', '<a href="https://blog.example.evil.example/" rel="me">me</a>', '<a href="https://evil.example/?https://blog.example/" rel="me">me</a>'):
     second.me = me
     s, said = connect("second.example")

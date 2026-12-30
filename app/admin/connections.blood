@@ -201,7 +201,7 @@ priv fn mastodon_page(req: cf.Request) -> cf.Response needs { Db, Files } fails 
     show(req, mut c, "site_admin/connections/mastodon.html", MASTODON_PAGE)?
 }
 
-priv fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
+pub fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
 
 priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?

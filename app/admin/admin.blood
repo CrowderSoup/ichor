@@ -155,6 +155,14 @@ priv fn sections(c: Ctx) -> Vec<bool> needs { Db } fails { cf.BindingError } {
     out
 }
 
+/// TABS, and a page for each connector.
+priv fn all_tabs() -> Vec<(str, str, str, bool)> {
+    let out: Vec<(str, str, str, bool)> = []
+    for t in TABS { out.push((t.0.clone(), t.1.clone(), t.2.clone(), t.3)) }
+    for name in ichor.builtin.connectors() { if connector(name) is .Some(by) { out.push(("connections", by.label.clone(), connector_home(by), true)) } }
+    out
+}
+
 pub fn first_tab(place: str) -> str {
     for t in TABS { if t.0 == place { return t.2.clone() } }
     "/admin/"
@@ -172,7 +180,8 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
 pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let on = sections(c)?
     let place: str = ""
-    for t in TABS { if t.2 == tab { place = t.0.clone() } }
+    let tabs_of = all_tabs()
+    for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
     let nav = c.r.heap.dict()
     let places: Vec<dtl.Value> = []
     // What the palette offers before anyone types.
@@ -191,7 +200,7 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
         for x in [("key", p.0.clone()), ("label", p.1.clone()), ("url", first_tab(p.0)), ("icon", icon)] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
         c.r.heap.set(d, "below_line", dtl.Value.Bool(p.2))
         let shown: Vec<dtl.Value> = []
-        for t in TABS {
+        for t in tabs_of {
             if t.0 != p.0 { continue }
             offers.push(link_to(t.1, t.2, if t.2 == first_tab(p.0) { "go" } else { p.1.clone() }))
             let tab_of = c.r.heap.dict()
