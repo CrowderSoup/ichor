@@ -44,6 +44,7 @@ pub fn Ctx.site_json(c: Ctx) -> str {
     let o = Obj.new()
     o.text("today", day_text(c.today()))
     o.text("units", c.setting("activity_units"))
+    o.text("url", c.origin)
     o.done()
 }
 
@@ -164,17 +165,21 @@ priv fn Place.page(here: Place, req: cf.Request, mut c: Ctx, at: str, sent: Vec<
     .Some(show(req, mut c, "site_admin/plugins/page.html", here.tab)?)
 }
 
-/// Plugins that don't stand in for Ichor's own code yet. Their cards on Today are only there for who asks, with `?try=goals`.
+/// Plugins that don't stand in for Ichor's own code yet. Their cards on Today and their tools are only there for who asks, with
+/// `?try=goals`.
 const NOT_IN_USE_YET: [str; 1] = ["goals"]
+
+pub fn is_in_use(name: str, tried: str) -> bool {
+    for x in NOT_IN_USE_YET { if x == name && x != tried { return false } }
+    true
+}
 
 /// What plugins have on Today. It is made in the background, together with what they show.
 pub fn plugin_cards(mut c: Ctx, tried: str) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let out: Vec<dtl.Value> = []
     for row in Db.query("SELECT name, today FROM plugins WHERE today != 'null' ORDER BY name", [])? {
         let name = row.text("name")
-        let unused = false
-        for x in NOT_IN_USE_YET { if x == name && x != tried { unused = true } }
-        if unused { continue }
+        if !is_in_use(name, tried) { continue }
         let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => continue }
         let here = Place { p, code: "", base: "/admin/plugins/$name/", tab: "" }
         let v = std.json.Value.parse(row.text("today")) catch { _ => continue }
@@ -440,7 +445,7 @@ priv fn Place.does(here: Place, req: cf.Request, mut c: Ctx, form: Vec<(str, str
             match here.p.write(std.json.Value.parse(changes.done()) catch { _ => NOTHING })? {
                 .Stale => continue,
                 .Refused { why } => problems.push(("", why)),
-                .Done { undo } => {
+                .Done { undo, .. } => {
                     if undo.len() > 0 { show_plugins(here.p.name)? }
                     let to = if member(v, "to") is .Some(.Str { value }) { here.address(value) } else { back.clone() }
                     let fields: Vec<(str, str)> = if undo.len() > 0 { [("undo", undo.clone())] } else { [] }

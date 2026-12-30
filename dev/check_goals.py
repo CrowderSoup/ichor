@@ -5,6 +5,7 @@ those are there.
     npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_goals.py [http://localhost:8787]
 """
+import hashlib
 import html
 import json
 import re
@@ -91,12 +92,78 @@ for query in ("", "?year=2025", "?year=2022", "?year=1999", "?year=x"):
 today = lambda body: re.search(r"<h2>Goals</h2>.*?</section>", body, re.S)[0].replace("/plugins/", "/")
 check("so does its card on Today", re.sub(r"\s+", "", today(get("/admin/"))) == re.sub(r"\s+", "", today(get("/admin/?try=goals").split("<h2>Goals</h2>", 1)[1].join(["<h2>Goals</h2>", ""]).split("</section>", 1)[1])))
 
+# --- The same as Ichor's own tools
+ALL = "read site"
+for scopes in (ALL, "read"):
+    raw = "goals-" + scopes
+    db.execute("INSERT INTO tokens (hash, name, scopes, created_at) VALUES (?, 'check', ?, '2026-01-01')", (hashlib.sha256(raw.encode()).hexdigest(), scopes))
+
+
+def rpc(at, method, params, scopes=ALL):
+    db.execute("DELETE FROM agent_log")  # which is what the limit counts
+    status, answer, _ = http_(at, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(), {"Authorization": f"Bearer goals-{scopes}", "Content-Type": "application/json"})
+    check(f"{method} {params} answers", status == 200, (status, answer))
+    return json.loads(answer)
+
+
+OWN, PLUGIN = "/mcp", "/mcp?try=goals"
+by_name = lambda at, scopes: {t["name"]: t for t in rpc(at, "tools/list", {}, scopes)["result"]["tools"]}
+for scopes in (ALL, "read"):
+    check(f"the same tools for {scopes}", by_name(OWN, scopes) == by_name(PLUGIN, scopes) and "list_goals" in by_name(OWN, scopes))
+
+
+def both(name, scopes=ALL, /, **args):
+    """What both say, which is the same. A plan is confirmed, and then it is what came of that."""
+    said = [rpc(at, "tools/call", {"name": name, "arguments": args}, scopes)["result"] for at in (OWN, PLUGIN)]
+    results = [r.get("structuredContent") or r["content"][0]["text"] for r in said]
+    tokens = [r.pop("confirm_token", None) if isinstance(r, dict) else None for r in results]
+    check(f"{name} {args} says the same", results[0] == results[1] and bool(tokens[0]) == bool(tokens[1]), "\n".join(json.dumps(r) for r in results))
+    if not tokens[0]:
+        return results[0]
+    for at in (OWN, PLUGIN):
+        check("it needs its own token", rpc(at, "tools/call", {"name": name, "arguments": {**args, "confirm_token": "x"}}, scopes)["result"]["isError"])
+    done = [rpc(at, "tools/call", {"name": name, "arguments": {**args, "confirm_token": token}}, scopes)["result"] for at, token in zip((OWN, PLUGIN), tokens)]
+    done = [r.get("structuredContent") or r["content"][0]["text"] for r in done]
+    check(f"{name} {args} does the same", done[0] == done[1] and isinstance(done[0], dict), "\n".join(json.dumps(r) for r in done))
+    return done[0]
+
+
+check("all goals", len(both("list_goals", include_inactive=True)["goals"]) > len(both("list_goals")["goals"]) > 3)
+both("list_goals", "read")
+both("upsert_goal", "read", slug="x")
+draft = "draft-for-goals"
+db.execute("INSERT INTO posts (title, slug, kind, content) VALUES ('Draft', ?, 'note', 'x')", (draft,))
+live = [r[0] for r in rows("SELECT slug FROM posts WHERE deleted = 0 AND went_live_at IS NOT NULL ORDER BY id LIMIT 3")]
+for args in (
+    {"slug": "soups"}, {"slug": "soups", "title": "Soups"}, {"slug": "soups", "title": "Soups\r\n", "mode": "items", "target": 12, "unit": "soups", "year": 2026, "note": "a\r\nb"}, {"slug": "soups", "target": 12}, {"slug": "soups"},
+    {"slug": "soups", "target": 20.5, "starts_on": "2026-01-01", "ends_on": "2026-06-30"}, {"slug": "soups", "ends_on": "2026-07-30"}, {"slug": "soups", "ends_on": "2025-07-30"}, {"slug": "soups", "ends_on": "soon"}, {"slug": "soups", "year": 2026, "ends_on": "2026-01-01"},
+    {"slug": "soups", "year": 26}, {"slug": "soups", "target": 0}, {"slug": "soups", "target": "x"}, {"slug": "soups", "title": "x" * 256}, {"slug": "soups", "unit": "x" * 33}, {"slug": "soups", "order": -3, "is_active": False}, {"slug": "so ups", "title": "x", "mode": "items", "target": 1},
+    {"slug": "chosen", "title": "Picked", "mode": "linked_posts", "target": 2, "tag": "Slow Food", "posts": [live[1], f"https://example.com/blog/post/{live[0]}/", draft]}, {"slug": "chosen", "posts": [live[0], live[1], draft]}, {"slug": "chosen", "posts": [live[2]], "tag": None}, {"slug": "chosen", "posts": []}, {"slug": "chosen", "posts": ["none"]},
+    {"slug": "far", "title": "Far", "mode": "strava_best", "metric": "distance", "activity_types": ["run", "TrailRun"], "target": 26.2}, {"slug": "far", "target": 26.2}, {"slug": "far", "title": "Farther"}, {"slug": "far", "metric": "elevation"}, {"slug": "far", "metric": "elevation", "target": 1500}, {"slug": "far", "metric": "moving_time", "target": 90},
+    {"slug": "far", "activity_types": ["Naps"]}, {"slug": "far", "activity_types": []}, {"slug": "far", "mode": "items"}, {"slug": "far", "mode": "post_kinds", "kinds": ["article", "note"], "target": 7}, {"slug": "far", "kinds": []}, {"slug": "far", "kinds": ["poem"]}, {"slug": "k", "title": "k", "mode": "strava_best", "target": 1},
+):
+    both("upsert_goal", **args)
+    both("list_goals", include_inactive=True)
+for args in ({"goal": "soups", "title": ' "Pho" ', "creator": "Me", "date": "2026-02-03"}, {"goal": "soups", "title": "Ramen", "url": "https://example.com/r"}, {"goal": "far", "title": "x"}, {"goal": "none", "title": "x"}, {"goal": 'n"o', "title": "x"}, {"goal": "soups", "title": " "}, {"goal": "soups", "title": "é" * 513},
+             {"goal": "soups", "title": "é" * 512}, {"goal": "soups", "title": "x", "creator": "x" * 256}, {"goal": "soups", "title": "x", "date": "then"}, {"goal": "soups", "title": "x", "url": "ftp://x"}):
+    both("add_goal_item", **args)
+item = next(g for g in both("list_goals", include_inactive=True)["goals"] if g["slug"] == "soups")["items"][0]["id"]
+for args in ({"goal": "soups", "item_id": item}, {"goal": "soups", "item_id": item}, {"goal": "far", "item_id": item}, {"goal": "none", "item_id": 1}):
+    both("remove_goal_item", **args)
+both("list_goals", include_inactive=True)
+# A plan is only good for what it saw.
+plan = rpc(PLUGIN, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30}})["result"]["structuredContent"]
+db.execute("UPDATE plugin_goals_goals SET note = 'other', revision = revision + 1 WHERE slug = 'soups'")
+late = rpc(PLUGIN, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30, "confirm_token": plan["confirm_token"]}})["result"]
+check("not when it changed since", late["isError"] and "fresh plan" in late["content"][0]["text"] and one("SELECT target FROM plugin_goals_goals WHERE slug = 'soups'")["target"] == 20.5, late)
+check("and the log has what it said", one("SELECT tool, status FROM agent_log ORDER BY id DESC LIMIT 1") == {"tool": "upsert_goal", "status": "tool_error"})
+
 # --- The form
 for (n,) in rows("SELECT id FROM plugin_goals_goals ORDER BY id"):
     all_of = lambda: [[{k: v for k, v in dict(r).items() if k != "revision"} for r in db.execute(f"SELECT * FROM plugin_goals_{t} ORDER BY id")] for t in ("goals", "items", "picks")]
     before = all_of()
     do(fill(f"{AT}{n}/"))
-    check(f"saving goal {n} as it is changes nothing", before == all_of(), (before, all_of()))
+    check(f"saving goal {n} as it is changes nothing", before == all_of(), [(a, b) for x, y in zip(before, all_of()) for a, b in zip(x, y) if a != b])
 form = fill(AT + "new/")
 year = one("SELECT strftime('%Y', 'now') AS y")["y"]
 check("a new one starts with this year", form["year"] == [year] and form["mode"] == ["items"] and form["active"] == ["", "yes"], form)

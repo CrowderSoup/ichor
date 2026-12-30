@@ -482,7 +482,8 @@ pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> scrip
 
 pub enum Wrote {
     /// `undo` names what puts it back, for a day. "" if there was nothing to write.
-    Done { undo: str }
+    /// `added` has the ids of new rows, by table, as JSON.
+    Done { undo: str, added: str }
     /// Something was written since the plugin looked. It has to look again.
     Stale
     Refused { why: str }
@@ -512,15 +513,20 @@ pub fn Plugin.write(p: Plugin, given: std.json.Value) -> Wrote needs { Db } fail
         cf.BindingError { binding, reason } => fail cf.BindingError { binding, reason },
     }
     let all = w.all()
-    if all.len() == 0 { return Wrote.Done { undo: "" } }
+    if all.len() == 0 { return Wrote.Done { undo: "", added: "{}" } }
     let before = p.before(w)?
     let undo = Db.query("SELECT lower(hex(randomblob(12))) AS id", [])?[0].text("id")
     all.push(cf.Statement { sql: "INSERT INTO \"plugin_undo\" (id, plugin, data, created_at) VALUES (?, ?, ?, $NOW)", params: [text(undo), text(p.name), text(before)] })
     all.push(cf.Statement { sql: "DELETE FROM \"plugin_undo\" WHERE created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day')" })
-    p.commit(all, undo)?
+    let added = Obj.new()
+    for i in 0..p.tables.len() { if w.added[i].len() > 0 { added.raw(p.tables[i].name, "[${std.text.join(id_texts(w.added[i]), ",")}]") } }
+    match p.commit(all)? {
+        .Done { .. } => Wrote.Done { undo, added: added.done() },
+        other => other,
+    }
 }
 
-priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>, undo: str) -> Wrote needs { Db } fails { cf.BindingError } {
+priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>) -> Wrote needs { Db } fails { cf.BindingError } {
     try { Db.batch(all)? } catch {
         cf.BindingError { binding, reason } => {
             if reason.contains(STALE_SAYS) { return Wrote.Stale }
@@ -534,7 +540,7 @@ priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>, undo: str) -> Wrote nee
             fail cf.BindingError { binding, reason }
         }
     }
-    Wrote.Done { undo: undo.clone() }
+    Wrote.Done { undo: "", added: "{}" }
 }
 
 /// A transaction can only be given up by something that fails, and this is what SQLite says of `json('stale')`.
@@ -568,11 +574,13 @@ priv fn Plugin.update(p: Plugin, t: Table, rows: cf.Value) -> cf.Statement {
 
 priv fn Plugin.delete(p: Plugin, t: Table, ids: Vec<i64>) -> cf.Statement { cf.Statement { sql: "DELETE FROM \"${p.stored(t.name)}\" WHERE id IN (SELECT value FROM json_each(?))", params: [ids_json(ids)] } }
 
-priv fn ids_json(ids: Vec<i64>) -> cf.Value {
+priv fn id_texts(ids: Vec<i64>) -> Vec<str> {
     let out: Vec<str> = []
     for x in ids { out.push("$x") }
-    text(array(out))
+    out
 }
+
+priv fn ids_json(ids: Vec<i64>) -> cf.Value { text(array(id_texts(ids))) }
 
 /// What a plugin wants to do with the rows of a table.
 priv fn rows_to(given: std.json.Value, kind: str, table: str) -> Vec<std.json.Value> fails { BadAsk } {
@@ -779,8 +787,8 @@ pub fn Plugin.undo(p: Plugin, id: str) -> Wrote needs { Db } fails { cf.BindingE
     }
     for x in out { guards.push(x.clone()) }
     guards.push(cf.Statement { sql: "DELETE FROM \"plugin_undo\" WHERE id = ?", params: [text(id)] })
-    match p.commit(guards, "")? {
-        .Done { .. } => Wrote.Done { undo: "" },
+    match p.commit(guards)? {
+        .Done { .. } => Wrote.Done { undo: "", added: "{}" },
         _ => Wrote.Refused { why: "It was changed since, so that can't be undone anymore." },
     }
 }

@@ -219,11 +219,19 @@ goals only logging and counting can be undone, and deleting a goal is for good.
 
 ## Agents
 
-The four tools keep their names, arguments and answers. `tools.json` describes them, and a call goes to `tool({ name, args })`, which returns an answer
-and maybe changes, as `act` does.
+The four tools keep their names, arguments and answers. `tools.json` describes them, and a call goes to `tool({ site, name, args })`. It returns one of three things:
 
-The two-step tools get simpler. The first call runs the plugin, shows what would change, and saves nothing. The second does the same and saves it.
-Ichor does that for any tool marked `confirm`, and checks an agent's scopes before the plugin is asked.
+- `{ answer: { message, ... } }`, when there is nothing to save.
+- `{ refuse: "Goal soups has no item 9." }`, for the agent to read and fix.
+- What changes, as `act` does, with `then` for later. Once that is saved, Ichor calls `done({ site, then, added })`, where `added` has the ids of new rows, and
+  that gives the answer. So it can say how far along the goal is now.
+
+The two-step tools get simpler. The first call runs the plugin, shows its `plan` and what it wants to `say`, and saves nothing. The second does the same and
+saves it. Ichor does that for any tool marked `confirm`. The token of the first only works while the plan and the rows it is about are the same. An agent's
+scopes and arguments are checked before the plugin is asked.
+
+`posts` in `tools.json` names the arguments that are posts. An agent gives addresses and the plugin gets ids. The other way around, `{ $posts: [3, 5] }` in an
+answer is written as addresses, so a plugin never reads a draft, and an agent that may see it still knows which it is.
 
 ## On, off and gone
 
@@ -257,7 +265,8 @@ Each step can ship by itself.
 3. **The admin.** Done. `page`, `act` and `today`, the parts that Ichor draws (`app/plugins/pages.blood`), and undo. The pages are at `/admin/plugins/goals/` and
    the card is on `/admin/?try=goals`, both without a link to them. They work on the copy, so what is changed there doesn't show on the site, and
    is gone when the goals are copied again. `dev/check_goals.py` compares them with Ichor's own.
-4. **Agents.** `tool`, with the confirming step.
+4. **Agents.** Done. `tool` and `done`, with the confirming step (`app/plugins/tools.blood`). They are at `/mcp?try=goals` and work on the copy.
+   `dev/check_goals.py` calls both versions with the same arguments and compares what they say.
 5. **The switch.** The goals are copied again, as they are by then, and the plugin takes over. Off is off, the Blood code goes, and `connectors/`
    becomes `plugins/`. The old tables stay for one release, so that going back is possible.
 

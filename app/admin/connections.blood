@@ -261,7 +261,7 @@ priv fn agent_changes(mut c: Ctx, most: u64) -> Vec<dtl.Value> needs { Db } fail
     }
     // Posts have their own history, so of the tools only those that change something else count.
     let changing: Vec<str> = []
-    let tools = from_json(mut c.r.heap, ichor.builtin.tools())
+    let tools = from_json(mut c.r.heap, all_tools(""))
     for i in 0..c.r.heap.list_len(tools) {
         let t = c.r.heap.at(tools, i)
         let name = text_at(c.r.heap, t, "name")

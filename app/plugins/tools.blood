@@ -1,0 +1,117 @@
+/// The tools that plugins have for agents. A plugin's tools.json describes them as builtin/tools.json does, with two things more:
+/// `confirm` for one that takes two calls, and `posts`, which names the arguments that are posts. Those are given by address,
+/// and the plugin gets ids.
+///
+/// Its `tool` says what changes, or answers. Its `done` answers once that is saved.
+namespace ichor
+
+/// Every tool there is, as JSON. A plugin's comes in the place of one of Ichor's with the same name, and says whose it is.
+pub fn all_tools(tried: str) -> str {
+    let all = ichor.builtin.tools()
+    for name in ichor.builtin.plugins() {
+        if !is_in_use(name, tried) { continue }
+        let .Some(own) = ichor.builtin.plugin_file("$name/tools.json") else { continue }
+        let h = dtl.Heap.new()
+        let theirs = from_json(mut h, own)
+        let names: Vec<str> = []
+        for i in 0..h.list_len(theirs) { names.push(text_at(h, h.at(theirs, i), "name")) }
+        let out: Vec<str> = []
+        let ours = from_json(mut h, all)
+        for i in 0..h.list_len(ours) { if !names.contains(text_at(h, h.at(ours, i), "name")) { out.push(dtl.json_text(h, h.at(ours, i))) } }
+        for i in 0..h.list_len(theirs) {
+            set_text(mut h, h.at(theirs, i), "plugin", name.clone())
+            out.push(dtl.json_text(h, h.at(theirs, i)))
+        }
+        all = array(out)
+    }
+    all
+}
+
+/// Runs one. The scopes and arguments were looked at.
+pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
+    let name = text_at(who.h, tool, "name")
+    let plugin = text_at(who.h, tool, "plugin")
+    let code = ichor.builtin.plugin_file("$plugin/plugin.js") ?? ""
+    let p = read_plugin(ichor.builtin.plugin_file("$plugin/plugin.json") ?? "") catch { BadAsk { why } => fail Refused { message: why } }
+    let c = open_site(req)?
+    let given = Obj.new()
+    given.raw("site", c.site_json())
+    given.text("name", name)
+    given.raw("args", tool_args(who, tool)?)
+    let ask = given.done()
+    for _ in 0..MOST_AGAIN {
+        let v = match p.ask(code, c.r.heap, "tool", ask) { .Ok(v) => v, .Err(why) => fail Refused { message: why } }
+        if member(v, "refuse").is_some() { fail Refused { message: text_in(v, "refuse") } }
+        if member(v, "answer") is .Some(answer) { return tool_answer(answer)? }
+        let changes = Obj.new()
+        for x in ["add", "change", "remove"] { if member(v, x) is .Some(some) { changes.raw(x, "$some") } }
+        let what = changes.done()
+        if true_at(who.h, tool, "confirm") {
+            let plan = with_addresses(member(v, "plan") ?? NOTHING)?
+            // What changes has the revision of each row, so a plan is only good for what it saw.
+            if asking_first(who, name, "$what$plan", plan, text_in(v, "say"))? is .Some(w) { return w }
+        }
+        match p.write(std.json.Value.parse(what) catch { _ => NOTHING })? {
+            .Stale => continue,
+            .Refused { why } => fail Refused { message: why },
+            .Done { added, .. } => {
+                show_plugins(plugin)?
+                let then = member(v, "then") ?? NOTHING
+                return match p.ask(code, c.r.heap, "done", "{\"site\":${c.site_json()},\"then\":$then,\"added\":$added}") {
+                    .Ok(answer) => tool_answer(answer)?,
+                    // It is saved, and doing it again would do it twice.
+                    .Err(why) => "{\"message\":${quoted("It is saved, but the answer went wrong: $why")}}",
+                }
+            }
+        }
+    }
+    fail Refused { message: "Something else changed this at the same time. Try again." }
+}
+
+/// An answer always has a message, which is what the log keeps.
+priv fn tool_answer(answer: std.json.Value) -> str needs { Db } fails { cf.BindingError, Refused } {
+    if text_in(answer, "message").len() == 0 { fail Refused { message: "The plugin answered without a message." } }
+    with_addresses(answer)?
+}
+
+/// The arguments as JSON, with ids for posts.
+priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.BindingError, Refused } {
+    let o = Obj.new()
+    let .Dict(d) = who.args else { return o.done() }
+    let posts: Vec<str> = []
+    let named = who.h.get(tool, "posts") ?? dtl.Value.None
+    for i in 0..who.h.list_len(named) { posts.push(who.h.str_of(who.h.at(named, i))) }
+    for key in who.h.dicts[d].keys() {
+        if key == "confirm_token" { continue }
+        if posts.contains(key) {
+            let words: Vec<str> = []
+            for x in who.items(key) { words.push(who.h.str_of(x)) }
+            let f = Filled { values: [("posts_text", std.text.join(words, "\n"))] }
+            o.raw(key, array(posts_named(mut f)?))
+            if f.problems.len() > 0 { fail Refused { message: "$key: ${f.problems[0].1}" } }
+        } else { o.raw(key, dtl.json_text(who.h, who.h.get(who.args, key) ?? dtl.Value.None)) }
+    }
+    o.done()
+}
+
+/// JSON with `{ $posts: [ids] }` written as their addresses. A plugin only knows drafts by id, but who calls may see them.
+priv fn with_addresses(v: std.json.Value) -> str needs { Db } fails { cf.BindingError } {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(with_addresses(items.get(i))?) }
+            array(out)
+        }
+        .Object { keys, values } => {
+            if member(v, "$$posts") is .Some(ids) {
+                let out: Vec<str> = []
+                for row in Db.query("SELECT slug FROM posts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY slug", [text("$ids")])? { out.push(row.text("slug")) }
+                return text_array(out)
+            }
+            let o = Obj.new()
+            for i in 0..keys.len() { o.raw(keys.get(i), with_addresses(values.get(i))?) }
+            o.done()
+        }
+        _ => "$v",
+    }
+}

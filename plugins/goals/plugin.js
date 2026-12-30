@@ -151,7 +151,7 @@ const joined = (...parts) => parts.filter(Boolean).join(" · ");
 
 async function page({ site, path, query }) {
   if (path === "") return list(site, Number(query.year));
-  if (path === "new") return editing(site, { mode: "items", title: "", slug: "", note: "", unit: "", year: Number(site.today.slice(0, 4)), starts: null, ends: null, tag: "", place: 0, active: true, options: { kinds: [], metric: "", sports: [] } }, [], []);
+  if (path === "new") return editing(site, newGoal(site), [], []);
   const goal = /^[1-9]\d*$/.test(path) ? await row("goals", Number(path)) : null;
   if (!goal) return null;
   const items = await every((after) => rows("items", { where: { goal: goal.id }, order: "-day", after }));
@@ -350,12 +350,17 @@ async function free(wanted, taken) {
 const isDay = (day) => /^\d{4}-\d\d-\d\d$/.test(day) && !Number.isNaN(Date.parse(day)) && plus(day, 0) === day;
 const isWhole = (text) => /^-?\d{1,15}$/.test(text);
 
-async function save(site, before, fields) {
+const size = (text) => [...text].length;
+const picksOf = (goal) => (goal ? every((after) => rows("picks", { where: { goal: goal.id }, after })) : []);
+const newGoal = (site) => ({ mode: "items", title: "", slug: "", note: "", unit: "", year: Number(site.today.slice(0, 4)), starts: null, ends: null, tag: "", place: 0, active: true, options: { kinds: [], metric: "", sports: [] } });
+
+/** What was filled in, as a goal, or what is wrong with it. */
+async function checked(site, before, fields) {
   const problems = {};
   const { title, unit, note, mode, metric, starts, ends } = fields;
   if (!title) problems.title = "Say what you want to do.";
-  if (title.length > 255) problems.title = "Use at most 255 characters.";
-  if (unit.length > 32) problems.unit = "Use at most 32 characters.";
+  if (size(title) > 255) problems.title = "Use at most 255 characters.";
+  if (size(unit) > 32) problems.unit = "Use at most 32 characters.";
   if (!MODES.some((one) => one.value === mode)) problems.mode = "Choose how it counts.";
 
   const number = /^\+?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(fields.target) ? Number(fields.target) : NaN;
@@ -378,19 +383,11 @@ async function save(site, before, fields) {
   if (fields.place && !isWhole(fields.place)) problems.place = "Enter a whole number.";
 
   if (fields.slug && !/^[\w-]+$/.test(fields.slug)) problems.slug = "Use only letters, numbers, underscores and hyphens in the address.";
+  if (fields.slug.length > 255) problems.slug = "Use a shorter address.";
   const taken = (await every((after) => rows("goals", { after }))).filter((goal) => goal.id !== before?.id).map((goal) => goal.slug);
   if (taken.includes(fields.slug)) problems.slug = "Another goal has this name.";
   const tag = await slug(fields.tag);
   if ((fields.tag && !tag) || tag.length > 64) problems.tag = "Enter a tag with letters or numbers, up to 64 of them.";
-
-  const logged = fields.items ?? [];
-  logged.forEach((item, i) => {
-    if (item.remove) return;
-    if (!item.title) problems[`items[${i}].title`] = "Give it a title.";
-    if (item.day && !isDay(item.day)) problems[`items[${i}].day`] = "Enter a valid date.";
-    if (item.url && !/^https?:\/\/[^\s/]+/i.test(item.url)) problems[`items[${i}].url`] = "Enter a valid URL.";
-  });
-  if (Object.keys(problems).length) return { problems };
 
   // The number on the form was rounded. If nobody touched it, the stored one stays.
   const same = before && before.mode === mode && before.options.metric === metric && typed(before, site.units) === fields.target;
@@ -399,23 +396,147 @@ async function save(site, before, fields) {
     target: same ? before.target : halfToEven(number * perUnit(mode, metric, site.units) * 1000) / 1000,
     options: { kinds: fields.kinds, metric, sports }, place: Number(fields.place || 0), active: Boolean(fields.active),
   };
-  const changes = { add: {}, change: {}, remove: {} };
-  if (before) changes.change.goals = [{ id: before.id, revision: before.revision, ...goal }];
-  else changes.add.goals = [{ as: "new", ...goal }];
-  const of = before?.id ?? "new";
+  return { problems, goal };
+}
 
-  const picks = before ? await every((after) => rows("picks", { where: { goal: before.id }, after })) : [];
+/** What changes when a goal is saved with these posts picked. Rows that go with a new one call it "new". */
+function changesOf(before, goal, picks, picked) {
   const counting = picks.filter((pick) => pick.counts);
   // One that was said not to count, and is picked now, does.
-  const added = fields.posts.filter((post) => !counting.some((pick) => pick.post === post));
-  changes.remove.picks = picks.filter((pick) => (pick.counts ? !fields.posts.includes(pick.post) : added.includes(pick.post))).map((pick) => pick.id);
-  changes.add.picks = added.map((post) => ({ goal: of, post, counts: true }));
+  const added = picked.filter((post) => !counting.some((pick) => pick.post === post));
+  return {
+    add: { goals: before ? [] : [{ as: "new", ...goal }], picks: added.map((post) => ({ goal: before?.id ?? "new", post, counts: true })) },
+    change: { goals: before ? [{ id: before.id, revision: before.revision, ...goal }] : [] },
+    remove: { picks: picks.filter((pick) => (pick.counts ? !picked.includes(pick.post) : added.includes(pick.post))).map((pick) => pick.id) },
+  };
+}
 
+const isWeb = (url) => /^https?:\/\/[^\s/]+/i.test(url);
+
+async function save(site, before, fields) {
+  const { problems, goal } = await checked(site, before, fields);
+  const logged = fields.items ?? [];
+  logged.forEach((item, i) => {
+    if (item.remove) return;
+    if (!item.title) problems[`items[${i}].title`] = "Give it a title.";
+    else if (size(item.title) > 512) problems[`items[${i}].title`] = "Use at most 512 characters.";
+    if (item.day && !isDay(item.day)) problems[`items[${i}].day`] = "Enter a valid date.";
+    if (item.url && !isWeb(item.url)) problems[`items[${i}].url`] = "Enter a valid URL.";
+  });
+  if (Object.keys(problems).length) return { problems };
+
+  const changes = changesOf(before, goal, await picksOf(before), fields.posts);
   const items = before ? await every((after) => rows("items", { where: { goal: before.id }, after })) : [];
   const own = ({ title, creator, day, url }) => ({ title, creator, day: day || null, url });
-  changes.add.items = logged.filter((item) => !item.id && !item.remove).map((item) => ({ goal: of, ...own(item) }));
+  changes.add.items = logged.filter((item) => !item.id && !item.remove).map((item) => ({ goal: before?.id ?? "new", ...own(item) }));
   const pairs = logged.map((item) => [item, items.find((x) => x.id === Number(item.id))]).filter(([, old]) => old);
   changes.remove.items = pairs.filter(([item]) => item.remove).map(([, old]) => old.id);
   changes.change.items = pairs.filter(([item, old]) => !item.remove && JSON.stringify(own(item)) !== JSON.stringify(own(old))).map(([item, old]) => ({ id: old.id, revision: old.revision, ...own(item) }));
   return { ...changes, say: "Goal saved.", to: before ? String(before.id) : "" };
+}
+
+// --- Agents ----------------------------------------------------------------------------------
+
+/** Posts listed for each goal at most. Things logged by hand are all listed: remove_goal_item needs their ids. */
+const MOST_COUNTED = 20;
+/** What the tools call fields that the form has other names for. */
+const TOOL_NAMES = { sports: "activity_types", starts: "starts_on", ends: "ends_on", place: "order" };
+
+async function tool({ site, name, args }) {
+  if (name === "list_goals") {
+    const goals = (await every((after) => rows("goals", { where: args.include_inactive ? {} : { active: true }, after }))).sort(byPlace);
+    const all = [];
+    for (const goal of goals) all.push(await facts(goal, site));
+    return { answer: { message: `${all.length} goal(s).`, goals: all } };
+  }
+  if (name === "upsert_goal") return upsert(site, args);
+
+  const [goal] = await rows("goals", { where: { slug: args.goal } });
+  if (!goal) return { refuse: `No goal with slug ${JSON.stringify(args.goal)}. list_goals shows them.` };
+  if (name === "add_goal_item") {
+    const [title, creator, day, url] = ["title", "creator", "date", "url"].map((key) => (args[key] ?? "").trim());
+    if (goal.mode !== "items") return { refuse: `Goal ${goal.slug} counts by ${goal.mode}, not by items added by hand.` };
+    if (!title) return { refuse: "title must not be empty." };
+    if (size(title) > 512) return { refuse: "title must be at most 512 characters." };
+    if (size(creator) > 255) return { refuse: "creator must be at most 255 characters." };
+    if (day && !isDay(day)) return { refuse: "date must be an ISO date (YYYY-MM-DD)." };
+    if (url && !isWeb(url)) return { refuse: "url: Enter a valid URL." };
+    return { add: { items: [{ goal: goal.id, title, creator, day: day || null, url }] }, then: { goal: goal.id, said: `Added ${JSON.stringify(title)} to ${goal.title}` } };
+  }
+  const [item] = await rows("items", { where: { goal: goal.id, id: args.item_id } });
+  if (!item) return { refuse: `Goal ${goal.slug} has no item ${args.item_id}. list_goals shows item ids.` };
+  const what = `${JSON.stringify(item.title)} from ${goal.title}`;
+  return { remove: { items: [item.id] }, say: `This would delete ${what}.`, plan: { action: "delete", item: { id: item.id, title: item.title, creator: item.creator } }, then: { goal: goal.id, said: `Deleted ${what}` } };
+}
+
+/** What to tell once it is saved: how far along the goal is now. */
+async function done({ site, then, added }) {
+  const item = added.items?.[0];
+  const goal = await facts(await row("goals", then.goal ?? added.goals[0]), site);
+  return item ? { message: `${then.said} (item ${item}).`, item_id: item, goal } : { message: `${then.said}.`, goal };
+}
+
+async function facts(goal, site) {
+  const { from, to } = daysOf(goal);
+  const its = await progressOf(goal, site);
+  const listed = goal.mode === "items" ? its.items : its.items.slice(0, MOST_COUNTED);
+  return {
+    slug: goal.slug, title: goal.title, note: goal.note, mode: goal.mode, from, until: to, is_active: goal.active, current: its.current, target: its.target, unit: its.unit, progress: its.summary,
+    percent: Number(grouped(its.raw_percent, 1).replace(/,/g, "")), items_total: its.items.length,
+    items: listed.map(({ id, title, url, date, creator, detail }) => ({
+      id, title, url: url.startsWith("/") ? site.url + url : url, date: date?.$date ?? null, ...(creator && { creator }), ...(detail && { value: detail }),
+    })),
+  };
+}
+
+async function upsert(site, args) {
+  const name = args.slug.trim();
+  const has = (key) => key in args;
+  const [before] = await rows("goals", { where: { slug: name } });
+  const missing = ["title", "mode", "target"].filter((key) => !has(key));
+  if (!before && missing.length) return { refuse: `${missing.join(", ")} required when creating a goal.` };
+  const dates = has("starts_on") || has("ends_on");
+  if (has("year") && dates) return { refuse: "Set year, or starts_on and ends_on, not both." };
+
+  const picks = await picksOf(before);
+  const stored = filledIn(before ?? { ...newGoal(site), mode: "", slug: name }, picks.filter((pick) => pick.counts).map((pick) => pick.post), site);
+  const fields = { ...stored };
+  const words = (key) => (args[key] ?? "").replace(/\r\n?/g, "\n").trim();
+  for (const key of ["title", "note", "mode", "unit", "metric", "tag"]) if (has(key)) fields[key] = words(key);
+  for (const key of ["kinds", "posts"]) if (has(key)) fields[key] = args[key];
+  if (has("activity_types")) fields.sports = args.activity_types.join(", ");
+  if (has("order")) fields.place = String(args.order);
+  if (has("is_active")) fields.active = args.is_active ? "yes" : "";
+  if (has("year")) Object.assign(fields, { year: String(args.year), starts: "", ends: "" });
+  if (dates) Object.assign(fields, { year: "", ...(has("starts_on") && { starts: words("starts_on") }), ...(has("ends_on") && { ends: words("ends_on") }) });
+  if (has("target")) fields.target = String(args.target);
+  else if ((fields.mode !== stored.mode || fields.metric !== stored.metric) && [fields.mode, stored.mode].includes("strava_best")) return { refuse: "Pass target too: its unit changes with mode and metric." };
+
+  const { problems, goal } = await checked(site, before, fields);
+  const wrong = Object.entries(problems).map(([key, why]) => (key ? `${TOOL_NAMES[key] ?? key}: ${why}` : why));
+  if (wrong.length) return { refuse: wrong.join(" ") };
+
+  const was = before ? asArguments(stored) : null;
+  const will = asArguments({ ...fields, tag: goal.tag, sports: goal.options.sports.join(", ") });
+  const changed = Object.keys(will).filter((key) => !was || JSON.stringify(was[key]) !== JSON.stringify(will[key]));
+  if (!changed.length) return { answer: { message: `Nothing would change. Goal ${name} already matches.`, goal: will } };
+  const action = before ? "update" : "create";
+  return {
+    ...changesOf(before, goal, picks, fields.posts), say: `This would ${action} goal ${name} (${changed.join(", ")}).`, plan: { action, changed, before: was, after: will },
+    then: { goal: before?.id, said: `${before ? "Updated" : "Created"} goal ${name}` },
+  };
+}
+
+/** A goal as the form has it. */
+function filledIn(goal, picked, site) {
+  const { title, slug, note, unit, mode, tag, starts, ends, year, place, active, options } = goal;
+  return { title, slug, note, unit, mode, tag, starts: starts ?? "", ends: ends ?? "", year: String(year ?? ""), place: String(place), active: active ? "yes" : "", target: typed(goal, site.units), kinds: options.kinds, metric: options.metric, sports: options.sports.join(", "), posts: picked };
+}
+
+/** What is filled in, as upsert_goal takes it. */
+function asArguments({ slug, title, note, mode, target, unit, year, starts, ends, tag, posts, kinds, metric, sports, place, active }) {
+  return {
+    slug, title, note, mode, target: Number(target), unit, year: year ? Number(year) : null, starts_on: starts || null, ends_on: ends || null, tag: tag || null, posts: { $posts: [...posts].sort((a, b) => a - b) },
+    kinds, metric, activity_types: sports ? sports.split(", ") : [], order: Number(place), is_active: Boolean(active),
+  };
 }

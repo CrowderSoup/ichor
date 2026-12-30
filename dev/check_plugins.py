@@ -16,7 +16,7 @@ db.execute("INSERT INTO goals (id, title, slug, mode, target, year, tag_id) VALU
 db.execute("INSERT INTO goal_items (goal_id, title, date) VALUES (72, 'It''s one', '2026-02-03')")
 db.execute("INSERT INTO goal_posts (goal_id, post_id, declined) VALUES (72, 1, 0), (72, 1, 1), (72, 2, 1)")
 cron()
-until("the goals plugin is ready", "SELECT * FROM plugins WHERE name = 'goals'", want={"version": "0.3.0"})
+until("the goals plugin is ready", "SELECT * FROM plugins WHERE name = 'goals'", want={"version": "0.4.0"})
 check("nothing went wrong", one("SELECT * FROM collector_states WHERE name LIKE 'plugin-%'") is None)
 for old, new in [("goals", "goals"), ("goal_items", "items")]:
     ids = [r["id"] for r in many(f"SELECT id FROM {old} ORDER BY id")]
@@ -37,7 +37,7 @@ until("what goes wrong is said", "SELECT last_error LIKE '%not today%' AS said F
 check("half of it isn't there", one("SELECT 1 FROM pragma_table_info('plugin_goals_items') WHERE name = 'url'") is None and one("SELECT COUNT(*) AS n FROM plugin_goals_picks WHERE goal = 72")["n"] == 2)
 db.execute("DROP TRIGGER refuse")
 cron()
-until("the next time it works", "SELECT version FROM plugins WHERE name = 'goals'", want={"version": "0.3.0"})
+until("the next time it works", "SELECT version FROM plugins WHERE name = 'goals'", want={"version": "0.4.0"})
 check("and what was missing is there", one("SELECT url FROM plugin_goals_items LIMIT 1") == {"url": ""} and one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'plugin_goals_goals:unique:slug'")["n"] == 1)
 check("and it isn't a problem anymore", one("SELECT * FROM collector_states WHERE name LIKE 'plugin-%'") is None)
 
