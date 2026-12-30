@@ -96,13 +96,12 @@ function isNoise(subject) {
   const s = subject.toLowerCase();
   return (
     !s.trim() ||
-    /^merge (pull request|branch|branches|tag|commit|remote-tracking branch)(?![\p{L}\p{N}_])/u.test(s) ||
-    /^merge \S+ into \S/.test(s) ||
+    (s.startsWith("merge ") && (/^merge (pull request|branch|branches|tag|commit|remote-tracking branch)(?![\p{L}\p{N}_])/u.test(s) || /^merge \S+ into \S/.test(s))) ||
     /^(fixup|squash|amend)!/.test(s) ||
     /^wip[.!]*$/.test(s) ||
     /^(chore|build|fix)\((deps|deps-dev)\)!?:/.test(s) ||
     // Perhaps after "chore(x): ".
-    /^([\p{L}\p{N}_]+(\([^)]*\))?!?: )?bump \S+ from \S+ to \S/u.test(s)
+    (s.includes("bump ") && /^([\p{L}\p{N}_]+(\([^)]*\))?!?: )?bump \S+ from \S+ to \S/u.test(s))
   );
 }
 
@@ -573,17 +572,18 @@ async function unwrittenWeeks(all, site) {
   const projects = new Map(all.filter((project) => project.public).map((project) => [project.id, project]));
   const now = monday(site.today);
   const from = plus(now, -7 * LOOK_BACK_WEEKS);
-  const found = (await every((after) => rows("commits", { where: { at: { from, to: plus(now, -1) } }, after }))).filter((commit) => projects.has(commit.project) && !isNoise(commit.subject));
-  if (!found.length) return [];
-  const on = await days(found.map((commit) => commit.at));
   const written = new Map();
   for (const post of await every((after) => posts({ kinds: ["article", "note"], about: [...projects.keys()], from, after }))) if (!written.has(post.about)) written.set(post.about, post.day);
+  // The database counts, so that only weeks that could be it are read. Noise is a matter of words, which it can't tell.
+  const busy = (await total("commits", { where: { at: { from, to: plus(now, -1) } }, by: ["project", { at: "week" }] }))
+    .map(({ by: [id, week], total: commits }) => ({ id, week, commits }))
+    .filter(({ id, week, commits }) => commits >= BUSY_COMMITS && projects.has(id) && !(projects.get(id).skipped >= week) && !(written.get(id) >= week));
   const out = new Map();
-  for (const [key, commits] of grouped(found.map((commit, i) => `${commit.project} ${monday(on[i])}`), (key) => key)) {
-    const [id, week] = [Number(key.split(" ")[0]), key.split(" ")[1]];
-    const { skipped } = projects.get(id);
-    if (commits.length < BUSY_COMMITS || week <= (out.get(id)?.week ?? "") || (skipped && week <= skipped) || written.get(id) >= week) continue;
-    out.set(id, { project: projects.get(id), week, count: commits.length });
+  for (const week of [...new Set(busy.map((x) => x.week))].sort().reverse()) {
+    const ids = busy.filter((x) => x.week === week && !out.has(x.id)).map((x) => x.id);
+    if (!ids.length) continue;
+    const real = (await every((after) => rows("commits", { where: { project: ids, at: { from: week, to: plus(week, 6) } }, after }))).filter((commit) => !isNoise(commit.subject));
+    for (const [id, commits] of grouped(real, (commit) => commit.project)) if (commits.length >= BUSY_COMMITS) out.set(id, { project: projects.get(id), week, count: commits.length });
   }
   return [...out.values()].sort((a, b) => b.count - a.count || a.project.id - b.project.id);
 }
