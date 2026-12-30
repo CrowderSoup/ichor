@@ -1,7 +1,7 @@
 // Articles from another site of the owner's, by its feed. Ichor finds the feed, and makes sure that the site is theirs.
 
 async function posts({ account }) {
-  const feed = await getFeed(account.feed);
+  const feed = await getFeed(account.server);
   return {
     items: feed.posts
       // Without a date it can't be told from an old one.

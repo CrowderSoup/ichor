@@ -93,8 +93,10 @@ it means: `catch (e) { if (e.missing) … }`. For services that say it in their 
 `connect.kind` picks a way that Ichor knows. The connector gives addresses, never code, for this.
 
 - `name`: a public account, only its name is asked. Bluesky.
-- `oauth`: with `authorize`, `token`, `revoke` and `scopes`, and `register` for a server where Ichor signs itself up first. Mastodon, and
-  later Strava, whose tokens have to be renewed.
+- `oauth`: with `authorize`, `token`, `revoke` and `scopes`, and `register`, where Ichor signs itself up first. These are paths on the
+  server that the owner types in. Mastodon, and later Strava, which has one address and tokens that have to be renewed. Right after signing
+  in, `account({ server })` says whose account it is, and from then on `account.server` is that server. Ids start with the server's host,
+  as in `hachyderm.io/123`, because another server can have the same number.
 - `site`: an address. Ichor finds its feed, and makes sure that the site is yours (see [RSS](#rss-your-own-other-sites)).
 - `key`: a key to paste, stored like a token. For later.
 
@@ -143,7 +145,7 @@ short, because `getFeed` does the reading:
 
 ```js
 async function posts({ account }) {
-  const feed = await getFeed(account.feed);
+  const feed = await getFeed(account.server);
   return { items: feed.posts.map((p) => ({ kind: "article", id: p.url, url: p.url, at: p.at, title: p.title, html: p.html, skip: p.isPart || p.isCopy })) };
 }
 ```
@@ -217,7 +219,8 @@ Each step can ship by itself.
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
 3. **RSS**, the first new one. Done. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
    that was made for short posts. If it takes more than `article`, `getFeed`, `site` and marking the original, the design was wrong somewhere.
-4. **Mastodon**, which adds `oauth`, `next` and `news`. Then the Blood versions go, about 400 lines.
+4. **Mastodon**, which adds `oauth`, `next` and `news`. Done. Both versions gave the same for 462 real posts and what people made of 70 of them.
+   The Blood versions are gone.
 
 It worked if a new connector is one folder, `check_social.py` passes without changes to what it expects, and all that is left of `networks.blood` is the shapes.
 

@@ -26,7 +26,7 @@ priv fn answer(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } {
 }
 
 /// Addresses for signing in and for apps, which may have to ask other sites before they answer.
-priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.starts_with("/mastodon/auth/") || path.starts_with("/strava/") }
+priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.ends_with("/auth/start/") || path.ends_with("/auth/callback/") || path.starts_with("/strava/") }
 
 /// Answers those, and every POST except to /mcp.
 priv fn answer_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } {
@@ -56,7 +56,6 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         "/_ichor/visit" => { if posted { return note_visit(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
         "/collect/forge" => { if posted { return forge_hook(req)? } }
-        "/mastodon/auth/start/" | "/mastodon/auth/callback/" => return mastodon_auth(req)?,
         "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
@@ -67,6 +66,9 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         _ => {}
     }
     if req.path().starts_with(HOOK) { return strava_hook(req)? }
+    for end in ["/auth/start/", "/auth/callback/"] {
+        if one_part(req.path(), "/", end) is .Some(name) { if connector(name) is .Some(c) { if c.signs_in { return connector_auth(req, c)? } } }
+    }
     if req.path() == "/admin" { return moved(302, "/admin/") }
     if req.path().starts_with("/admin/") { return admin(req)? }
     if posted {

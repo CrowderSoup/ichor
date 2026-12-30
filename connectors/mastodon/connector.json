@@ -1,0 +1,19 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "mastodon",
+  "label": "Mastodon",
+  "hosts": [],
+  "connect": {
+    "kind": "oauth",
+    "ask": "Your server",
+    "example": "https://mastodon.social",
+    "register": "/api/v1/apps",
+    "authorize": "/oauth/authorize",
+    "token": "/oauth/token",
+    "revoke": "/oauth/revoke",
+    "scopes": "read:accounts read:statuses read:notifications"
+  },
+  "check": 5,
+  "news": true
+}

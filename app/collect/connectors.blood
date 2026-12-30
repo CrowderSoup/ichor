@@ -19,6 +19,17 @@ pub struct Connector {
     is_site: bool
     is_many: bool
     has_reactions: bool
+    /// Whether it says what happened lately, so that reactions to old posts are noticed too.
+    has_news: bool
+    /// Whether the owner signs in there. These are paths on the owner's server.
+    signs_in: bool
+    register: str
+    authorize: str
+    token_at: str
+    revoke: str
+    scopes: str
+    /// The owner's, for its hosts. The connector itself never sees it.
+    token: str = ""
 }
 
 pub fn connector(name: str) -> Option<Connector> {
@@ -29,7 +40,8 @@ pub fn connector(name: str) -> Option<Connector> {
     let hosts: Vec<str> = []
     for x in list_at(h, d, "hosts") { hosts.push(h.str_of(x)) }
     .Some(Connector { name: name.clone(), label: text_at(h, d, "label"), hosts, asks: text_at(h, connect, "ask"), example: text_at(h, connect, "example"), batch: number_at(h, d, "check").to_u64()
-        is_site: text_at(h, connect, "kind") == "site", is_many: true_at(h, connect, "many"), has_reactions: !(h.get(d, "reactions") is .Some(.Bool(false))) })
+        is_site: text_at(h, connect, "kind") == "site", is_many: true_at(h, connect, "many"), has_reactions: !(h.get(d, "reactions") is .Some(.Bool(false))), has_news: true_at(h, d, "news")
+        signs_in: text_at(h, connect, "kind") == "oauth", register: text_at(h, connect, "register"), authorize: text_at(h, connect, "authorize"), token_at: text_at(h, connect, "token"), revoke: text_at(h, connect, "revoke"), scopes: text_at(h, connect, "scopes") })
 }
 
 /// `get` and `getFeed`, for one connector: only its own hosts, only to read.
@@ -60,9 +72,11 @@ priv layer Within(c: Connector): script.Ask needs { cf.Fetch } {
 priv fn Connector.read(c: Connector, url: str, accept: str) -> (script.Answer, str) needs { cf.Fetch } {
     let u = site_html.split_url(url)
     if u.scheme != "https" && !(c.is_site && u.scheme == "http") || !c.hosts.contains(u.netloc) { return (script.Answer { status: 0, why: "The ${c.label} connector asked for an address it may not read." }, "") }
+    if c.signs_in && c.token.len() == 0 { return (script.Answer { status: 0, why: "The token can't be read, because CONNECTION_KEY changed. Reconnect ${c.label}." }, "") }
     let req = cf.Request { method: "GET", url: url.clone() }
     req.headers.set("accept", accept)
     req.headers.set("x-ichor-most", "8000000")
+    if c.token.len() > 0 { req.headers.set("authorization", "Bearer ${c.token}") }
     let got = ask(req)
     if got.problem.len() > 0 { return (script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true }, "") }
     let gone = got.status == 404 || got.status == 410
@@ -146,7 +160,7 @@ pub fn remote_of(h: dtl.Heap, d: dtl.Value, now: str) -> Option<Remote> {
     let tags: Vec<str> = []
     for t in list_at(h, d, "tags") { tags.push(h.str_of(t)) }
     let uri = text_at(h, d, "uri")
-    let title = text_at(h, d, "title")
+    let title = one_line(text_at(h, d, "title"), 500)
     r.uri = if uri.len() > 0 { uri } else { id }
     r.parent = text_at(h, d, "parent")
     r.text = runs_plain(runs, 20000)
@@ -156,6 +170,14 @@ pub fn remote_of(h: dtl.Heap, d: dtl.Value, now: str) -> Option<Remote> {
     r.points_to = if to.len() > 0 { to } else { last_link(runs) }
     r.counts = counts_of(h, d)
     .Some(r)
+}
+
+priv fn one_line(s: str, most: u64) -> str { std.text.join(dtl.words_of(social_clean(s, most)), " ") }
+
+priv fn joined_blocks(blocks: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for b in blocks { if b.len() > 0 { kept.push(b.clone()) } }
+    std.text.join(kept, "\n\n")
 }
 
 priv fn counts_of(h: dtl.Heap, d: dtl.Value) -> str {

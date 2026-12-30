@@ -9,10 +9,9 @@ namespace ichor
 const MOST_FACE: u64 = 1048576
 /// Akismet is asked about at most this many replies in one step. The rest wait for the next.
 const MOST_JUDGED: u64 = 10
-const MOST_LOOKED_UP: u64 = 15
 
-/// Takes in a page of notifications, and says whether there may be more. What they are about is put in line to be read.
-priv fn one_page_of_notes(n: Network) -> bool needs { Db, cf.Fetch } fails { cf.BindingError } {
+/// Takes in some of what happened lately, and says whether there may be more. The posts it happened to are put in line to be read.
+priv fn some_news(n: Network) -> bool needs { Db, cf.Fetch } fails { cf.BindingError } {
     let state: str = "${n.name}-notifications"
     let c = cursor_of(state)?
     if text_at(c.h, c.d, "account") != n.account {
@@ -20,45 +19,21 @@ priv fn one_page_of_notes(n: Network) -> bool needs { Db, cf.Fetch } fails { cf.
         set_text(mut c.h, c.d, "account", n.account.clone())
     }
     let last = text_at(c.h, c.d, "notification")
-    let h = dtl.Heap.new()
-    // min_id gives the page right after the one last seen, so none is skipped however many there are.
-    let path: str = if last.len() == 0 { "/api/v1/notifications?limit=1" } else { "/api/v1/notifications?min_id=${dtl.quote(last, "")}&types[]=favourite&types[]=reblog&types[]=mention&limit=40" }
-    let page = dtl.Value.None
-    match n.read(mut h, path) {
+    match n.news(last) {
         .Err(t) => {
-            let refused = t.why.ends_with(" 401.") || t.why.ends_with(" 403.")
-            went_wrong(state, if refused { "This connection may not read notifications. Reconnect Mastodon in the admin. Until then, reactions to older posts only show up when those are read again, up to a month later." } else { t.why })?
-            return false
+            went_wrong(state, t.why)?
+            false
         }
-        .Ok(a) => { page = a.0 }
-    }
-    let total = h.list_len(page)
-    let newest: str = if total > 0 { id_at(h, h.at(page, 0), "id") } else if last.len() > 0 { last.clone() } else { "0" }
-    if last.len() > 0 {
-        let touched: Vec<str> = []
-        let looked: u64 = 0
-        for i in 0..total {
-            let note = h.at(page, i)
-            let status = dict_at(h, note, "status")
-            if text_at(h, note, "type") != "mention" {
-                touched.push("${n.mine}${id_at(h, status, "id")}")
-                continue
-            }
-            let parent = id_at(h, status, "in_reply_to_id")
-            if parent.len() == 0 { continue }
-            touched.push("${n.mine}$parent")
-            // Deep in a thread, look for the post that it is under.
-            if looked >= MOST_LOOKED_UP || count("FROM social_posts WHERE network = ? AND remote_id = ? AND gone_at IS NULL", [text(n.name), text("${n.mine}$parent")])? > 0 { continue }
-            looked += 1
-            if n.read(mut h, "/api/v1/statuses/${dtl.quote(id_at(h, status, "id"), "")}/context") is .Ok(a) { for x in list_at(h, a.0, "ancestors") { touched.push("${n.mine}${id_at(h, x, "id")}") } }
+        .Ok(got) => {
+            if got.ids.len() > 0 { let _ = Db.run("UPDATE social_posts SET next_sync_at = $NOW WHERE network = ? AND gone_at IS NULL AND remote_id IN (SELECT value FROM json_each(?))", [text(n.name), text(text_array(got.ids))])? }
+            set_text(mut c.h, c.d, "notification", got.next.clone())
+            c.keep()?
+            // One that doesn't get any further is at the end, whatever it says.
+            if got.more && got.next != last { return true }
+            went_well(state)?
+            false
         }
-        let _ = Db.run("UPDATE social_posts SET next_sync_at = $NOW WHERE network = ? AND gone_at IS NULL AND remote_id IN (SELECT value FROM json_each(?))", [text(n.name), text(text_array(touched))])?
     }
-    set_text(mut c.h, c.d, "notification", newest.clone())
-    c.keep()?
-    if last.len() > 0 && total > 0 && newest != last { return true }
-    went_well(state)?
-    false
 }
 
 /// Public replies that belong to a post, each with its nearest public ancestor as its parent. Branches

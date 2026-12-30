@@ -43,19 +43,12 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
             if n == 2 && !posted { return .Some(older_page(req)?) }
             if n == 3 && posted { return older_act(req, what)? }
         }
-        "mastodon" => {
-            if n == 2 && !posted { return .Some(mastodon_page(req)?) }
-            if n == 3 && posted && what == "disconnect" {
-                disconnect_mastodon()?
-                return .Some(done(req, form_of(req), MASTODON_PAGE, Outcome { text: "Disconnected Mastodon. What was copied stays." }))
-            }
-        }
         _ => {
             let .Some(by) = connector(at[1]) else { return .None }
             if n == 2 && !posted { return .Some(connector_page(req, by)?) }
-            if n == 3 && posted && what == "connect" { return .Some(connect(req, by)?) }
+            if n == 3 && posted && what == "connect" && !by.signs_in { return .Some(connect(req, by)?) }
             if n == 3 && posted && what == "disconnect" {
-                if by.is_many { forget_one(by.name, std.num.parse_i64(field(form_of(req), "id")) ?? 0)? } else { forget_account(by.name)? }
+                if by.is_many { forget_one(by.name, std.num.parse_i64(field(form_of(req), "id")) ?? 0)? } else { disconnect(by)? }
                 return .Some(done(req, form_of(req), connector_home(by), Outcome { text: if by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${by.label}. What was copied stays." } }))
             }
         }
@@ -89,12 +82,10 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
         """, [])?
     let hook: str = "${origin_of(req.url)}/collect/forge"
     let out: Vec<Feeding> = []
-    let toots = Db.query("SELECT username FROM accounts WHERE network = 'mastodon'", [])?
-    out.push(Feeding { icon: "M", name: "Mastodon", on: toots.len() > 0, what: "Posts, plus likes and replies", who: if toots.len() > 0 { "@${toots[0].text("username")}" } else { "" }, url: MASTODON_PAGE, states: ["mastodon", "mastodon-notifications", "mastodon-reactions"] })
     for name in ichor.builtin.connectors() {
         let .Some(by) = connector(name) else { continue }
         let who: Vec<str> = []
-        let states: Vec<str> = [name.clone(), "$name-reactions"]
+        let states: Vec<str> = [name.clone(), "$name-notifications", "$name-reactions"]
         for a in Db.query("SELECT id, username FROM accounts WHERE network = ? ORDER BY id", [text(name)])? {
             who.push(if by.is_site { a.text("username") } else { "@${a.text("username")}" })
             states.push("$name:${a.int("id")}")
@@ -195,12 +186,6 @@ priv fn check_now(req: cf.Request) -> cf.Response needs { Db, cf.Vars } fails { 
     with_work(done(req, form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
 }
 
-priv fn mastodon_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    show_account(mut c, "mastodon")?
-    show(req, mut c, "site_admin/connections/mastodon.html", MASTODON_PAGE)?
-}
-
 pub fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
 
 priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
@@ -211,6 +196,7 @@ priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db
     c.set_text("own_address", Db.query("SELECT site_url FROM site", [])?[0].text("site_url"))
     let d = c.r.heap.dict()
     c.r.heap.set(d, "is_site", dtl.Value.Bool(by.is_site))
+    c.r.heap.set(d, "signs_in", dtl.Value.Bool(by.signs_in))
     c.r.heap.set(d, "many", dtl.Value.Bool(by.is_many))
     for x in [("name", by.name.clone()), ("label", by.label.clone()), ("asks", by.asks.clone()), ("example", by.example.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
     c.r.set("connector", d)

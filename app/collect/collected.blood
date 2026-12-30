@@ -37,10 +37,8 @@ pub fn source_label(source: str) -> str {
         "strava" => "Strava",
         "forgejo" => "Forgejo",
         "github" => "GitHub",
-        "mastodon" => "Mastodon",
-        "bluesky" => "Bluesky",
         "digest" => "Weekly digest",
-        _ => source.clone(),
+        _ => if connector(source) is .Some(c) { c.label.clone() } else { source.clone() },
     }
 }
 

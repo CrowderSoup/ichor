@@ -1,8 +1,7 @@
-/// Reading the owner's posts and what people made of them, in one shape for every network. Most are read by a
-/// connector. Mastodon still is here. What goes wrong is shown in the admin, so it never says more than which network and why.
+/// Reading the owner's posts and what people made of them, in one shape for every network. A connector does the
+/// reading. What goes wrong is shown in the admin, so it never says more than which network and why.
 namespace ichor
 
-const MOST_PEOPLE: u64 = 1000
 const MOST_REPLY: i64 = 5000
 
 /// One that is connected, ready to be asked.
@@ -11,17 +10,16 @@ pub struct Network {
     /// Its job, and where it is: the name, and for one that there can be more of also which one, as in `rss:3`.
     key: str
     label: str
-    /// How the ids of the owner's own posts begin, on Mastodon.
+    /// How ids begin on a network of many servers: with the server.
     mine: str = ""
     /// What the account is known by, so that a new one starts afresh.
     account: str
     server: str = ""
-    token: str = ""
     /// The account's id there.
     id: str
     username: str = ""
-    /// What reads it, unless that is still here.
-    by: Option<Connector> = .None
+    /// What reads it, which for an account on a server or a site may also read that.
+    by: Connector
     /// How many posts `gone` can ask for in one step.
     batch: u64
     /// Whether it says what happened lately, so that reactions to old posts are noticed too.
@@ -91,6 +89,13 @@ pub struct Reactions {
     all_reposts: bool = true
 }
 
+/// Posts that something happened to.
+pub struct News {
+    ids: Vec<str>
+    next: str
+    more: bool
+}
+
 /// A moment as the database writes it, or "".
 pub fn moment_text(s: str) -> str {
     let .Some(given) = dtl.DateTime.parse(s) else { return "" }
@@ -114,14 +119,23 @@ pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) 
 /// One by its key.
 pub fn network(key: str) -> Option<Network> needs { Db, cf.Vars } fails { cf.BindingError } {
     let name = key.split(":")[0].clone()
-    if name == "mastodon" {
-        let .Some(a) = account("mastodon")? else { return .None }
-        let host = site_html.split_url(a.server).netloc
-        return .Some(Network { name: name.clone(), key: name.clone(), label: "Mastodon", mine: "$host/", account: "$host/${a.id}", server: a.server, token: a.token, id: a.id, batch: 5, has_news: true })
-    }
     let .Some(by) = connector(name) else { return .None }
     let .Some(a) = (if by.is_many { account_with("network = ? AND id = ?", [text(name), int(std.num.parse_i64(dtl.sub(key, std.num.min(name.len() + 1, key.len()), key.len())) ?? 0)])? } else { account(name)? }) else { return .None }
-    .Some(Network { name, key: key.clone(), label: if by.is_many { a.username.clone() } else { by.label.clone() }, account: a.id.clone(), id: a.id, username: a.username, server: a.server, batch: by.batch, has_reactions: by.has_reactions, by: .Some(by) })
+    let label: str = if by.is_many { a.username.clone() } else { by.label.clone() }
+    let host = site_html.split_url(a.server).netloc
+    let on_server = by.signs_in && host.len() > 0
+    if on_server {
+        by.hosts.push(host.clone())
+        by.token = a.token.clone()
+    }
+    if by.is_site {
+        by.label = label.clone()
+        for x in [a.id.clone(), a.server.clone()] { by.hosts.push(site_html.split_url(x).netloc.clone()) }
+    }
+    .Some(Network {
+        name, key: key.clone(), label, mine: if on_server { "$host/" } else { "" }, account: if on_server { "$host/${a.id}" } else { a.id.clone() }, id: a.id, username: a.username, server: a.server
+        batch: by.batch, has_news: by.has_news, has_reactions: by.has_reactions, by
+    })
 }
 
 /// The networks that posts are read from now, by key.
@@ -129,64 +143,24 @@ pub fn connected_networks() -> Vec<str> needs { Db, cf.Vars } fails { cf.Binding
     let out: Vec<str> = []
     for row in Db.query("SELECT id, network FROM accounts WHERE network <> 'strava' ORDER BY id", [])? {
         let name = row.text("network")
-        if name == "mastodon" { out.push(name) } else if connector(name) is .Some(by) { out.push(if by.is_many { "$name:${row.int("id")}" } else { name }) }
+        if connector(name) is .Some(by) { out.push(if by.is_many { "$name:${row.int("id")}" } else { name }) }
     }
     if handle_to_adopt()?.len() > 0 { out.push("bluesky") }
     out
 }
 
-/// The connector, which for a site may also read that site and where its feed is.
-priv fn Network.hosts_of(n: Network, c: Connector) -> Connector {
-    let out = c.clone()
-    if c.is_site {
-        out.label = n.label.clone()
-        for x in [n.id.clone(), n.server.clone()] { out.hosts.push(site_html.split_url(x).netloc.clone()) }
-    }
-    out
-}
-
 /// The account, for a connector.
-priv fn Network.whose(n: Network) -> str { "{\"id\":${quoted(n.id)},\"handle\":${quoted(n.username)},\"feed\":${quoted(n.server)}}" }
+priv fn Network.whose(n: Network) -> str { "{\"id\":${quoted(n.id)},\"handle\":${quoted(n.username)},\"server\":${quoted(n.server)}}" }
 
-/// Asks the owner's Mastodon server for something: a path, or the address of a next page. The answer, and where its next page is.
-pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value, str), Trouble> needs { cf.Fetch } {
-    let url: str = if path.starts_with("https://") { path.clone() } else { "${n.server}$path" }
-    // The token is only for its own server, whatever that says comes next.
-    if !url.starts_with("${n.server}/") { return .Err(Trouble { why: "Mastodon sent an address on another server." }) }
-    if n.token.len() == 0 { return .Err(Trouble { why: "The token can't be read, because CONNECTION_KEY changed. Reconnect Mastodon." }) }
-    let req = cf.Request { method: "GET", url }
-    req.headers.set("accept", "application/json")
-    req.headers.set("x-ichor-most", "8000000")
-    req.headers.set("authorization", "Bearer ${n.token}")
-    let page = ask(req)
-    if page.problem.len() > 0 { return .Err(Trouble { why: "Couldn't reach ${n.label}.", again: true }) }
-    if page.status == 429 { return .Err(Trouble { why: "${n.label}'s rate limit is reached.", again: true }) }
-    if page.status == 404 { return .Err(Trouble { why: "${n.label} says this no longer exists.", missing: true }) }
-    if page.status != 200 { return .Err(Trouble { why: "${n.label} answered with status ${page.status}.", again: page.status >= 500 }) }
-    let v = from_json(mut h, page.body)
-    if v is .None { return .Err(Trouble { why: "${n.label} sent something that isn't JSON, or too much of it." }) }
-    let next = site_html.link_header(page.link, "next") ?? ""
-    .Ok((v, next))
-}
-
-/// A page of the owner's posts, newest first, and where the next one is. Boosts, and replies to others, aren't asked for.
+/// A page of the owner's posts, newest first, and where the next one is.
 pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), Trouble> needs { cf.Fetch } {
     let h = dtl.Heap.new()
     let out: Vec<Remote> = []
-    if n.by is .Some(c) {
-        return match n.hosts_of(c).call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${quoted(page)}}") {
-            .Err(t) => .Err(t),
-            .Ok(d) => {
-                for x in list_at(h, d, "items") { if remote_of(h, x, now) is .Some(r) { out.push(r) } }
-                .Ok((out, text_at(h, d, "next")))
-            }
-        }
-    }
-    match n.read(mut h, if page.len() > 0 { page } else { "/api/v1/accounts/${dtl.quote(n.id, "")}/statuses?limit=40&exclude_reblogs=true&exclude_replies=true" }) {
+    match n.by.call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${quoted(page)}}") {
         .Err(t) => .Err(t),
-        .Ok(a) => {
-            for i in 0..h.list_len(a.0) { if n.toot(h, h.at(a.0, i)) is .Some(r) { out.push(r) } }
-            .Ok((out, a.1))
+        .Ok(d) => {
+            for x in list_at(h, d, "items") { if remote_of(h, x, now) is .Some(r) { out.push(r) } }
+            .Ok((out, text_at(h, d, "next")))
         }
     }
 }
@@ -194,162 +168,40 @@ pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, st
 /// Which of these posts are gone, or why that can't be told.
 pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, Trouble> needs { cf.Fetch } {
     let out: Vec<str> = []
-    if n.by is .Some(c) {
-        let h = dtl.Heap.new()
-        return match n.hosts_of(c).call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${text_array(ids)}}") {
-            .Err(t) => .Err(t),
-            .Ok(d) => {
-                if !(d is .List(_)) { return .Err(Trouble { why: "The ${n.label} connector answered with something else." }) }
-                for i in 0..h.list_len(d) {
-                    let id = h.str_of(h.at(d, i))
-                    if ids.contains(id) { out.push(id) }
-                }
-                .Ok(out)
+    let h = dtl.Heap.new()
+    match n.by.call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${text_array(ids)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => {
+            if !(d is .List(_)) { return .Err(Trouble { why: "The ${n.label} connector answered with something else." }) }
+            for i in 0..h.list_len(d) {
+                let id = h.str_of(h.at(d, i))
+                if ids.contains(id) { out.push(id) }
             }
+            .Ok(out)
         }
     }
-    for id in ids {
-        let h = dtl.Heap.new()
-        match n.read(mut h, "/api/v1/statuses/${dtl.quote(last_part(id), "")}") {
-            .Ok(_) => {}
-            .Err(t) => { if t.missing { out.push(id.clone()) } else { return .Err(t) } }
-        }
-    }
-    .Ok(out)
-}
-
-priv fn last_part(id: str) -> str { dtl.sub(id, ((try id.rfind("/")).ok() ?? 0) + 1, id.len()) }
-
-// --- Mastodon ----------------------------------------------------------------------------------------
-
-priv fn is_public_toot(h: dtl.Heap, s: dtl.Value) -> bool { ["public", "unlisted"].to_vec().contains(text_at(h, s, "visibility")) && !true_at(h, s, "local_only") }
-
-priv fn toot_counts(h: dtl.Heap, s: dtl.Value) -> str { "${number_at(h, s, "favourites_count")}/${number_at(h, s, "reblogs_count")}/${number_at(h, s, "replies_count")}" }
-
-priv fn one_line(s: str, most: u64) -> str { std.text.join(dtl.words_of(social_clean(s, most)), " ") }
-
-priv fn Network.toot(n: Network, h: dtl.Heap, s: dtl.Value) -> Option<Remote> {
-    let id = id_at(h, s, "id")
-    let at = moment_text(text_at(h, s, "created_at"))
-    if id.len() == 0 || at.len() == 0 { return .None }
-    let r = Remote { remote_id: "${n.mine}$id", url: social_url(text_at(h, s, "url")), published_on: at }
-    let parent = id_at(h, s, "in_reply_to_id")
-    if true_at(h, s, "reblog") || !is_public_toot(h, s) || parent.len() > 0 && id_at(h, s, "in_reply_to_account_id") != n.id {
-        r.skip = true
-        return .Some(r)
-    }
-    let runs = html_runs(text_at(h, s, "content"))
-    let warning = one_line(text_at(h, s, "spoiler_text"), 500)
-    let blocks: Vec<str> = []
-    if warning.len() > 0 { blocks.push("**Content warning:** ${social_link(warning, "")}") }
-    blocks.push(runs_markdown(drop_hashtag_line(runs)))
-    let poll = dict_at(h, s, "poll")
-    if poll is .Dict(_) {
-        let options: Vec<str> = []
-        for o in list_at(h, poll, "options") { options.push("- ${runs_markdown([Run { text: one_line(text_at(h, o, "title"), 1000) }])}") }
-        blocks.push(std.text.join(options, "\n"))
-        blocks.push(social_link("See the poll on Mastodon", r.url))
-    }
-    for m in list_at(h, s, "media_attachments") {
-        let kind = text_at(h, m, "type")
-        let source = text_at(h, m, if kind == "image" { "url" } else { "preview_url" })
-        if source.len() > 0 && kind != "audio" { r.images.push(SocialImage { key: id_at(h, m, "id"), url: source, alt: social_clean(text_at(h, m, "description"), 100000) }) }
-        let what: str = match kind { "image" => "", "video" => "Watch the video", "gifv" => "Watch the animation", "audio" => "Listen to the audio", _ => "See the attachment" }
-        if what.len() > 0 { blocks.push(social_link("$what on Mastodon", r.url)) }
-    }
-    let quoted_ = dict_at(h, dict_at(h, s, "quote"), "quoted_status")
-    if quoted_ is .Dict(_) { blocks.push("Quoting ${social_link("@${text_at(h, dict_at(h, quoted_, "account"), "acct")}", text_at(h, quoted_, "url"))}") }
-    let words = runs_plain(runs, 20000)
-    let tags: Vec<str> = []
-    for t in list_at(h, s, "tags") { tags.push(text_at(h, t, "name")) }
-    r.uri = text_at(h, s, "uri")
-    if parent.len() > 0 { r.parent = "${n.mine}$parent" }
-    r.title = title_from(if warning.len() > 0 { warning } else { words })
-    r.content = joined_blocks(blocks)
-    r.text = words
-    r.tags = tag_slugs(tags)
-    r.points_to = last_link(runs)
-    r.counts = toot_counts(h, s)
-    .Some(r)
-}
-
-priv fn joined_blocks(blocks: Vec<str>) -> str {
-    let kept: Vec<str> = []
-    for b in blocks { if b.len() > 0 { kept.push(b.clone()) } }
-    std.text.join(kept, "\n\n")
-}
-
-priv fn Network.tooter(n: Network, h: dtl.Heap, a: dtl.Value) -> Person {
-    let acct = text_at(h, a, "acct")
-    let handle = clean_name(if acct.contains("@") { acct } else { "$acct@${dtl.sub(n.mine, 0, n.mine.len() - 1)}" })
-    let name = clean_name(text_at(h, a, "display_name"))
-    let id = text_at(h, a, "uri")
-    let photo = text_at(h, a, "avatar_static")
-    Person { id: if id.len() > 0 { id } else { text_at(h, a, "url") }, name: if name.len() > 0 { name } else { handle.clone() }, handle: "@$handle", url: social_url(text_at(h, a, "url")), photo: social_url(if photo.len() > 0 { photo } else { text_at(h, a, "avatar") }) }
-}
-
-/// Everyone who liked or boosted a toot. Says whether that is all of them.
-priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { cf.Fetch } {
-    let next: str = if count > 0 { "/api/v1/statuses/$id/${if kind == "like" { "favourited_by" } else { "reblogged_by" }}?limit=80" } else { "" }
-    let read: u64 = 0
-    while next.len() > 0 {
-        let h = dtl.Heap.new()
-        match n.read(mut h, next) {
-            .Err(t) => return .Err(t),
-            .Ok(a) => {
-                let got = h.list_len(a.0)
-                for i in 0..got { if !true_at(h, h.at(a.0, i), "suspended") { out.push(Reaction { kind: kind.clone(), who: n.tooter(h, h.at(a.0, i)) }) } }
-                read += got
-                next = if got == 0 { "" } else { a.1 }
-                if read >= MOST_PEOPLE { return .Ok(next.len() == 0) }
-            }
-        }
-    }
-    .Ok(true)
 }
 
 /// What there is on one post right now.
 pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, Trouble> needs { cf.Fetch } {
     let h = dtl.Heap.new()
-    if n.by is .Some(c) {
-        return match n.hosts_of(c).call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${quoted(remote_id)}}") {
-            .Err(t) => .Err(t),
-            .Ok(d) => .Ok(reactions_of(h, d, now)),
+    match n.by.call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${quoted(remote_id)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => .Ok(reactions_of(h, d, now)),
+    }
+}
+
+/// What happened since something that `next` said before, or since now for "".
+pub fn Network.news(n: Network, since: str) -> Result<News, Trouble> needs { cf.Fetch } {
+    let h = dtl.Heap.new()
+    match n.by.call(mut h, "news", "{\"account\":${n.whose()},\"since\":${quoted(since)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => {
+            let ids: Vec<str> = []
+            for x in list_at(h, d, "ids") { ids.push(h.str_of(x)) }
+            .Ok(News { ids, next: text_at(h, d, "next"), more: true_at(h, d, "more") })
         }
     }
-    let id = dtl.quote(last_part(remote_id), "")
-    let toot = dtl.Value.None
-    match n.read(mut h, "/api/v1/statuses/$id") {
-        .Err(t) => return .Err(t),
-        .Ok(a) => { toot = a.0 }
-    }
-    let out = Reactions { counts: toot_counts(h, toot), all: [] }
-    match n.toot_people("like", id, number_at(h, toot, "favourites_count"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_likes = all } }
-    match n.toot_people("repost", id, number_at(h, toot, "reblogs_count"), mut out.all) { .Err(t) => return .Err(t), .Ok(all) => { out.all_reposts = all } }
-    if number_at(h, toot, "replies_count") == 0 { return .Ok(out) }
-    match n.read(mut h, "/api/v1/statuses/$id/context") {
-        .Err(t) => return .Err(t),
-        .Ok(a) => {
-            let all = list_at(h, a.0, "descendants")
-            for s in all {
-                let who = dict_at(h, s, "account")
-                let above = id_at(h, s, "in_reply_to_id")
-                let parent: str = ""
-                for x in all { if id_at(h, x, "id") == above { parent = text_at(h, x, "uri") } }
-                let url = text_at(h, s, "url")
-                let words: Vec<str> = []
-                let warning = one_line(text_at(h, s, "spoiler_text"), 500)
-                if warning.len() > 0 { words.push("[$warning]") }
-                words.push(runs_plain(html_runs(text_at(h, s, "content")), MOST_REPLY))
-                if list_at(h, s, "media_attachments").len() > 0 { words.push("[attachment]") }
-                out.all.push(Reaction {
-                    kind: "reply", who: n.tooter(h, who), at: moment_text(text_at(h, s, "created_at")), id: text_at(h, s, "uri"), post_id: "${n.mine}${id_at(h, s, "id")}", parent, mine: id_at(h, who, "id") == n.id
-                    url: social_url(if url.len() > 0 { url } else { text_at(h, s, "uri") }), content: joined_blocks(words), hidden: !is_public_toot(h, s) || true_at(h, who, "suspended")
-                })
-            }
-        }
-    }
-    .Ok(out)
 }
 
 test "moments are written alike" {

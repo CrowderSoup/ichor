@@ -1,8 +1,8 @@
-/// Comments, webmentions, and replies from Mastodon and Bluesky as one list, for the inbox and for Today.
+/// Comments, webmentions, and replies from other networks as one list, for the inbox and for Today.
 namespace ichor
 
 /// Every message in one shape. A webmention shows up once its page has been read.
-const MESSAGES: str = """
+const EVERY_MESSAGE: str = """
     SELECT 'comment' AS kind, k.id AS pk, k.status, iif(k.author_name = '', 'Anonymous', k.author_name) AS who, 'comment' AS label, k.content AS text, k.created_at AS at, k.post_id,
       k.author_url AS url, '' AS source, '' AS source_label, '' AS photo, k.author_email AS email,
       trim(CASE k.akismet_classification WHEN 'ham' THEN 'The spam check says it looks fine.' WHEN 'spam' THEN 'The spam check says it''s spam.' WHEN 'discard' THEN 'The spam check says it''s spam.' WHEN 'error' THEN 'The spam check couldn''t be asked.' ELSE '' END
@@ -11,8 +11,8 @@ const MESSAGES: str = """
       'Your reply shows under the post, as a comment from you.' AS reply_hint, k.akismet_submit_hash AS hash
     FROM comments k WHERE k.status <> 'deleted'
     UNION ALL
-    SELECT 'social', r.id, r.status, COALESCE(a.name, 'Someone'), iif(r.network = 'mastodon', 'Mastodon', 'Bluesky') || ' reply', r.content, COALESCE(r.published_on, r.created_at), r.post_id,
-      COALESCE(a.url, ''), r.url, 'Answer on ' || iif(r.network = 'mastodon', 'Mastodon', 'Bluesky'), iif(COALESCE(a.avatar_key, '') = '', '', '/media/' || a.avatar_key), '',
+    SELECT 'social', r.id, r.status, COALESCE(a.name, 'Someone'), {network} || ' reply', r.content, COALESCE(r.published_on, r.created_at), r.post_id,
+      COALESCE(a.url, ''), r.url, 'Answer on ' || {network}, iif(COALESCE(a.avatar_key, '') = '', '', '/media/' || a.avatar_key), '',
       CASE WHEN r.status <> 'pending' THEN '' WHEN EXISTS (SELECT 1 FROM social_responses o WHERE o.author_id = r.author_id AND o.status = 'approved' AND o.kind = 'reply') THEN 'You''ve approved this person before.'
         ELSE 'First reply from this person.' END, '', ''
     FROM social_responses r LEFT JOIN social_authors a ON a.id = r.author_id WHERE r.kind = 'reply' AND r.status <> 'deleted'
@@ -22,6 +22,13 @@ const MESSAGES: str = """
       w.source, w.source, 'Read it on their site', '', '', w.error, 'Your reply is posted on your site, and theirs is told about it.', ''
     FROM webmentions w WHERE w.incoming = 1 AND w.status IN ('pending', 'accepted', 'rejected') AND (w.status <> 'pending' OR w.next_try_at IS NULL)
     """
+
+/// That, with the names that the connectors give themselves.
+priv fn messages_sql() -> str {
+    let names: str = "CASE r.network"
+    for name in ichor.builtin.connectors() { names.push(" WHEN '$name' THEN '${source_label(name).replace("'", "''")}'") }
+    EVERY_MESSAGE.replace("{network}", "$names ELSE r.network END")
+}
 
 pub fn waiting_count() -> i64 needs { Db } fails { cf.BindingError } {
     Db.query("""
@@ -34,7 +41,7 @@ pub fn waiting_count() -> i64 needs { Db } fails { cf.BindingError } {
 pub fn messages_for(mut c: Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let out: Vec<dtl.Value> = []
     let rows = Db.query("""
-        SELECT m.*, m.at AS when__at, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM ($MESSAGES) m LEFT JOIN posts p ON p.id = m.post_id
+        SELECT m.*, m.at AS when__at, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
         WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
         ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
         """, [text(status), text(query), int(limit), int(offset)])?
@@ -73,9 +80,9 @@ pub fn inbox(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     let query: str = c.param("q").trim()
     let counts = c.r.heap.dict()
     for s in STATUSES { c.r.heap.set(counts, s, dtl.Value.Int(0)) }
-    for row in Db.query("SELECT status, COUNT(*) AS n FROM ($MESSAGES) GROUP BY status", [])? { c.r.heap.set(counts, row.text("status"), dtl.Value.Int(row.int("n"))) }
+    for row in Db.query("SELECT status, COUNT(*) AS n FROM (${messages_sql()}) GROUP BY status", [])? { c.r.heap.set(counts, row.text("status"), dtl.Value.Int(row.int("n"))) }
     c.r.set("counts", counts)
-    let total = Db.query("SELECT COUNT(*) AS n FROM ($MESSAGES) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))", [text(status), text(query)])?[0].int("n")
+    let total = Db.query("SELECT COUNT(*) AS n FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))", [text(status), text(query)])?[0].int("n")
     let last = std.num.max(1i64, (total + 39) / 40)
     let number = page_number(c, last)
     let found = messages_for(mut c, status, query, 40, (number - 1) * 40)?
@@ -90,7 +97,10 @@ pub fn inbox(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
             """, [])? {
             let d = from_row(mut c.r.heap, row)
             let networks = row.text("networks")
-            set_text(mut c.r.heap, d, "networks", if networks.contains(",") { "Bluesky and Mastodon" } else { source_label(networks) })
+            let names: Vec<str> = []
+            for one in networks.split(",") { names.push(source_label(one)) }
+            names.sort()
+            set_text(mut c.r.heap, d, "networks", std.text.join(names, " and "))
             c.set_ago(d, "when")
             let post = c.r.heap.dict()
             set_text(mut c.r.heap, post, "admin_title", admin_title(row.text("title"), row.text("kind"), row.text("content")))

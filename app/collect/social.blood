@@ -397,10 +397,10 @@ priv fn social_step(job: cf.Row) -> Step needs { Db, Files, cf.Fetch, cf.Vars } 
     let c = cursor_of(key)?
     let now = Db.query("SELECT $NOW AS now, ${in_minutes(-60)} AS overlap", [])?
     if p.stage == "" {
-        if n.by is .Some(by) { if by.is_site { if still_mine(n)? is .Some(t) {
+        if n.by.is_site { if still_mine(n)? is .Some(t) {
             went_wrong(key, t.why)?
             return .Done
-        } } }
+        } }
         if text_at(c.h, c.d, "account") != n.account || text_at(c.h, c.d, "since").len() == 0 {
             set_text(mut c.h, c.d, "account", n.account.clone())
             set_text(mut c.h, c.d, "since", now[0].text("now"))
@@ -471,7 +471,7 @@ priv fn social_step(job: cf.Row) -> Step needs { Db, Files, cf.Fetch, cf.Vars } 
     }
     if !n.has_reactions { return .Done }
     if p.stage == "notes" {
-        if n.has_news { if one_page_of_notes(n)? { return p.more() } }
+        if n.has_news { if some_news(n)? { return p.more() } }
         p.stage = "read"
         p.count = 0
         if n.has_news { return p.more() }

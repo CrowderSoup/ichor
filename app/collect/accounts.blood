@@ -189,10 +189,6 @@ priv fn read_state(given: str) -> Option<str> needs { Db } fails { cf.BindingErr
     if what.starts_with("connect:") { .Some(dtl.sub(what, 8, what.len())) } else { .None }
 }
 
-const MASTODON_PAGE: str = "/admin/connections/mastodon/"
-/// Just enough to know the account, read its own posts and hear of reactions.
-const MASTODON_SCOPES: str = "read:accounts read:statuses read:notifications"
-
 /// Goes back to a page with something to say.
 pub fn back_with(req: cf.Request, to: str, level: str, text: str) -> cf.Response {
     let res = moved(302, to)
@@ -200,58 +196,66 @@ pub fn back_with(req: cf.Request, to: str, level: str, text: str) -> cf.Response
     res
 }
 
-/// /mastodon/auth/start/ and /mastodon/auth/callback/, only for the owner.
-pub fn mastodon_auth(req: cf.Request) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+/// /<connector>/auth/start/ and /<connector>/auth/callback/, only for the owner: signing in on a server that is asked
+/// for, where this site registers itself first.
+pub fn connector_auth(req: cf.Request, c: Connector) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if !is_owner(req)? { return to_sign_in(req) }
-    let back: str = "${origin_of(req.url)}/mastodon/auth/callback/"
+    let home = connector_home(c)
+    let back: str = "${origin_of(req.url)}/${c.name}/auth/callback/"
     let h = dtl.Heap.new()
-    if req.path() == "/mastodon/auth/start/" {
-        if req.method != "POST" { return moved(302, MASTODON_PAGE) }
+    if req.path().ends_with("/start/") {
+        if req.method != "POST" { return moved(302, home) }
         if !is_own_form(req) { return forbidden() }
-        if !can_connect() { return back_with(req, MASTODON_PAGE, "error", NO_KEY) }
-        let typed: str = field(form_of(req), "instance_url").trim()
+        if !can_connect() { return back_with(req, home, "error", NO_KEY) }
+        let typed: str = field(form_of(req), "account").trim()
         if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
         let u = site_html.split_url("https://$typed")
-        if !site_html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
+        if !site_html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, home, "error", "Enter the address of your ${c.label} server.") }
         // Tokens only ever go over https.
         let server: str = "https://${u.netloc.lower()}"
-        let apps = Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [text(server), text(MASTODON_SCOPES), text(back)])?
+        let apps = Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [text(server), text(c.scopes), text(back)])?
         let id: str = if apps.len() > 0 { apps[0].text("client_id") } else { "" }
         if id.len() == 0 {
-            let got = post_form("$server/api/v1/apps", [("client_name", "Ichor"), ("redirect_uris", back.clone()), ("scopes", MASTODON_SCOPES.clone()), ("website", origin_of(req.url))])
+            let got = post_form("$server${c.register}", [("client_name", "Ichor"), ("redirect_uris", back.clone()), ("scopes", c.scopes.clone()), ("website", origin_of(req.url))])
             let made = from_json(mut h, got.body)
             id = text_at(h, made, "client_id")
             let secret = text_at(h, made, "client_secret")
-            if got.status != 200 || id.len() == 0 || secret.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Couldn't connect to ${u.netloc}. ${why_not(got)}") }
-            let _ = Db.run("INSERT OR REPLACE INTO mastodon_apps (server, client_id, client_secret, scopes, redirect_uri) VALUES (?, ?, ?, ?, ?)", [text(server), text(id), text(conceal(secret)?), text(MASTODON_SCOPES), text(back)])?
+            if got.status != 200 || id.len() == 0 || secret.len() == 0 { return back_with(req, home, "error", "Couldn't connect to ${u.netloc}. ${why_not(got)}") }
+            let _ = Db.run("INSERT OR REPLACE INTO mastodon_apps (server, client_id, client_secret, scopes, redirect_uri) VALUES (?, ?, ?, ?, ?)", [text(server), text(id), text(conceal(secret)?), text(c.scopes), text(back)])?
         }
-        return moved(302, with_params("$server/oauth/authorize", [("response_type", "code"), ("client_id", id), ("redirect_uri", back), ("scope", MASTODON_SCOPES.clone()), ("state", connect_state(server)?)]))
+        return moved(302, with_params("$server${c.authorize}", [("response_type", "code"), ("client_id", id), ("redirect_uri", back), ("scope", c.scopes.clone()), ("state", connect_state("${c.name} $server")?)]))
     }
     let refused = req.query("error") ?? ""
-    if refused.len() > 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon said no: ${dtl.truncate_with(social_clean(refused, 100), 100, "")}") }
-    let .Some(server) = read_state(req.query("state") ?? "")? else { return back_with(req, MASTODON_PAGE, "error", "That took too long, or didn't start here. Try again.") }
+    if refused.len() > 0 { return back_with(req, home, "error", "${c.label} said no: ${dtl.truncate_with(social_clean(refused, 100), 100, "")}") }
+    let begun = read_state(req.query("state") ?? "")? ?? ""
+    if !begun.starts_with("${c.name} ") { return back_with(req, home, "error", "That took too long, or didn't start here. Try again.") }
+    let server = dtl.sub(begun, c.name.len() + 1, begun.len())
     let apps = Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(server)])?
     let code = req.query("code") ?? ""
-    if apps.len() == 0 || code.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon sent nothing to sign in with. Try again.") }
-    let got = post_form("$server/oauth/token", [("grant_type", "authorization_code"), ("code", code), ("client_id", apps[0].text("client_id")), ("client_secret", reveal(apps[0].text("client_secret"))), ("redirect_uri", back), ("scope", MASTODON_SCOPES.clone())])
+    if apps.len() == 0 || code.len() == 0 { return back_with(req, home, "error", "${c.label} sent nothing to sign in with. Try again.") }
+    let got = post_form("$server${c.token_at}", [("grant_type", "authorization_code"), ("code", code), ("client_id", apps[0].text("client_id")), ("client_secret", reveal(apps[0].text("client_secret"))), ("redirect_uri", back), ("scope", c.scopes.clone())])
     let token = text_at(h, from_json(mut h, got.body), "access_token")
     if got.status != 200 || token.len() == 0 {
         // It may have forgotten this app, so the next try registers anew.
         let _ = Db.run("DELETE FROM mastodon_apps WHERE server = ?", [text(server)])?
-        return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't finish the sign-in. ${why_not(got)}")
+        return back_with(req, home, "error", "${c.label} didn't finish the sign-in. ${why_not(got)}")
     }
-    let ask_me = cf.Request { method: "GET", url: "$server/api/v1/accounts/verify_credentials" }
-    ask_me.headers.set("authorization", "Bearer $token")
-    let answer = ask(ask_me)
-    let me = from_json(mut h, answer.body)
-    let id = id_at(h, me, "id")
-    if answer.status != 200 || id.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't say whose account it is. ${why_not(answer)}") }
-    let username: str = "${clean_name(text_at(h, me, "username"))}@${site_html.split_url(server).netloc}"
-    let _ = Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES ('mastodon', ?, ?, ?, ?, ?, ?, $NOW)",
-        [text(id), text(clean_name(text_at(h, me, "display_name"))), text(username), text(social_url(text_at(h, me, "avatar"))), text(server), text(conceal(token)?)])?
-    let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name LIKE 'mastodon%'", [])?
-    add_job("social", "mastodon", "{}")?
-    with_work(back_with(req, MASTODON_PAGE, "success", "Connected to Mastodon as @$username. New posts show up here from now on."))
+    let by = c.clone()
+    by.hosts.push(site_html.split_url(server).netloc.clone())
+    by.token = token.clone()
+    let me = dtl.Value.None
+    match by.call(mut h, "account", "{\"server\":${quoted(server)}}") {
+        .Err(t) => return back_with(req, home, "error", "${c.label} didn't say whose account it is. ${t.why}"),
+        .Ok(d) => { me = d }
+    }
+    let who = person_of(h, me)
+    let username = clean_name(text_at(h, me, "handle"))
+    if who.id.len() == 0 || username.len() == 0 { return back_with(req, home, "error", "${c.label} didn't say whose account it is.") }
+    let _ = Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, $NOW)",
+        [text(c.name), text(who.id), text(who.name), text(username), text(who.photo), text(server), text(conceal(token)?)])?
+    let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(c.name)])?
+    add_job("social", c.name, "{}")?
+    with_work(back_with(req, home, "success", "Connected to ${c.label} as @$username. New posts show up here from now on."))
 }
 
 /// Why another site didn't do as asked, without what it said: that may have secrets in it.
@@ -260,11 +264,14 @@ pub fn why_not(r: Reply) -> str { if r.problem.len() > 0 { "It couldn't be reach
 /// An id, which some send as a number.
 pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { text_at(h, d, key) } }
 
-pub fn disconnect_mastodon() needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let .Some(a) = account("mastodon")? else { return }
-    for app in Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(a.server)])? {
-        // It is forgotten here even if the server can't be told.
-        let _ = post_form("${a.server}/oauth/revoke", [("client_id", app.text("client_id")), ("client_secret", reveal(app.text("client_secret"))), ("token", a.token.clone())])
+/// Forgets the one account of a connector, and gives its token back. What was copied stays.
+pub fn disconnect(c: Connector) needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let .Some(a) = account(c.name)? else { return }
+    if c.signs_in {
+        for app in Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(a.server)])? {
+            // It is forgotten here even if the server can't be told.
+            let _ = post_form("${a.server}${c.revoke}", [("client_id", app.text("client_id")), ("client_secret", reveal(app.text("client_secret"))), ("token", a.token.clone())])
+        }
     }
-    forget_account("mastodon")?
+    forget_account(c.name)?
 }

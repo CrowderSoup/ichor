@@ -294,11 +294,11 @@ def link(remote_id):
 fresh(started=False)
 for path in ("/mastodon/auth/start/", "/mastodon/auth/callback/", SETTINGS):
     check(f"{path} needs the owner", "/admin/login/" in http_(path)[2].get("Location", ""))
-check("another site can't start it", http_("/mastodon/auth/start/", {"instance_url": HOST}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
+check("another site can't start it", http_("/mastodon/auth/start/", {"account": HOST}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
 for bad in ("", "localhost", "a b.example", "x@social.example", "javascript:alert(1)"):
-    s, _, h = http_("/mastodon/auth/start/", {"instance_url": bad}, owner)
+    s, _, h = http_("/mastodon/auth/start/", {"account": bad}, owner)
     check(f"{bad} isn't a server", s == 302 and h["Location"].endswith(SETTINGS) and "Enter" in h["Set-Cookie"], (s, dict(h)))
-s, _, h = http_("/mastodon/auth/start/", {"instance_url": f"http://{HOST.title()}/@alice"}, owner)
+s, _, h = http_("/mastodon/auth/start/", {"account": f"http://{HOST.title()}/@alice"}, owner)
 to = urllib.parse.urlsplit(h["Location"])
 sent = {k: v[0] for k, v in urllib.parse.parse_qs(to.query).items()}
 same("it goes to the server", f"{to.scheme}://{to.netloc}{to.path}", f"https://{HOST}/oauth/authorize")
@@ -307,7 +307,7 @@ CALLBACK = "/mastodon/auth/callback/?"
 for query in ({"code": "abc"}, {"code": "abc", "state": "x" + sent["state"]}, {"state": sent["state"]}, {"error": "access_denied", "state": sent["state"]}, {"code": "wrong", "state": sent["state"]}):
     s, _, h = http_(CALLBACK + urllib.parse.urlencode(query), headers=owner)
     check(f"{query} doesn't connect", s == 302 and "error" in h["Set-Cookie"] and "secret" not in h["Set-Cookie"] and not one("SELECT 1 FROM accounts"), dict(h))
-http_("/mastodon/auth/start/", {"instance_url": HOST}, owner)
+http_("/mastodon/auth/start/", {"account": HOST}, owner)
 s, _, h = http_(CALLBACK + urllib.parse.urlencode({"code": "abc", "state": sent["state"]}), headers=owner)
 account = one("SELECT * FROM accounts") or {}
 same("it is connected", (account.get("account_id"), account.get("name"), account.get("username"), account.get("server")), ("10", "Alice", f"alice@{HOST}", f"https://{HOST}"))
@@ -319,7 +319,7 @@ for path in (SETTINGS, "/admin/connections/"):
 check("it can be checked now", "Check now" in page)
 time.sleep(3)
 before = toots.requests.count("/api/v1/apps")
-http_("/mastodon/auth/start/", {"instance_url": HOST}, owner)
+http_("/mastodon/auth/start/", {"account": HOST}, owner)
 same("the app is used again", toots.requests.count("/api/v1/apps"), before)
 
 # --- Posts from Mastodon
@@ -968,5 +968,5 @@ for _ in range(2):
     http_("/cdn-cgi/local/scheduled")
 same("and never asked again", toots.requests, [])
 page = http_(SETTINGS, headers=owner)[1]
-check("the page offers to connect", 'name="instance_url"' in page, page[-2000:])
+check("the page offers to connect", 'name="account"' in page, page[-2000:])
 done()

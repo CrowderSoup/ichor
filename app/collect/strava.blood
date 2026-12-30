@@ -566,3 +566,5 @@ test "an activity's facts, without where it began" {
     assert activity_mf2(h, d, "") == "{\"activity\":[{\"type\":[\"h-activity\"],\"properties\":{\"name\":[\"A \\\"b\\\"\"],\"x-distance\":[\"9000.0\"],\"x-moving-time\":[\"2531\"],\"x-kudos-count\":[\"0\"]}}]}"
     assert utc_text(1768464000 + 65) == "2026-01-15T08:01:05Z"
 }
+
+priv fn last_part(id: str) -> str { dtl.sub(id, ((try id.rfind("/")).ok() ?? 0) + 1, id.len()) }
