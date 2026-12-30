@@ -14,7 +14,7 @@ three kinds of things:
 | What is on this admin page? | `page` | Draws it, with the admin's own parts |
 | Someone did this. What changes? | `act` | Saves it, all or nothing, and offers to undo it |
 
-A plugin never writes to the database, never sends HTML, and never runs while a visitor waits.
+A plugin has real tables, but Ichor makes them and writes to them. It never sends HTML, and never runs while a visitor waits.
 
 ## What goals are today
 
@@ -47,51 +47,89 @@ plugins/goals/
   "icon": "flag",
   "reads": ["posts"],
   "shows": ["goals"],
-  "menu": true
+  "menu": true,
+  "tables": { }
 }
 ```
 
 Ichor can read this without running anything. `reads` is what the owner agrees to when installing: here, posts that are public, and nothing
-else. A plugin that leaves out `hosts`, as this one does, can't reach the internet at all.
+else. `tables` is below. A plugin that leaves out `hosts`, as this one does, can't reach the internet at all.
 
 A connector is a plugin whose `plugin.json` has `connect` in it. So `connectors/` becomes `plugins/`, and there is one kind of thing to
 install, update and turn off. Nobody else has written one yet, so this is the time to change it.
 
 ## Its data
 
-Each goal is **one JSON document** with what belongs to it: its settings, the books logged, the posts picked and the ones declined.
+A plugin says which tables it needs, and Ichor makes them: real ones in the site's own database, with columns, indexes and references.
 
-```js
-{ id: 3, title: "12 books", mode: "items", target: 12, year: 2026, items: [{ id: 7, title: "Piranesi", creator: "Susanna Clarke", date: "2026-03-02" }] }
+```json
+"tables": {
+  "goals": {
+    "title": "text", "slug": { "type": "text", "unique": true }, "mode": "text", "target": "number", "unit": "text",
+    "year": "integer?", "starts": "day?", "ends": "day?", "tag": "text", "options": "json", "place": "integer", "active": "yes/no"
+  },
+  "items": { "goal": { "to": "goals", "index": true }, "title": "text", "creator": "text", "day": "day?", "url": "text" },
+  "picks": { "goal": { "to": "goals", "index": true }, "post": { "to": "site.posts" }, "counts": "yes/no" }
+}
 ```
 
-They are kept in one table for all plugins: `plugin_data (plugin, kind, id, data, revision)`. Ichor fills in `plugin` itself, so one can't
-see another's.
+In the database that is `plugin_goals_goals`, `plugin_goals_items` and `plugin_goals_picks`. Every row also has an `id`, and a `revision` that Ichor
+counts. A `?` means that it may be empty. When a goal is deleted its items go with it, and so do the picks of a post that is deleted for good.
 
-Why not tables of its own? Then a plugin would run SQL and change tables during updates, and could break the site's database while doing it. With
-documents, installing and removing one changes no tables, and a backup or export has everything. The price is no fast search inside
-the documents. For dozens of goals that doesn't matter. For thousands of commits it would, which is one reason that projects need more thought.
+**The plugin chooses how it stores things, column by column.** What it wants to search, sort, count or connect is a column. What it only wants to
+have back is `json`, such as `options` above, with the kinds of post or sports that a goal counts. A table with nothing but a `json` column is a
+store of documents. A plugin that keeps nothing leaves `tables` out. So there is one way that covers all of these, and going from loose to strict later
+is adding a column, not moving to another kind of storage.
 
-If two changes to the same goal cross, `revision` shows it, and Ichor asks the plugin again with the newer document.
-
-## What it can ask for
-
-Two functions, besides the language itself:
+### Reading
 
 ```js
-await saved("goal")          // its own documents, or one: saved("goal", 3)
-await posts({ kinds, tag, ids, from, to, like })   // public posts, newest first
+await rows("items", { where: { goal: 3 }, order: "-day", limit: 50 })
+await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last.id })       // the next page
+await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // counted by the database
+await posts({ kinds, tag, ids, from, to, like })                                                   // public posts, newest first
 ```
+
+`where` takes a value, a list, or `from` and `to`. `rows` can bring what a row refers to with `with: ["post"]`. The database does the work, so this holds
+for a hundred thousand rows as well as for four.
 
 A post comes as `{ id, title, url, day, kind, tags, activity }`. `activity` has a Strava activity's type, distance, time and climb. Drafts,
-private projects' posts and scheduled posts are never in it. `day` is already in the site's time zone, and every call is told what day it is
-today, because a plugin has no clock.
+private projects' posts and scheduled posts are never in it, not by way of `with` either. `day` is in the site's time zone, and every call is told
+what day it is today, because a plugin has no clock.
+
+**There is no SQL in a plugin.** The tables are next to your drafts and tokens, and D1 has no way to let a query see only some of them. Ichor would have
+to understand any SQL well enough to be sure of it, and one mistake there gives everything away. With names and values instead, Ichor writes the SQL,
+and only for tables that the plugin has. The price is that a question nobody thought of can't be asked until `rows` or `total` learns it. If a
+plugin ever needs all of SQL, it can get a database that is only its own, as a Durable Object, but that can't refer to posts and needs its own backups.
+
+### Writing
+
+A plugin returns what changes, for one row or for hundreds:
+
+```js
+return { add: { items: [{ goal: 3, title: "Piranesi" }] }, change: { goals: [goal] }, remove: { picks: [12] } }
+```
+
+A new goal and its first items can go in together: the goal gets a name for the moment, `{ as: "new", title: "12 books" }`, and the items say
+`goal: "new"`. Ichor puts in the real id.
+
+Ichor checks that each value fits its column, and writes it all in one transaction: everything, or nothing. If a row changed since the plugin read it, its
+`revision` tells, nothing is written, and Ichor asks the plugin again.
+
+### When a new version needs other tables
+
+- **New tables, columns and indexes** are made by Ichor, by comparing `plugin.json` with what is there. A new column needs a default, or a `?`.
+- **Nothing is renamed or changed to another type.** The plugin adds a new column, and its `upgrade({ from })` fills it from the old one, some
+  rows at a time.
+- **What a version no longer names stays** in the database until the owner cleans up, so that going back a version works.
+
+Turning a plugin on makes its tables. Turning it off leaves them. They are in the same backups as everything else.
 
 ## What the site shows
 
 ```js
 async function show({ site }) {
-  const goals = (await saved("goal")).filter((goal) => isOnSite(goal, site.today));
+  const goals = (await rows("goals", { where: { active: true }, order: "place" })).filter((goal) => hasBegun(goal, site.today));
   return { goals: await Promise.all(goals.map((goal) => progressOf(goal, site))) };
 }
 ```
@@ -119,18 +157,18 @@ async function page({ site, path }) {
   return {
     title: "2026 goals",
     actions: [{ label: "New goal", to: "new" }],
-    cards: goals.map((goal) => ({
+    cards: goals.map(({ goal, items }) => ({
       title: goal.title, to: `${goal.id}`, number: "7", of: "12", percent: 58, line: "You log each one · 5 to go, 2 days left",
       form: { act: "log", button: "Add", fields: [{ name: "title", ask: "Title", needed: true }, { name: "creator", ask: "Who made it" }] },
-      rows: goal.items.slice(0, 3).map((item) => ({ title: item.title, line: item.creator })),
+      rows: items.slice(0, 3).map((item) => ({ title: item.title, line: item.creator })),
     })),
   };
 }
 ```
 
 Ichor draws that with the cards, rows and buttons the admin has already. A page is made of a few parts: cards, rows, a form, and chips
-to switch between, such as years. A form's fields have a type (text, number, date, choice, tags, posts, a list of rows), and can depend on another
-field: `when: { mode: "items" }`.
+to switch between, such as years. `today` returns a card for the Today page in the same way.
+A form's fields have a type (text, number, date, choice, tags, posts, a list of rows), and can depend on another field: `when: { mode: "items" }`.
 
 Why not let it send HTML? Because a script on an admin page can do **anything you can**: publish, delete, or make itself a token. No list of
 permissions helps against that. It also means that every plugin looks like the rest of the admin, works on a phone, and follows a new design by itself.
@@ -143,10 +181,10 @@ The Goals list will look as it does now. The form to edit one keeps every field,
 ```js
 async function act({ site, name, id, fields }) {
   if (name === "log") {
-    const goal = await saved("goal", id);
     if (!fields.title) return { problems: { title: "Give it a title first." } };
-    goal.items.push({ id: nextId(goal), title: fields.title, creator: fields.creator, date: site.today });
-    return { save: [goal], say: `Logged. That's ${goal.items.length} of ${goal.target}.` };
+    const goal = await row("goals", id);
+    const done = await total("items", { where: { goal: id } });
+    return { add: { items: [{ goal: id, title: fields.title, creator: fields.creator, day: site.today }] }, say: `Logged. That's ${done + 1} of ${goal.target}.` };
   }
 }
 ```
@@ -154,12 +192,13 @@ async function act({ site, name, id, fields }) {
 **One time through, when you log a book:**
 
 1. You type a title and click **Add**. Ichor checks that it is you, and that the form came from your admin.
-2. It calls `act` with `log`, the goal's id and the fields. The plugin reads the goal and returns the changed one.
-3. Ichor saves it, and keeps the one from before.
+2. It calls `act` with `log`, the goal's id and the fields. The plugin returns one new row for `items`.
+3. Ichor writes the row, and remembers how to take it back.
 4. It runs `show`, sees that `goals` is different, and saves that too. The cached pages go.
-5. You see "Logged. That's 7 of 12." with **Undo**, which puts the kept one back. The plugin has no code for undoing.
+5. You see "Logged. That's 7 of 12." with **Undo**, which takes the row out again. The plugin has no code for undoing.
 
-Because `act` returns changes and doesn't make them, undo works for everything. Today only logging and counting have it, and deleting a goal is for good.
+Because `act` returns changes and doesn't make them, undo works for everything a person does: Ichor keeps the rows as they were. Today only
+logging and counting have it, and deleting a goal is for good.
 
 ## Agents
 
@@ -171,42 +210,54 @@ Ichor does that for any tool marked `confirm`, and checks an agent's scopes befo
 
 ## On, off and gone
 
-The switch under **Sections** now turns the whole plugin on or off. Off means that it isn't in the menu, doesn't run, shows nothing on the site and has no
-tools, and that its data stays. Today the switch only hides the menu, so someone who has the menu off and goals on their site keeps it on when this comes.
+**A plugin is self-contained, so off is off.** The switch under **Sections** turns all of it on or off. Off means that it isn't in the menu or on Today,
+shows nothing on the site, has no agent tools, and never runs. Its data stays, and is there when it is turned on again. Nothing else in Ichor may
+count on a plugin being there.
+
+Today the switch only hides the menu. A site that has it off, and goals in its theme, would lose them from the site. So on such a site Goals starts as on.
 Goals comes with Ichor, and is off on a new site.
 
-Removing a plugin for good asks whether to delete its data. That comes with the installer.
+Removing a plugin for good asks whether to drop its tables. That comes with the installer.
 
 ## What a plugin could do wrong
 
 - **Show something false or rude** where the theme shows its data. It is text there, never HTML, and links are checked.
-- **Lose its own data**, by saving nonsense. The version from before is kept.
+- **Spoil its own data**, by saving nonsense that fits the columns. What a person did can be undone. For the rest there are backups.
 - **Be slow or never end.** It is stopped, by the same limits as connectors.
 
-It can't read drafts, tokens, visitors' addresses or another plugin's data, and it can't publish. A plugin that has `hosts` and `reads` could send
+It can't read drafts, tokens, visitors' addresses or another plugin's tables, and it can't publish. A plugin that has `hosts` and `reads` could send
 out what it reads, which is why `reads` only ever has what is public.
 
 ## Getting there
 
 Each step can ship by itself.
 
-1. **Counting.** `saved`, `posts` and `show`, with the goals still in their old tables. Both versions run on real goals and on odd ones, and
-   what themes get has to be the same. This also shows how long it takes in Cloudflare's runtime.
-2. **The admin.** `page` and `act`, and the parts that Ichor draws.
-3. **Agents.** `tool`, with the confirming step.
-4. **The move.** Goals become documents, with the same ids and addresses. The old tables stay for one release, so that going back is
-   possible. The Blood code goes, and `connectors/` becomes `plugins/`.
+1. **Tables.** Making them from `plugin.json`, `rows`, `total`, and writing in one transaction, which Ichor's database layer can't do yet. A copy
+   of the goals goes in, with the same ids, to try things on.
+2. **Counting.** `posts` and `show`. Both versions run on real goals and on odd ones, and what themes get has to be the same. This also
+   shows how long it takes in Cloudflare's runtime.
+3. **The admin.** `page`, `act` and `today`, the parts that Ichor draws, and undo.
+4. **Agents.** `tool`, with the confirming step.
+5. **The switch.** The goals are copied again, as they are by then, and the plugin takes over. Off is off, the Blood code goes, and `connectors/`
+   becomes `plugins/`. The old tables stay for one release, so that going back is possible.
+
+Until the last step the old code and the old tables are what the site uses.
 
 It worked if the checks for goals pass without changes to what they expect, and no Blood file has the word goal in it, apart from the theme's list
 of names.
 
-**It won't be less code.** Around 790 lines of Blood become a few hundred of JavaScript, and what Ichor needs to run plugins is probably as much as was
-saved. For goals alone this wouldn't be worth it. It is for the plugins after it, which get all this for nothing.
+**It won't be less code.** Around 790 lines of Blood become a few hundred of JavaScript, and what Ichor needs to run plugins, now with tables, is probably
+more than was saved. For goals alone this wouldn't be worth it. It is for the plugins after it, which get all this for nothing.
 
 ## Not in this
 
-- **Projects.** They have public pages, webhooks, private ones that must never show, thousands of commits, and posts that point to them. This design has
-  no answer for public pages or that much data yet. Goals first, and then we know which parts hold.
+- **Projects.** Their thousands of commits fit in tables like these. But they also have public pages, webhooks, private ones that must never show, and
+  posts that point to them, and this design has no answer for those yet. Goals first, and then we know which parts hold.
 - **A look of its own on the site.** Themes decide how goals look, as now. A plugin that nobody's theme knows needs a way to be placed on a page, which
   is for the first one that has this problem.
 - **Installing plugins from others.** Everything here is made for it, but the page, the catalog and the updates are a step of their own.
+
+## Tried already
+
+On D1 as it runs on this machine: making tables and adding columns while the site runs, a group of statements that fails and leaves nothing behind, one
+that is refused because a row had changed, and picks that go when their post does. All of it worked. Step 1 has to show the same on Cloudflare.
