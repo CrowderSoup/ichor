@@ -24,13 +24,13 @@ priv fn is_loopback(host: str) -> bool {
     false
 }
 
-priv fn json(status: u16, body: str) -> artery.Response {
-    let res = artery.Response.json(status, body)
+priv fn json(status: u16, body: str) -> cf.Response {
+    let res = cf.Response.json(status, body)
     res.headers.set("cache-control", "no-store")
     res
 }
 
-priv fn oauth_error(status: u16, error: str, why: str) -> artery.Response {
+priv fn oauth_error(status: u16, error: str, why: str) -> cf.Response {
     let o = Obj.new()
     o.text("error", error)
     if why.len() > 0 { o.text("error_description", why) }
@@ -66,8 +66,8 @@ pub fn challenge_of(verifier: str) -> str { base64url(std.crypto.sha256(verifier
 pub fn tidy_me(value: str) -> Option<str> {
     let v: str = value.trim()
     if v.len() == 0 { return .None }
-    let u = html.split_url(v)
-    if u.scheme.len() == 0 || !v.contains("://") { u = html.split_url("https://$v") }
+    let u = site_html.split_url(v)
+    if u.scheme.len() == 0 || !v.contains("://") { u = site_html.split_url("https://$v") }
     let host = u.host()
     if (u.scheme != "http" && u.scheme != "https") || host.len() == 0 || u.netloc.contains("@") || u.fragment.is_some() { return .None }
     if u.netloc.lower() != host && !is_loopback(host) { return .None }
@@ -75,7 +75,7 @@ pub fn tidy_me(value: str) -> Option<str> {
 }
 
 /// Whether an address is this site, or one that the owner's h-card lists.
-priv fn is_me(req: artery.Request, me: str) -> bool needs { Db } fails { artery.BindingError } {
+priv fn is_me(req: cf.Request, me: str) -> bool needs { Db } fails { cf.BindingError } {
     if tidy_me("${origin_of(req.url)}/") == .Some(me.clone()) { return true }
     for row in Db.query("SELECT u.value FROM hcard_urls u WHERE u.hcard_id = (SELECT MIN(h.id) FROM hcards h JOIN site s ON s.site_author_id = h.user_id)", [])? {
         if tidy_me(row.text("value")) == .Some(me.clone()) { return true }
@@ -85,7 +85,7 @@ priv fn is_me(req: artery.Request, me: str) -> bool needs { Db } fails { artery.
 
 /// A resource's address in one way of writing it, or "".
 priv fn canonical(value: str) -> str {
-    let u = html.split_url(value.trim())
+    let u = site_html.split_url(value.trim())
     if (u.scheme != "http" && u.scheme != "https") || u.netloc.len() == 0 || u.fragment.is_some() { return "" }
     let path = u.path.clone()
     while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
@@ -93,7 +93,7 @@ priv fn canonical(value: str) -> str {
 }
 
 /// Whether a resource is the MCP endpoint. The bare origin is what a client gets from the metadata at the root.
-pub fn is_mcp(req: artery.Request, resource: str) -> bool {
+pub fn is_mcp(req: cf.Request, resource: str) -> bool {
     let c = canonical(resource)
     let origin = origin_of(req.url).lower()
     c.len() > 0 && (c == origin || c == "$origin/mcp")
@@ -108,7 +108,7 @@ priv fn scopes_of(s: str) -> Vec<str> {
 
 /// An address with some of its parameters set.
 pub fn with_params(url: str, params: Vec<(str, str)>) -> str {
-    let u = html.split_url(url)
+    let u = site_html.split_url(url)
     let all: Vec<str> = []
     for p in parse_query(u.query ?? "") {
         let replaced = false
@@ -122,7 +122,7 @@ pub fn with_params(url: str, params: Vec<(str, str)>) -> str {
 
 // --- Documents about this server --------------------------------------------------------------
 
-pub fn auth_metadata(req: artery.Request) -> artery.Response {
+pub fn auth_metadata(req: cf.Request) -> cf.Response {
     let at = origin_of(req.url)
     let o = Obj.new()
     o.text("issuer", at)
@@ -137,13 +137,13 @@ pub fn auth_metadata(req: artery.Request) -> artery.Response {
     o.bool("authorization_response_iss_parameter_supported", true)
     o.bool("client_id_metadata_document_supported", true)
     o.raw("scopes_supported", "[\"create\",\"draft\",\"update\",\"delete\",\"undelete\",\"read\",\"media\",\"analytics\",\"site\",\"moderate\",\"themes\",\"offline_access\"]")
-    let res = artery.Response.json(200, o.done())
+    let res = cf.Response.json(200, o.done())
     res.headers.set("access-control-allow-origin", "*")
     res
 }
 
 /// Tells an MCP client where to get a token (RFC 9728).
-pub fn resource_metadata(req: artery.Request, at_root: bool) -> artery.Response needs { Db } fails { artery.BindingError } {
+pub fn resource_metadata(req: cf.Request, at_root: bool) -> cf.Response needs { Db } fails { cf.BindingError } {
     let at = origin_of(req.url)
     let title = Db.query("SELECT title FROM site", [])?[0].text("title")
     let o = Obj.new()
@@ -152,7 +152,7 @@ pub fn resource_metadata(req: artery.Request, at_root: bool) -> artery.Response 
     o.raw("scopes_supported", "[\"analytics\",\"create\",\"delete\",\"draft\",\"media\",\"moderate\",\"read\",\"site\",\"themes\",\"undelete\",\"update\"]")
     o.raw("bearer_methods_supported", "[\"header\"]")
     o.text("resource_name", if title.len() > 0 { title } else { "Ichor" })
-    let res = artery.Response.json(200, o.done())
+    let res = cf.Response.json(200, o.done())
     res.headers.set("cache-control", "public, max-age=3600")
     res.headers.set("access-control-allow-origin", "*")
     res
@@ -167,7 +167,7 @@ priv struct Client {
     redirect_uris: Vec<str>
 }
 
-priv fn client_from(row: artery.Row) -> Client {
+priv fn client_from(row: cf.Row) -> Client {
     let h = dtl.Heap.new()
     let list = from_json(mut h, row.text("redirect_uris"))
     let uris: Vec<str> = []
@@ -176,9 +176,9 @@ priv fn client_from(row: artery.Row) -> Client {
 }
 
 /// An app, from what its address says about it. That is asked again after twelve hours.
-priv fn client(id: str) -> Option<Client> needs { Db, artery.Fetch } fails { artery.BindingError } {
-    let u = html.split_url(id)
-    if !html.is_web(id) || u.fragment.is_some() || u.netloc.contains("@") || id.len() > 2000 { return .None }
+priv fn client(id: str) -> Option<Client> needs { Db, cf.Fetch } fails { cf.BindingError } {
+    let u = site_html.split_url(id)
+    if !site_html.is_web(id) || u.fragment.is_some() || u.netloc.contains("@") || id.len() > 2000 { return .None }
     let known = Db.query("SELECT *, fetched_at > ${in_minutes(-720)} AS fresh FROM auth_clients WHERE client_id = ?", [text(id)])?
     if known.len() > 0 { if known[0].int("fresh") == 1 { return .Some(client_from(known[0])) } }
     let c = Client { id: id.clone(), name: "", logo_url: "", redirect_uris: [] }
@@ -193,14 +193,14 @@ priv fn client(id: str) -> Option<Client> needs { Db, artery.Fetch } fails { art
 }
 
 /// Fills in an app. Returns what went wrong, or "".
-priv fn ask_client(mut c: Client) -> str needs { artery.Fetch } {
-    let req = artery.Request { method: "GET", url: c.id.clone() }
+priv fn ask_client(mut c: Client) -> str needs { cf.Fetch } {
+    let req = cf.Request { method: "GET", url: c.id.clone() }
     req.headers.set("accept", "application/json, text/html;q=0.9, */*;q=0.5")
     let page = ask(req)
     if page.problem.len() > 0 { return page.problem }
     if page.status != 200 { return "status ${page.status}" }
     let uris: Vec<str> = []
-    if html.link_header(page.link, "redirect_uri") is .Some(u) { uris.push(u) }
+    if site_html.link_header(page.link, "redirect_uri") is .Some(u) { uris.push(u) }
     if page.content_type.contains("json") {
         let h = dtl.Heap.new()
         let d = from_json(mut h, page.body)
@@ -210,40 +210,40 @@ priv fn ask_client(mut c: Client) -> str needs { artery.Fetch } {
         for key in ["client_name", "name"] { if c.name.len() == 0 { c.name = text_at(h, d, key).trim() } }
         for key in ["logo_uri", "logo"] { if c.logo_url.len() == 0 { c.logo_url = text_at(h, d, key).trim() } }
     } else if page.content_type.contains("html") {
-        let doc = html.parse(page.body)
+        let doc = site_html.parse(page.body)
         for l in doc.links("redirect_uri") { uris.push(l.clone()) }
         for i in 0..doc.nodes.len() { if c.name.len() == 0 && doc.nodes[i].tag == "title" { c.name = doc.raw_text(i).trim() } }
         for rel in ["logo", "icon"] {
             let logos = doc.links(rel)
-            if c.logo_url.len() == 0 && logos.len() > 0 { c.logo_url = html.join_url(c.id, logos[0]) }
+            if c.logo_url.len() == 0 && logos.len() > 0 { c.logo_url = site_html.join_url(c.id, logos[0]) }
         }
     }
-    if !html.is_web(c.logo_url) { c.logo_url = "" }
+    if !site_html.is_web(c.logo_url) { c.logo_url = "" }
     c.name = dtl.truncate_with(c.name, 200, "…")
     if c.logo_url.len() > 2000 { c.logo_url = "" }
     for u in uris {
         if c.redirect_uris.len() >= 50 { break }
-        let full = html.join_url(c.id, u)
-        if html.is_web(full) && html.split_url(full).fragment.is_none() && !c.redirect_uris.contains(full) { c.redirect_uris.push(full) }
+        let full = site_html.join_url(c.id, u)
+        if site_html.is_web(full) && site_html.split_url(full).fragment.is_none() && !c.redirect_uris.contains(full) { c.redirect_uris.push(full) }
     }
     ""
 }
 
 /// Whether an app may have the owner sent there: an address it lists or, if it lists none, one below its own.
 pub fn may_redirect(id: str, listed: Vec<str>, to: str) -> bool {
-    let u = html.split_url(to)
-    if !html.is_web(to) || u.fragment.is_some() || u.netloc.contains("@") { return false }
+    let u = site_html.split_url(to)
+    if !site_html.is_web(to) || u.fragment.is_some() || u.netloc.contains("@") { return false }
     for i in 0..to.len() { if to.byte(i) < 33 || to.byte(i) == '\\' { return false } }
     if listed.len() > 0 {
         for l in listed {
             if l == to { return true }
             // Apps on the owner's computer listen on whatever port is free (RFC 8252, 7.3).
-            let x = html.split_url(l)
+            let x = site_html.split_url(l)
             if u.scheme == "http" && x.scheme == "http" && is_loopback(u.host()) && u.host() == x.host() && u.path == x.path && u.query == x.query { return true }
         }
         return false
     }
-    let c = html.split_url(id)
+    let c = site_html.split_url(id)
     if c.scheme != u.scheme || c.netloc != u.netloc { return false }
     let slash = (try c.path.rfind("/")).ok()
     let folder: str = if slash is .Some(i) { dtl.sub(c.path, 0, i + 1) } else { "/" }
@@ -262,7 +262,7 @@ priv struct Asked {
     challenge: str
 }
 
-priv fn refuse(req: artery.Request, why: str) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn refuse(req: cf.Request, why: str) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_site(req)?
     c.prepare("indieauth/error.html")?
     c.set_text("message", why.clone())
@@ -272,7 +272,7 @@ priv fn refuse(req: artery.Request, why: str) -> artery.Response needs { Db, Fil
 }
 
 /// Checks a request, from its address or from the consent form.
-priv fn read_asked(req: artery.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { Db, artery.Fetch } fails { artery.BindingError } {
+priv fn read_asked(req: cf.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { Db, cf.Fetch } fails { cf.BindingError } {
     let id = param_of(all, "client_id")
     let .Some(c) = client(id)? else { return .Err("Invalid client_id") }
     let to = param_of(all, "redirect_uri")
@@ -287,7 +287,7 @@ priv fn read_asked(req: artery.Request, all: Vec<(str, str)>) -> Result<Asked, s
     .Ok(Asked { client: c, redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(param_of(all, "scope")), " "), state: param_of(all, "state"), challenge })
 }
 
-pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+pub fn authorize(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     if req.method == "POST" { return authorize_post(req)? }
     let all = parse_query(req.query_string())
     if param_of(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
@@ -307,7 +307,7 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
         resource = canonical(wanted[0])
     }
     // Any program on the owner's computer can listen there, and say it is this app. So that one is always asked about.
-    let here = is_loopback(html.split_url(a.redirect_uri).host())
+    let here = is_loopback(site_html.split_url(a.redirect_uri).host())
     if param_of(all, "prompt") != "consent" && !here {
         let before = Db.query("UPDATE auth_consents SET last_used_at = $NOW WHERE client_id = ? AND scope = ? AND resource = ? RETURNING granted", [text(a.client.id), text(a.scope), text(resource)])?
         if before.len() > 0 { return grant(req, a, before[0].text("granted"), resource)? }
@@ -316,7 +316,7 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
     let _ = Db.run("INSERT OR REPLACE INTO auth_requests VALUES (?, ?, ?, ${in_minutes(60)})", [text(a.challenge), text(a.client.id), text(resource)])?
     let c = open_site(req)?
     c.prepare("indieauth/authorize.html")?
-    let host = html.split_url(a.redirect_uri).host()
+    let host = site_html.split_url(a.redirect_uri).host()
     c.r.set("is_mcp", dtl.Value.Bool(resource.len() > 0))
     c.r.set("redirect_is_loopback", dtl.Value.Bool(is_loopback(host)))
     let about = c.r.heap.dict()
@@ -341,7 +341,7 @@ pub fn authorize(req: artery.Request) -> artery.Response needs { Db, Files, arte
     unframed(finish(mut c, "indieauth/authorize.html", 200)?)
 }
 
-priv fn authorize_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+priv fn authorize_post(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let form = form_of(req)
     // An app that only wants to know who this is trades its code here (IndieAuth, 5.3).
     if field(form, "code").len() > 0 && field(form, "code_verifier").len() > 0 {
@@ -371,14 +371,14 @@ priv fn authorize_post(req: artery.Request) -> artery.Response needs { Db, Files
         for s in SCOPES { for f in form { if f.0 == "scope_choice" && f.1 == s.0 && !chosen.contains(s.0) { chosen.push(s.0.clone()) } } }
         granted = std.text.join(chosen, " ")
     }
-    if field(form, "remember") == "1" && !is_loopback(html.split_url(a.redirect_uri).host()) {
+    if field(form, "remember") == "1" && !is_loopback(site_html.split_url(a.redirect_uri).host()) {
         let _ = Db.run("INSERT INTO auth_consents VALUES (?, ?, ?, ?, $NOW, $NOW) ON CONFLICT DO UPDATE SET granted = excluded.granted, last_used_at = excluded.last_used_at", [text(a.client.id), text(a.scope), text(resource), text(granted)])?
     }
     grant(req, a, granted, resource)?
 }
 
 /// Sends the owner back to the app with a code that it can trade for a token within ten minutes.
-priv fn grant(req: artery.Request, a: Asked, scope: str, resource: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn grant(req: cf.Request, a: Asked, scope: str, resource: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let code = random_text()?
     let _ = Db.run("DELETE FROM auth_codes WHERE expires_at <= ${in_minutes(-1440)}", [])?
     let _ = Db.run("INSERT INTO auth_codes (hash, challenge, client_id, redirect_uri, me, scope, resource, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ${in_minutes(10)})",
@@ -391,7 +391,7 @@ priv fn grant(req: artery.Request, a: Asked, scope: str, resource: str) -> arter
 // --- Tokens ----------------------------------------------------------------------------------
 
 /// Uses up a code. It works once, for the app that asked and has the verifier.
-priv fn redeem(form: Vec<(str, str)>) -> Result<artery.Row, artery.Response> needs { Db } fails { artery.BindingError } {
+priv fn redeem(form: Vec<(str, str)>) -> Result<cf.Row, cf.Response> needs { Db } fails { cf.BindingError } {
     let code = field(form, "code")
     let verifier = field(form, "code_verifier")
     let id = field(form, "client_id")
@@ -409,13 +409,13 @@ priv fn redeem(form: Vec<(str, str)>) -> Result<artery.Row, artery.Response> nee
 /// An hour for MCP, which refreshes. Thirty days for everything else.
 priv fn minutes_of(resource: str) -> i64 { if resource.len() > 0 { 60 } else { 43200 } }
 
-priv fn add_refresh(token_id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn add_refresh(token_id: i64) -> str needs { Db } fails { cf.BindingError } {
     let raw = random_text()?
     let _ = Db.run("INSERT INTO refresh_tokens (hash, token_id, created_at, expires_at) VALUES (?, ?, $NOW, ${in_minutes(129600)})", [text(sha256_hex(raw)), int(token_id)])?
     raw
 }
 
-priv fn token_answer(token: str, me: str, scope: str, minutes: i64, refresh: str) -> artery.Response {
+priv fn token_answer(token: str, me: str, scope: str, minutes: i64, refresh: str) -> cf.Response {
     let o = Obj.new()
     o.text("access_token", token)
     o.text("token_type", "Bearer")
@@ -426,11 +426,11 @@ priv fn token_answer(token: str, me: str, scope: str, minutes: i64, refresh: str
     json(200, o.done())
 }
 
-pub fn token(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn token(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     if req.method != "POST" {
         let asked = req.query("token") ?? ""
         let raw = if asked.len() > 0 { asked } else { bearer(req) }
-        return if raw.len() > 0 { about_token(raw)? } else { artery.Response.text(400, "Invalid request") }
+        return if raw.len() > 0 { about_token(raw)? } else { cf.Response.text(400, "Invalid request") }
     }
     let form = form_of(req)
     if field(form, "grant_type") == "refresh_token" { return refresh(form)? }
@@ -459,7 +459,7 @@ pub fn token(req: artery.Request) -> artery.Response needs { Db, artery.RequestD
 
 /// Trades a refresh token for a new pair. Each works once. One that comes back has leaked, which
 /// ends the connection for both who have it.
-priv fn refresh(form: Vec<(str, str)>) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn refresh(form: Vec<(str, str)>) -> cf.Response needs { Db } fails { cf.BindingError } {
     let raw = field(form, "refresh_token")
     let id = field(form, "client_id")
     if raw.len() == 0 || id.len() == 0 { return oauth_error(400, "invalid_request", "refresh_token and client_id are required") }
@@ -490,21 +490,21 @@ priv fn refresh(form: Vec<(str, str)>) -> artery.Response needs { Db } fails { a
 }
 
 /// Ends a connection, given either of its tokens (RFC 7009). One nobody knows is fine too.
-pub fn revoke(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn revoke(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     if req.method != "POST" { return oauth_error(405, "invalid_request", "use POST") }
     let raw = field(form_of(req), "token")
     if raw.len() == 0 { return oauth_error(400, "invalid_request", "token is required") }
     let _ = Db.run("UPDATE tokens SET revoked = 1 WHERE hash = ?1 OR id = (SELECT token_id FROM refresh_tokens WHERE hash = ?1)", [text(sha256_hex(raw))])?
-    artery.Response.text(200, "")
+    cf.Response.text(200, "")
 }
 
-pub fn introspect(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn introspect(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let raw = if req.method == "POST" { field(form_of(req), "token") } else { req.query("token") ?? "" }
     about_token(if raw.len() > 0 { raw } else { bearer(req) })?
 }
 
 /// What a token is good for.
-priv fn about_token(raw: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn about_token(raw: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     if raw.len() == 0 { return json(400, "{\"active\":false}") }
     let .Some(t) = token_row(raw)? else { return json(200, "{\"active\":false}") }
     let o = Obj.new()
@@ -519,7 +519,7 @@ priv fn about_token(raw: str) -> artery.Response needs { Db } fails { artery.Bin
     json(200, o.done())
 }
 
-pub fn userinfo(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn userinfo(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let .Some(t) = token_row(bearer(req))? else { return json(401, "{\"error\":\"unauthorized\"}") }
     let who = Db.query("SELECT COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.username) AS name, u.email FROM users u JOIN site s ON s.site_author_id = u.id", [])?
     let o = Obj.new()

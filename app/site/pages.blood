@@ -1,10 +1,10 @@
 /// The public pages.
 namespace ichor
 
-pub fn html(status: u16, body: str) -> artery.Response { artery.Response.html(status, artery.SafeHtml.trusted(body.clone())) }
+pub fn html(status: u16, body: str) -> cf.Response { cf.Response.html(status, body) }
 
 /// Renders a page, and marks it when it is a theme preview.
-pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn finish(mut c: Ctx, name: str, status: u16) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let body = c.render(name)?
     if !c.previewing {
         let plain = html(status, body)
@@ -18,7 +18,7 @@ pub fn finish(mut c: Ctx, name: str, status: u16) -> artery.Response needs { Fil
 }
 
 /// A page with a banner at its top, kept out of caches, search engines and referrers.
-priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
+priv fn as_preview(status: u16, body: str, banner: str) -> cf.Response {
     // Only ASCII, so that places in it are places in the page.
     let small = std.text.ascii_lower_str(body)
     let at: u64 = 0
@@ -35,7 +35,7 @@ priv fn as_preview(status: u16, body: str, banner: str) -> artery.Response {
     res
 }
 
-pub fn not_found(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn not_found(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.loaded = Loaded.new()
     c.prepare("404.html")?
     c.set_text("request_path", c.path.clone())
@@ -43,14 +43,14 @@ pub fn not_found(mut c: Ctx) -> artery.Response needs { Files, Db } fails { arte
 }
 
 /// Runs a query for posts and adds what templates need to each.
-priv fn posts_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+priv fn posts_where(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let out: Vec<dtl.Value> = []
     let parts = c.parts()
     for row in Db.query("$POST WHERE $rest", params)? { out.push(post_of(mut c, row, parts)) }
     out
 }
 
-priv fn count_where(rest: str, params: Vec<artery.Value>) -> i64 needs { Db } fails { artery.BindingError } {
+priv fn count_where(rest: str, params: Vec<cf.Value>) -> i64 needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $rest", params)?
     if rows.len() > 0 { rows[0].int("n") } else { 0 }
 }
@@ -60,7 +60,7 @@ pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
     c.r.set(name, v)
 }
 
-pub fn home(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("core/index.html")?
     let visible = visible_kinds(c)
     c.set_empty(["recent_posts", "lately", "release_radar", "project_cards", "goals"])
@@ -110,7 +110,7 @@ pub fn home(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.Bi
 }
 
 /// `?kind=` and `?tag=` of the listing, and one page of the posts they pick.
-priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+priv fn listing_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let visible = visible_kinds(c)
     let asked = c.filter_values("kind")
     let tags = c.filter_values("tag")
@@ -142,7 +142,7 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     let total = count_where(l.0, l.1)?
     let last = std.num.max((total + 9) / 10, 1)
     let number = page_number(c, last)
-    let params: Vec<artery.Value> = l.1.clone()
+    let params: Vec<cf.Value> = l.1.clone()
     params.push(int((number - 1) * 10))
     let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 10 OFFSET ?", params)?
     attach_interactions(mut c, found)?
@@ -204,7 +204,7 @@ priv fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, 
     page
 }
 
-pub fn posts(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn posts(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     if c.is_on("stream") { return c.redirect_keeping("/stream/", ["kind", "tag"]) }
     if c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect") {
         return moved(301, "/${c.query}")
@@ -218,14 +218,14 @@ pub fn posts(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.B
     finish(mut c, "blog/posts.html", 200)?
 }
 
-pub fn moved(status: u16, to: str) -> artery.Response {
-    let res = artery.Response.redirect(to)
+pub fn moved(status: u16, to: str) -> cf.Response {
+    let res = cf.Response.redirect(to)
     res.status = status
     res
 }
 
 /// `form` is a comment that couldn't be taken, to be put right.
-pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> artery.Response needs { Files, Db, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs { Files, Db, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let rows = Db.query("$POST WHERE p.slug = ? AND $LIVE", [text(slug)])?
     let live = rows.len() > 0
     if !live {
@@ -310,7 +310,7 @@ priv const PAGE: str = """
     FROM pages g LEFT JOIN users u ON u.id = g.author_id
     """
 
-priv fn page_where(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> dtl.Value needs { Db } fails { artery.BindingError } {
+priv fn page_where(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let rows = Db.query("$PAGE WHERE $rest", params)?
     if rows.len() == 0 { return dtl.Value.None }
     let it = from_row(mut c.r.heap, rows[0])
@@ -328,7 +328,7 @@ priv fn page_context(mut c: Ctx, it: dtl.Value, title: str, url: str) {
     c.open_graph(name, summarize(text_at(c.r.heap, it, "content"), 200), image.0, image.1, url, "article")
 }
 
-pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn page(mut c: Ctx, slug: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     if c.has_moved(slug) { return c.redirect_keeping("/$slug/", []) }
     let it = page_where(mut c, "g.slug = ?", [text(slug)])?
     if it is .None { return not_found(mut c)? }
@@ -337,7 +337,7 @@ pub fn page(mut c: Ctx, slug: str) -> artery.Response needs { Files, Db } fails 
     finish(mut c, "core/page.html", 200)?
 }
 
-pub fn theme_page(mut c: Ctx, name: str) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn theme_page(mut c: Ctx, name: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let template: str = "core/$name.html"
     c.prepare(template)?
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
@@ -353,7 +353,7 @@ pub fn theme_page(mut c: Ctx, name: str) -> artery.Response needs { Files, Db } 
 }
 
 /// Up to three articles tagged start-here, for a new reader.
-priv fn start_here(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+priv fn start_here(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     if !visible_kinds(c).contains("article") { return }
     let l = listing(["article"], ["start-here"])
     let found = posts_where(mut c, "${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 3", l.1)?
@@ -361,7 +361,7 @@ priv fn start_here(mut c: Ctx) needs { Db } fails { artery.BindingError } {
 }
 
 /// /writing/: every article by year, with a search over titles and text.
-pub fn writing(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("blog/archive.html")?
     let clean: str = std.text.join(dtl.words_of(c.param("q")), " ")
     let letters = dtl.chars(clean)
@@ -374,7 +374,7 @@ pub fn writing(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery
     let can_list = visible_kinds(c).contains("article")
     let base: str = if can_list { "$LIVE AND p.kind = 'article'" } else { "0" }
     let rest = base.clone()
-    let params: Vec<artery.Value> = []
+    let params: Vec<cf.Value> = []
     let chosen: Vec<str> = []
     if query.len() > 0 {
         let used: u64 = 0
@@ -468,7 +468,7 @@ priv fn year_of(mut c: Ctx, year: str, move articles: Vec<dtl.Value>) -> dtl.Val
 
 /// The newest posts of the main feed's kinds. `?kind=` picks kinds, `?all=1` takes every kind that
 /// isn't hidden, and `?tag=` narrows either.
-pub fn feed(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn feed(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("blog/feed_item.html")?
     let visible = visible_kinds(c)
     let known = false
@@ -491,7 +491,7 @@ pub fn feed(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.Bi
         out.push("<item>${element("title", text_at(c.r.heap, p, "title"))}<link>$url</link><description>${dtl.escape_xml(body)}</description><pubDate>${rfc_date(c, p)}</pubDate><guid>$url</guid></item>")
     }
     out.push("</channel></rss>")
-    let res = artery.Response.text(200, out)
+    let res = cf.Response.text(200, out)
     res.headers.set("content-type", "application/rss+xml; charset=utf-8")
     res
 }
@@ -540,7 +540,7 @@ priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error }
     html.replace("=\"/media/", "=\"${c.origin}/media/")
 }
 
-pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError } {
     let urls: Vec<str> = ["${c.origin}/", "${c.origin}/blog/feed/"]
     for name in THEME_PAGES { if c.is_on(name) { urls.push("${c.origin}/$name/") } }
     if !c.is_on("stream") && !(c.home_feed() && true_at(c.r.heap, c.settings, "home_feed_redirect")) { urls.push("${c.origin}/blog/") }
@@ -563,7 +563,7 @@ pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
         out.push("  </url>")
     }
     out.push("</urlset>")
-    let res = artery.Response.text(200, std.text.join(out, "\n"))
+    let res = cf.Response.text(200, std.text.join(out, "\n"))
     res.headers.set("content-type", "application/xml")
     res
 }
@@ -572,7 +572,7 @@ pub fn sitemap(mut c: Ctx) -> artery.Response needs { Db } fails { artery.Bindin
 /// A tag that only drafts have would tell what they are about.
 pub const TAG_IS_OUT: str = "EXISTS (SELECT 1 FROM post_tags x JOIN posts p ON p.id = x.post_id LEFT JOIN projects pr ON pr.id = p.project_id WHERE x.tag_id = t.id AND $LIVE)"
 
-pub fn suggest_tags(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+pub fn suggest_tags(c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError } {
     let q: str = c.param("q").trim()
     let names: Vec<str> = []
     if q.len() > 0 {
@@ -580,16 +580,16 @@ pub fn suggest_tags(c: Ctx) -> artery.Response needs { Db } fails { artery.Bindi
     }
     let shown: Vec<str> = []
     for n in names { shown.push(dtl.json_string(n)) }
-    artery.Response.json(200, "{\"tags\": [${std.text.join(shown, ", ")}]}")
+    cf.Response.json(200, "{\"tags\": [${std.text.join(shown, ", ")}]}")
 }
 
 priv fn on_one_line(s: str, most: i64) -> str { dtl.truncate_with(std.text.join(dtl.words_of(s), " "), most, "") }
 
 /// /llms.txt: what this site is, for programs that read it. It grants nothing and says nothing about how to change it.
-pub fn about_for_machines(c: Ctx) -> artery.Response {
+pub fn about_for_machines(c: Ctx) -> cf.Response {
     let name = on_one_line(c.setting("title"), 200)
     let about = on_one_line(c.setting("tagline"), 400)
-    artery.Response.text(200, """
+    cf.Response.text(200, """
         # ${if name.len() > 0 { name } else { "This site" }}
 
         > ${if about.len() > 0 { about } else { "An IndieWeb site published with Ichor." }}

@@ -17,7 +17,7 @@ pub fn clean_text(s: str, most: u64) -> str {
 
 /// An address that is safe to link to, or "".
 pub fn safe_url(s: str) -> str {
-    if s.len() == 0 || s.len() > 2000 || !html.is_web(s) || html.split_url(s).netloc.contains("@") { return "" }
+    if s.len() == 0 || s.len() > 2000 || !site_html.is_web(s) || site_html.split_url(s).netloc.contains("@") { return "" }
     for c in s.chars() { if c <= 32 || c >= 127 && c < 160 || c == '<' || c == '>' || c == '"' || c == '\'' || c == '`' || c == '\\' || c == 0x2028 || c == 0x2029 || std.text.is_whitespace(c) { return "" } }
     s.clone()
 }
@@ -292,7 +292,7 @@ const HARMLESS: [str; 19] = ["", "p", "br", "hr", "ul", "ol", "li", "strong", "e
 priv fn is_harmless(source: str) -> bool {
     let page = markdown(source)
     if !is_plainly_written(page) { return false }
-    let doc = html.parse(page)
+    let doc = site_html.parse(page)
     for i in 1..doc.nodes.len() {
         let tag = doc.nodes[i].tag.clone()
         if !HARMLESS.to_vec().contains(tag) { return false }
@@ -305,7 +305,7 @@ priv fn is_harmless(source: str) -> bool {
 }
 
 /// Whether every `<` begins a tag that is written in the one plain way that Markdown writes them. Whatever a
-/// browser could read in another way than `html.parse` is no longer a question then.
+/// browser could read in another way than `site_html.parse` is no longer a question then.
 priv fn is_plainly_written(page: str) -> bool {
     let word: fn(u8) -> bool = { b => b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' }
     let i: u64 = 0
@@ -417,12 +417,12 @@ pub fn code_in(source: str) -> Vec<str> {
             if fine && !dtl.sub(page, at, close ?? at).contains("--!>") { at = close ?? at } else { out.push("<!") }
         }
     }
-    let doc = html.parse(page)
-    if doc.nodes.len() >= html.MOST_NODES { out.push("more tags than can be checked") }
+    let doc = site_html.parse(page)
+    if doc.nodes.len() >= site_html.MOST_NODES { out.push("more tags than can be checked") }
     for i in 1..doc.nodes.len() {
         let tag = doc.nodes[i].tag.clone()
         if tag.len() == 0 { continue }
-        if doc.nodes[i].attrs.len() >= html.MOST_ATTRS { out.push("<$tag> with more attributes than can be checked") }
+        if doc.nodes[i].attrs.len() >= site_html.MOST_ATTRS { out.push("<$tag> with more attributes than can be checked") }
         if !HTML_SHOWN.to_vec().contains(tag) && !MORE_HTML_SHOWN.to_vec().contains(tag) { out.push("<$tag> ${std.text.join(dtl.words_of(doc.raw_text(i)), " ")}".trim()) }
         for a in doc.nodes[i].attrs {
             let bad = a.0.starts_with("on") || a.0 == "srcdoc" || ADDRESSES.to_vec().contains(a.0) && is_code_url(a.1, tag == "img" || tag == "source")

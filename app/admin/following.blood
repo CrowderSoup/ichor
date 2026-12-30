@@ -13,7 +13,7 @@ const NOT_BLOGS: [str; 20] = [
 ]
 
 /// The sites the owner has answered most, to start from.
-priv fn first_page(req: artery.Request, mut c: Ctx) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn first_page(req: cf.Request, mut c: Ctx) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let own: Vec<str> = [short_host(c.origin), short_host(c.setting("site_url"))]
     // Addresses like /@someone/123 are a network's, whatever its name is.
     let networks: Set<str> = Set.new()
@@ -23,11 +23,11 @@ priv fn first_page(req: artery.Request, mut c: Ctx) -> artery.Response needs { D
         FROM posts p, json_each(json_array(p.like_of, p.repost_of, p.in_reply_to)) x LEFT JOIN link_targets t ON t.url = x.value WHERE p.deleted = 0 AND x.value LIKE 'http%' ORDER BY p.id DESC
         """, [])? {
         let host = short_host(r.text("url"))
-        let path = html.split_url(r.text("url")).path
+        let path = site_html.split_url(r.text("url")).path
         if path.starts_with("/@") || path.starts_with("/users/") || path.starts_with("/notice/") { let _ = networks.insert(host.clone()) }
         let before = names.lookup(host) ?? ("", "")
         let name: str = if before.0.len() == 0 { r.text("name") } else { before.0.clone() }
-        let photo: str = if before.1.len() == 0 && html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
+        let photo: str = if before.1.len() == 0 && site_html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
         names.insert(host, (name, photo))
     }
     let found: Vec<(i64, str, Warmth)> = []
@@ -61,7 +61,7 @@ priv fn first_page(req: artery.Request, mut c: Ctx) -> artery.Response needs { D
 }
 
 /// Follows an address. Returns whether it is new here.
-priv fn add_feed(address: str, feed: str, name: str, level: str) -> bool needs { Db } fails { artery.BindingError } {
+priv fn add_feed(address: str, feed: str, name: str, level: str) -> bool needs { Db } fails { cf.BindingError } {
     let known = Db.query("SELECT id, level FROM feeds WHERE address = ?1 OR (feed_url <> '' AND feed_url IN (?1, ?2))", [text(address), text(feed)])?
     if known.len() > 0 {
         if known[0].text("level") != "gone" { return false }
@@ -73,7 +73,7 @@ priv fn add_feed(address: str, feed: str, name: str, level: str) -> bool needs {
 }
 
 /// Follows the sites that were ticked. Their feeds are looked for in the background.
-priv fn start(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn start(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let n: i64 = 0
     for s in all_of(form, "site") {
@@ -85,7 +85,7 @@ priv fn start(req: artery.Request) -> artery.Response needs { Db, artery.Request
 }
 
 /// Follows a site by its address, or by that of its feed.
-priv fn follow(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch } fails { artery.BindingError } {
+priv fn follow(req: cf.Request) -> cf.Response needs { Db, cf.Fetch } fails { cf.BindingError } {
     let form = form_of(req)
     let url = whole_address(field(form, "address"))
     if url.len() == 0 { return cant(req, form, FOLLOWING, "That isn't the address of a site.") }
@@ -99,7 +99,7 @@ priv fn follow(req: artery.Request) -> artery.Response needs { Db, artery.Reques
 }
 
 /// Moves a site, names it, picks another of its feeds, or stops following it.
-priv fn change_site(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn change_site(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT name, level, feed_url, choices FROM feeds WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return .None }
@@ -136,7 +136,7 @@ priv fn change_site(req: artery.Request, id: i64) -> Option<artery.Response> nee
 }
 
 /// How often someone posts, going by the last thirty days.
-priv fn pace_of(r: artery.Row, now: str) -> str {
+priv fn pace_of(r: cf.Row, now: str) -> str {
     let n = r.int("lately")
     let days = std.num.max(1i64, std.num.min(30i64, day_in(now) - day_in(if r.is_null("oldest") { now.clone() } else { r.text("oldest") })))
     if n * 10 >= days * 9 { return "about ${(n + days / 2) / days} a day" }
@@ -144,10 +144,10 @@ priv fn pace_of(r: artery.Row, now: str) -> str {
     ""
 }
 
-priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn following_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let warm = warmths()?
-    let rows: Vec<(i64, artery.Row)> = []
+    let rows: Vec<(i64, cf.Row)> = []
     for r in Db.query("""
         SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
           SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately, COUNT(e.id) AS kept
@@ -185,7 +185,7 @@ priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files
                 let url = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 0))
                 let label = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 1))
                 set_text(mut c.r.heap, o, "url", url.clone())
-                if label.len() == 0 { label = html.split_url(url).path.clone() }
+                if label.len() == 0 { label = site_html.split_url(url).path.clone() }
                 set_text(mut c.r.heap, o, "label", label.clone())
                 shown.push(o)
             }
@@ -219,7 +219,7 @@ priv fn following_page(req: artery.Request) -> artery.Response needs { Db, Files
     if waiting { with_work(move res) } else { res }
 }
 
-priv fn set_timetable(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn set_timetable(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let days = field(form, "days")
     let minute = std.num.parse_i64(field(form, "minute")) ?? -1
@@ -234,7 +234,7 @@ priv fn set_timetable(req: artery.Request) -> artery.Response needs { Db, artery
 // --- Lists from and for other readers -------------------------------------------------------
 
 /// The list as OPML, which every feed reader can take.
-priv fn opml_out(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn opml_out(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Following</title></head>\n  <body>\n"
     for l in LEVELS {
         let rows = Db.query("SELECT name, site_url, feed_url, address FROM feeds WHERE level = ? ORDER BY name COLLATE NOCASE", [text(l.0)])?
@@ -247,7 +247,7 @@ priv fn opml_out(req: artery.Request) -> artery.Response needs { Db } fails { ar
         out.push("    </outline>\n")
     }
     out.push("  </body>\n</opml>\n")
-    let res = artery.Response.text(200, out)
+    let res = cf.Response.text(200, out)
     res.headers.set("content-type", "text/x-opml; charset=utf-8")
     res.headers.set("content-disposition", "attachment; filename=\"following.opml\"")
     res.headers.set("cache-control", "private, no-store")
@@ -255,10 +255,10 @@ priv fn opml_out(req: artery.Request) -> artery.Response needs { Db } fails { ar
 }
 
 /// Follows everyone on a list. One that Ichor wrote brings its places back too.
-priv fn opml_in(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn opml_in(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = read_form(req)
     if form.files.len() == 0 { return cant(req, form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.") }
-    let d = html.parse_xml(lossy_text(form.files[0].bytes))
+    let d = site_html.parse_xml(lossy_text(form.files[0].bytes))
     let found: i64 = 0
     let new: i64 = 0
     for i in d.all("outline") {

@@ -47,7 +47,7 @@ priv fn listed_pairs(mut h: dtl.Heap, pairs: Vec<(str, str)>) -> dtl.Value {
 }
 
 /// Writes down a request to post or sign in that was turned away.
-pub fn note_refusal(req: artery.Request, res: artery.Response) needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn note_refusal(req: cf.Request, res: cf.Response) needs { Db } fails { cf.BindingError } {
     let path = req.path()
     let source: str = if path.starts_with("/micropub") { "micropub" } else if path.starts_with("/indieauth/") { "indieauth" } else { "" }
     if source.len() == 0 { return }

@@ -8,7 +8,7 @@ const NEXT_YEAR_FROM: i64 = 11
 const SPORT_TYPES: str = "AlpineSki BackcountrySki Badminton Canoeing Crossfit EBikeRide Elliptical EMountainBikeRide Golf GravelRide Handcycle HighIntensityIntervalTraining Hike IceSkate InlineSkate Kayaking Kitesurf MountainBikeRide NordicSki Pickleball Pilates Racquetball Ride RockClimbing RollerSki Rowing Run Sail Skateboard Snowboard Snowshoe Soccer Squash StairStepper StandUpPaddling Surfing Swim TableTennis Tennis TrailRun Velomobile VirtualRide VirtualRow VirtualRun Walk WeightTraining Wheelchair Windsurf Workout Yoga"
 
 /// Everything under /admin/goals/.
-pub fn goals_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn goals_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if at.len() == 1 { return if posted { .None } else { .Some(goal_list(req)?) } }
     if at.len() == 2 && at[1] == "new" { return goal_edit(req, 0)? }
@@ -37,14 +37,14 @@ priv fn how_it_counts(mode: str) -> str {
     }
 }
 
-priv fn goal_years() -> Vec<i64> needs { Db } fails { artery.BindingError } {
+priv fn goal_years() -> Vec<i64> needs { Db } fails { cf.BindingError } {
     let out: Vec<i64> = []
     for row in Db.query("SELECT DISTINCT year FROM goals WHERE year IS NOT NULL ORDER BY year DESC", [])? { out.push(row.int("year")) }
     out
 }
 
 /// Those years, and the ones that goals between two dates are in. Newest first.
-priv fn listed_years() -> Vec<i64> needs { Db } fails { artery.BindingError } {
+priv fn listed_years() -> Vec<i64> needs { Db } fails { cf.BindingError } {
     let out = goal_years()?
     for row in Db.query("SELECT CAST(substr(starts_on, 1, 4) AS INTEGER) AS first, CAST(substr(ends_on, 1, 4) AS INTEGER) AS last FROM goals WHERE year IS NULL AND starts_on IS NOT NULL AND ends_on IS NOT NULL", [])? {
         // More years than anyone lists would be a slip of the keyboard.
@@ -63,7 +63,7 @@ priv fn year_to_start(c: Ctx, years: Vec<i64>) -> i64 {
     0
 }
 
-priv fn goal_card(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { artery.BindingError } {
+priv fn goal_card(mut c: Ctx, row: cf.Row) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let its = progress(mut c, row)?
     let card = c.r.heap.dict()
     let mode = row.text("mode")
@@ -91,7 +91,7 @@ priv fn goal_card(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails {
 
 /// Recent live posts that sound like the goal: one for "hikes" gets posts with "hike" in the title
 /// or a tag, and hikes from Strava.
-priv fn might_count(mut c: Ctx, row: artery.Row, its: dtl.Value, since: i64) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+priv fn might_count(mut c: Ctx, row: cf.Row, its: dtl.Value, since: i64) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let words = dtl.words_of(if row.text("unit").len() > 0 { row.text("unit") } else { row.text("title") })
     if words.len() == 0 { return [] }
     let word: str = words[words.len() - 1].lower()
@@ -107,7 +107,7 @@ priv fn might_count(mut c: Ctx, row: artery.Row, its: dtl.Value, since: i64) -> 
         """, [c.midnight(since), text(array(counted)), int(row.int("id")), text(word), text(word)])?
 }
 
-priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn goal_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let years = listed_years()?
     let this = date_of(c.today()).year.to_i64()
@@ -131,7 +131,7 @@ priv fn goal_list(req: artery.Request) -> artery.Response needs { Db, Files, art
 }
 
 /// Copies the last year's goals into a new one, with nothing counted yet.
-priv fn goal_start_year(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn goal_start_year(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let c = open_admin(req)?
     let years = goal_years()?
     let year = year_to_start(c, years)
@@ -149,7 +149,7 @@ priv fn goal_start_year(req: artery.Request) -> artery.Response needs { Db, File
     done(req, [], "$GOALS_HOME?year=$year", Outcome { text: "Your $last goals are ready for $year. Change what you like.$when" })
 }
 
-priv fn free_goal_slug(wanted: str) -> str needs { Db } fails { artery.BindingError } {
+priv fn free_goal_slug(wanted: str) -> str needs { Db } fails { cf.BindingError } {
     let base = dtl.slugify(wanted)
     base = dtl.sub(base, 0, std.num.min(base.len(), 245)).trim_bytes({ b => b == '-' })
     if base.len() == 0 { base = "goal" }
@@ -159,7 +159,7 @@ priv fn free_goal_slug(wanted: str) -> str needs { Db } fails { artery.BindingEr
 }
 
 /// "That's 3 of 12."
-priv fn tally(req: artery.Request, id: i64) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn tally(req: cf.Request, id: i64) -> str needs { Db, Files } fails { cf.BindingError } {
     let c = open_admin(req)?
     for row in Db.query("$GOAL WHERE id = ?", [int(id)])? {
         let d = progress(mut c, row)?
@@ -169,7 +169,7 @@ priv fn tally(req: artery.Request, id: i64) -> str needs { Db, Files, artery.Req
 }
 
 /// Adds one thing done, or with `remove` takes it off again.
-priv fn goal_log(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn goal_log(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
     if Db.query("SELECT 1 AS n FROM goals WHERE id = ? AND mode = 'items'", [int(id)])?.len() == 0 { return .None }
     let form = form_of(req)
     let gone = std.num.parse_i64(field(form, "remove")) ?? 0
@@ -185,7 +185,7 @@ priv fn goal_log(req: artery.Request, id: i64) -> Option<artery.Response> needs 
 }
 
 /// Says whether a post counts: `answer` is yes, no, or ask to be asked again.
-priv fn goal_count(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn goal_count(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
     let form = form_of(req)
     let post = std.num.parse_i64(field(form, "post")) ?? 0
     let answer = field(form, "answer")
@@ -212,7 +212,7 @@ priv fn target_stored(x: f64, mode: str, metric: str, units: str) -> f64 {
 
 const GOAL_TEXTS: [str; 11] = ["title", "slug", "note", "mode", "unit", "year", "starts_on", "ends_on", "metric", "order", "is_active"]
 
-priv fn stored_goal(c: Ctx, id: i64) -> Option<Filled> needs { Db } fails { artery.BindingError } {
+priv fn stored_goal(c: Ctx, id: i64) -> Option<Filled> needs { Db } fails { cf.BindingError } {
     let rows = Db.query("""
         SELECT title, slug, note, mode, unit, COALESCE(CAST(year AS TEXT), '') AS year, COALESCE(starts_on, '') AS starts_on, COALESCE(ends_on, '') AS ends_on, metric, CAST(sort_order AS TEXT) AS "order", iif(is_active, 'on', '') AS is_active,
           target, kinds, activity_types, COALESCE((SELECT tag FROM tags WHERE id = tag_id), '') AS tag_text,
@@ -258,11 +258,11 @@ priv fn sport_types(mut f: Filled) -> Vec<str> {
 }
 
 /// The posts someone listed by slug or address, as ids. The ones that don't exist are a problem of the field.
-priv fn posts_named(mut f: Filled) -> Vec<str> needs { Db } fails { artery.BindingError } {
+priv fn posts_named(mut f: Filled) -> Vec<str> needs { Db } fails { cf.BindingError } {
     let ids: Vec<str> = []
     let missing: Vec<str> = []
     for given in dtl.words_of(f.of("posts_text")) {
-        let path = html.split_url(given).path
+        let path = site_html.split_url(given).path
         while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
         let parts = path.split("/")
         let rows = Db.query("SELECT id FROM posts WHERE slug = ?", [text(parts[parts.len() - 1])])?
@@ -281,7 +281,7 @@ priv struct Ready {
 }
 
 /// Notes what is wrong with a goal as it was filled in.
-priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { artery.BindingError } {
+priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { cf.BindingError } {
     let mode = f.of("mode")
     let metric = f.of("metric")
     if f.of("title").len() == 0 { f.bad("title", "Say what you want to do.") }
@@ -322,13 +322,13 @@ priv fn check_goal(mut f: Filled, id: i64) -> Ready needs { Db } fails { artery.
         if any && f.of("items-$i-title").len() == 0 { f.bad("items-$i-title", "Give it a title.") }
         if dtl.char_count(f.of("items-$i-title")) > 512 { f.bad("items-$i-title", "Use at most 512 characters.") }
         if f.of("items-$i-date").len() > 0 && !is_day(f.of("items-$i-date")) { f.bad("items-$i-date", "Enter a valid date.") }
-        if f.of("items-$i-url").len() > 0 && !html.is_web(f.of("items-$i-url")) { f.bad("items-$i-url", "Enter a valid URL.") }
+        if f.of("items-$i-url").len() > 0 && !site_html.is_web(f.of("items-$i-url")) { f.bad("items-$i-url", "Enter a valid URL.") }
     }
     Ready { types, posts, tag, order: order ?? 0 }
 }
 
 /// Stores a goal that has nothing wrong with it. `stored` is the form as it was before. Its id.
-priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: str) -> i64 needs { Db } fails { artery.BindingError } {
+priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: str) -> i64 needs { Db } fails { cf.BindingError } {
     let id = given
     let mode = f.of("mode")
     let metric = f.of("metric")
@@ -340,8 +340,8 @@ priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: s
     // The number on the form was rounded. If nobody touched it, the stored one stays.
     let same = id > 0
     for x in ["mode", "metric", "target"] { if f.of(x) != stored.of(x) { same = false } }
-    let exact = artery.Value.Real { value: target_stored(target, mode, metric, units) }
-    let values: Vec<artery.Value> = [text(f.of("title")), text(slug), text(f.of("note")), text(mode), exact, text(f.of("unit")), if year > 0 { int(year) } else { artery.Value.Null }, text(f.of("starts_on")), text(f.of("ends_on")), text(tag), text(text_array(all_of(f.values, "kinds"))), text(metric), text(text_array(ready.types)), int(ready.order), flag(f, "is_active")]
+    let exact = cf.Value.Real { value: target_stored(target, mode, metric, units) }
+    let values: Vec<cf.Value> = [text(f.of("title")), text(slug), text(f.of("note")), text(mode), exact, text(f.of("unit")), if year > 0 { int(year) } else { cf.Value.Null }, text(f.of("starts_on")), text(f.of("ends_on")), text(tag), text(text_array(all_of(f.values, "kinds"))), text(metric), text(text_array(ready.types)), int(ready.order), flag(f, "is_active")]
     if id == 0 {
         id = Db.run("""
             INSERT INTO goals (title, slug, note, mode, target, unit, year, starts_on, ends_on, tag_id, kinds, metric, activity_types, sort_order, is_active)
@@ -363,7 +363,7 @@ priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: s
         let title = f.of("items-$i-title")
         if f.of("items-$i-DELETE").len() > 0 { let _ = Db.run("DELETE FROM goal_items WHERE id = ? AND goal_id = ?", [int(item), int(id)])? }
         else if title.len() > 0 {
-            let its: Vec<artery.Value> = [text(title), text(dtl.truncate_with(f.of("items-$i-creator"), 255, "")), text(f.of("items-$i-date")), text(f.of("items-$i-url")), int(id)]
+            let its: Vec<cf.Value> = [text(title), text(dtl.truncate_with(f.of("items-$i-creator"), 255, "")), text(f.of("items-$i-date")), text(f.of("items-$i-url")), int(id)]
             if item > 0 { its.push(int(item)) }
             let _ = Db.run(if item > 0 { "UPDATE goal_items SET title = ?, creator = ?, date = NULLIF(?, ''), url = ? WHERE goal_id = ? AND id = ?" } else { "INSERT INTO goal_items (title, creator, date, url, goal_id) VALUES (?, ?, NULLIF(?, ''), ?, ?)" }, its)?
         }
@@ -371,7 +371,7 @@ priv fn store_goal(f: Filled, ready: Ready, stored: Filled, given: i64, units: s
     id
 }
 
-priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn goal_edit(req: cf.Request, given: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let id = given
     let c = open_admin(req)?
     let units = c.setting("activity_units")
@@ -388,7 +388,7 @@ priv fn goal_edit(req: artery.Request, given: i64) -> Option<artery.Response> ne
     .Some(done(req, [], "$GOALS_HOME$id/", Outcome { text: "Goal saved." }))
 }
 
-priv fn show_goal(req: artery.Request, mut c: Ctx, id: i64, name: str, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_goal(req: cf.Request, mut c: Ctx, id: i64, name: str, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let metric = c.setting("activity_units") == "metric"
     let form = c.r.heap.dict()
     if f.problems.len() > 0 { show_problems(mut c, form, f) }

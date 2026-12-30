@@ -7,7 +7,7 @@ namespace ichor
 const COMMENT_STATUSES: [str; 5] = ["approved", "deleted", "pending", "rejected", "spam"]
 const MENTION_STATUSES: [str; 5] = ["accepted", "pending", "queued", "rejected", "timed_out"]
 
-priv fn tool_list_mentions(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_list_mentions(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let kind: str = if who.arg("kind").len() > 0 { who.arg("kind") } else { "all" }
     let status = who.arg("status")
     let allowed: Vec<str> = if kind == "webmention" { [] } else { COMMENT_STATUSES.to_vec() }
@@ -49,7 +49,7 @@ priv fn tool_list_mentions(req: artery.Request, who: Caller) -> str needs { Db, 
     o.done()
 }
 
-priv fn tool_moderate(who: Caller) -> str needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError, Refused } {
+priv fn tool_moderate(who: Caller) -> str needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError, Refused } {
     let kind = who.arg("kind")
     let action = who.arg("action")
     let id = who.number("id", 0)
@@ -81,7 +81,7 @@ priv fn tool_moderate(who: Caller) -> str needs { Db, artery.Fetch, artery.Vars 
     if to != before {
         let reached = judge(who.origin, kind, id, before, to, false)?
         // A like has no words that could be spam.
-        if (to == "approved" || to == "spam") && rows[0].int("is_text") == 1 { told = if (artery.Vars.get("AKISMET_API_KEY") ?? "").len() == 0 { "skipped" } else if reached { "notified" } else { "failed" } }
+        if (to == "approved" || to == "spam") && rows[0].int("is_text") == 1 { told = if (cf.Vars.get("AKISMET_API_KEY") ?? "").len() == 0 { "skipped" } else if reached { "notified" } else { "failed" } }
     }
     let after: str = match told { "notified" => " Akismet was notified.", "failed" => " Akismet could not be notified.", "skipped" => " Akismet is not configured, so it was not notified.", _ => "" }
     let done: str = match to { "approved" => "Approved", "rejected" => "Rejected", "spam" => "Marked as spam", _ => "Deleted" }
@@ -98,7 +98,7 @@ priv fn tool_moderate(who: Caller) -> str needs { Db, artery.Fetch, artery.Vars 
 /// Files are stored whole in a Worker's memory, so they can't be huge.
 const MOST_IMAGE_BYTES: u64 = 10485760
 
-priv fn tool_upload_media(who: Caller) -> str needs { Db, Files, artery.Fetch } fails { artery.BindingError, Refused } {
+priv fn tool_upload_media(who: Caller) -> str needs { Db, Files, cf.Fetch } fails { cf.BindingError, Refused } {
     let url: str = who.arg("url").trim()
     let encoded = who.arg("data_base64")
     if (url.len() > 0) == (encoded.len() > 0) { fail Refused { message: "Pass exactly one of url or data_base64." } }
@@ -109,8 +109,8 @@ priv fn tool_upload_media(who: Caller) -> str needs { Db, Files, artery.Fetch } 
         if encoded.len() > MOST_IMAGE_BYTES * 4 / 3 + 4 { fail Refused { message: "That image is over the 10 MB limit." } }
         bytes = std.enc.base64_decode_vec(encoded, .Standard) catch { _ => fail Refused { message: "data_base64 isn't valid base64." } }
     } else {
-        if !html.is_web(url) { fail Refused { message: "url must be a public http(s) URL." } }
-        let got = ask(artery.Request { method: "GET", url: url.clone() })
+        if !site_html.is_web(url) { fail Refused { message: "url must be a public http(s) URL." } }
+        let got = ask(cf.Request { method: "GET", url: url.clone() })
         if got.refused { fail Refused { message: "url must be a public http(s) URL." } }
         if got.status == 0 { fail Refused { message: "Couldn't fetch that URL: ${got.problem}." } }
         if got.status != 200 { fail Refused { message: "Fetching that URL returned HTTP ${got.status}." } }
@@ -139,7 +139,7 @@ priv fn tool_upload_media(who: Caller) -> str needs { Db, Files, artery.Fetch } 
 
 const MOST_DAYS: i64 = 90
 
-priv fn tool_analytics(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_analytics(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let c = open_site(req)?
     let today = c.today()
     for x in ["since", "until"] { if who.arg(x).len() > 0 && !is_day(who.arg(x)) { fail Refused { message: "$x must be an ISO date (YYYY-MM-DD)." } } }
@@ -163,7 +163,7 @@ priv fn tool_analytics(req: artery.Request, who: Caller) -> str needs { Db, File
     let bots = true_at(who.h, who.args, "include_bots")
     let limit = who.number("limit", 20)
     let which: str = "FROM visits WHERE started_at >= ?1 AND started_at < ?2 AND $UNTRACKED${if bots { "" } else { " AND is_bot = 0" }}"
-    let span: Vec<artery.Value> = [c.midnight(since), c.midnight(until + 1)]
+    let span: Vec<cf.Value> = [c.midnight(since), c.midnight(until + 1)]
     let total = Db.query("SELECT COUNT(*) AS n $which", span)?[0].int("n")
     let groups: Vec<str> = []
     let more = false
@@ -193,7 +193,7 @@ priv fn tool_analytics(req: artery.Request, who: Caller) -> str needs { Db, File
     o.done()
 }
 
-priv fn tool_strava_recent(who: Caller) -> str needs { Db } fails { artery.BindingError } {
+priv fn tool_strava_recent(who: Caller) -> str needs { Db } fails { cf.BindingError } {
     let connected = Db.query("SELECT 1 AS n FROM accounts WHERE network = 'strava'", [])?.len() > 0
     let rows = Db.query("SELECT a.strava_id, a.imported_at, x.* FROM activities a JOIN ($TOOL_POST) x ON x.id = a.post_id ORDER BY a.imported_at DESC, a.id DESC LIMIT ?", [int(who.number("limit", 20))])?
     let out: Vec<str> = []

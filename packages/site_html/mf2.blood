@@ -1,6 +1,6 @@
 /// Microformats: what a page says about itself, for machines. This follows mf2py, so that a like
 /// shows the same title here as in webstead.
-namespace html
+namespace site_html
 
 /// A property's value. `item` is where a thing with properties of its own is in `Mf2.items`.
 pub struct Mf2Value {

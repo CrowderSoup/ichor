@@ -1,4 +1,4 @@
-// The Worker: Artery's, plus what it has no way to do yet. That is work after a response and once
+// The Worker: blood-web's with D1 and R2 (packages/cf_host), plus what is Ichor's own. That is work after a response and once
 // a minute, and care with requests to addresses that strangers give us.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import app from "./build/worker.js";

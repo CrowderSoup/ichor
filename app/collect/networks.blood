@@ -102,10 +102,10 @@ pub fn dict_at(h: dtl.Heap, d: dtl.Value, key: str) -> dtl.Value { h.get(d, key)
 
 pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) is .Some(.Int(n)) { n } else { 0 } }
 
-pub fn network(name: str) -> Option<Network> needs { Db, artery.Vars } fails { artery.BindingError } {
+pub fn network(name: str) -> Option<Network> needs { Db, cf.Vars } fails { cf.BindingError } {
     if name == "mastodon" {
         let .Some(a) = account("mastodon")? else { return .None }
-        let host = html.split_url(a.server).netloc
+        let host = site_html.split_url(a.server).netloc
         return .Some(Network { name: name.clone(), label: "Mastodon", mine: "$host/", account: "$host/${a.id}", server: a.server, token: a.token, id: a.id })
     }
     let handle = bluesky_handle()
@@ -113,14 +113,14 @@ pub fn network(name: str) -> Option<Network> needs { Db, artery.Vars } fails { a
     .Some(Network { name: name.clone(), label: "Bluesky", mine: "", account: "", id: handle })
 }
 
-pub fn bluesky_handle() -> str needs { artery.Vars } {
-    let s: str = (artery.Vars.get("BLUESKY_HANDLE") ?? "").trim().lower()
+pub fn bluesky_handle() -> str needs { cf.Vars } {
+    let s: str = (cf.Vars.get("BLUESKY_HANDLE") ?? "").trim().lower()
     if s.starts_with("@") { dtl.sub(s, 1, s.len()) } else { s }
 }
 
 /// Finds the account behind a Bluesky handle. It is remembered with the handle, as did and handle, so
 /// that changing handles there needs no change here.
-pub fn Network.find(mut n: Network, known_handle: str, known_did: str) -> Option<Trouble> needs { artery.Fetch } {
+pub fn Network.find(mut n: Network, known_handle: str, known_did: str) -> Option<Trouble> needs { cf.Fetch } {
     if n.name != "bluesky" { return .None }
     let handle = n.id.clone()
     let did: str = if handle.starts_with("did:") { handle.clone() } else if known_handle == handle { known_did.clone() } else { "" }
@@ -139,13 +139,13 @@ pub fn Network.find(mut n: Network, known_handle: str, known_did: str) -> Option
 }
 
 /// Asks for something: a path on Bluesky or on the owner's server. The answer, and where its next page is.
-pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value, str), Trouble> needs { artery.Fetch } {
+pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value, str), Trouble> needs { cf.Fetch } {
     let mastodon = n.name == "mastodon"
     let url: str = if !mastodon { "$BSKY_API$path" } else if path.starts_with("https://") { path.clone() } else { "${n.server}$path" }
     // The token is only for its own server, whatever that says comes next.
     if mastodon && !url.starts_with("${n.server}/") { return .Err(Trouble { why: "Mastodon sent an address on another server." }) }
     if mastodon && n.token.len() == 0 { return .Err(Trouble { why: "The token can't be read, because CONNECTION_KEY changed. Reconnect Mastodon." }) }
-    let req = artery.Request { method: "GET", url }
+    let req = cf.Request { method: "GET", url }
     req.headers.set("accept", "application/json")
     req.headers.set("x-ichor-most", "8000000")
     if mastodon { req.headers.set("authorization", "Bearer ${n.token}") }
@@ -156,12 +156,12 @@ pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value
     if page.status == 404 && mastodon || page.status == 400 && text_at(h, v, "error") == "NotFound" { return .Err(Trouble { why: "${n.label} says this no longer exists.", missing: true }) }
     if page.status != 200 { return .Err(Trouble { why: "${n.label} answered with status ${page.status}.", again: page.status >= 500 }) }
     if v is .None { return .Err(Trouble { why: "${n.label} sent something that isn't JSON, or too much of it." }) }
-    let next: str = if mastodon { html.link_header(page.link, "next") ?? "" } else { text_at(h, v, "cursor") }
+    let next: str = if mastodon { site_html.link_header(page.link, "next") ?? "" } else { text_at(h, v, "cursor") }
     .Ok((v, next))
 }
 
 /// A page of the owner's posts, newest first, and where the next one is. Boosts, and replies to others, aren't asked for.
-pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), Trouble> needs { artery.Fetch } {
+pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), Trouble> needs { cf.Fetch } {
     let h = dtl.Heap.new()
     let out: Vec<Remote> = []
     if n.name == "mastodon" {
@@ -185,7 +185,7 @@ pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, st
 }
 
 /// Which of these posts are gone, or why that can't be told.
-pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, Trouble> needs { artery.Fetch } {
+pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, Trouble> needs { cf.Fetch } {
     let out: Vec<str> = []
     if n.name == "mastodon" {
         for id in ids {
@@ -284,7 +284,7 @@ priv fn Network.tooter(n: Network, h: dtl.Heap, a: dtl.Value) -> Person {
 }
 
 /// Everyone who liked or boosted a toot. Says whether that is all of them.
-priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { artery.Fetch } {
+priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { cf.Fetch } {
     let next: str = if count > 0 { "/api/v1/statuses/$id/${if kind == "like" { "favourited_by" } else { "reblogged_by" }}?limit=80" } else { "" }
     let read: u64 = 0
     while next.len() > 0 {
@@ -304,7 +304,7 @@ priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out:
 }
 
 /// What there is on one post right now.
-pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, Trouble> needs { artery.Fetch } {
+pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, Trouble> needs { cf.Fetch } {
     if n.name != "mastodon" { return n.skeet_reactions(remote_id, now) }
     let id = dtl.quote(last_part(remote_id), "")
     let h = dtl.Heap.new()
@@ -518,7 +518,7 @@ priv fn skeeter(h: dtl.Heap, a: dtl.Value) -> Person {
     Person { id: did, name: if name.len() > 0 { name } else { handle.clone() }, handle: "@$handle", url: "$BSKY_WEB$did", photo: social_url(text_at(h, a, "avatar").replace("/img/avatar/", "/img/avatar_thumbnail/")) }
 }
 
-priv fn Network.skeet_people(n: Network, kind: str, uri: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { artery.Fetch } {
+priv fn Network.skeet_people(n: Network, kind: str, uri: str, count: i64, mut out: Vec<Reaction>) -> Result<bool, Trouble> needs { cf.Fetch } {
     let cursor: str = ""
     let read: u64 = 0
     while count > 0 {
@@ -542,7 +542,7 @@ priv fn Network.skeet_people(n: Network, kind: str, uri: str, count: i64, mut ou
     .Ok(true)
 }
 
-priv fn Network.skeet_reactions(n: Network, uri: str, now: str) -> Result<Reactions, Trouble> needs { artery.Fetch } {
+priv fn Network.skeet_reactions(n: Network, uri: str, now: str) -> Result<Reactions, Trouble> needs { cf.Fetch } {
     let h = dtl.Heap.new()
     let thread = dtl.Value.None
     match n.read(mut h, "app.bsky.feed.getPostThread?uri=${dtl.quote(uri, "")}&depth=100&parentHeight=0") {

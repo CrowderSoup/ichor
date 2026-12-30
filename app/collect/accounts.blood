@@ -22,15 +22,15 @@ pub struct Account {
 const NO_KEY: str = "This site can't keep a token safe yet. Set CONNECTION_KEY on the Worker to a long random text first."
 
 /// The key that tokens are encrypted with, made from what the owner set.
-priv fn connection_key() -> Option<[u8; 32]> needs { artery.Vars } {
-    let given = artery.Vars.get("CONNECTION_KEY") ?? ""
+priv fn connection_key() -> Option<[u8; 32]> needs { cf.Vars } {
+    let given = cf.Vars.get("CONNECTION_KEY") ?? ""
     if given.len() < 32 { .None } else { .Some(std.crypto.sha256("ichor tokens:$given")) }
 }
 
-pub fn can_connect() -> bool needs { artery.Vars } { connection_key().is_some() }
+pub fn can_connect() -> bool needs { cf.Vars } { connection_key().is_some() }
 
 /// Encrypts a token for the database. Every one gets its own nonce.
-pub fn conceal(secret: str) -> str needs { Db, artery.Vars } fails { artery.BindingError } {
+pub fn conceal(secret: str) -> str needs { Db, cf.Vars } fails { cf.BindingError } {
     let .Some(key) = connection_key() else { return "" }
     let random = std.crypto.sha256(random_text()?)
     let nonce: [u8; 12] = [0; 12]
@@ -44,7 +44,7 @@ pub fn conceal(secret: str) -> str needs { Db, artery.Vars } fails { artery.Bind
 }
 
 /// What `conceal` was given, or "" if the key is another one by now.
-pub fn reveal(sealed: str) -> str needs { artery.Vars } {
+pub fn reveal(sealed: str) -> str needs { cf.Vars } {
     let .Some(key) = connection_key() else { return "" }
     let all = std.enc.base64_decode_vec(sealed, .Standard) catch { _ => return "" }
     if all.len() < 28 { return "" }
@@ -57,7 +57,7 @@ pub fn reveal(sealed: str) -> str needs { artery.Vars } {
     lossy_text(out.view_of().to_vec())
 }
 
-pub fn account(network: str) -> Option<Account> needs { Db, artery.Vars } fails { artery.BindingError } {
+pub fn account(network: str) -> Option<Account> needs { Db, cf.Vars } fails { cf.BindingError } {
     let rows = Db.query("SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE network = ?", [text(network)])?
     if rows.len() == 0 { return .None }
     let r = rows[0]
@@ -68,7 +68,7 @@ pub fn account(network: str) -> Option<Account> needs { Db, artery.Vars } fails 
 }
 
 /// Forgets an account, and what went wrong with it.
-pub fn forget_account(network: str) needs { Db } fails { artery.BindingError } {
+pub fn forget_account(network: str) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("DELETE FROM accounts WHERE network = ?", [text(network)])?
     let _ = Db.run("DELETE FROM jobs WHERE kind IN ('social', 'social-look') AND key = ?1 OR kind = ?1", [text(network)])?
     forget_older(network)?
@@ -78,12 +78,12 @@ pub fn forget_account(network: str) needs { Db } fails { artery.BindingError } {
 // --- Signing in there ---------------------------------------------------------------------------------
 
 /// A text for another site to hand back, so that nobody can finish a sign-in that wasn't begun here.
-priv fn connect_state(what: str) -> str needs { Db } fails { artery.BindingError } {
+priv fn connect_state(what: str) -> str needs { Db } fails { cf.BindingError } {
     let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
     seal(s[0].text("secret"), "connect:$what", s[0].int("now") + 600)
 }
 
-priv fn read_state(given: str) -> Option<str> needs { Db } fails { artery.BindingError } {
+priv fn read_state(given: str) -> Option<str> needs { Db } fails { cf.BindingError } {
     let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
     let .Some(what) = unseal(s[0].text("secret"), given, s[0].int("now")) else { return .None }
     if what.starts_with("connect:") { .Some(dtl.sub(what, 8, what.len())) } else { .None }
@@ -94,14 +94,14 @@ const MASTODON_PAGE: str = "/admin/connections/mastodon/"
 const MASTODON_SCOPES: str = "read:accounts read:statuses read:notifications"
 
 /// Goes back to a page with something to say.
-pub fn back_with(req: artery.Request, to: str, level: str, text: str) -> artery.Response {
+pub fn back_with(req: cf.Request, to: str, level: str, text: str) -> cf.Response {
     let res = moved(302, to)
     say(req, mut res, level, text)
     res
 }
 
 /// /mastodon/auth/start/ and /mastodon/auth/callback/, only for the owner.
-pub fn mastodon_auth(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+pub fn mastodon_auth(req: cf.Request) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if !is_owner(req)? { return to_sign_in(req) }
     let back: str = "${origin_of(req.url)}/mastodon/auth/callback/"
     let h = dtl.Heap.new()
@@ -111,8 +111,8 @@ pub fn mastodon_auth(req: artery.Request) -> artery.Response needs { Db, artery.
         if !can_connect() { return back_with(req, MASTODON_PAGE, "error", NO_KEY) }
         let typed: str = field(form_of(req), "instance_url").trim()
         if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
-        let u = html.split_url("https://$typed")
-        if !html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
+        let u = site_html.split_url("https://$typed")
+        if !site_html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, MASTODON_PAGE, "error", "Enter the address of your Mastodon server.") }
         // Tokens only ever go over https.
         let server: str = "https://${u.netloc.lower()}"
         let apps = Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [text(server), text(MASTODON_SCOPES), text(back)])?
@@ -140,13 +140,13 @@ pub fn mastodon_auth(req: artery.Request) -> artery.Response needs { Db, artery.
         let _ = Db.run("DELETE FROM mastodon_apps WHERE server = ?", [text(server)])?
         return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't finish the sign-in. ${why_not(got)}")
     }
-    let ask_me = artery.Request { method: "GET", url: "$server/api/v1/accounts/verify_credentials" }
+    let ask_me = cf.Request { method: "GET", url: "$server/api/v1/accounts/verify_credentials" }
     ask_me.headers.set("authorization", "Bearer $token")
     let answer = ask(ask_me)
     let me = from_json(mut h, answer.body)
     let id = id_at(h, me, "id")
     if answer.status != 200 || id.len() == 0 { return back_with(req, MASTODON_PAGE, "error", "Mastodon didn't say whose account it is. ${why_not(answer)}") }
-    let username: str = "${clean_name(text_at(h, me, "username"))}@${html.split_url(server).netloc}"
+    let username: str = "${clean_name(text_at(h, me, "username"))}@${site_html.split_url(server).netloc}"
     let _ = Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES ('mastodon', ?, ?, ?, ?, ?, ?, $NOW)",
         [text(id), text(clean_name(text_at(h, me, "display_name"))), text(username), text(social_url(text_at(h, me, "avatar"))), text(server), text(conceal(token)?)])?
     let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name LIKE 'mastodon%'", [])?
@@ -160,7 +160,7 @@ pub fn why_not(r: Reply) -> str { if r.problem.len() > 0 { "It couldn't be reach
 /// An id, which some send as a number.
 pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { text_at(h, d, key) } }
 
-pub fn disconnect_mastodon() needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+pub fn disconnect_mastodon() needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let .Some(a) = account("mastodon")? else { return }
     for app in Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [text(a.server)])? {
         // It is forgotten here even if the server can't be told.

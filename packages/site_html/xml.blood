@@ -1,5 +1,5 @@
 /// XML, for feeds. It reads what is there and never complains: feeds are often not quite right.
-namespace html
+namespace site_html
 
 priv fn words_node(move s: str) -> Node { Node { tag: "", attrs: [], text: s, kids: [], parent: 0, classes: [] } }
 

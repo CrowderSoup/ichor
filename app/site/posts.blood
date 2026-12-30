@@ -72,7 +72,7 @@ pub fn Ctx.parts(c: Ctx) -> Parts {
 }
 
 /// A post's row as templates see it.
-pub fn post_of(mut c: Ctx, row: artery.Row, parts: Parts) -> dtl.Value {
+pub fn post_of(mut c: Ctx, row: cf.Row, parts: Parts) -> dtl.Value {
     let post = from_row(mut c.r.heap, row)
     decorate(mut c.r.heap, post, parts)
     post
@@ -256,11 +256,11 @@ priv fn interaction_kind(kind: str) -> Option<(str, str)> {
 
 /// The slug in the address of a post, or "". Whose site it is on is for the caller to look at.
 pub fn slug_in(url: str) -> str {
-    let path = html.split_url(url).path
+    let path = site_html.split_url(url).path
     if !path.starts_with("/blog/post/") { return "" }
     let slug = dtl.sub(path, 11, path.len())
     if slug.ends_with("/") { slug = dtl.sub(slug, 0, slug.len() - 1) }
-    if slug.contains("/") { "" } else { artery.url_decode(slug, false) }
+    if slug.contains("/") { "" } else { cf.url_decode(slug, false) }
 }
 
 /// The same, of a post on this site. An address without a site is one here.
@@ -272,7 +272,7 @@ test "only a post's address has its slug" {
 }
 
 /// Sets `post.interaction` on likes, replies and such, with details of posts of this site.
-pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { artery.BindingError } {
+pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { cf.BindingError } {
     let slugs: Vec<str> = []
     for p in posts {
         if interaction_kind(text_at(c.r.heap, p, "kind")) is .Some(k) {
@@ -282,7 +282,7 @@ pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails
     }
     let found = c.r.heap.dict()
     if slugs.len() > 0 {
-        let params: Vec<artery.Value> = []
+        let params: Vec<cf.Value> = []
         for s in slugs { params.push(text(s)) }
         for row in Db.query("SELECT p.slug, p.title, p.content, p.kind FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND p.slug IN (${marks(slugs.len())})", params)? {
             let target = c.r.heap.dict()
@@ -320,7 +320,7 @@ pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails
 }
 
 /// Adds what the pages elsewhere say about themselves, once they have been asked.
-pub fn ask_about(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { artery.BindingError } {
+pub fn ask_about(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { cf.BindingError } {
     let waiting: Vec<(str, dtl.Value)> = []
     let urls: Vec<str> = []
     for p in posts {
@@ -367,9 +367,9 @@ pub fn visible_kinds(c: Ctx) -> Vec<str> {
 
 /// Live posts of some kinds that have every one of some tags, newest first: the condition and
 /// its parameters.
-pub fn listing(kinds: Vec<str>, tags: Vec<str>) -> (str, Vec<artery.Value>) {
+pub fn listing(kinds: Vec<str>, tags: Vec<str>) -> (str, Vec<cf.Value>) {
     let where_: str = "$LIVE AND p.kind IN (${marks(kinds.len())})"
-    let params: Vec<artery.Value> = []
+    let params: Vec<cf.Value> = []
     for k in kinds { params.push(text(k)) }
     for t in tags {
         where_.push(" AND EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id AND t.tag = ?)")

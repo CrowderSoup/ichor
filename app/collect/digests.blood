@@ -19,7 +19,7 @@ pub fn last_finished_week(h: dtl.Heap, now: str) -> i64 {
 }
 
 /// Puts the digests in line once a day, from seven in the morning.
-priv fn digests_when_due() needs { Db } fails { artery.BindingError } {
+priv fn digests_when_due() needs { Db } fails { cf.BindingError } {
     let clock = site_clock()?
     let .Some(at) = dtl.DateTime.parse(clock.1) else { return }
     let here = clock.0.local(at)
@@ -47,7 +47,7 @@ priv struct Week {
 }
 
 /// Writes or refreshes a week's digests. How each went.
-pub fn write_digests(h: dtl.Heap, week: i64) -> Vec<str> needs { Db } fails { artery.BindingError } {
+pub fn write_digests(h: dtl.Heap, week: i64) -> Vec<str> needs { Db } fails { cf.BindingError } {
     let projects: Vec<Week> = []
     for row in Db.query("""
         SELECT k.sha, k.subject, k.url, k.project_id, pr.name, pr.family FROM commits k JOIN projects pr ON pr.id = k.project_id
@@ -102,7 +102,7 @@ const NAMED_IN: str = "SELECT c.id, c.source_id, p.slug FROM collected_posts c J
 /// Takes a project that isn't public any more out of the digests that name it. Each is written again
 /// without it, or withdrawn if nothing is left. One that was edited here can't be, so it becomes a
 /// draft for the owner to look at. A digest about this project alone is hidden with the project.
-pub fn forget_private_project(id: i64) needs { Db } fails { artery.BindingError } {
+pub fn forget_private_project(id: i64) needs { Db } fails { cf.BindingError } {
     let weeks: Vec<i64> = []
     for row in Db.query(NAMED_IN, [int(id)])? {
         let week = day_in(row.text("source_id").split(":")[0])

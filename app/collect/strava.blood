@@ -21,7 +21,7 @@ const IN_ADDRESS: str = "in-address-"
 
 const NOT_SET_UP: str = "Strava isn't set up yet. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET on the Worker."
 
-priv fn strava_app() -> (str, str) needs { artery.Vars } { (artery.Vars.get("STRAVA_CLIENT_ID") ?? "", artery.Vars.get("STRAVA_CLIENT_SECRET") ?? "") }
+priv fn strava_app() -> (str, str) needs { cf.Vars } { (cf.Vars.get("STRAVA_CLIENT_ID") ?? "", cf.Vars.get("STRAVA_CLIENT_SECRET") ?? "") }
 
 // --- Asking Strava ----------------------------------------------------------------------------------------
 
@@ -34,7 +34,7 @@ priv fn tokens_in(h: dtl.Heap, d: dtl.Value) -> (str, str, i64) {
 
 /// An access token that still works for a while. Strava gives a new refresh token too each time, so
 /// both are kept together.
-priv fn strava_token(a: Account) -> Result<str, Trouble> needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn strava_token(a: Account) -> Result<str, Trouble> needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if a.token.len() == 0 || a.refresh.len() == 0 { return .Err(Trouble { why: "The token can't be read, because CONNECTION_KEY changed. Reconnect Strava." }) }
     if a.expires - a.now > 300 { return .Ok(a.token.clone()) }
     let app = strava_app()
@@ -51,13 +51,13 @@ priv fn strava_token(a: Account) -> Result<str, Trouble> needs { Db, artery.Fetc
     .Err(Trouble { why: "Strava doesn't accept this connection any more. Reconnect it." })
 }
 
-priv fn ask_strava(a: Account, mut h: dtl.Heap, path: str) -> Result<dtl.Value, Trouble> needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn ask_strava(a: Account, mut h: dtl.Heap, path: str) -> Result<dtl.Value, Trouble> needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let token: str = ""
     match strava_token(a)? {
         .Ok(t) => { token = t }
         .Err(t) => return .Err(t),
     }
-    let req = artery.Request { method: "GET", url: "${STRAVA}api/v3$path" }
+    let req = cf.Request { method: "GET", url: "${STRAVA}api/v3$path" }
     req.headers.set("authorization", "Bearer $token")
     req.headers.set("accept", "application/json")
     req.headers.set("x-ichor-most", "8000000")
@@ -74,7 +74,7 @@ priv fn ask_strava(a: Account, mut h: dtl.Heap, path: str) -> Result<dtl.Value, 
 // --- Connecting ---------------------------------------------------------------------------------------------
 
 /// /strava/auth/start/ and /strava/auth/callback/, only for the owner.
-pub fn strava_auth(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+pub fn strava_auth(req: cf.Request) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if !is_owner(req)? { return to_sign_in(req) }
     let app = strava_app()
     if req.path() == "/strava/auth/start/" {
@@ -111,13 +111,13 @@ pub fn strava_auth(req: artery.Request) -> artery.Response needs { Db, artery.Re
     back_with(req, STRAVA_PAGE, "success", "Connected to Strava as $name.")
 }
 
-priv fn drop_hook(a: Account) needs { artery.Fetch, artery.Vars } {
+priv fn drop_hook(a: Account) needs { cf.Fetch, cf.Vars } {
     if a.webhook.len() == 0 { return }
     let app = strava_app()
-    let _ = ask(artery.Request { method: "DELETE", url: with_params("${STRAVA}api/v3/push_subscriptions/${dtl.quote(a.webhook, "")}", [("client_id", app.0), ("client_secret", app.1)]) })
+    let _ = ask(cf.Request { method: "DELETE", url: with_params("${STRAVA}api/v3/push_subscriptions/${dtl.quote(a.webhook, "")}", [("client_id", app.0), ("client_secret", app.1)]) })
 }
 
-pub fn disconnect_strava() needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+pub fn disconnect_strava() needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let .Some(a) = account("strava")? else { return }
     // It is forgotten here even if Strava can't be told.
     drop_hook(a)
@@ -125,7 +125,7 @@ pub fn disconnect_strava() needs { Db, artery.Fetch, artery.Vars } fails { arter
     forget_account("strava")?
 }
 
-pub fn strava_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn strava_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     if req.method == "POST" {
         let form = form_of(req)
         let .Some(a) = account("strava")? else { return moved(302, STRAVA_PAGE) }
@@ -162,7 +162,7 @@ pub fn strava_page(req: artery.Request) -> artery.Response needs { Db, Files, ar
 }
 
 /// Lists activities to pick from. A POST brings those in.
-pub fn strava_import(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn strava_import(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let .Some(a) = account("strava")? else { return back_with(req, STRAVA_PAGE, "error", "Connect a Strava account first.") }
     if req.method == "POST" {
         let form = form_of(req)
@@ -217,7 +217,7 @@ priv fn knows_address(a: Account, path: str) -> bool {
 }
 
 /// /strava/webhook/<word>/: Strava checks that this site wants to hear from it, or says that something happened.
-pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.Vars } fails { artery.BindingError } {
+pub fn strava_hook(req: cf.Request) -> cf.Response needs { Db, cf.Vars } fails { cf.BindingError } {
     let .Some(a) = account("strava")? else { return forbidden() }
     if !knows_address(a, req.path()) { return forbidden() }
     let h = dtl.Heap.new()
@@ -247,11 +247,11 @@ pub fn strava_hook(req: artery.Request) -> artery.Response needs { Db, artery.Va
 // --- Jobs ------------------------------------------------------------------------------------------------------
 
 /// Has Strava asked for new activities, if that was an hour ago, whether or not it went well. It is there for what the webhook missed.
-priv fn strava_when_due() needs { Db } fails { artery.BindingError } {
+priv fn strava_when_due() needs { Db } fails { cf.BindingError } {
     let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', $NOW FROM accounts WHERE network = 'strava' AND auto_post = 1 AND COALESCE(checked_at, '') < ${in_minutes(-60)} AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'strava' AND last_error <> '' AND last_error_at > ${in_minutes(-60)})", [])?
 }
 
-priv fn strava_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn strava_step(job: cf.Row) -> Step needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let .Some(a) = account("strava")? else { return .Done }
     let key = job.text("key")
     if key == "check" { return look_for_new(a)? }
@@ -277,7 +277,7 @@ priv fn strava_step(job: artery.Row) -> Step needs { Db, Files, artery.Fetch, ar
 priv fn photos_left(urls: Vec<str>) -> Step { if urls.len() == 0 { .Done } else { .More { progress: "{\"photos\":${text_array(urls)}}" } } }
 
 /// Puts the activities of the last day or so in line that never were here.
-priv fn look_for_new(a: Account) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn look_for_new(a: Account) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let h = dtl.Heap.new()
     // Strava goes by when they began, and one can take long, or be uploaded later.
     let since = (if a.checked_at.len() > 0 { seconds_of(a.checked_at) } else { a.now }) - 86400
@@ -341,7 +341,7 @@ priv fn activity_summary(h: dtl.Heap, d: dtl.Value, units: str) -> str {
     "$said."
 }
 
-priv fn activity_text(h: dtl.Heap, d: dtl.Value) -> str needs { Db } fails { artery.BindingError } {
+priv fn activity_text(h: dtl.Heap, d: dtl.Value) -> str needs { Db } fails { cf.BindingError } {
     let own = text_at(h, d, "description")
     if own.len() > 0 { return dtl.normalize_newlines(own) }
     activity_summary(h, d, Db.query("SELECT activity_units FROM site", [])?[0].text("activity_units"))
@@ -389,7 +389,7 @@ priv fn activity_kept(h: dtl.Heap, d: dtl.Value, id: str, print: str, withdrawn:
 }
 
 /// The track of an activity without its ends, or "" if it has none or they can't be cut off.
-priv fn track_of(a: Account, id: str, d: dtl.Value, from: dtl.Heap, began: i64) -> Result<str, Trouble> needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn track_of(a: Account, id: str, d: dtl.Value, from: dtl.Heap, began: i64) -> Result<str, Trouble> needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let h = dtl.Heap.new()
     let streams = dtl.Value.None
     match ask_strava(a, mut h, "/activities/$id/streams?keys=latlng,altitude,time&key_by_type=true")? {
@@ -432,7 +432,7 @@ priv fn utc_text(at: i64) -> str {
 }
 
 /// Its photos that aren't here yet, noted as taken in, for later steps to copy.
-priv fn new_photos(a: Account, id: str) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn new_photos(a: Account, id: str) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let h = dtl.Heap.new()
     let list = dtl.Value.None
     match ask_strava(a, mut h, "/activities/$id/photos?size=2000&photo_sources=true")? {
@@ -464,7 +464,7 @@ priv fn new_photos(a: Account, id: str) -> Step needs { Db, artery.Fetch, artery
 }
 
 /// Makes the post of an activity, once. One that is private only comes in by hand.
-priv fn import_activity(a: Account, id: str, by_hand: bool, again: bool) -> Step needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn import_activity(a: Account, id: str, by_hand: bool, again: bool) -> Step needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     // If it stopped halfway the last time, the photos may still be missing.
     if count("FROM activities WHERE strava_id = ?", [text(id)])? > 0 { return if again { new_photos(a, id)? } else { .Done } }
     if !by_hand && count("FROM collected_posts WHERE source = 'strava' AND source_id = ?", [text(id)])? > 0 { return .Done }
@@ -505,7 +505,7 @@ priv fn import_activity(a: Account, id: str, by_hand: bool, again: bool) -> Step
 }
 
 /// Has the post of an activity follow it.
-priv fn update_activity(a: Account, id: str) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn update_activity(a: Account, id: str) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let rows = Db.query("SELECT p.slug, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, COALESCE(c.fingerprint, '') AS fingerprint, COALESCE(c.withdrawn, 0) AS withdrawn FROM activities x JOIN posts p ON p.id = x.post_id LEFT JOIN collected_posts c ON c.source = 'strava' AND c.source_id = x.strava_id WHERE x.strava_id = ?", [text(id)])?
     if rows.len() == 0 { return .Done }
     let row = rows[0]

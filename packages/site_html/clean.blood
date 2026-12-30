@@ -1,6 +1,6 @@
 /// The text of someone else's post, made safe to show here. Nothing is passed through: every tag and
 /// attribute in the result is written by this file, and it only knows the ones below.
-namespace html
+namespace site_html
 
 pub struct Cleaned {
     html: str

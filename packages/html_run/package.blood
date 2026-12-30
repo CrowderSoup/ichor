@@ -2,5 +2,5 @@
 Package {
     name: "html_run"
     entry: "html_run.main"
-    deps: [Dep { name: "dtl" }, Dep { name: "html" }]
+    deps: [Dep { name: "dtl" }, Dep { name: "site_html" }]
 }

@@ -14,7 +14,7 @@ export default defineConfig({
 	worker: {
 		name,
 		compatibilityDate: "2026-12-01",
-		// build/ is written by `artery build`: the JS shim plus build/app.wasm.
+		// build/ is written by tools/build.mjs: the module and the JavaScript that runs it.
 		// worker.js adds background work to it.
 		entrypoint: "./worker.js",
 		// Without a domain it is only at its workers.dev address, and with one it is only there.

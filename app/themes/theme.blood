@@ -58,7 +58,7 @@ pub fn label_of(slug: str, metadata: str) -> str {
 }
 
 /// The theme of a row with slug, revision_id, metadata and bundle.
-pub fn load_theme(row: artery.Row) -> Option<Theme> needs { Files } {
+pub fn load_theme(row: cf.Row) -> Option<Theme> needs { Files } {
     if row.is_null("revision_id") { return .None }
     let bundle = row.text("bundle")
     let paths: Vec<str> = []

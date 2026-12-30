@@ -10,7 +10,7 @@ pub fn Ctx.day(c: Ctx, s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { 
 pub fn Ctx.today(c: Ctx) -> i64 { c.day(c.now) }
 
 /// When a day begins on the site's calendar, as the database writes it.
-pub fn Ctx.midnight(c: Ctx, day: i64) -> artery.Value { text(moment(c.r.heap, day, 0)) }
+pub fn Ctx.midnight(c: Ctx, day: i64) -> cf.Value { text(moment(c.r.heap, day, 0)) }
 
 /// So many seconds into a day on the calendar of the site's clock, as the database writes it.
 pub fn moment(h: dtl.Heap, day: i64, seconds: i64) -> str {
@@ -36,7 +36,7 @@ pub fn clock_of(changes: str) -> Vec<(i64, i32)> {
 }
 
 /// A heap that knows the site's clock, for work without a page, and this moment.
-pub fn site_clock() -> (dtl.Heap, str) needs { Db } fails { artery.BindingError } {
+pub fn site_clock() -> (dtl.Heap, str) needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT clock_changes, $NOW AS now FROM site", [])?
     let h = dtl.Heap.new()
     h.clock = clock_of(rows[0].text("clock_changes"))

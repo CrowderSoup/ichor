@@ -1,5 +1,5 @@
 /// Feeds: RSS, Atom, JSON Feed, and pages that mark up their own posts. All in one shape.
-namespace html
+namespace site_html
 
 /// One post, as its feed has it. Nothing here has been cleaned.
 pub struct Post {

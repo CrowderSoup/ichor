@@ -6,7 +6,7 @@ This takes you from an empty Ichor site to one that looks like yours: your name,
 
 - Ichor is running with an empty database, as at the end of [quickstart.md](quickstart.md) on your computer or [deploy.md](deploy.md) online. Those pages make your owner's key; keep it. Online, `deploy.md` also sets your time zone.
 - `<your-domain>` means your site's address, such as `example.com`. A local site is at `http://localhost:8787`.
-- Blood, Artery and their crypto are pre-alpha and unaudited.
+- Blood, blood-web and their crypto are pre-alpha and unaudited.
 
 ## Sign in
 

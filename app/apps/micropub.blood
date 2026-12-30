@@ -12,23 +12,23 @@ priv fn Asking.can(a: Asking, any: Vec<str>) -> bool {
     false
 }
 
-priv fn bad(why: str) -> artery.Response {
-    let res = artery.Response.text(400, why)
+priv fn bad(why: str) -> cf.Response {
+    let res = cf.Response.text(400, why)
     res.log = "micropub: $why"
     res
 }
 
-priv fn failed(status: u16, error: str) -> artery.Response {
-    let res = artery.Response.json(status, "{\"error\": ${quoted(error)}}")
+priv fn failed(status: u16, error: str) -> cf.Response {
+    let res = cf.Response.json(status, "{\"error\": ${quoted(error)}}")
     res.log = "micropub: $error"
     res
 }
 
-priv fn no_scope() -> artery.Response { failed(403, "insufficient_scope") }
+priv fn no_scope() -> cf.Response { failed(403, "insufficient_scope") }
 
-pub fn micropub(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn micropub(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let media = req.path() == "/micropub/media"
-    if media && req.method != "POST" { return artery.Response.text(405, "") }
+    if media && req.method != "POST" { return cf.Response.text(405, "") }
     let form = if req.method == "POST" { read_form(req) } else { Form { fields: [], files: [] } }
     let h = dtl.Heap.new()
     let data = h.dict()
@@ -97,7 +97,7 @@ priv fn append(mut h: dtl.Heap, data: dtl.Value, key: str, given: dtl.Value) {
     if name == "content" && v is .Dict(_) {
         let as_html = h.get(v, "html") ?? dtl.Value.None
         let plain = h.get(v, "value") ?? dtl.Value.None
-        if as_html.is_text() { v = h.text(html.to_markdown(h.str_of(as_html))) } else if plain.is_text() { v = plain }
+        if as_html.is_text() { v = h.text(site_html.to_markdown(h.str_of(as_html))) } else if plain.is_text() { v = plain }
     }
     if name == "photo" && v is .Dict(_) {
         let url = one(h, v, "value")
@@ -166,7 +166,7 @@ priv fn set_checkin(mut h: dtl.Heap, mf2: dtl.Value, geo: (str, str), name: str)
 
 // --- Creating -------------------------------------------------------------------------------
 
-priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     if !a.can(["create", "draft"]) { return no_scope() }
     if names(h, data).len() == 0 && form.files.len() == 0 { return bad("There is no post in this request") }
     let status = first(h, data, "post-status")
@@ -223,12 +223,12 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: Form) -> 
     for f in files { d.attach(store_image(f.0, f.1, "")?, "photo") }
     add_photos(mut d, h, photos)?
     d.save(a.who, "create", "create $kind as $status")?
-    let res = with_work(artery.Response.text(201, ""))
+    let res = with_work(cf.Response.text(201, ""))
     res.headers.set("location", "${a.origin}/blog/post/${d.text("slug")}/")
     res
 }
 
-priv fn add_photos(mut d: Draft, h: dtl.Heap, photos: dtl.Value) needs { Db } fails { artery.BindingError } {
+priv fn add_photos(mut d: Draft, h: dtl.Heap, photos: dtl.Value) needs { Db } fails { cf.BindingError } {
     for i in 0..h.list_len(photos) {
         let p = h.at(photos, i)
         if p.is_text() { d.add_photo(h.str_of(p), "")? } else { d.add_photo(one(h, p, "url"), one(h, p, "alt"))? }
@@ -238,14 +238,14 @@ priv fn add_photos(mut d: Draft, h: dtl.Heap, photos: dtl.Value) needs { Db } fa
 // --- Changing -------------------------------------------------------------------------------
 
 /// The post an address is for, by the last part of its path.
-priv fn post_at(url: str) -> Option<Draft> needs { Db } fails { artery.BindingError } {
+priv fn post_at(url: str) -> Option<Draft> needs { Db } fails { cf.BindingError } {
     let slug = slug_of(url)
     if slug.len() == 0 { .None } else { post_to_change(slug)? }
 }
 
 priv fn slug_of(url: str) -> str {
     let out: str = ""
-    for p in html.split_url(url).path.split("/") { if p.len() > 0 { out = p.clone() } }
+    for p in site_html.split_url(url).path.split("/") { if p.len() > 0 { out = p.clone() } }
     out
 }
 
@@ -253,25 +253,25 @@ priv fn slug_of(url: str) -> str {
 priv fn Asking.may(a: Asking, d: Draft, scope: str) -> bool { a.can([scope.clone()]) || (d.text("published_on").len() == 0 && a.can(["draft"])) }
 
 /// What is wrong with an address, said only to those who may know which posts there are.
-priv fn no_post(a: Asking, url: str, scope: str, status: u16) -> artery.Response {
+priv fn no_post(a: Asking, url: str, scope: str, status: u16) -> cf.Response {
     if !a.can([scope.clone(), "draft"]) { return no_scope() }
     if url.len() == 0 { return bad("Missing url for $scope") }
     if slug_of(url).len() == 0 { return bad("Invalid url for $scope") }
-    if status == 400 { bad("Post not found for $scope") } else { artery.Response.text(status, "") }
+    if status == 400 { bad("Post not found for $scope") } else { cf.Response.text(status, "") }
 }
 
-priv fn remove_post(a: Asking, url: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn remove_post(a: Asking, url: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let .Some(d) = post_at(url)? else { return no_post(a, url, "delete", 404) }
     if !a.may(d, "delete") { return no_scope() }
     d.set_deleted(a.who, true)?
-    artery.Response.text(204, "")
+    cf.Response.text(204, "")
 }
 
-priv fn restore_post(a: Asking, url: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn restore_post(a: Asking, url: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     if !a.can(["undelete"]) { return no_scope() }
     let .Some(d) = post_at(url)? else { return no_post(a, url, "undelete", 404) }
     d.set_deleted(a.who, false)?
-    with_work(artery.Response.text(204, ""))
+    with_work(cf.Response.text(204, ""))
 }
 
 /// The changes of one kind, each a list of values as `append` leaves them. A bare list of names,
@@ -297,7 +297,7 @@ priv fn names(h: dtl.Heap, d: dtl.Value) -> str {
     std.text.join(out, ", ")
 }
 
-priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> cf.Response needs { Db } fails { cf.BindingError } {
     let url = first(h, data, "url")
     let .Some(d) = post_at(url)? else { return no_post(a, url, "update", 400) }
     if !a.may(d, "update") { return no_scope() }
@@ -314,11 +314,11 @@ priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> artery.Respo
     let said: Vec<str> = []
     for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }
     d.save(a.who, "update", std.text.join(said, "; "))?
-    with_work(artery.Response.text(204, ""))
+    with_work(cf.Response.text(204, ""))
 }
 
 /// Changes a post as Micropub describes it. Returns why it can't be, or "".
-pub fn apply_changes(mut d: Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { Db } fails { artery.BindingError } {
+pub fn apply_changes(mut d: Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { Db } fails { cf.BindingError } {
     let place = h.get(replace, "location")
     if place.is_some() && d.text("kind") != "checkin" { return "location is only editable on check-in posts" }
     let has_status = h.get(replace, "post-status").is_some() && h.list_len(h.get(replace, "post-status") ?? dtl.Value.None) > 0
@@ -367,7 +367,7 @@ pub fn apply_changes(mut d: Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl
 
 // --- Asking ---------------------------------------------------------------------------------
 
-priv fn ask_micropub(req: artery.Request, a: Asking) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn ask_micropub(req: cf.Request, a: Asking) -> cf.Response needs { Db } fails { cf.BindingError } {
     match req.query("q") ?? "" {
         "config" => {
             let kinds: Vec<str> = []
@@ -381,32 +381,32 @@ priv fn ask_micropub(req: artery.Request, a: Asking) -> artery.Response needs { 
             o.text("media-endpoint", "${a.origin}/micropub/media")
             o.raw("post-types", array(kinds))
             o.raw("syndicate-to", "[]")
-            artery.Response.json(200, o.done())
+            cf.Response.json(200, o.done())
         }
-        "syndicate-to" => artery.Response.json(200, "{\"syndicate-to\": []}"),
+        "syndicate-to" => cf.Response.json(200, "{\"syndicate-to\": []}"),
         "source" => source_of(req, a)?,
         _ => bad("Unsupported query"),
     }
 }
 
 /// A post as Micropub sees it.
-priv fn source_of(req: artery.Request, a: Asking) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn source_of(req: cf.Request, a: Asking) -> cf.Response needs { Db } fails { cf.BindingError } {
     if !a.can(["read"]) { return no_scope() }
     let url = req.query("url") ?? ""
     if url.len() == 0 { return bad("Missing url for source query") }
     if slug_of(url).len() == 0 { return bad("Invalid url for source query") }
-    let .Some(d) = post_at(url)? else { return artery.Response.text(404, "") }
-    if d.status() == "deleted" { return artery.Response.text(404, "") }
+    let .Some(d) = post_at(url)? else { return cf.Response.text(404, "") }
+    if d.status() == "deleted" { return cf.Response.text(404, "") }
     let wanted: Vec<str> = []
     for p in parse_query(req.query_string()) { if p.0 == "properties[]" || p.0 == "properties" { wanted.push(p.1.clone()) } }
     let all = properties_of(d, a.origin)?
     let o = Obj.new()
     for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
-    artery.Response.json(200, "{${if wanted.len() == 0 { "\"type\": [\"h-entry\"], " } else { "" }}\"properties\": ${o.done()}}")
+    cf.Response.json(200, "{${if wanted.len() == 0 { "\"type\": [\"h-entry\"], " } else { "" }}\"properties\": ${o.done()}}")
 }
 
 /// The properties of a post as Micropub has them, each a list as JSON.
-pub fn properties_of(d: Draft, origin: str) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+pub fn properties_of(d: Draft, origin: str) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let all: Vec<(str, str)> = []
     let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
     for i in 0..words.len() {
@@ -432,7 +432,7 @@ pub fn properties_of(d: Draft, origin: str) -> Vec<(str, str)> needs { Db } fail
     all
 }
 
-priv fn upload_media(a: Asking, form: Form) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+priv fn upload_media(a: Asking, form: Form) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     if !a.can(["media", "create"]) { return no_scope() }
     for name in ["file", "photo"] {
         for f in form.files {
@@ -441,7 +441,7 @@ priv fn upload_media(a: Asking, form: Form) -> artery.Response needs { Db, Files
             if kind.len() == 0 { return bad("That file is not an image this site can show") }
             let id = store_image(f.bytes, kind, field(form.fields, "alt"))?
             let row = Db.query("SELECT key FROM files WHERE id = ?", [int(id)])?
-            let res = artery.Response.text(201, "")
+            let res = cf.Response.text(201, "")
             res.headers.set("location", "${a.origin}/media/${row[0].text("key")}")
             return res
         }

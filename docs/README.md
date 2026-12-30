@@ -31,5 +31,5 @@ payments, sign-ins, and the owner's key, which should not end up in a chat. To w
 
 ## What to know first
 
-Ichor is young. The language it is written in (Blood), the framework (Artery) and the crypto they come with are pre-alpha, and nobody
+Ichor is young. The language it is written in (Blood), the framework (blood-web) and the crypto they come with are pre-alpha, and nobody
 has audited them. Keep [backups](maintenance.md), and don't store anything in it that would hurt you if it leaked.

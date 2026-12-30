@@ -59,8 +59,8 @@ pub fn parse_query(query: str) -> Vec<(str, str)> {
     for pair in query.split("&") {
         if pair.len() == 0 { continue }
         let eq = (try pair.find("=")).ok() ?? pair.len()
-        let value: str = if eq < pair.len() { artery.url_decode(dtl.sub(pair, eq + 1, pair.len()), true) } else { "" }
-        out.push((artery.url_decode(dtl.sub(pair, 0, eq), true), value))
+        let value: str = if eq < pair.len() { cf.url_decode(dtl.sub(pair, eq + 1, pair.len()), true) } else { "" }
+        out.push((cf.url_decode(dtl.sub(pair, 0, eq), true), value))
     }
     out
 }
@@ -101,9 +101,9 @@ pub fn origin_of(url: str) -> str {
 }
 
 /// Reads what a page needs before its own query. `?theme_preview=` picks another theme.
-pub fn open_site(req: artery.Request) -> Ctx needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
     let rows = Db.query(SITE, [])?
-    if rows.len() == 0 { fail artery.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
+    if rows.len() == 0 { fail cf.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
     let row = rows[0].clone()
     let params = parse_query(req.query_string())
     let query: str = if req.query_string().len() > 0 { "?${dtl.quote(req.query_string(), "/#%[]=:;$$&()+,!?*@'~")}" } else { "" }
@@ -169,7 +169,7 @@ pub fn Ctx.home_feed(c: Ctx) -> bool { !c.is_on("stream") && c.setting("home_fee
 pub fn Ctx.posts_index(c: Ctx) -> str { if c.is_on("stream") { "/stream/" } else if c.home_feed() { "/" } else { "/blog/" } }
 
 /// A 302 that takes some of the query along, and a theme preview.
-pub fn Ctx.redirect_keeping(c: Ctx, url: str, names: Vec<str>) -> artery.Response {
+pub fn Ctx.redirect_keeping(c: Ctx, url: str, names: Vec<str>) -> cf.Response {
     let kept: Vec<(str, str)> = []
     let all: Vec<str> = names.clone()
     all.push("theme_preview")
@@ -211,7 +211,7 @@ pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt:
 pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
 
 /// The variables of every page.
-priv fn every_page(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+priv fn every_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let s = c.settings
     let h = std.mem.replace(mut c.r.heap, dtl.Heap.new())
     let author = h.get(s, "site_author_id") ?? dtl.Value.None
@@ -318,7 +318,7 @@ priv fn initials(name: str) -> str {
 }
 
 /// Renders a page that is prepared and has its variables.
-pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { artery.BindingError, dtl.Error } {
+pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     every_page(mut c)?
     provide { dtl.Site.Ichor } {
         let tries: u64 = 0

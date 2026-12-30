@@ -1,6 +1,6 @@
 /// HTML as Markdown, for posts from apps that write HTML. This follows markdownify, so that they
 /// come out as they did in webstead.
-namespace html
+namespace site_html
 
 /// What an element is inside of.
 @derive(Copy)

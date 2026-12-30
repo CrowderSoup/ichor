@@ -9,7 +9,7 @@ const NOT_SLUGS: [str; 3] = ["new", "from-repo", "order"]
 const ABOUT_IT: str = "p.project_id = pr.id AND p.kind IN ('article', 'note') AND p.deleted = 0"
 
 /// Everything under /admin/projects/.
-pub fn projects_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn projects_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if at.len() == 1 { return if posted { .None } else { .Some(project_list(req)?) } }
     let slug = at[1].clone()
@@ -69,12 +69,12 @@ pub fn projects_section(req: artery.Request, at: Vec<str>) -> Option<artery.Resp
 const NO_FORGEJO: str = "This site doesn't know where your Forgejo is. Set FORGEJO_URL on the Worker."
 
 /// Keeps a picture as a project's logo. The old one stays in Media.
-priv fn set_logo(project: i64, name: str, bytes: Vec<u8>, kind: str) needs { Db, Files } fails { artery.BindingError } {
+priv fn set_logo(project: i64, name: str, bytes: Vec<u8>, kind: str) needs { Db, Files } fails { cf.BindingError } {
     let file = store_image(bytes, kind, "$name logo")?
     let _ = Db.run("UPDATE projects SET logo_id = ? WHERE id = ?", [int(file), int(project)])?
 }
 
-priv fn owned_project(mut c: Ctx, row: artery.Row) -> dtl.Value {
+priv fn owned_project(mut c: Ctx, row: cf.Row) -> dtl.Value {
     let d = from_row(mut c.r.heap, row)
     let project = c.r.heap.get(d, "project") ?? dtl.Value.None
     project_details(mut c.r.heap, project, Parts {})
@@ -82,7 +82,7 @@ priv fn owned_project(mut c: Ctx, row: artery.Row) -> dtl.Value {
     project
 }
 
-priv fn project_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn project_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let quiet = unwritten_weeks(mut c)?
     let rows: Vec<dtl.Value> = []
@@ -108,7 +108,7 @@ priv fn project_list(req: artery.Request) -> artery.Response needs { Db, Files, 
     show(req, mut c, "site_admin/projects/index.html", PROJECT_HOME)?
 }
 
-priv fn project_order(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn project_order(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let ids: Vec<str> = []
     for x in field(form, "order").split(",") { ids.push("${std.num.parse_i64(x.trim()) ?? 0}") }
@@ -117,7 +117,7 @@ priv fn project_order(req: artery.Request) -> artery.Response needs { Db, artery
     done(req, form, PROJECT_HOME, Outcome { text: "Order saved." })
 }
 
-priv fn free_project_slug(name: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn free_project_slug(name: str, id: i64) -> str needs { Db } fails { cf.BindingError } {
     let base = dtl.slugify(name)
     base = dtl.sub(base, 0, std.num.min(base.len(), 240)).trim_bytes({ b => b == '-' })
     if base.len() == 0 { base = "project" }
@@ -133,7 +133,7 @@ priv fn stack_of(typed: str) -> Vec<str> {
 }
 
 /// Who else uses a repo, or "".
-priv fn repo_taken(repo: Repo, id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn repo_taken(repo: Repo, id: i64) -> str needs { Db } fails { cf.BindingError } {
     if repo.name.len() == 0 { return "" }
     let rows = Db.query("SELECT name FROM projects WHERE forge = ? AND lower(repo_name) = lower(?) AND id <> ?", [text(repo.forge), text(repo.name), int(id)])?
     if rows.len() > 0 { "${rows[0].text("name")} already uses that repository." } else { "" }
@@ -145,7 +145,7 @@ const NOT_A_REPO: str = "That doesn't look like a repo. Paste its address."
 const PROJECT_FIELDS: [str; 10] = ["name", "slug", "family", "status", "description", "color", "started_on", "runs_on", "live_url", "default_branch"]
 
 /// Notes what is wrong with a project as it was filled in, except for its repo and logo.
-priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.BindingError } {
+priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { cf.BindingError } {
     let name = f.of("name")
     if name.len() == 0 { f.bad("name", "Give it a name.") }
     for x in ["name", "runs_on", "default_branch"] { if dtl.char_count(f.of(x)) > 255 { f.bad(x, "Use at most 255 characters.") } }
@@ -160,7 +160,7 @@ priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.Bindin
     if !known { f.bad("status", "Choose one from the list.") }
     if f.of("color").len() > 0 && !is_color(f.of("color")) { f.bad("color", "Use a hex color like #d56b30.") }
     if f.of("started_on").len() > 0 && !is_day(f.of("started_on")) { f.bad("started_on", "Enter a valid date.") }
-    if f.of("live_url").len() > 0 && !html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
+    if f.of("live_url").len() > 0 && !site_html.is_web(f.of("live_url")) { f.bad("live_url", "Enter a valid URL.") }
     let stack = stack_of(f.of("stack_text"))
     let long = stack.len() > 20
     for x in stack { if dtl.char_count(x) > 40 { long = true } }
@@ -168,7 +168,7 @@ priv fn check_project(mut f: Filled, id: i64) needs { Db } fails { artery.Bindin
 }
 
 /// Stores a project that has nothing wrong with it. Its id and slug.
-priv fn store_project(f: Filled, given: i64) -> (i64, str) needs { Db } fails { artery.BindingError } {
+priv fn store_project(f: Filled, given: i64) -> (i64, str) needs { Db } fails { cf.BindingError } {
     let id = given
     let name = f.of("name")
     let wanted = f.of("slug")
@@ -183,7 +183,7 @@ priv fn store_project(f: Filled, given: i64) -> (i64, str) needs { Db } fails { 
 }
 
 /// Related goes both ways, so other projects change too.
-priv fn set_related(id: i64, related: Vec<str>) needs { Db } fails { artery.BindingError } {
+priv fn set_related(id: i64, related: Vec<str>) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("DELETE FROM related_projects WHERE project_id = ?1 OR other_id = ?1", [int(id)])?
     let _ = Db.run("""
         INSERT OR IGNORE INTO related_projects (project_id, other_id)
@@ -191,8 +191,8 @@ priv fn set_related(id: i64, related: Vec<str>) needs { Db } fails { artery.Bind
         """, [int(id), text(array(related))])?
 }
 
-priv fn project_edit(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
-    let rows = if slug.len() > 0 { Db.query("SELECT id, name, slug, family, status, description, color, COALESCE(started_on, '') AS started_on, runs_on, live_url, default_branch, stack, forge, repo_name, iif(repo_url = '', repo_name, repo_url) AS repo, is_public FROM projects WHERE slug = ?", [text(slug)])? } else { let none: Vec<artery.Row> = []; none }
+priv fn project_edit(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let rows = if slug.len() > 0 { Db.query("SELECT id, name, slug, family, status, description, color, COALESCE(started_on, '') AS started_on, runs_on, live_url, default_branch, stack, forge, repo_name, iif(repo_url = '', repo_name, repo_url) AS repo, is_public FROM projects WHERE slug = ?", [text(slug)])? } else { let none: Vec<cf.Row> = []; none }
     if slug.len() > 0 && rows.len() == 0 { return .None }
     let id: i64 = if rows.len() > 0 { rows[0].int("id") } else { 0 }
     let c = open_admin(req)?
@@ -256,7 +256,7 @@ pub fn is_color(s: str) -> bool {
     true
 }
 
-priv fn show_project(req: artery.Request, mut c: Ctx, slug: str, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_project(req: cf.Request, mut c: Ctx, slug: str, id: i64, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     if f.problems.len() > 0 { show_problems(mut c, form, f) }
     let families: Vec<(str, str)> = [("", "None")]
@@ -334,7 +334,7 @@ pub fn choices_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: s
 }
 
 /// Starts a private project from its repo: name, description, logo and what it's built with.
-priv fn project_from_repo(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn project_from_repo(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("repo", "")] }
     if req.method == "POST" {
@@ -359,7 +359,7 @@ priv fn project_from_repo(req: artery.Request) -> artery.Response needs { Db, Fi
 }
 
 /// The new project's slug and name, or what went wrong.
-priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let .Some(forge) = forge_for(repo.forge) else { return .Err(NO_FORGEJO) }
     let h = dtl.Heap.new()
     let about: dtl.Value = dtl.Value.None
@@ -370,7 +370,7 @@ priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, arter
     let name: str = dtl.truncate_with(text_at(h, about, "name").trim(), 255, "")
     if name.len() == 0 { name = repo.name.split("/")[1].clone() }
     // The forge says it as it is written there, and after a rename the new name.
-    let known = parse_repo("${html.split_url(repo.url).scheme}://${html.split_url(repo.url).netloc}/${text_at(h, about, "full_name")}", forgejo_url())
+    let known = parse_repo("${site_html.split_url(repo.url).scheme}://${site_html.split_url(repo.url).netloc}/${text_at(h, about, "full_name")}", forgejo_url())
     let its = if known is .Some(r) { r } else { repo.clone() }
     let taken = repo_taken(its, 0)?
     if taken.len() > 0 { return .Err(taken) }
@@ -383,8 +383,8 @@ priv fn add_from(repo: Repo) -> Result<(str, str), str> needs { Db, Files, arter
     let stack: Vec<str> = if language.len() > 0 { [language] } else { [] }
     let slug = free_project_slug(name, 0)?
     let id = Db.run("INSERT INTO projects (name, slug, description, live_url, stack, started_on, forge, repo_name, repo_url, default_branch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
-        text(name), text(slug), text(escape_markdown(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, ""))), text(if html.is_web(home) { home } else { "" }), text(text_array(stack)),
-        if dtl.DateTime.parse(began).is_some() { text(began) } else { artery.Value.Null }, text(its.forge), text(its.name), text(its.url), text(branch),
+        text(name), text(slug), text(escape_markdown(dtl.truncate_with(text_at(h, about, "description").trim(), 1000, ""))), text(if site_html.is_web(home) { home } else { "" }), text(text_array(stack)),
+        if dtl.DateTime.parse(began).is_some() { text(began) } else { cf.Value.Null }, text(its.forge), text(its.name), text(its.url), text(branch),
     ])?.last_row_id
     // Without a logo the rest is still useful.
     if forge.logo(its.name, branch) is .Ok(.Some(logo)) { set_logo(id, name, logo.0, logo.1)? }

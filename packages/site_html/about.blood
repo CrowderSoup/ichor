@@ -1,5 +1,5 @@
 /// What a page says about itself, for showing a like or a reply.
-namespace html
+namespace site_html
 
 pub struct About {
     original_url: str

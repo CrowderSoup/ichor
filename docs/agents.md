@@ -7,7 +7,7 @@ Connect an AI agent, a Micropub app, or another website to your Ichor site. The 
 - Your site is online at `https://<your-domain>/`, where `<your-domain>` is its hostname such as `example.com`. See [deploy.md](deploy.md). To run Ichor locally first, see [quickstart.md](quickstart.md).
 - You have your owner key for `https://<your-domain>/admin/`. [deploy.md](deploy.md) makes one.
 - **You, not your agent:** approving a sign-in, changing scopes, and making a token are yours to do. Never give an agent your owner key.
-- Ichor is pre-alpha software, and Blood, Artery and their cryptography are unaudited. Keep [backups](maintenance.md).
+- Ichor is pre-alpha software, and Blood, blood-web and their cryptography are unaudited. Keep [backups](maintenance.md).
 
 MCP (Model Context Protocol) is an open standard that lets an AI app call a server's tools, prompts and resources. Ichor's MCP server is at `https://<your-domain>/mcp`, with 41 tools, 3 prompts and 3 documents. The rules agents are given are in [the agent guide](../builtin/docs/agent-guide.md), also served as `ichor://docs/agent-guide`.
 

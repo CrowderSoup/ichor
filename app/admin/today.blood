@@ -7,7 +7,7 @@ const COLLECTED: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', '
 const BUSY_COMMITS: i64 = 8
 const LOOK_BACK_WEEKS: i64 = 8
 
-pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let who = Db.query("SELECT COALESCE(NULLIF(h.given_name, ''), NULLIF(h.name, ''), NULLIF(u.first_name, ''), u.username, '') AS name FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN hcards h ON h.user_id = u.id ORDER BY h.id LIMIT 1", [])?
     let name = dtl.words_of(who[0].text("name"))
@@ -59,7 +59,7 @@ pub fn today(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
 }
 
 /// Public projects whose repo turned private, for the owner to look at.
-pub fn hidden_repos(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+pub fn hidden_repos(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let hidden: Vec<dtl.Value> = []
     for row in Db.query("SELECT $PROJECT AS project__json FROM hidden_repos x JOIN projects pr ON pr.id = x.project_id WHERE pr.is_public = 1", [])? { hidden.push(from_row(mut c.r.heap, row)) }
     set_list(mut c, "hidden_repos", move hidden)
@@ -82,7 +82,7 @@ pub fn collector_label(name: str) -> str {
 }
 
 /// What collectors brought in lately: their posts, and commits that have no post yet. Newest first.
-priv fn came_in(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+priv fn came_in(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let rows: Vec<Said> = []
     for p in admin_posts(mut c, "WHERE $LIVE AND p.source IN $COLLECTED AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8", [])? {
         let shown = placement(c, text_at(c.r.heap, p, "kind"))
@@ -108,7 +108,7 @@ priv fn came_in(mut c: Ctx) needs { Db } fails { artery.BindingError } {
 
 /// The newest busy week that nobody wrote about, of each public project that has one. An article or
 /// a note about the project since that week began is what makes it go away, or skipping it.
-priv fn unwritten_weeks(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+priv fn unwritten_weeks(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let this_week = monday(c.today())
     // (project, week, commits)
     let weeks: Vec<(i64, i64, i64)> = []
@@ -158,24 +158,24 @@ priv fn unwritten_weeks(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { arter
 }
 
 /// Stops asking about a project's busy week, or with `undo` asks again.
-pub fn skip_write_up(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn skip_write_up(req: cf.Request, slug: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT pr.id, pr.name, k.through FROM projects pr LEFT JOIN skipped_write_ups k ON k.project_id = pr.id WHERE pr.slug = ?", [text(slug)])?
-    if rows.len() == 0 { return artery.Response.not_found() }
+    if rows.len() == 0 { return cf.Response.not_found() }
     let id = rows[0].int("id")
     let before: str = if rows[0].is_null("through") { "" } else { rows[0].text("through") }
     let undoing = false
     for f in form { if f.0 == "undo" { undoing = true } }
     let given = field(form, if undoing { "undo" } else { "week" })
-    if given.len() > 0 && dtl.DateTime.parse(given).is_none() { return artery.Response.not_found() }
+    if given.len() > 0 && dtl.DateTime.parse(given).is_none() { return cf.Response.not_found() }
     if given.len() > 0 { let _ = Db.run("INSERT INTO skipped_write_ups VALUES (?1, ?2) ON CONFLICT DO UPDATE SET through = excluded.through", [int(id), text(day_text(monday(day_in(given))))])? }
-    else if undoing { let _ = Db.run("DELETE FROM skipped_write_ups WHERE project_id = ?", [int(id)])? } else { return artery.Response.not_found() }
+    else if undoing { let _ = Db.run("DELETE FROM skipped_write_ups WHERE project_id = ?", [int(id)])? } else { return cf.Response.not_found() }
     if undoing { return done(req, form, "/admin/", Outcome { text: "Back on the list." }) }
     done(req, form, "/admin/", Outcome { text: "Skipped. You'll only hear about newer weeks of ${rows[0].text("name")}.", undo: "/admin/projects/$slug/skip-write-up/", undo_fields: [("undo", before)] })
 }
 
 /// Publishes a note, or a photo post if there are photos, straight from Today.
-pub fn quick_post(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn quick_post(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let sent = read_form(req)
     let form = sent.fields
     let content: str = field(form, "content").trim()

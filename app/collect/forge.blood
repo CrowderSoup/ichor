@@ -21,7 +21,7 @@ pub fn parse_repo(typed: str, forgejo: str) -> Option<Repo> {
     let parts = s.split("/")
     if parts.len() == 2 && !parts[0].contains(".") { s = "https://github.com/$s" }
     if !s.contains("://") { s = "https://$s" }
-    let u = html.split_url(s)
+    let u = site_html.split_url(s)
     let host = u.host()
     if (u.scheme != "http" && u.scheme != "https") || !host.contains(".") || u.netloc.contains("@") || dtl.word_count(s) != 1 { return .None }
     let forge: str = if host == "github.com" || host == "www.github.com" { "github" } else if forgejo.len() > 0 && host == host_of(forgejo) { "forgejo" } else { "" }
@@ -38,8 +38,8 @@ pub fn parse_repo(typed: str, forgejo: str) -> Option<Repo> {
     .Some(Repo { forge, name, url: "https://${u.netloc}/$name" })
 }
 
-pub fn forgejo_url() -> str needs { artery.Vars } {
-    let s: str = artery.Vars.get("FORGEJO_URL") ?? ""
+pub fn forgejo_url() -> str needs { cf.Vars } {
+    let s: str = cf.Vars.get("FORGEJO_URL") ?? ""
     if s.ends_with("/") { dtl.sub(s, 0, s.len() - 1) } else { s }
 }
 
@@ -50,14 +50,14 @@ pub struct Forge {
     auth: str
 }
 
-pub fn forge_for(name: str) -> Option<Forge> needs { artery.Vars } {
+pub fn forge_for(name: str) -> Option<Forge> needs { cf.Vars } {
     if name == "github" {
-        let token = artery.Vars.get("GITHUB_TOKEN") ?? ""
+        let token = cf.Vars.get("GITHUB_TOKEN") ?? ""
         return .Some(Forge { label: "GitHub", base: "https://api.github.com", auth: if token.len() > 0 { "Bearer $token" } else { "" } })
     }
     let at = forgejo_url()
     if name != "forgejo" || at.len() == 0 { return .None }
-    let token = artery.Vars.get("FORGEJO_TOKEN") ?? ""
+    let token = cf.Vars.get("FORGEJO_TOKEN") ?? ""
     .Some(Forge { label: "Forgejo", base: "$at/api/v1", auth: if token.len() > 0 { "token $token" } else { "" } })
 }
 
@@ -69,15 +69,15 @@ pub struct Trouble {
 }
 
 /// Asks the API. The answer goes on the heap; an error is why there is none.
-pub fn Forge.get(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, str> needs { artery.Fetch } {
+pub fn Forge.get(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, str> needs { cf.Fetch } {
     match f.read(mut h, path) {
         .Ok(v) => .Ok(v),
         .Err(t) => .Err(t.why),
     }
 }
 
-pub fn Forge.read(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, Trouble> needs { artery.Fetch } {
-    let req = artery.Request { method: "GET", url: "${f.base}$path" }
+pub fn Forge.read(f: Forge, mut h: dtl.Heap, path: str) -> Result<dtl.Value, Trouble> needs { cf.Fetch } {
+    let req = cf.Request { method: "GET", url: "${f.base}$path" }
     req.headers.set("accept", "application/json")
     // A page of commits can be larger than anything else this site reads.
     req.headers.set("x-ichor-most", "8000000")
@@ -106,7 +106,7 @@ pub fn logo_extension(b: Vec<u8>) -> str {
 }
 
 /// The logo in a repo: its bytes and kind, nothing when no file looks like one, or what went wrong.
-pub fn Forge.logo(f: Forge, repo: str, branch: str) -> Result<Option<(Vec<u8>, str)>, str> needs { artery.Fetch } {
+pub fn Forge.logo(f: Forge, repo: str, branch: str) -> Result<Option<(Vec<u8>, str)>, str> needs { cf.Fetch } {
     let h = dtl.Heap.new()
     let tree: dtl.Value = dtl.Value.None
     match f.get(mut h, "/repos/$repo/git/trees/${dtl.quote(branch, "")}?recursive=1") {

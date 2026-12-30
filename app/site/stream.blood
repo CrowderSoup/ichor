@@ -14,7 +14,7 @@ priv struct Entry {
     ids: Vec<i64>
 }
 
-pub fn stream(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.BindingError, dtl.Error } {
+pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("blog/stream.html")?
     let visible = visible_kinds(c)
     let main = main_kinds(c)
@@ -110,7 +110,7 @@ pub fn stream(mut c: Ctx) -> artery.Response needs { Files, Db } fails { artery.
 }
 
 /// Everything listed, newest first, with one entry for each week of activities.
-priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { artery.BindingError } {
+priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { cf.BindingError } {
     let out: Vec<Entry> = []
     if kinds.len() == 0 { return out }
     let l = listing(kinds, tags)

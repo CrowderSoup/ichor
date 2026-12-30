@@ -11,7 +11,7 @@ activities from Strava, releases from GitHub. All of it lands on a site you own.
 sites and answer them, and let an agent help if you want one.
 
 It is written in [Blood](https://blood-lang.org), and runs on your own Cloudflare account with
-[Artery](https://github.com/matthewp/artery).
+[blood-web](https://github.com/anomalyco/blood-web).
 
     curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh | sh
 
@@ -20,7 +20,7 @@ Windows with WSL. [The docs](https://ichorproject.com/page/docs/) have the rest,
 
 It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
-**This is not finished.** Blood, Artery and the crypto they come with are pre-alpha and unaudited.
+**This is not finished.** Blood, blood-web and the crypto they come with are pre-alpha and unaudited.
 
 ## What works
 
@@ -85,7 +85,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
 ## Working on Ichor
 
-It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.22, which `workspace.blood` pins. After changing that, run `sh tools/pin-blood.sh`, so that `install.sh` knows its checksums.
+It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.26, which `workspace.blood` pins. After changing that, run `sh tools/pin-blood.sh`, so that `install.sh` knows its checksums.
 
     npm install
     npm run dev:db      # makes a local database with a small site in it
@@ -94,7 +94,11 @@ It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-la
 In the local database, `local-dev-token` is an MCP token with `read` and `themes`, which allow 20 of the 41 tools, and `local-owner-key` the owner's key. A real key is long and random
 because a Worker has no time to hash a password slowly.
 
-`worker.js` wraps Artery's Worker. It runs background work after a response and once a minute, and
+`packages/cf` gives a Blood program D1, R2, variables and requests to other sites, and `packages/cf_host` is its side in the Worker,
+on blood-web's. They come from [Artery](https://github.com/matthewp/artery), which Ichor ran on before. `packages/cf_host/blood-worker.js`
+is blood-web's own file with one addition, host imports, until blood-web has that itself.
+
+`worker.js` wraps that Worker. It runs background work after a response and once a minute, and
 every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`
 doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
 

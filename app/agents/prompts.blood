@@ -2,7 +2,7 @@
 /// anything to go live. What each is called and takes is in builtin/prompts.json.
 namespace ichor
 
-priv fn prompt_text(req: artery.Request, who: Caller, name: str) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn prompt_text(req: cf.Request, who: Caller, name: str) -> str needs { Db } fails { cf.BindingError, Refused } {
     match name {
         "new-post-from-notes" => from_notes(who)?,
         "weekly-recap" => weekly_recap(who)?,
@@ -10,7 +10,7 @@ priv fn prompt_text(req: artery.Request, who: Caller, name: str) -> str needs { 
     }
 }
 
-priv fn from_notes(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn from_notes(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let notes: str = who.arg("notes").trim()
     if notes.len() == 0 { fail Refused { message: "notes must not be empty" } }
     let recent: str = "This site has no published articles yet. Use a title plus a Markdown body."
@@ -50,7 +50,7 @@ priv fn from_notes(who: Caller) -> str needs { Db } fails { artery.BindingError,
     """.trim()
 }
 
-priv fn tags_said(row: artery.Row) -> str {
+priv fn tags_said(row: cf.Row) -> str {
     let h = dtl.Heap.new()
     let list = from_json(mut h, row.text("tags"))
     let out: Vec<str> = []
@@ -60,7 +60,7 @@ priv fn tags_said(row: artery.Row) -> str {
 
 const MOST_RECAPPED: u64 = 20
 
-priv fn weekly_recap(who: Caller) -> str needs { Db } fails { artery.BindingError } {
+priv fn weekly_recap(who: Caller) -> str needs { Db } fails { cf.BindingError } {
     let since = Db.query("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') AS at", [])?[0].text("at")
     let rows = Db.query("$TOOL_POST WHERE $LIVE AND p.published_on >= ? ORDER BY p.published_on DESC, p.id DESC", [text(since)])?
     let posts: str = "No posts were published since $since."

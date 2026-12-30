@@ -7,13 +7,13 @@
 	"scripts": {
 		"setup": "node tools/setup.mjs",
 		"predev": "node tools/packages.mjs",
-		"dev": "artery dev",
+		"dev": "node tools/build.mjs dev",
 		"prebuild": "node tools/packages.mjs",
-		"build": "artery build",
+		"build": "node tools/build.mjs",
 		"deploy": "node tools/online.mjs deploy",
 		"online": "node tools/online.mjs",
 		"pretest": "node tools/packages.mjs",
-		"test": "blood test app && blood test packages/dtl && blood test packages/html && blood test packages/photo && node --test dev/*.test.mjs",
+		"test": "blood test app && blood test packages/cf && blood test packages/dtl && blood test packages/site_html && blood test packages/photo && node --test dev/*.test.mjs",
 		"check": "node dev/check_all.mjs",
 		"embed": "python3 tools/embed.py",
 		"editor": "node tools/editor.mjs",
@@ -21,12 +21,7 @@
 		"owner-key": "node tools/owner_key.mjs",
 		"time-zone": "node tools/time_zone.mjs",
 		"predev:pretend": "node tools/packages.mjs",
-		"dev:pretend": "ICHOR_PRETEND=http://127.0.0.1:8799 artery dev"
-	},
-	"artery": {
-		"package": "ichor",
-		"app": "ichor.App",
-		"layer": "ichor.App.Live"
+		"dev:pretend": "ICHOR_PRETEND=http://127.0.0.1:8799 node tools/build.mjs dev"
 	},
 	"devDependencies": {
 		"@codemirror/autocomplete": "6.20.4",
@@ -38,7 +33,6 @@
 		"@codemirror/view": "6.43.15",
 		"@lezer/common": "1.5.7",
 		"@lezer/markdown": "1.8.1",
-		"artery-workers": "^0.1.0",
 		"cf": "^1.4.0",
 		"esbuild": "0.28.2",
 		"wrangler": "^4.177.0"

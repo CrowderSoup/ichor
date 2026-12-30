@@ -46,13 +46,13 @@ pub fn social_url(s: str) -> str { safe_url(dtl.quote(social_clean(s, 4000).trim
 const RUN_BLOCKS: [str; 13] = ["p", "div", "blockquote", "ul", "ol", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "section"]
 
 pub fn html_runs(page: str) -> Vec<Run> {
-    let doc = html.parse(page)
+    let doc = site_html.parse(page)
     let out: Vec<Run> = []
     walk_runs(doc, 0, "", false, mut out)
     tidy_runs(out)
 }
 
-priv fn walk_runs(d: html.Doc, id: u64, href: str, mention: bool, mut out: Vec<Run>) {
+priv fn walk_runs(d: site_html.Doc, id: u64, href: str, mention: bool, mut out: Vec<Run>) {
     let tag = d.nodes[id].tag.clone()
     if tag == "" {
         let text: str = ""
@@ -314,7 +314,7 @@ priv fn social_links(s: str) -> Vec<str> {
         let at = (try w.find("http")).ok() ?? w.len()
         if at == w.len() || !std.text.matches_at(w, at, "http://") && !std.text.matches_at(w, at, "https://") { continue }
         let end = before_marks(w, at, ".,;:!?)")
-        let u = html.split_url(dtl.sub(w, at, end))
+        let u = site_html.split_url(dtl.sub(w, at, end))
         let host: str = u.netloc.lower()
         if host.starts_with("www.") { host = dtl.sub(host, 4, host.len()) }
         let path: str = u.path

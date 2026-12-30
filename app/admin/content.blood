@@ -9,11 +9,11 @@ pub fn other_query(c: Ctx) -> str {
 }
 
 /// Where to go afterwards: the list they came from with its filters, or the plain list.
-pub fn back_to(req: artery.Request, given: str, home: str) -> str { if given.starts_with(home) && safe_next(req, given) == given { given.clone() } else { home.clone() } }
+pub fn back_to(req: cf.Request, given: str, home: str) -> str { if given.starts_with(home) && safe_next(req, given) == given { given.clone() } else { home.clone() } }
 
-priv fn count(sql: str, params: Vec<artery.Value>) -> i64 needs { Db } fails { artery.BindingError } { Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
+priv fn count(sql: str, params: Vec<cf.Value>) -> i64 needs { Db } fails { cf.BindingError } { Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
 
-pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn content_posts(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if n == 1 { return if posted { .None } else { .Some(post_list(req)?) } }
     if n == 2 {
@@ -33,7 +33,7 @@ pub fn content_posts(req: artery.Request, one: str, two: str, n: u64) -> Option<
     .None
 }
 
-priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let status = c.param("status")
     if status == "deleted" { return moved(302, "/admin/trash/") }
@@ -48,7 +48,7 @@ priv fn post_list(req: artery.Request) -> artery.Response needs { Db, Files, art
         "collected" => " AND p.source <> 'manual'",
         _ => "",
     })
-    let params: Vec<artery.Value> = []
+    let params: Vec<cf.Value> = []
     if kind.len() > 0 && kind_label(kind) != kind {
         where_.push(" AND p.kind = ?1")
         params.push(text(kind))
@@ -109,7 +109,7 @@ priv fn id_of(c: Ctx, d: dtl.Value) -> i64 { if c.r.heap.get(d, "pk") is .Some(.
 
 priv fn posts_count(n: u64) -> str { "$n post${if n == 1 { "" } else { "s" }}" }
 
-priv fn bulk(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn bulk(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let back = back_to(req, field(form, "next"), "/admin/posts/")
     let ids: Vec<str> = []
@@ -134,9 +134,9 @@ priv fn bulk(req: artery.Request) -> artery.Response needs { Db, artery.RequestD
 }
 
 /// Takes a post off the site, or with `restore` puts it back.
-priv fn post_trash(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn post_trash(req: cf.Request, slug: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
-    let .Some(d) = post_to_change(slug)? else { return artery.Response.not_found() }
+    let .Some(d) = post_to_change(slug)? else { return cf.Response.not_found() }
     let restore = field(form, "restore").len() > 0
     d.set_deleted(ADMIN, !restore)?
     if restore { return with_work(done(req, form, "/admin/posts/", Outcome { text: "Put back." })) }
@@ -144,17 +144,17 @@ priv fn post_trash(req: artery.Request, slug: str) -> artery.Response needs { Db
 }
 
 /// For good. Only from the trash, so it always takes two decisions.
-priv fn post_destroy(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn post_destroy(req: cf.Request, slug: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT id, deleted FROM posts WHERE slug = ?", [text(slug)])?
-    if rows.len() == 0 { return artery.Response.not_found() }
+    if rows.len() == 0 { return cf.Response.not_found() }
     if rows[0].int("deleted") == 0 { return cant(req, form, "/admin/posts/", "Move it to the trash first.") }
     let _ = Db.run("DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ?", [int(rows[0].int("id"))])?
     let _ = Db.run("DELETE FROM posts WHERE id = ?", [int(rows[0].int("id"))])?
     done(req, form, "/admin/trash/", Outcome { text: "Deleted for good." })
 }
 
-pub fn trash_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn trash_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let query: str = c.param("q").trim()
     let rest: str = "WHERE p.deleted = 1 AND (?1 = '' OR instr(lower(p.title), lower(?1)) OR instr(lower(p.slug), lower(?1)) OR instr(lower(p.content), lower(?1)))"
@@ -184,7 +184,7 @@ pub fn trash_list(req: artery.Request) -> artery.Response needs { Db, Files, art
 /// Where a page is shown.
 pub fn Ctx.page_url(c: Ctx, slug: str) -> str { if c.has_moved(slug) { "/$slug/" } else { "/page/$slug/" } }
 
-pub fn page_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn page_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let query: str = c.param("q").trim()
     let links = Db.query("SELECT rtrim(i.url, '/') AS url, i.menu_id = s.main_menu_id AS main FROM site s JOIN menu_items i ON i.menu_id IN (s.main_menu_id, s.footer_menu_id)", [])?
@@ -211,9 +211,9 @@ pub fn page_list(req: artery.Request) -> artery.Response needs { Db, Files, arte
     show(req, mut c, "site_admin/content/pages.html", "/admin/pages/")?
 }
 
-pub fn page_delete(req: artery.Request, slug: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn page_delete(req: cf.Request, slug: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let _ = Db.run("DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?)", [text(slug)])?
-    if Db.run("DELETE FROM pages WHERE slug = ?", [text(slug)])?.changes == 0 { return artery.Response.not_found() }
+    if Db.run("DELETE FROM pages WHERE slug = ?", [text(slug)])?.changes == 0 { return cf.Response.not_found() }
     done(req, [], "/admin/pages/", Outcome { text: "Page deleted." })
 }
 
@@ -233,7 +233,7 @@ const UNUSED: str = """
       AND f.id NOT IN (SELECT favicon_id FROM site WHERE favicon_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM texts WHERE instr(body, f.key) > 0)
     """
 
-pub fn content_files(req: artery.Request, one: str, two: str, n: u64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn content_files(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     if n == 1 { return if posted { .None } else { .Some(file_list(req)?) } }
     if one == "upload" { return if posted { .Some(file_create(req)?) } else { .None } }
@@ -248,7 +248,7 @@ const FILE: str = """
       CASE f.kind WHEN 'image' THEN 'Image' WHEN 'video' THEN 'Video' ELSE 'Document' END AS get_kind_display
     """
 
-priv fn file_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn file_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let show_ = c.param("show")
     if show_ != "undescribed" && show_ != "unused" { show_ = "" }
@@ -266,7 +266,7 @@ priv fn file_list(req: artery.Request) -> artery.Response needs { Db, Files, art
     c.r.set("counts", d)
     let which: str = match show_ { "undescribed" => "f.kind = 'image' AND f.alt_text = ''", "unused" => "f.id IN (SELECT value FROM json_each(?3))", _ => "1" }
     let rest: str = "FROM files f WHERE $which AND (?1 = '' OR f.kind = ?1) AND (?2 = '' OR instr(lower(f.key), lower(?2)) OR instr(lower(f.alt_text), lower(?2)) OR instr(lower(f.caption), lower(?2)))"
-    let params: Vec<artery.Value> = [text(kind), text(query)]
+    let params: Vec<cf.Value> = [text(kind), text(query)]
     if show_ == "unused" { params.push(text(array(unused))) }
     let total = count(rest, params)?
     let last = std.num.max(1i64, (total + 47) / 48)
@@ -285,7 +285,7 @@ priv fn file_list(req: artery.Request) -> artery.Response needs { Db, Files, art
     show(req, mut c, "site_admin/content/media.html", "/admin/files/")?
 }
 
-priv fn file_create(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn file_create(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let sent = read_form(req)
     let home: str = "/admin/files/"
     // All of them or none, so that trying again leaves no doubles.
@@ -303,7 +303,7 @@ priv fn file_create(req: artery.Request) -> artery.Response needs { Db, Files, a
 }
 
 /// Where a file is used: (what, title, admin address).
-priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { artery.BindingError } {
+priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { cf.BindingError } {
     let out: Vec<(str, str, str)> = []
     // Two queries, because D1 takes a UNION of five at most.
     let attached = Db.query("""
@@ -319,7 +319,7 @@ priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { artery.Bin
     out
 }
 
-priv fn file_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn file_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let rows = Db.query("SELECT $FILE FROM files f WHERE f.id = ?", [int(id)])?
     if rows.len() == 0 { return .None }
@@ -361,7 +361,7 @@ priv fn file_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs
 }
 
 /// Deletes a file that nothing uses. Returns its key's name to say, or why not.
-pub fn drop_file(id: i64) -> Option<str> needs { Db, Files } fails { artery.BindingError } {
+pub fn drop_file(id: i64) -> Option<str> needs { Db, Files } fails { cf.BindingError } {
     let uses = uses_of(id)?
     if uses.len() > 0 { return .Some("${uses[0].0}: ${uses[0].1}") }
     let rows = Db.query("DELETE FROM files WHERE id = ? RETURNING key", [int(id)])?
@@ -370,9 +370,9 @@ pub fn drop_file(id: i64) -> Option<str> needs { Db, Files } fails { artery.Bind
     .None
 }
 
-priv fn file_delete(req: artery.Request, id: i64) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn file_delete(req: cf.Request, id: i64) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let form = form_of(req)
-    if count("FROM files WHERE id = ?", [int(id)])? == 0 { return artery.Response.not_found() }
+    if count("FROM files WHERE id = ?", [int(id)])? == 0 { return cf.Response.not_found() }
     if drop_file(id)? is .Some(why) { return cant(req, [], "/admin/files/$id/", "It's still used ($why), so it wasn't deleted.") }
     done(req, [], back_to(req, field(form, "next"), "/admin/files/"), Outcome { text: "File deleted." })
 }

@@ -19,7 +19,7 @@ const TOOL_KINDS: [str; 10] = ["note", "article", "photo", "reply", "like", "rep
 priv fn yes(x: bool) -> str { if x { "true" } else { "false" } }
 
 /// Every setting that update_settings may change, as it says it: (name, JSON).
-priv fn settings_now(c: Ctx) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+priv fn settings_now(c: Ctx) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let r = Db.query("""
         SELECT s.*, p.slug AS home_slug, m.title AS main_title, f.title AS footer_title
         FROM site s LEFT JOIN pages p ON p.id = s.home_page_id LEFT JOIN menus m ON m.id = s.main_menu_id LEFT JOIN menus f ON f.id = s.footer_menu_id
@@ -40,7 +40,7 @@ priv fn as_object(all: Vec<(str, str)>) -> str {
 }
 
 /// Menus with their links and where they are on the site. With a title, only those.
-priv fn menu_rows(title: str) -> Vec<str> needs { Db } fails { artery.BindingError } {
+priv fn menu_rows(title: str) -> Vec<str> needs { Db } fails { cf.BindingError } {
     let out: Vec<str> = []
     for r in Db.query("""
         SELECT m.id, m.title, json_array(iif(m.id = s.main_menu_id, 'main', NULL), iif(m.id = s.footer_menu_id, 'footer', NULL)) AS roles,
@@ -57,7 +57,7 @@ priv fn menu_rows(title: str) -> Vec<str> needs { Db } fails { artery.BindingErr
     out
 }
 
-priv fn tool_get_site(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { Db, Files, cf.Vars } fails { cf.BindingError } {
     let c = open_site(req)?
     let scopes = who.scopes.clone()
     scopes.sort()
@@ -88,12 +88,12 @@ priv fn tool_get_site(req: artery.Request, who: Caller) -> str needs { Db, Files
     let runs = Obj.new()
     runs.bool("connected", !l.is_null("strava"))
     runs.bool("auto_post", !l.is_null("strava") && l.int("strava") == 1)
-    let bluesky = artery.Vars.get("BLUESKY_HANDLE") ?? ""
+    let bluesky = cf.Vars.get("BLUESKY_HANDLE") ?? ""
     let its = Obj.new()
     its.raw("mastodon", toots.done())
     its.raw("bluesky", "{\"handle\":${nullable(bluesky)}}")
     its.raw("strava", runs.done())
-    its.raw("akismet", yes((artery.Vars.get("AKISMET_API_KEY") ?? "").len() > 0))
+    its.raw("akismet", yes((cf.Vars.get("AKISMET_API_KEY") ?? "").len() > 0))
     its.raw("comments_enabled", yes(l.int("comments_enabled") == 1))
     its.raw("sends_webmentions", yes(l.int("sends_webmentions") == 1))
 
@@ -120,7 +120,7 @@ priv fn tool_get_site(req: artery.Request, who: Caller) -> str needs { Db, Files
 // --- Pages -----------------------------------------------------------------------------------
 
 /// Every page, or the one with a slug.
-priv fn tool_page_rows(c: Ctx, slug: str) -> Vec<str> needs { Db } fails { artery.BindingError } {
+priv fn tool_page_rows(c: Ctx, slug: str) -> Vec<str> needs { Db } fails { cf.BindingError } {
     let out: Vec<str> = []
     for r in Db.query("SELECT p.*, p.id = (SELECT home_page_id FROM site) AS is_home FROM pages p WHERE ?1 = '' OR p.slug = ?1 ORDER BY p.title, p.id", [text(slug)])? {
         let o = Obj.new()
@@ -137,7 +137,7 @@ priv fn tool_page_rows(c: Ctx, slug: str) -> Vec<str> needs { Db } fails { arter
     out
 }
 
-priv fn tool_list_pages(req: artery.Request) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn tool_list_pages(req: cf.Request) -> str needs { Db, Files } fails { cf.BindingError } {
     let rows = tool_page_rows(open_site(req)?, "")?
     let o = Obj.new()
     o.text("message", "${rows.len()} page(s).")
@@ -145,7 +145,7 @@ priv fn tool_list_pages(req: artery.Request) -> str needs { Db, Files, artery.Re
     o.done()
 }
 
-priv fn tool_upsert_page(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_upsert_page(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let c = open_site(req)?
     let slug: str = who.arg("slug").trim()
     if slug.len() == 0 || slug_problem(slug).len() > 0 { fail Refused { message: "slug must be letters, numbers, hyphens, or underscores, at most 255 characters (got ${quoted(who.arg("slug"))})." } }
@@ -194,7 +194,7 @@ priv fn tool_upsert_page(req: artery.Request, who: Caller) -> str needs { Db, Fi
 
 // --- Menus -----------------------------------------------------------------------------------
 
-priv fn tool_get_menus() -> str needs { Db } fails { artery.BindingError } {
+priv fn tool_get_menus() -> str needs { Db } fails { cf.BindingError } {
     let rows = menu_rows("")?
     let o = Obj.new()
     o.text("message", "${rows.len()} menu(s).")
@@ -203,7 +203,7 @@ priv fn tool_get_menus() -> str needs { Db } fails { artery.BindingError } {
 }
 
 /// The menu with a title, or 0. More than one is the caller's problem.
-priv fn menu_titled(title: str) -> i64 needs { Db } fails { artery.BindingError, Refused } {
+priv fn menu_titled(title: str) -> i64 needs { Db } fails { cf.BindingError, Refused } {
     let rows = Db.query("SELECT id FROM menus WHERE title = ? ORDER BY id", [text(title)])?
     if rows.len() > 1 {
         let ids: Vec<str> = []
@@ -213,7 +213,7 @@ priv fn menu_titled(title: str) -> i64 needs { Db } fails { artery.BindingError,
     if rows.len() == 0 { 0 } else { rows[0].int("id") }
 }
 
-priv fn tool_update_menu(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_update_menu(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let title: str = who.arg("title").trim()
     if title.len() == 0 { fail Refused { message: "title must not be empty." } }
     if dtl.char_count(title) > 64 { fail Refused { message: "title must be at most 64 characters." } }
@@ -276,7 +276,7 @@ priv fn tool_update_menu(who: Caller) -> str needs { Db } fails { artery.Binding
 
 // --- Redirects -------------------------------------------------------------------------------
 
-priv fn tool_redirect_row(r: artery.Row) -> str {
+priv fn tool_redirect_row(r: cf.Row) -> str {
     let o = Obj.new()
     o.int("id", r.int("id"))
     o.text("from", r.text("from_path"))
@@ -285,7 +285,7 @@ priv fn tool_redirect_row(r: artery.Row) -> str {
     o.done()
 }
 
-priv fn tool_list_redirects() -> str needs { Db } fails { artery.BindingError } {
+priv fn tool_list_redirects() -> str needs { Db } fails { cf.BindingError } {
     let rows: Vec<str> = []
     for r in Db.query("SELECT * FROM redirects ORDER BY from_path, id", [])? { rows.push(tool_redirect_row(r)) }
     let o = Obj.new()
@@ -294,7 +294,7 @@ priv fn tool_list_redirects() -> str needs { Db } fails { artery.BindingError } 
     o.done()
 }
 
-priv fn tool_upsert_redirect(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_upsert_redirect(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let from: str = who.arg("from").trim()
     let to: str = who.arg("to").trim()
     let kind: str = if who.arg("type").len() > 0 { who.arg("type") } else { "temporary" }
@@ -317,7 +317,7 @@ priv fn tool_upsert_redirect(who: Caller) -> str needs { Db } fails { artery.Bin
 
 // --- Settings --------------------------------------------------------------------------------
 
-priv fn tool_update_settings(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_update_settings(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let c = open_site(req)?
     let given = who.h.get(who.args, "changes") ?? dtl.Value.None
     let names: Vec<str> = []
@@ -325,7 +325,7 @@ priv fn tool_update_settings(req: artery.Request, who: Caller) -> str needs { Db
     if names.len() == 0 { fail Refused { message: "changes is empty. Pass at least one allowlisted field." } }
     let now = settings_now(c)?
     let columns: Vec<str> = []
-    let values: Vec<artery.Value> = []
+    let values: Vec<cf.Value> = []
     let changed: Vec<str> = []
     let diff = Obj.new()
     for name in names {
@@ -333,12 +333,12 @@ priv fn tool_update_settings(req: artery.Request, who: Caller) -> str needs { Db
         let s = if v.is_text() { who.h.str_of(v) } else { "" }
         let new = dtl.json_text(who.h, v)
         let column = name.clone()
-        let stored = if v is .None { artery.Value.Null } else if v is .Bool(on) { int(if on { 1 } else { 0 }) } else { text(s) }
+        let stored = if v is .None { cf.Value.Null } else if v is .Bool(on) { int(if on { 1 } else { 0 }) } else { text(s) }
         match name {
             "title" | "tagline" | "site_url" => {
                 let most: u64 = if name == "title" { 255 } else if name == "tagline" { 1024 } else { 2000 }
                 if dtl.char_count(s) > most { fail Refused { message: "$name must be at most $most characters." } }
-                if name == "site_url" && s.len() > 0 && !html.is_web(s) { fail Refused { message: "site_url must be an absolute URL, like https://example.com/." } }
+                if name == "site_url" && s.len() > 0 && !site_html.is_web(s) { fail Refused { message: "site_url must be an absolute URL, like https://example.com/." } }
                 new = quoted(s)
             }
             "home_page" => {

@@ -25,7 +25,7 @@ priv const SCAFFOLD_BASE: str = r#"<!doctype html>
 </html>
 "#
 
-pub fn run_tool(req: artery.Request, mut who: Caller, name: str) -> str needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, Refused } {
+pub fn run_tool(req: cf.Request, mut who: Caller, name: str) -> str needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, Refused } {
     match name {
         "search_posts" => tool_search_posts(req, who)?,
         "get_post" => tool_get_post(who)?,
@@ -92,7 +92,7 @@ priv fn is_digits(s: str) -> bool {
 }
 
 /// The revision that `revision` asks for: draft, published, a number, or else the latest.
-priv fn pick(who: Caller, theme: Stored) -> Revision needs { Db } fails { artery.BindingError, Refused } {
+priv fn pick(who: Caller, theme: Stored) -> Revision needs { Db } fails { cf.BindingError, Refused } {
     let .Some(v) = who.h.get(who.args, "revision") else { return theme.latest() }
     let which = who.h.show(v)
     if which == "draft" || which == "published" {
@@ -188,7 +188,7 @@ priv fn Diff.words(d: Diff) -> str {
 
 // --- Reading ------------------------------------------------------------------------------
 
-priv fn list_themes() -> str needs { Db } fails { artery.BindingError } {
+priv fn list_themes() -> str needs { Db } fails { cf.BindingError } {
     let active = active_slug()?
     let first = Obj.new()
     summarize_theme(mut first, BUILTIN, builtin_theme().metadata, active)
@@ -208,7 +208,7 @@ priv fn list_themes() -> str needs { Db } fails { artery.BindingError } {
     o.done()
 }
 
-priv fn get_theme(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn get_theme(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let active = active_slug()?
     let o = Obj.new()
@@ -246,7 +246,7 @@ priv fn get_theme(who: Caller) -> str needs { Db } fails { artery.BindingError, 
     o.done()
 }
 
-priv fn read_theme_file(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn read_theme_file(who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let path = who.arg("path")
     let source: str = "built-in theme"
@@ -314,7 +314,7 @@ priv fn read_theme_file(who: Caller) -> str needs { Db, Files } fails { artery.B
 
 // --- Writing drafts -----------------------------------------------------------------------
 
-priv fn create_theme_upload(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn create_theme_upload(who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     // Expired uploads go first, their files too.
     for row in Db.query("SELECT id FROM uploads WHERE expires_at <= $NOW LIMIT 20", [])? {
         Files.delete("uploads/${row.text("id")}")?
@@ -335,7 +335,7 @@ priv fn create_theme_upload(who: Caller) -> str needs { Db, Files } fails { arte
 }
 
 /// The files of `files`, with their contents. Adds the uploads among them to `used`.
-priv fn written_files(who: Caller, mut used: Vec<str>) -> Vec<Written> needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn written_files(who: Caller, mut used: Vec<str>) -> Vec<Written> needs { Db, Files } fails { cf.BindingError, Refused } {
     let out: Vec<Written> = []
     let seen: Vec<str> = []
     for f in who.items("files") {
@@ -359,7 +359,7 @@ priv fn written_files(who: Caller, mut used: Vec<str>) -> Vec<Written> needs { D
         // Another token's upload is reported as unknown.
         let rows = Db.query("SELECT size FROM uploads WHERE id = ? AND token_id = ? AND expires_at > $NOW", [text(given), int(who.token_id)])?
         if rows.len() == 0 { fail Refused { message: "upload_id $given is unknown, expired or already used. Upload the file again." } }
-        let found: Option<artery.Object> = if rows[0].is_null("size") { .None } else { Files.get("uploads/$given")? }
+        let found: Option<cf.Object> = if rows[0].is_null("size") { .None } else { Files.get("uploads/$given")? }
         let .Some(o) = found else { fail Refused { message: "Nothing has been sent to upload_id $given yet. PUT the file to its url first." } }
         out.push(Written { path, bytes: o.body })
         used.push(given)
@@ -368,7 +368,7 @@ priv fn written_files(who: Caller, mut used: Vec<str>) -> Vec<Written> needs { D
 }
 
 /// Uploads are for one use. A mistake in another file doesn't use them up.
-priv fn forget_uploads(used: Vec<str>) needs { Db, Files } fails { artery.BindingError } {
+priv fn forget_uploads(used: Vec<str>) needs { Db, Files } fails { cf.BindingError } {
     for id in used {
         let _ = Db.run("DELETE FROM uploads WHERE id = ?", [text(id)])?
         Files.delete("uploads/$id")?
@@ -403,7 +403,7 @@ priv fn invalid(slug: str, issues: Vec<Issue>) -> str {
     o.done()
 }
 
-priv fn saved(who: Caller, slug: str, base: Option<Revision>, message: str) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn saved(who: Caller, slug: str, base: Option<Revision>, message: str) -> str needs { Db } fails { cf.BindingError, Refused } {
     let draft = find_theme(slug)?.latest()
     let d = diff(base, draft)
     let touched: Vec<FileEntry> = []
@@ -457,7 +457,7 @@ pub fn pretty(h: dtl.Heap, v: dtl.Value, depth: u64) -> str {
 }
 
 /// An invalid theme isn't an error: the answer lists everything that is wrong with it.
-priv fn create_theme(mut who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn create_theme(mut who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let words: str = std.text.join(dtl.words_of(who.arg("label")), " ")
     let letters = dtl.chars(words)
@@ -493,7 +493,7 @@ priv fn create_theme(mut who: Caller) -> str needs { Db, Files } fails { artery.
     create(slug, label, from, written, who.arg("note")) catch {
         Invalid { issues } => { for i in issues { problem.push(i.clone()) } }
         Refused { message } => fail Refused { message: message.clone() },
-        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: reason.clone() },
     }
     if problem.len() > 0 { return invalid(slug, problem) }
     forget_uploads(used)?
@@ -501,7 +501,7 @@ priv fn create_theme(mut who: Caller) -> str needs { Db, Files } fails { artery.
     saved(who, slug, .None, "Created $slug ($label)$copied as a draft.")?
 }
 
-priv fn save_theme_draft(mut who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn save_theme_draft(mut who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let _ = find_theme(slug)?
     let changes = Changes { replace: who.arg("mode") == "replace", note: who.arg("note") }
@@ -527,14 +527,14 @@ priv fn save_theme_draft(mut who: Caller) -> str needs { Db, Files } fails { art
     try { base = .Some(save(slug, changes)?) } catch {
         Invalid { issues } => { for i in issues { problem.push(i.clone()) } }
         Refused { message } => fail Refused { message: message.clone() },
-        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: reason.clone() },
     }
     if problem.len() > 0 { return invalid(slug, problem) }
     forget_uploads(used)?
     saved(who, slug, base, "Saved the draft of $slug.")?
 }
 
-priv fn discard_theme_draft(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn discard_theme_draft(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let theme = find_theme(who.arg("slug"))?
     let o = Obj.new()
     if theme.draft.is_none() { o.text("message", "${theme.slug} has no draft. Nothing changed.") } else {
@@ -579,7 +579,7 @@ pub fn waiting(who: Caller, name: str, state: str, plan: str, message: str, prev
 /// What stopped a theme from going live, as one message.
 priv fn unchanged(message: str) -> Refused { Refused { message: "Nothing changed: $message" } }
 
-priv fn publish_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn publish_theme(who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let theme = find_theme(slug)?
     let .Some(draft) = theme.draft else { fail Refused { message: "$slug has no draft to publish. save_theme_draft makes one." } }
@@ -598,7 +598,7 @@ priv fn publish_theme(who: Caller) -> str needs { Db, Files } fails { artery.Bin
     publish(theme, draft, who.arg("note")) catch {
         Invalid { issues } => fail unchanged(issue_text(issues)),
         Refused { message } => fail unchanged(message),
-        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: reason.clone() },
     }
     let now = find_theme(slug)?
     let .Some(r) = now.published else { fail Refused { message: "$slug was published, and then changed again. get_theme shows where it is now." } }
@@ -612,7 +612,7 @@ priv fn publish_theme(who: Caller) -> str needs { Db, Files } fails { artery.Bin
     o.done()
 }
 
-priv fn activate_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn activate_theme(who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let current = active_slug()?
     let theme = if slug == BUILTIN { Stored { id: 0, slug: slug.clone(), published: .None, draft: .None } } else { find_theme(slug)? }
@@ -647,7 +647,7 @@ priv fn activate_theme(who: Caller) -> str needs { Db, Files } fails { artery.Bi
         activate(theme) catch {
             Invalid { issues } => fail unchanged(issue_text(issues)),
             Refused { message } => fail unchanged(message),
-            artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+            cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: reason.clone() },
         }
     }
     let undo: str = if current != slug { " To undo it, activate $current again." } else { "" }
@@ -658,7 +658,7 @@ priv fn activate_theme(who: Caller) -> str needs { Db, Files } fails { artery.Bi
     o.done()
 }
 
-priv fn revert_theme(who: Caller) -> str needs { Db, Files } fails { artery.BindingError, Refused } {
+priv fn revert_theme(who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let slug = who.arg("slug")
     let theme = find_theme(slug)?
     let target = pick(who, theme)?
@@ -685,7 +685,7 @@ priv fn revert_theme(who: Caller) -> str needs { Db, Files } fails { artery.Bind
     revert(theme, published, target, who.arg("note")) catch {
         Invalid { issues } => fail unchanged(issue_text(issues)),
         Refused { message } => fail unchanged(message),
-        artery.BindingError { binding, reason } => fail artery.BindingError { binding: binding.clone(), reason: reason.clone() },
+        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: reason.clone() },
     }
     let now = find_theme(slug)?
     let .Some(r) = now.published else { fail Refused { message: "$slug was reverted, and then changed again. get_theme shows where it is now." } }

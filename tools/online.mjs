@@ -31,7 +31,7 @@ if (env.CLOUDFLARE_API_TOKEN) console.error("Note: CLOUDFLARE_API_TOKEN is set, 
 
 function run(command, given, quiet = false, cwd = root) {
 	if (dry) return console.log(`would run: ${command} ${given.map((a) => (a.length > 60 ? `'${a.slice(0, 40)}...'` : a)).join(" ")}`);
-	const r = spawnSync(join(root, "node_modules/.bin", command), given, { cwd, env, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8" });
+	const r = spawnSync(command === "node" ? process.execPath : join(root, "node_modules/.bin", command), given, { cwd, env, stdio: quiet ? ["ignore", "pipe", "inherit"] : "inherit", encoding: "utf8" });
 	if (r.error) stop(`Couldn't run ${command}: ${r.error.message}. Has \`npm install\` been run?`);
 	if (r.status !== 0) {
 		if (quiet) console.error(r.stdout);
@@ -63,7 +63,7 @@ if (what === "deploy") {
 	// Without a terminal to ask in, cf applies them right away.
 	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID], true);
 	if (!dry) console.log("The database is up to date.");
-	run("artery", ["deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
+	run("node", ["tools/build.mjs", "deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 	// After the site, because it is bound to it.
 	if ((env.ICHOR_DOMAINS ?? "").trim()) {
 		const front = `${env.ICHOR_NAME || "ichor"}-front`;

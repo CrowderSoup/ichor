@@ -183,7 +183,7 @@ priv fn row_html(mut out: str, tag: str, cells: Vec<str>, styles: Vec<str>) {
 /// The first picture in some HTML that has an address of its own, and what it shows.
 pub fn first_picture(page: str) -> (str, str) {
     if !page.contains("<") { return ("", "") }
-    let doc = html.parse(page)
+    let doc = site_html.parse(page)
     for i in 0..doc.nodes.len() {
         if doc.nodes[i].tag != "img" { continue }
         let src: str = (doc.attr(i, "src") ?? "").trim()

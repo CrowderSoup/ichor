@@ -17,7 +17,7 @@ const TOOL_POST: str = """
     """
 
 /// A time as the tools give it, or null. The database keeps thousandths, which are nearly always none.
-pub fn iso(row: artery.Row, name: str) -> str { if row.is_null(name) || row.text(name).len() == 0 { "null" } else { quoted(row.text(name).replace(".000+", "+")) } }
+pub fn iso(row: cf.Row, name: str) -> str { if row.is_null(name) || row.text(name).len() == 0 { "null" } else { quoted(row.text(name).replace(".000+", "+")) } }
 
 pub fn Caller.has(who: Caller, name: str) -> bool { who.h.get(who.args, name).is_some() }
 
@@ -51,7 +51,7 @@ pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str)
 
 priv fn post_link(who: Caller, slug: str) -> str { "${who.origin}/blog/post/$slug/" }
 
-pub fn post_row(who: Caller, row: artery.Row) -> Obj {
+pub fn post_row(who: Caller, row: cf.Row) -> Obj {
     let o = Obj.new()
     o.int("id", row.int("id"))
     o.text("url", post_link(who, row.text("slug")))
@@ -70,27 +70,27 @@ pub fn post_row(who: Caller, row: artery.Row) -> Obj {
 }
 
 /// The post with an id, or with 0 for that the one at an address on this site.
-pub fn which_post(id: i64, url: str) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
+pub fn which_post(id: i64, url: str) -> cf.Row needs { Db } fails { cf.BindingError, Refused } {
     let rows = if id != 0 { Db.query("$TOOL_POST WHERE p.id = ?", [int(id)])? } else { Db.query("$TOOL_POST WHERE p.slug = ? AND p.slug <> ''", [text(slug_in(url))])? }
     if rows.len() == 0 { fail Refused { message: if id != 0 { "No post with id $id. Use search_posts to find it." } else { "$url isn't a post on this site. Use search_posts to find it." } } }
     rows[0].clone()
 }
 
-priv fn asked_post(who: Caller) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
+priv fn asked_post(who: Caller) -> cf.Row needs { Db } fails { cf.BindingError, Refused } {
     if who.has("id") == (who.arg("url").len() > 0) { fail Refused { message: "Pass exactly one of id or url." } }
     if who.has("id") && who.number("id", 0) == 0 { fail Refused { message: "No post with id 0. Use search_posts to find it." } }
     which_post(who.number("id", 0), who.arg("url"))?
 }
 
-priv fn draft_of(row: artery.Row) -> Draft needs { Db } fails { artery.BindingError, Refused } {
+priv fn draft_of(row: cf.Row) -> Draft needs { Db } fails { cf.BindingError, Refused } {
     let .Some(d) = post_to_change(row.text("slug"))? else { fail Refused { message: "That post is gone." } }
     d
 }
 
-priv fn not_deleted(row: artery.Row) fails { Refused } { if row.text("status") == "deleted" { fail Refused { message: "That post is deleted. Restore it with undelete_post first." } } }
+priv fn not_deleted(row: cf.Row) fails { Refused } { if row.text("status") == "deleted" { fail Refused { message: "That post is deleted. Restore it with undelete_post first." } } }
 
 /// A post again after a change, with the entry in its history that undoes it.
-priv fn now_as(who: Caller, id: i64) -> (artery.Row, Obj) needs { Db } fails { artery.BindingError, Refused } {
+priv fn now_as(who: Caller, id: i64) -> (cf.Row, Obj) needs { Db } fails { cf.BindingError, Refused } {
     let row = which_post(id, "")?
     let o = post_row(who, row)
     o.int("revision_id", row.int("revision_id"))
@@ -98,7 +98,7 @@ priv fn now_as(who: Caller, id: i64) -> (artery.Row, Obj) needs { Db } fails { a
 }
 
 /// Whom a post tells when it goes live, and whether this site tells anyone at all.
-priv fn on_going_live(row: artery.Row) -> str needs { Db } fails { artery.BindingError } {
+priv fn on_going_live(row: cf.Row) -> str needs { Db } fails { cf.BindingError } {
     let site = Db.query("SELECT site_url, sends_webmentions FROM site", [])?
     let out: Vec<str> = []
     for x in told(row, site[0].text("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
@@ -108,7 +108,7 @@ priv fn on_going_live(row: artery.Row) -> str needs { Db } fails { artery.Bindin
 
 // --- Reading ---------------------------------------------------------------------------------
 
-priv fn tool_search_posts(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_search_posts(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let c = open_site(req)?
     if who.arg("project").len() > 0 { let _ = project_id(who.arg("project"))? }
     let limit = who.number("limit", 20)
@@ -130,7 +130,7 @@ priv fn tool_search_posts(req: artery.Request, who: Caller) -> str needs { Db, F
     o.done()
 }
 
-priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { Db } fails { artery.BindingError } {
+priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { Db } fails { cf.BindingError } {
     let out: Vec<str> = []
     for r in Db.query("SELECT id, created_at, action, summary, source, client_id, snapshot IS NOT NULL AS can_revert FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT ?", [int(id), int(most)])? {
         let o = Obj.new()
@@ -146,7 +146,7 @@ priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { Db } fails { arter
     out
 }
 
-priv fn tool_get_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_get_post(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     let id = row.int("id")
     let o = post_row(who, row)
@@ -173,7 +173,7 @@ priv fn tool_get_post(who: Caller) -> str needs { Db } fails { artery.BindingErr
     o.done()
 }
 
-priv fn tool_list_revisions(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_list_revisions(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let id = asked_post(who)?.int("id")
     let rows = revision_rows(id, who.number("limit", 20))?
     let o = Obj.new()
@@ -187,7 +187,7 @@ priv fn tool_list_revisions(who: Caller) -> str needs { Db } fails { artery.Bind
 
 const RESPONDS_TO: [(str, str); 4] = [("reply", "in_reply_to"), ("like", "like_of"), ("repost", "repost_of"), ("bookmark", "bookmark_of")]
 
-priv fn tool_create_post(req: artery.Request, mut who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let public = who.arg("status") == "published"
     if public { who.require(["create"], "publish (create it as a draft instead and share the preview_url)")? }
     let at = who.arg("published_at")
@@ -244,7 +244,7 @@ priv fn tool_create_post(req: artery.Request, mut who: Caller) -> str needs { Db
     o.done()
 }
 
-priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     not_deleted(row)?
     // What each says, as Micropub's own reading leaves it: a list of what was sent.
@@ -300,7 +300,7 @@ priv fn tool_update_post(mut who: Caller) -> str needs { Db } fails { artery.Bin
     o.done()
 }
 
-priv fn tool_publish_post(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_publish_post(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     not_deleted(row)?
     let before = row.text("status")
@@ -326,7 +326,7 @@ priv fn tool_publish_post(req: artery.Request, who: Caller) -> str needs { Db, F
     o.done()
 }
 
-priv fn tool_unpublish_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_unpublish_post(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     if row.text("status") == "draft" { fail Refused { message: "That post is already a draft." } }
     not_deleted(row)?
@@ -338,7 +338,7 @@ priv fn tool_unpublish_post(who: Caller) -> str needs { Db } fails { artery.Bind
     o.done()
 }
 
-priv fn tool_delete_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_delete_post(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     if row.text("status") == "deleted" { fail Refused { message: "That post is already deleted." } }
     let plan = "{\"action\":\"delete\",\"post\":${post_row(who, row).done()}}"
@@ -351,7 +351,7 @@ priv fn tool_delete_post(who: Caller) -> str needs { Db } fails { artery.Binding
     o.done()
 }
 
-priv fn tool_undelete_post(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_undelete_post(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     if row.text("status") != "deleted" { fail Refused { message: "That post isn't deleted." } }
     let d = draft_of(row)?
@@ -364,7 +364,7 @@ priv fn tool_undelete_post(who: Caller) -> str needs { Db } fails { artery.Bindi
     o.done()
 }
 
-priv fn tool_revert_post(mut who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_revert_post(mut who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let row = asked_post(who)?
     let revision = who.number("revision_id", 0)
     let rows = Db.query("SELECT snapshot FROM post_revisions WHERE id = ? AND post_id = ?", [int(revision), int(row.int("id"))])?

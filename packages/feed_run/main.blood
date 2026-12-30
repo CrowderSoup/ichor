@@ -29,13 +29,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     try {
         let args = std.os.args()
         let source = std.sys.Fs.read_text(args[0])?
-        let feed = html.read_feed(source, args[1])
-        if feed.is_none() { feed = html.read_page(source, args[1]) }
+        let feed = site_html.read_feed(source, args[1])
+        if feed.is_none() { feed = site_html.read_page(source, args[1]) }
         let out = All { title: "", author: "", home: "", photo: "", posts: [] }
         if feed is .Some(f) {
             out = All { title: f.title.clone(), author: f.author.clone(), home: f.home.clone(), photo: f.photo.clone(), posts: [] }
             for p in f.posts {
-                let c = html.clean_post(p.html, p.url, p.title)
+                let c = site_html.clean_post(p.html, p.url, p.title)
                 out.posts.push(Shown { uid: p.uid.clone(), url: p.url.clone(), title: p.title.clone(), published: p.published.clone(), html: c.html.clone(), text: c.text.clone(), words: c.words, photo: c.photo.clone(), width: c.width, is_passing: c.is_passing, is_part: p.is_part })
             }
         }

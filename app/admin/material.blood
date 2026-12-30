@@ -7,12 +7,12 @@ test "commit subjects in Markdown" {
 }
 
 /// Commits to write about: those of the week asked for, of the last 7 days, or else the latest ones.
-pub fn write_commits(req: artery.Request) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
     let c = open_admin(req)?
     let project = std.num.parse_i64(c.param("project")) ?? 0
     if Db.query("SELECT 1 AS n FROM projects WHERE id = ?", [int(project)])?.len() == 0 { return .None }
     let label: str = "The last 7 days"
-    let rows: Vec<artery.Row> = []
+    let rows: Vec<cf.Row> = []
     let week = week_asked(c)
     if week is .Some(day) {
         label = "Week of ${dtl.format_date(date_of(day), "M j") ?? ""}"
@@ -28,7 +28,7 @@ pub fn write_commits(req: artery.Request) -> Option<artery.Response> needs { Db,
     .Some(private_json(200, "{\"label\":${quoted(label)},\"commits\":${array(found)}}"))
 }
 
-priv fn worth_telling(rows: Vec<artery.Row>, most: u64) -> Vec<str> {
+priv fn worth_telling(rows: Vec<cf.Row>, most: u64) -> Vec<str> {
     let out: Vec<str> = []
     for row in rows {
         if out.len() == most || is_noise(row.text("subject")) { continue }
@@ -41,13 +41,13 @@ priv fn worth_telling(rows: Vec<artery.Row>, most: u64) -> Vec<str> {
 }
 
 /// The title and author of a page that someone is about to answer, like or save.
-pub fn write_link(req: artery.Request) -> artery.Response needs { artery.Fetch } {
+pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Fetch } {
     let url: str = (req.query("url") ?? "").trim()
     let out = Obj.new()
     let found: (str, str, str) = ("", "", "")
-    if html.is_web(url) && url.len() <= 2000 {
+    if site_html.is_web(url) && url.len() <= 2000 {
         let page = get_page(url)
-        if page.status == 200 && page.content_type.contains("html") { if html.about_page(page.body, url, "") is .Some(a) { found = (a.title.clone(), a.author_name.clone(), a.excerpt.clone()) } }
+        if page.status == 200 && page.content_type.contains("html") { if site_html.about_page(page.body, url, "") is .Some(a) { found = (a.title.clone(), a.author_name.clone(), a.excerpt.clone()) } }
     }
     out.text("title", dtl.truncate_with(found.0, 300, ""))
     out.text("author", dtl.truncate_with(found.1, 200, ""))
@@ -56,7 +56,7 @@ pub fn write_link(req: artery.Request) -> artery.Response needs { artery.Fetch }
 }
 
 /// Places of earlier check-ins within 5 km, nearest first.
-pub fn nearby_places(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
+pub fn nearby_places(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let lat = (try std.num.parse_f64((req.query("lat") ?? "").trim())).ok()
     let lng = (try std.num.parse_f64((req.query("lng") ?? "").trim())).ok()
     let found: Vec<(f64, str)> = []
@@ -90,7 +90,7 @@ pub fn nearby_places(req: artery.Request) -> artery.Response needs { Db } fails 
 }
 
 /// Tags that a text mentions, and then the ones used most.
-pub fn tags_for_text(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn tags_for_text(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     if !is_owner(req)? || !is_own_form(req) { return forbidden() }
     let h = dtl.Heap.new()
     let given = from_json(mut h, req.text())

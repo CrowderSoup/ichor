@@ -1,38 +1,27 @@
-/// The routes. Pages' addresses match webstead's exactly, last slash included, so one router reads
-/// every path here instead of a pattern for each.
+/// Where each request goes. Pages' addresses match webstead's exactly, last slash included, so one
+/// function reads every path here instead of a pattern for each.
 namespace ichor
 
-@derive(artery.Routes)
-pub service ichor.App {
-    @artery.get("/")
-    fn home(req: artery.Request) -> artery.Response
-
-    @artery.get("/{*path}")
-    fn get(req: artery.Request, path: str) -> artery.Response
-
-    @artery.post("/mcp")
-    fn mcp_post(req: artery.Request) -> artery.Response
-
-    @artery.post("/{*path}")
-    fn post(req: artery.Request, path: str) -> artery.Response
-
-    @artery.put("/mcp/uploads/{signed}")
-    fn mcp_upload(req: artery.Request, signed: str) -> artery.Response
-}
-
-pub layer ichor.App.Live: ichor.App needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
-    fn home(req: artery.Request) -> artery.Response { answer(req) }
-    fn get(req: artery.Request, path: str) -> artery.Response { if path == "mcp" { mcp(req) } else if is_account(req.path()) { answer_account(req) } else { answer(req) } }
-    fn mcp_post(req: artery.Request) -> artery.Response { mcp(req) }
-    fn post(req: artery.Request, path: str) -> artery.Response { answer_account(req) }
-    fn mcp_upload(req: artery.Request, signed: str) -> artery.Response { upload(req, signed) }
+pub fn answer_request(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } {
+    let path = req.path()
+    match req.method {
+        "GET" | "HEAD" => if path == "/mcp" { mcp(req) } else if is_account(path) { answer_account(req) } else { answer(req) },
+        "POST" => if path == "/mcp" { mcp(req) } else { answer_account(req) },
+        _ => {
+            let signed = one_part(path, "/mcp/uploads/", "")
+            if req.method == "PUT" && signed is .Some(s) { return upload(req, cf.url_decode(s, false)) }
+            let res = cf.Response.text(405, "Method Not Allowed\n")
+            res.headers.set("allow", if signed.is_some() { "GET, HEAD, POST, PUT" } else { "GET, HEAD, POST" })
+            res
+        }
+    }
 }
 
 /// Answers a GET. What fails becomes a 500 with the reason in the Worker's log, never on the page.
-priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } {
+priv fn answer(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } {
     try { route(req)? } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
-        artery.BindingError { binding, reason } => broken("$binding: $reason"),
+        cf.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
@@ -40,18 +29,18 @@ priv fn answer(req: artery.Request) -> artery.Response needs { Db, Files, artery
 priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.starts_with("/mastodon/auth/") || path.starts_with("/strava/") }
 
 /// Answers those, and every POST except to /mcp.
-priv fn answer_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } {
+priv fn answer_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } {
     try {
         let res = route_account(req)?
         if res.status >= 400 && res.status < 500 { note_refusal(req, res)? }
         res
     } catch {
         dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
-        artery.BindingError { binding, reason } => broken("$binding: $reason"),
+        cf.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
-priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     match req.path() {
         "/indieauth/authorize" => return authorize(req)?,
@@ -84,24 +73,24 @@ priv fn route_account(req: artery.Request) -> artery.Response needs { Db, Files,
         if one_part(req.path(), "/blog/post/", "/comment/") is .Some(slug) { return comment(req, slug)? }
         if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
     }
-    if posted { artery.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
+    if posted { cf.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
 }
 
 /// Asks worker.js to do background work once the response is out.
-pub fn with_work(move res: artery.Response) -> artery.Response {
+pub fn with_work(move res: cf.Response) -> cf.Response {
     res.headers.set("x-ichor-work", "1")
     res
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.
-priv fn broken(reason: str) -> artery.Response {
+priv fn broken(reason: str) -> cf.Response {
     let res = html(500, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Something broke</title></head><body><h1>Something broke</h1><p>Try again in a moment.</p></body></html>")
     res.log = reason.clone()
     res
 }
 
-priv fn cached(content_type: str, body: str, seconds: u64) -> artery.Response {
-    let res = artery.Response.text(200, body)
+priv fn cached(content_type: str, body: str, seconds: u64) -> cf.Response {
+    let res = cf.Response.text(200, body)
     res.headers.set("access-control-allow-origin", "*")
     res.headers.set("content-type", content_type)
     res.headers.set("cache-control", "public, max-age=$seconds")
@@ -109,7 +98,7 @@ priv fn cached(content_type: str, body: str, seconds: u64) -> artery.Response {
 }
 
 /// Where the theme keeps an icon, for apps that only ask for /favicon.ico and never see its <link>.
-priv fn theme_icon(theme: Theme) -> Option<str> needs { Db } fails { artery.BindingError } {
+priv fn theme_icon(theme: Theme) -> Option<str> needs { Db } fails { cf.BindingError } {
     if theme.is_builtin() { return .None }
     let rows = Db.query("SELECT files FROM theme_revisions WHERE id = ?", [int(theme.revision)])?
     if rows.len() == 0 { return .None }
@@ -122,11 +111,11 @@ priv fn theme_icon(theme: Theme) -> Option<str> needs { Db } fails { artery.Bind
     .None
 }
 
-priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let path = req.path()
-    if path == "/healthz" { return artery.Response.text(200, "ok") }
-    if path == "/microsub" || path.starts_with("/microsub/") { return artery.Response.text(410, "Microsub is no longer available on this site.\n") }
-    if path == "/collect/forge" { return artery.Response.text(405, "Method Not Allowed\n") }
+    if path == "/healthz" { return cf.Response.text(200, "ok") }
+    if path == "/microsub" || path.starts_with("/microsub/") { return cf.Response.text(410, "Microsub is no longer available on this site.\n") }
+    if path == "/collect/forge" { return cf.Response.text(405, "Method Not Allowed\n") }
     if path.starts_with("/static/") {
         let name = dtl.sub(path, 8, path.len())
         let mine: str = "themes/$BUILTIN/"
@@ -137,15 +126,15 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
             if name == "site_admin/sw.js" { res.headers.set("service-worker-allowed", "/admin/") }
             return res
         }
-        let .Some(picture) = ichor.builtin.site_picture(name) else { return artery.Response.not_found() }
+        let .Some(picture) = ichor.builtin.site_picture(name) else { return cf.Response.not_found() }
         let res = cached(content_type(name), "", 86400)
-        let bytes = std.enc.base64_decode_vec(picture, .Standard) catch { _ => return artery.Response.not_found() }
+        let bytes = std.enc.base64_decode_vec(picture, .Standard) catch { _ => return cf.Response.not_found() }
         res.body = std.bytes.Bytes.from_vec(move bytes)
         return res
     }
     if path.starts_with("/media/") {
-        let key = artery.url_decode(dtl.sub(path, 1, path.len()), false)
-        let res = Files.serve(req, key)?
+        let key = cf.url_decode(dtl.sub(path, 1, path.len()), false)
+        let res = Files.serve(key)
         res.headers.set("x-content-type-options", "nosniff")
         // An SVG opened by itself is a page, and this one could have scripts in it. So could whatever isn't known.
         if !is_inert(content_type(key)) { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
@@ -155,7 +144,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
 
     let c = open_site(req)?
     // Whoever makes one writes the letters, and a browser sends their bytes.
-    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(artery.url_decode(path, false))])?
+    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(cf.url_decode(path, false))])?
     let theme_has = false
     for name in THEME_PAGES { if path == "/$name/" && c.is_on(name) { theme_has = true } }
     if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }
@@ -167,7 +156,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
         "/blog/tags/suggest/" | "/blog/tags/suggest" => return suggest_tags(c)?,
         "/sitemap.xml" => return sitemap(mut c)?,
         "/llms.txt" => return about_for_machines(c),
-        "/robots.txt" => return artery.Response.text(200, c.setting("robots_txt")),
+        "/robots.txt" => return cf.Response.text(200, c.setting("robots_txt")),
         "/favicon.ico" => {
             let key = c.setting("favicon_key")
             return moved(302, if key.len() > 0 { "/media/$key" } else { theme_icon(c.theme)? ?? "/static/favicon.svg" })
@@ -197,7 +186,7 @@ priv fn route(req: artery.Request) -> artery.Response needs { Db, Files, artery.
     not_found(mut c)?
 }
 
-priv fn a_post(req: artery.Request, mut c: Ctx, slug: str) -> artery.Response needs { Files, Db, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn a_post(req: cf.Request, mut c: Ctx, slug: str) -> cf.Response needs { Files, Db, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let said = say_thanks(req, mut c)
     let res = post_page(mut c, slug, CommentForm {})?
     if said {
@@ -208,10 +197,10 @@ priv fn a_post(req: artery.Request, mut c: Ctx, slug: str) -> artery.Response ne
 }
 
 /// The owner's button on a post.
-priv fn trash(req: artery.Request, slug: str) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn trash(req: cf.Request, slug: str) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     if !is_own_form(req) { return forbidden() }
-    if !is_owner(req)? { return artery.Response.text(401, "") }
-    let .Some(d) = post_to_change(slug)? else { return artery.Response.not_found() }
+    if !is_owner(req)? { return cf.Response.text(401, "") }
+    let .Some(d) = post_to_change(slug)? else { return cf.Response.not_found() }
     d.set_deleted(Actor { source: "admin" }, true)?
     moved(302, open_site(req)?.posts_index())
 }
@@ -272,15 +261,15 @@ pub fn content_type(path: str) -> str {
 
 /// /theme-files/<revision>/static/..: a stored theme's file. Its address changes with every
 /// revision, so browsers can keep it for good.
-priv fn theme_static(req: artery.Request, rest: str) -> artery.Response needs { Db, Files } fails { artery.BindingError } {
+priv fn theme_static(req: cf.Request, rest: str) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let slash = (try rest.find("/")).ok() ?? rest.len()
     let id = std.num.parse_i64(dtl.sub(rest, 0, slash)) ?? 0
-    let name = artery.url_decode(dtl.sub(rest, std.num.min(slash + 1, rest.len()), rest.len()), false)
+    let name = cf.url_decode(dtl.sub(rest, std.num.min(slash + 1, rest.len()), rest.len()), false)
     // Templates are private, so only what is under static/ is served.
-    if !name.starts_with("static/") { return artery.Response.not_found() }
+    if !name.starts_with("static/") { return cf.Response.not_found() }
     let rows = Db.query("SELECT json_extract(j.value, '$$.sha256') AS sha FROM theme_revisions v, json_each(v.files) j WHERE v.id = ? AND j.key = ?", [int(id), text(name)])?
-    if rows.len() == 0 { return artery.Response.not_found() }
-    let res = Files.serve(req, blob_key(rows[0].text("sha")))?
+    if rows.len() == 0 { return cf.Response.not_found() }
+    let res = Files.serve(blob_key(rows[0].text("sha")))
     res.headers.set("cache-control", "public, max-age=31536000, immutable")
     res.headers.set("content-type", content_type(name))
     // A preview has no origin of its own (as_preview), and a font needs this then.

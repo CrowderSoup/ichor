@@ -47,7 +47,7 @@ priv fn slug_problem(slug: str) -> str {
     ""
 }
 
-priv fn problems_json(problems: Vec<(str, str)>) -> artery.Response {
+priv fn problems_json(problems: Vec<(str, str)>) -> cf.Response {
     let errors = Obj.new()
     let seen: Vec<str> = []
     for p in problems {
@@ -65,7 +65,7 @@ priv fn problems_json(problems: Vec<(str, str)>) -> artery.Response {
 }
 
 /// Someone else changed it meanwhile. Saving again writes over that, and the history keeps it.
-priv fn changed_elsewhere(version: str, text: str) -> artery.Response {
+priv fn changed_elsewhere(version: str, text: str) -> cf.Response {
     let out = Obj.new()
     out.text("text", text)
     out.text("level", "warning")
@@ -75,14 +75,14 @@ priv fn changed_elsewhere(version: str, text: str) -> artery.Response {
 }
 
 /// Something that differs whenever the post does. Photos don't count.
-priv fn post_version(id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn post_version(id: i64) -> str needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return "" }
     let s: str = rows[0].text("state")
     sha256_hex(std.bytes.of_str(s))
 }
 
-priv fn page_version(id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn page_version(id: i64) -> str needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return "" }
     let s: str = rows[0].text("state")
@@ -90,7 +90,7 @@ priv fn page_version(id: i64) -> str needs { Db } fails { artery.BindingError } 
 }
 
 /// The list to go back to, with its filters if that is where they came from.
-priv fn back_url(req: artery.Request, c: Ctx, home: str) -> str { back_to(req, c.param("next"), home) }
+priv fn back_url(req: cf.Request, c: Ctx, home: str) -> str { back_to(req, c.param("next"), home) }
 
 // --- Posts ----------------------------------------------------------------------------------
 
@@ -152,7 +152,7 @@ priv fn filled_from(c: Ctx, d: Draft) -> Filled {
 }
 
 /// What is wrong with the fields themselves, whatever happens to the post next.
-priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
+priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { cf.BindingError } {
     if dtl.char_count(f.of("title")) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let known = false
     for k in KINDS { if k.0 == f.of("kind") { known = true } }
@@ -160,7 +160,7 @@ priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingE
     for name in ["like_of", "repost_of", "in_reply_to", "bookmark_of", "event_url"] {
         let url: str = f.of(name).trim()
         // Posts of this site can be given without its address.
-        if url.len() > 0 && !html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { f.bad(name, "Enter a valid URL.") }
+        if url.len() > 0 && !site_html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { f.bad(name, "Enter a valid URL.") }
     }
     for name in ["published_on", "event_start", "event_end"] { if f.of(name).trim().len() > 0 && c.moment(f.of(name)).is_none() { f.bad(name, "Enter a valid date and time.") } }
     for name in ["checkin_latitude", "checkin_longitude"] {
@@ -286,7 +286,7 @@ priv fn preview_link(c: Ctx, d: Draft) -> str {
 }
 
 /// Writes a post, or with "" for its slug a new one.
-pub fn writer(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let is_new = slug.len() == 0
     let found: Option<Draft> = if is_new { .Some(new_post("note")?) } else { post_to_change(slug)? }
@@ -417,14 +417,14 @@ priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {
 
 /// `?kind=` is an empty post of a kind, `?project=` an article about a project. `?about=` is the page that a
 /// like, repost, reply or bookmark is of, and `?text=` what it begins with.
-priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { artery.BindingError } {
+priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { cf.BindingError } {
     let values: Vec<(str, str)> = []
     for k in KINDS { if k.0 == c.param("kind") { values.push(("kind", k.0.clone())) } }
     if c.param("project").len() > 0 {
         let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(c.param("project"))])?
         if rows.len() > 0 { values = [("kind", "article"), ("project", "${rows[0].int("id")}")] }
     }
-    for x in LINKS { if x.0 == c.param("kind") && html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
+    for x in LINKS { if x.0 == c.param("kind") && site_html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
     if c.param("text").len() > 0 { values.push(("content", c.param("text"))) }
     // The first value of a name counts.
     for v in f.values { values.push((v.0.clone(), v.1.clone())) }
@@ -478,7 +478,7 @@ priv fn show_problems(mut c: Ctx, form: dtl.Value, f: Filled) {
 
 const MORE_KINDS: str = "[\"Respond\",[[\"reply\",\"Reply\"],[\"like\",\"Like\"],[\"repost\",\"Repost\"],[\"rsvp\",\"RSVP\"]]],[\"Places & events\",[[\"checkin\",\"Check-in\"],[\"activity\",\"Activity\"],[\"event\",\"Event\"]]],[\"Save\",[[\"bookmark\",\"Bookmark\"]]]"
 
-priv fn show_writer(req: artery.Request, mut c: Ctx, d: Draft, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_writer(req: cf.Request, mut c: Ctx, d: Draft, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     let kind = f.of("kind")
     show_problems(mut c, form, f)

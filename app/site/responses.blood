@@ -71,7 +71,7 @@ priv fn first_of(texts: Vec<str>) -> str {
 }
 
 /// Sets every variable of a post page that is about responses.
-pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { artery.BindingError } {
+pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.BindingError } {
     let networks: Vec<str> = []
     let copies: Vec<dtl.Value> = []
     for row in Db.query("SELECT network, url, role, gone_at FROM social_posts WHERE post_id = ? ORDER BY published_on, id", [int(id)])? {
@@ -167,7 +167,7 @@ priv fn set_shown(mut c: Ctx, name: str, shown: Shown, copies: Vec<dtl.Value>) {
 
 /// Approved reactions from other networks. Replies are a tree, and one whose parent isn't shown is
 /// at its top.
-priv fn social_of(mut c: Ctx, id: i64) -> Shown needs { Db } fails { artery.BindingError } {
+priv fn social_of(mut c: Ctx, id: i64) -> Shown needs { Db } fails { cf.BindingError } {
     let rows = Db.query("""
         SELECT r.id, r.kind, r.network, r.is_owner, r.content, r.url, COALESCE(r.published_on, r.created_at) AS at, r.parent_id, a.name, a.handle, a.url AS author_url, a.avatar_key
         FROM social_responses r JOIN social_authors a ON a.id = r.author_id WHERE r.post_id = ? AND r.status = 'approved' ORDER BY at, r.id
@@ -214,7 +214,7 @@ priv fn social_of(mut c: Ctx, id: i64) -> Shown needs { Db } fails { artery.Bind
 }
 
 /// The row of the reply that a reply is to, or -1.
-priv fn parent_row(rows: Vec<artery.Row>, ids: Vec<i64>, i: u64) -> i64 {
+priv fn parent_row(rows: Vec<cf.Row>, ids: Vec<i64>, i: u64) -> i64 {
     if rows[i].is_null("parent_id") { return 0 - 1 }
     let id = rows[i].int("parent_id")
     for n in 0..ids.len() { if ids[n] == id && rows[n].text("kind") == "reply" { return n.to_i64() } }

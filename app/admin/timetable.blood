@@ -17,7 +17,7 @@ pub struct Edition {
     to: str
 }
 
-pub fn timetable() -> Timetable needs { Db } fails { artery.BindingError } {
+pub fn timetable() -> Timetable needs { Db } fails { cf.BindingError } {
     let r = Db.query("SELECT days, minute, read_at FROM reader", [])?
     Timetable { days: r[0].text("days"), minute: r[0].int("minute"), read_at: if r[0].is_null("read_at") { "" } else { r[0].text("read_at") } }
 }

@@ -1,5 +1,5 @@
 /// Addresses, taken apart and put together.
-namespace html
+namespace site_html
 
 pub struct Url {
     /// In lower case, "" when the address has none.

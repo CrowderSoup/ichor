@@ -1,6 +1,6 @@
 /// A page as a tree. It is not a full HTML5 parser: it closes what authors leave open in lists,
 /// paragraphs and tables, and never moves anything elsewhere.
-namespace html
+namespace site_html
 
 pub struct Node {
     /// In lower case. Text has "".

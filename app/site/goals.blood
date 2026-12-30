@@ -13,7 +13,7 @@ pub const GOAL: str = """
     """
 
 /// Sets `goals`: those that have begun, and among goals for a year only the newest year's.
-pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+pub fn goals(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let today = day_text(c.today())
     let year = std.num.parse_i64(dtl.sub(today, 0, 4)) ?? 0
     let rows = Db.query("""
@@ -26,7 +26,7 @@ pub fn goals(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     set_list(mut c, "goals", move out)
 }
 
-priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { artery.BindingError } {
+priv fn progress(mut c: Ctx, row: cf.Row) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let mode = row.text("mode")
     let id = int(row.int("id"))
     let start = c.midnight(day_in(row.text("start__at")))
@@ -39,14 +39,14 @@ priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { 
     c.r.heap.set(d, "goal", goal)
     if mode == "strava_best" { return best(mut c, row, d, target, start, end)? }
 
-    let found: Vec<artery.Row> = []
+    let found: Vec<cf.Row> = []
     if mode == "items" {
         found = Db.query("SELECT id, title, url, date AS date__at, creator, '' AS detail FROM goal_items WHERE goal_id = ? ORDER BY date DESC NULLS LAST, id DESC", [id])?
     } else {
         let in_period: str = "p.published_on >= ? AND p.published_on < ?"
         let rest: str = if mode == "post_kinds" { "p.kind IN (SELECT value FROM json_each(?)) AND $in_period" }
             else { "(p.id IN (SELECT post_id FROM goal_posts WHERE goal_id = ? AND declined = 0) OR (p.id IN (SELECT post_id FROM post_tags WHERE tag_id = ?) AND $in_period))" }
-        let params: Vec<artery.Value> = if mode == "post_kinds" { [text(row.text("kinds")), start, end] } else { [id, int(if row.is_null("tag_id") { 0 } else { row.int("tag_id") }), start, end] }
+        let params: Vec<cf.Value> = if mode == "post_kinds" { [text(row.text("kinds")), start, end] } else { [id, int(if row.is_null("tag_id") { 0 } else { row.int("tag_id") }), start, end] }
         found = Db.query("""
             SELECT p.id, p.title, '/blog/post/' || p.slug || '/' AS url, p.published_on AS date__at, '' AS creator, '' AS detail
             FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND $rest ORDER BY p.published_on DESC, p.id DESC
@@ -60,7 +60,7 @@ priv fn progress(mut c: Ctx, row: artery.Row) -> dtl.Value needs { Db } fails { 
 }
 
 /// Something that counts. Its date has no time.
-priv fn item_of(mut h: dtl.Heap, row: artery.Row) -> dtl.Value {
+priv fn item_of(mut h: dtl.Heap, row: cf.Row) -> dtl.Value {
     let d = from_row(mut h, row)
     if h.get(d, "date") is .Some(.Date(at)) { h.set(d, "date", dtl.Value.Date(date_of(day_of(at)))) }
     d
@@ -93,7 +93,7 @@ priv fn finish_goal(mut h: dtl.Heap, d: dtl.Value, current: f64, target: f64, un
 }
 
 /// The best activity by distance, moving time or elevation.
-priv fn best(mut c: Ctx, row: artery.Row, d: dtl.Value, target: f64, start: artery.Value, end: artery.Value) -> dtl.Value needs { Db } fails { artery.BindingError } {
+priv fn best(mut c: Ctx, row: cf.Row, d: dtl.Value, target: f64, start: cf.Value, end: cf.Value) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let units = c.setting("activity_units")
     let metric = row.text("metric")
     let column: str = match metric {

@@ -36,7 +36,7 @@ priv fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
     out
 }
 
-priv fn set_words(words: str) needs { Db } fails { artery.BindingError } {
+priv fn set_words(words: str) needs { Db } fails { cf.BindingError } {
     if words == "[]" { return }
     let _ = Db.run("""
         UPDATE files SET alt_text = j.alt, caption = j.caption
@@ -46,7 +46,7 @@ priv fn set_words(words: str) needs { Db } fails { artery.BindingError } {
 }
 
 /// The photos of a post or page, for the writer's script.
-priv fn photos_json(owner: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn photos_json(owner: str, id: i64) -> str needs { Db } fails { cf.BindingError } {
     let out: Vec<str> = []
     for row in Db.query("SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", [text(owner), int(id)])? {
         let o = Obj.new()
@@ -71,7 +71,7 @@ pub fn sent_photos(sent: Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     out
 }
 
-pub fn photo_upload(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn photo_upload(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     for u in read_form(req).files {
         if u.field != "photo" { continue }
         let kind = image_extension(u.bytes)
@@ -84,7 +84,7 @@ pub fn photo_upload(req: artery.Request) -> artery.Response needs { Db, Files, a
 }
 
 /// Drops a photo that was uploaded and then not used.
-pub fn photo_delete(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn photo_delete(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
     let id = std.num.parse_i64(field(form_of(req), "id")) ?? 0
     if Db.query("SELECT 1 AS n FROM files WHERE id = ? AND kind = 'image'", [int(id)])?.len() == 0 { return private_json(404, "{\"error\":\"Not found.\"}") }
     if drop_file(id)? is .Some(why) { return private_json(409, "{\"error\":${quoted("It's still used: $why")}}") }

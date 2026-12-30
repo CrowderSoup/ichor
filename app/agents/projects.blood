@@ -5,13 +5,13 @@ namespace ichor
 
 const PRIVATE_NOTE: str = "Private projects must not be named or linked in anything public."
 
-pub fn project_id(slug: str) -> i64 needs { Db } fails { artery.BindingError, Refused } {
+pub fn project_id(slug: str) -> i64 needs { Db } fails { cf.BindingError, Refused } {
     let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(slug)])?
     if rows.len() == 0 { fail Refused { message: "No project with slug ${quoted(slug)}. Use list_projects to find it." } }
     rows[0].int("id")
 }
 
-priv fn tool_list_projects(who: Caller) -> str needs { Db } fails { artery.BindingError } {
+priv fn tool_list_projects(who: Caller) -> str needs { Db } fails { cf.BindingError } {
     let rows: Vec<str> = []
     for r in Db.query("""
         SELECT id, slug, name, iif(is_public, 'public', 'private') AS visibility, status, family, forge, repo_name, (SELECT COUNT(*) FROM posts WHERE project_id = projects.id) AS posts FROM projects
@@ -32,7 +32,7 @@ priv fn tool_list_projects(who: Caller) -> str needs { Db } fails { artery.Bindi
 const PROJECT_TEXTS: [str; 10] = ["name", "description", "color", "runs_on", "live_url", "repo_url", "default_branch", "repo_name", "family", "status"]
 
 /// Everything about a project, as members of a JSON object.
-priv fn project_facts(who: Caller, id: i64) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+priv fn project_facts(who: Caller, id: i64) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let rows = Db.query("""
         SELECT p.*, f.key AS logo_key,
           (SELECT json_group_array(json_object('slug', o.slug, 'name', o.name, 'visibility', iif(o.is_public, 'public', 'private')) ORDER BY o.sort_order, o.name COLLATE NOCASE)
@@ -53,7 +53,7 @@ priv fn project_facts(who: Caller, id: i64) -> Vec<(str, str)> needs { Db } fail
     out
 }
 
-priv fn tool_get_project(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_get_project(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let id = project_id(who.arg("slug"))?
     let r = Db.query("SELECT name, is_public FROM projects WHERE id = ?", [int(id)])?
     let o = Obj.new()
@@ -77,7 +77,7 @@ pub fn Filled.refusal(f: Filled) -> Refused {
     Refused { message: std.text.join(out, " ") }
 }
 
-priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.BindingError, Refused } {
+priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { cf.BindingError, Refused } {
     let slug: str = who.arg("slug").trim()
     let rows = Db.query("SELECT *, COALESCE(started_on, '') AS started FROM projects WHERE slug = ?", [text(slug)])?
     let is_new = rows.len() == 0
@@ -108,7 +108,7 @@ priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.Bind
     if (forge.len() > 0) != (repo.len() > 0) { f.bad("__all__", "Set both the forge and the repository, or neither.") }
     let parts = repo.split("/")
     if repo.len() > 0 && (parts.len() != 2 || parts[0].len() == 0 || parts[1].len() == 0 || dtl.word_count(repo) != 1) { f.bad("repo_name", "It must be owner/name.") }
-    if address.len() > 0 && !html.is_web(address) { f.bad("repo_url", "Enter a valid URL.") }
+    if address.len() > 0 && !site_html.is_web(address) { f.bad("repo_url", "Enter a valid URL.") }
     let other = repo_taken(Repo { forge: forge.clone(), name: repo.clone(), url: address.clone() }, id)?
     if other.len() > 0 { f.bad("__all__", other) }
     let related: Vec<str> = []
@@ -141,8 +141,8 @@ priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.Bind
     let _ = Db.run("""
         UPDATE projects SET repo_id = iif(forge = ?1 AND lower(repo_name) = lower(?2), repo_id, ''), forge = ?1, repo_name = ?2, repo_url = ?3, is_public = ?4,
           featured = COALESCE(?5, featured), sort_order = COALESCE(?6, sort_order), logo_id = iif(?7, NULLIF(?8, 0), logo_id) WHERE id = ?9
-        """, [text(forge), text(repo), text(address), int(if public { 1 } else { 0 }), if who.has("featured") { int(if true_at(who.h, who.args, "featured") { 1 } else { 0 }) } else { artery.Value.Null },
-        if who.has("sort_order") { int(who.number("sort_order", 0)) } else { artery.Value.Null }, int(if who.has("logo") { 1 } else { 0 }), int(logo), int(saved)])?
+        """, [text(forge), text(repo), text(address), int(if public { 1 } else { 0 }), if who.has("featured") { int(if true_at(who.h, who.args, "featured") { 1 } else { 0 }) } else { cf.Value.Null },
+        if who.has("sort_order") { int(who.number("sort_order", 0)) } else { cf.Value.Null }, int(if who.has("logo") { 1 } else { 0 }), int(logo), int(saved)])?
     if who.has("related") { set_related(saved, related)? }
     if was_public && !public { forget_private_project(saved)? }
     // A repo that is new here, or that may be shown from now on, has its history fetched.
@@ -160,7 +160,7 @@ priv fn tool_upsert_project(who: Caller) -> str needs { Db } fails { artery.Bind
 const MOST_COUNTED: u64 = 20
 
 /// How far along a goal is.
-priv fn goal_facts(mut c: Ctx, id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn goal_facts(mut c: Ctx, id: i64) -> str needs { Db } fails { cf.BindingError } {
     let rows = Db.query("$GOAL WHERE id = ?", [int(id)])?
     let r = rows[0]
     let d = progress(mut c, r)?
@@ -194,7 +194,7 @@ priv fn goal_facts(mut c: Ctx, id: i64) -> str needs { Db } fails { artery.Bindi
     o.done()
 }
 
-priv fn tool_list_goals(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+priv fn tool_list_goals(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError } {
     let c = open_site(req)?
     let all = true_at(who.h, who.args, "include_inactive")
     let rows: Vec<str> = []
@@ -221,7 +221,7 @@ priv fn goal_terms(f: Filled) -> Vec<(str, str)> {
     ]
 }
 
-priv fn tool_upsert_goal(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_upsert_goal(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let c = open_site(req)?
     let units = c.setting("activity_units")
     let slug: str = who.arg("slug").trim()
@@ -265,7 +265,7 @@ priv fn tool_upsert_goal(req: artery.Request, who: Caller) -> str needs { Db, Fi
     if who.has("posts") {
         let names: Vec<str> = []
         for x in who.items("posts") {
-            let path = html.split_url(who.h.str_of(x)).path
+            let path = site_html.split_url(who.h.str_of(x)).path
             while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
             let parts = path.split("/")
             names.push(parts[parts.len() - 1].clone())
@@ -302,13 +302,13 @@ priv fn tool_upsert_goal(req: artery.Request, who: Caller) -> str needs { Db, Fi
     o.done()
 }
 
-priv fn goal_named(slug: str) -> artery.Row needs { Db } fails { artery.BindingError, Refused } {
+priv fn goal_named(slug: str) -> cf.Row needs { Db } fails { cf.BindingError, Refused } {
     let rows = Db.query("SELECT id, slug, title, mode FROM goals WHERE slug = ?", [text(slug)])?
     if rows.len() == 0 { fail Refused { message: "No goal with slug ${quoted(slug)}. list_goals shows them." } }
     rows[0].clone()
 }
 
-priv fn tool_add_goal_item(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_add_goal_item(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let goal = goal_named(who.arg("goal"))?
     if goal.text("mode") != "items" { fail Refused { message: "Goal ${goal.text("slug")} counts by ${goal.text("mode")}, not by items added by hand." } }
     let title: str = who.arg("title").trim()
@@ -317,7 +317,7 @@ priv fn tool_add_goal_item(req: artery.Request, who: Caller) -> str needs { Db, 
     if dtl.char_count(title) > 512 { fail Refused { message: "title must be at most 512 characters." } }
     if dtl.char_count(creator) > 255 { fail Refused { message: "creator must be at most 255 characters." } }
     if who.arg("date").len() > 0 && !is_day(who.arg("date")) { fail Refused { message: "date must be an ISO date (YYYY-MM-DD)." } }
-    if who.arg("url").len() > 0 && !html.is_web(who.arg("url")) { fail Refused { message: "url: Enter a valid URL." } }
+    if who.arg("url").len() > 0 && !site_html.is_web(who.arg("url")) { fail Refused { message: "url: Enter a valid URL." } }
     let item = Db.run("INSERT INTO goal_items (goal_id, title, creator, date, url) VALUES (?, ?, ?, NULLIF(?, ''), ?)", [int(goal.int("id")), text(title), text(creator), text(who.arg("date")), text(who.arg("url"))])?.last_row_id
     let c = open_site(req)?
     let o = Obj.new()
@@ -327,7 +327,7 @@ priv fn tool_add_goal_item(req: artery.Request, who: Caller) -> str needs { Db, 
     o.done()
 }
 
-priv fn tool_remove_goal_item(req: artery.Request, who: Caller) -> str needs { Db, Files, artery.RequestData } fails { artery.BindingError, Refused } {
+priv fn tool_remove_goal_item(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
     let goal = goal_named(who.arg("goal"))?
     let item = who.number("item_id", 0)
     let rows = Db.query("SELECT title, creator FROM goal_items WHERE id = ? AND goal_id = ?", [int(item), int(goal.int("id"))])?

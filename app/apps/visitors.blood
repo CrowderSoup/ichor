@@ -7,8 +7,8 @@ priv fn visitor_me(value: str) -> Option<str> {
     let v: str = value.trim()
     if v.len() == 0 || v.len() > 1000 { return .None }
     let full: str = if v.contains("://") { v } else { "https://$v" }
-    if !html.is_web(full) { return .None }
-    let u = html.split_url(full)
+    if !site_html.is_web(full) { return .None }
+    let u = site_html.split_url(full)
     if u.path.len() == 0 { u.path = "/" }
     u.netloc = u.netloc.lower()
     u.fragment = .None
@@ -16,7 +16,7 @@ priv fn visitor_me(value: str) -> Option<str> {
 }
 
 /// Text sealed for a cookie.
-priv fn sealed(what: str, value: str, seconds: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn sealed(what: str, value: str, seconds: i64) -> str needs { Db } fails { cf.BindingError } {
     let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
     dtl.quote(seal(s[0].text("secret"), "$what:$value", s[0].int("now") + seconds), "")
 }
@@ -28,21 +28,21 @@ pub fn opened(secret: str, now: i64, what: str, cookie: str) -> Option<str> {
     if v.starts_with("$what:") { .Some(dtl.sub(v, what.len() + 1, v.len())) } else { .None }
 }
 
-priv fn cookie_text(req: artery.Request, name: str, what: str) -> Option<str> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn cookie_text(req: cf.Request, name: str, what: str) -> Option<str> needs { Db } fails { cf.BindingError } {
     let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
     opened(s[0].text("secret"), s[0].int("now"), what, get_cookie(req, name))
 }
 
 /// Where a page's owner is asked, and where the code is traded.
-priv fn endpoints_of(me: str) -> (str, str) needs { artery.Fetch } {
+priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
     let page = get_page(me)
     if page.status != 200 { return ("", "") }
-    let doc = if page.content_type.contains("html") { html.parse(page.body) } else { html.parse("") }
+    let doc = if page.content_type.contains("html") { site_html.parse(page.body) } else { site_html.parse("") }
     let found: Vec<str> = []
     for rel in ["indieauth-metadata", "authorization_endpoint", "token_endpoint"] {
         let links = doc.links(rel)
-        let at: str = html.link_header(page.link, rel) ?? (if links.len() > 0 { links[0].clone() } else { "" })
-        found.push(if at.len() > 0 { html.join_url(page.url, at) } else { "" })
+        let at: str = site_html.link_header(page.link, rel) ?? (if links.len() > 0 { links[0].clone() } else { "" })
+        found.push(if at.len() > 0 { site_html.join_url(page.url, at) } else { "" })
     }
     if found[0].len() > 0 {
         let h = dtl.Heap.new()
@@ -53,7 +53,7 @@ priv fn endpoints_of(me: str) -> (str, str) needs { artery.Fetch } {
     (found[1].clone(), found[2].clone())
 }
 
-pub fn visitor_login(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+pub fn visitor_login(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
     if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return forbidden() }
     let given = if req.method == "POST" { form_of(req) } else { parse_query(req.query_string()) }
@@ -66,7 +66,7 @@ pub fn visitor_login(req: artery.Request) -> artery.Response needs { Db, Files, 
     }
     let .Some(me) = visitor_me(field(given, "me")) else { return moved(302, next) }
     let ends = endpoints_of(me)
-    if !html.is_web(ends.0) { return moved(302, next) }
+    if !site_html.is_web(ends.0) { return moved(302, next) }
     let state = random_text()?
     let verifier = random_text()?
     let origin = origin_of(req.url)
@@ -76,7 +76,7 @@ pub fn visitor_login(req: artery.Request) -> artery.Response needs { Db, Files, 
     res
 }
 
-pub fn visitor_callback(req: artery.Request) -> artery.Response needs { Db, artery.RequestData, artery.Fetch } fails { artery.BindingError } {
+pub fn visitor_callback(req: cf.Request) -> cf.Response needs { Db, cf.Fetch } fails { cf.BindingError } {
     let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return moved(302, "/") }
     let h = dtl.Heap.new()
     let list = from_json(mut h, kept)
@@ -100,13 +100,13 @@ pub fn visitor_callback(req: artery.Request) -> artery.Response needs { Db, arte
 
 /// Whether an address is on the website that a visitor signed in with.
 pub fn is_theirs(me: str, source: str) -> bool {
-    let mine = html.split_url(me).host()
-    let host = html.split_url(source).host()
-    html.is_web(source) && mine.len() > 0 && (host == mine || host.ends_with(".$mine"))
+    let mine = site_html.split_url(me).host()
+    let host = site_html.split_url(source).host()
+    site_html.is_web(source) && mine.len() > 0 && (host == mine || host.ends_with(".$mine"))
 }
 
 /// The form on a post's page.
-pub fn submit_webmention(req: artery.Request) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn submit_webmention(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     if !is_own_form(req) { return forbidden() }
     let form = form_of(req)
     let next = safe_next(req, field(form, "next"))

@@ -11,7 +11,7 @@ const MOST_OLD_PAGES: i64 = 500
 const OLDER_PAGE: str = "/admin/connections/older/"
 
 /// Counts the posts on one page that aren't here yet.
-priv fn count_older(job: artery.Row) -> Step needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn count_older(job: cf.Row) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let name = job.text("key")
     let c = cursor_of("$name-older")?
     let .Some(n) = network(name)? else { return .Done }
@@ -51,14 +51,14 @@ priv fn count_older(job: artery.Row) -> Step needs { Db, artery.Fetch, artery.Va
 }
 
 /// From when on a run of the collector brings posts in, if the owner asked for older ones.
-priv fn asked_for_older(name: str) -> str needs { Db } fails { artery.BindingError } {
+priv fn asked_for_older(name: str) -> str needs { Db } fails { cf.BindingError } {
     let c = cursor_of("$name-older")?
     if text_at(c.h, c.d, "stage") == "take" { text_at(c.h, c.d, "since") } else { "" }
 }
 
-pub fn forget_older(name: str) needs { Db } fails { artery.BindingError } { let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text("$name-older")])? }
+pub fn forget_older(name: str) needs { Db } fails { cf.BindingError } { let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text("$name-older")])? }
 
-priv fn older_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError, dtl.Error } {
+priv fn older_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let all: Vec<dtl.Value> = []
     for x in [("mastodon", "Mastodon"), ("bluesky", "Bluesky")] {
@@ -77,7 +77,7 @@ priv fn older_page(req: artery.Request) -> artery.Response needs { Db, Files, ar
     show(req, mut c, "site_admin/connections/older.html", OLDER_PAGE)?
 }
 
-priv fn older_act(req: artery.Request, what: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+priv fn older_act(req: cf.Request, what: str) -> Option<cf.Response> needs { Db, Files, cf.Vars } fails { cf.BindingError } {
     let form = form_of(req)
     let name = field(form, "network")
     if network(name)?.is_none() { return .Some(cant(req, form, OLDER_PAGE, "That isn't connected.")) }

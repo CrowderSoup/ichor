@@ -75,8 +75,8 @@ sudo apt install -y nodejs
 **On both**, install Blood:
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
-sh install.sh --version 0.0.22
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.26/tools/install/install.sh
+sh install.sh --version 0.0.26
 ```
 
 Then tell your terminal where Blood is, each time it opens:
@@ -95,7 +95,7 @@ git --version
 node --version        # v24 or higher
 clang --version       # 16 or higher
 wasm-ld --version
-blood --version       # 0.0.22
+blood --version       # 0.0.26
 ```
 
 ### 2. Get Ichor
@@ -165,7 +165,7 @@ This only touches the site on your computer, never one that is online.
 | `missing or invalid package provenance receipt` | Run `blood pkg fetch`, then the command you wanted again. |
 | `exceeds its package.blood edge` | This Blood is too old to follow the version Ichor asks for. Install Blood as in step 1. |
 | `clang` or `wasm-ld` isn't found | Do step 1 again. On a Mac, `wasm-ld` comes with `brew install lld`. |
-| `artery: not found` | `npm install` didn't finish. Run it again. |
+| `cf: not found` | `npm install` didn't finish. Run it again. |
 | `Something is running on localhost:8787` | Stop `npm run dev` with `Ctrl+C` first. |
 | `This site has no owner key yet` | Stop the site, run `npm run owner-key`, and start it again. |
 | `That isn't the key.` | Make a new one with `npm run owner-key`. The old one stops working. |

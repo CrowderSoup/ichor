@@ -13,12 +13,12 @@ pub enum Step {
 }
 
 /// Puts a job in line. One with the same key starts over.
-pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { artery.BindingError } {
+pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES (?, ?, ?, $NOW)", [text(kind), text(key), text(data)])?
 }
 
 /// Does one step of the job that has waited longest. With time to `spare`, looks at the clock too.
-priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if spare {
         digests_when_due()?
         social_when_due()?
@@ -69,10 +69,10 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, artery.Fetch, artery.Var
 }
 
 /// How a collector's last run went, for the admin.
-pub fn went_well(name: str) needs { Db } fails { artery.BindingError } {
+pub fn went_well(name: str) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("INSERT INTO collector_states (name, last_success_at) VALUES (?, $NOW) ON CONFLICT DO UPDATE SET last_success_at = excluded.last_success_at, last_error = ''", [text(name)])?
 }
 
-pub fn went_wrong(name: str, why: str) needs { Db } fails { artery.BindingError } {
+pub fn went_wrong(name: str, why: str) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("INSERT INTO collector_states (name, last_error, last_error_at) VALUES (?, ?, $NOW) ON CONFLICT DO UPDATE SET last_error = excluded.last_error, last_error_at = excluded.last_error_at", [text(name), text(dtl.truncate_with(why, 1000, ""))])?
 }

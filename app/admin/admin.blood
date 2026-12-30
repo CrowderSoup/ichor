@@ -17,23 +17,23 @@ pub struct Outcome {
 
 pub const ADMIN: Actor = Actor { source: "admin" }
 
-pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let path = dtl.sub(req.path(), 7, req.path().len())
     if !is_owner(req)? {
         // The bar asks on every page of the site, whoever is looking.
-        if path == "bar/" { return artery.Response.text(204, "") }
-        if wants_json(req) { return artery.Response.json(401, "{\"text\":\"You're signed out. Sign in again in another tab, then come back.\",\"level\":\"error\"}") }
+        if path == "bar/" { return cf.Response.text(204, "") }
+        if wants_json(req) { return cf.Response.json(401, "{\"text\":\"You're signed out. Sign in again in another tab, then come back.\",\"level\":\"error\"}") }
         return if posted { moved(302, "/admin/login/") } else { to_sign_in(req) }
     }
     if posted && !is_own_form(req) { return forbidden() }
-    if !path.ends_with("/") && path.len() > 0 && !path.contains(".") { return if posted { artery.Response.not_found() } else { moved(301, "${req.path()}/") } }
+    if !path.ends_with("/") && path.len() > 0 && !path.contains(".") { return if posted { cf.Response.not_found() } else { moved(301, "${req.path()}/") } }
     let at: Vec<str> = []
     for x in path.split("/") { if x.len() > 0 { at.push(x.clone()) } }
     let n = at.len()
     let one: str = if n > 1 { at[1].clone() } else { "" }
     let two: str = if n > 2 { at[2].clone() } else { "" }
-    let found: Option<artery.Response> = match if n > 0 { at[0].clone() } else { "" } {
+    let found: Option<cf.Response> = match if n > 0 { at[0].clone() } else { "" } {
         "" => if posted { .None } else { .Some(today(req)?) },
         "offline" => if posted { .None } else { .Some(on_this_device(req)?) },
         "bar" => .Some(admin_bar(req)?),
@@ -59,25 +59,25 @@ pub fn admin(req: artery.Request) -> artery.Response needs { Db, Files, artery.R
 }
 
 /// Whether the app is only saving this for later (sw.js), so that nobody has seen it.
-pub fn is_ahead(req: artery.Request) -> bool needs { artery.RequestData } { req.header("x-ichor-ahead").is_some() }
+pub fn is_ahead(req: cf.Request) -> bool { req.header("x-ichor-ahead").is_some() }
 
 /// What the app saved, and what still has to go out. Its script fills it in, also when there is no connection.
-priv fn on_this_device(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn on_this_device(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     show(req, mut c, "site_admin/offline.html", "/admin/offline/")?
 }
 
 /// The site for a screen of the admin. The theme has no say here, nor has a preview of one.
-pub fn open_admin(req: artery.Request) -> Ctx needs { Db, Files, artery.RequestData } fails { artery.BindingError } {
+pub fn open_admin(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
     let c = open_site(req)?
     c.previewing = false
     c
 }
 
-pub fn wants_json(req: artery.Request) -> bool needs { artery.RequestData } { (req.header("accept") ?? "").contains("application/json") }
+pub fn wants_json(req: cf.Request) -> bool { (req.header("accept") ?? "").contains("application/json") }
 
 /// Says what happened: as JSON to admin.js, or on the next page. `to` is where that is, unless the form names a place.
-pub fn done(req: artery.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> artery.Response needs { artery.RequestData } {
+pub fn done(req: cf.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> cf.Response {
     if wants_json(req) {
         let out = Obj.new()
         out.text("text", o.text)
@@ -106,16 +106,16 @@ pub fn done(req: artery.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> 
     res
 }
 
-pub fn cant(req: artery.Request, form: Vec<(str, str)>, to: str, text: str) -> artery.Response needs { artery.RequestData } { done(req, form, to, Outcome { text: text.clone(), level: "error" }) }
+pub fn cant(req: cf.Request, form: Vec<(str, str)>, to: str, text: str) -> cf.Response { done(req, form, to, Outcome { text: text.clone(), level: "error" }) }
 
-pub fn private_json(status: u16, body: str) -> artery.Response {
-    let res = artery.Response.json(status, body)
+pub fn private_json(status: u16, body: str) -> cf.Response {
+    let res = cf.Response.json(status, body)
     res.headers.set("cache-control", "private, no-store")
     res
 }
 
 /// Something for the next page to say, once.
-pub fn say(req: artery.Request, mut res: artery.Response, level: str, text: str) { set_cookie(req, mut res, "ichor_note", dtl.quote("$level|${dtl.truncate_with(text, 400, "…")}", ""), 60) }
+pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { set_cookie(req, mut res, "ichor_note", dtl.quote("$level|${dtl.truncate_with(text, 400, "…")}", ""), 60) }
 
 // --- The frame ------------------------------------------------------------------------------
 
@@ -146,7 +146,7 @@ const SECTIONS: [(str, str, str); 2] = [
 ]
 
 /// Whether each section shows, in the order of SECTIONS. A choice made by hand wins over use.
-priv fn sections(c: Ctx) -> Vec<bool> needs { Db } fails { artery.BindingError } {
+priv fn sections(c: Ctx) -> Vec<bool> needs { Db } fails { cf.BindingError } {
     let used = Db.query("SELECT EXISTS (SELECT 1 FROM projects) AS projects, EXISTS (SELECT 1 FROM goals) AS goals", [])?
     let h = dtl.Heap.new()
     let chosen = from_json(mut h, c.setting("admin_sections"))
@@ -169,7 +169,7 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
 }
 
 /// Shows a screen that is part of a tab, by that tab's address.
-pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let on = sections(c)?
     let place: str = ""
     for t in TABS { if t.2 == tab { place = t.0.clone() } }
@@ -217,7 +217,7 @@ pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Resp
     c.r.set("nav", nav)
     c.r.set("interactions_pending_count", dtl.Value.Int(waiting_count()?))
 
-    let note = artery.url_decode(get_cookie(req, "ichor_note"), false)
+    let note = cf.url_decode(get_cookie(req, "ichor_note"), false)
     let messages: Vec<dtl.Value> = []
     if (try note.find("|")).ok() is .Some(bar) {
         let m = c.r.heap.dict()
@@ -234,7 +234,7 @@ pub fn show(req: artery.Request, mut c: Ctx, name: str, tab: str) -> artery.Resp
 }
 
 /// The bar at the top of the public site, which a script there asks for.
-priv fn admin_bar(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn admin_bar(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     c.r.set("interactions_pending_count", dtl.Value.Int(waiting_count()?))
     c.prepare("site_admin/_admin_bar.html")?
@@ -242,7 +242,7 @@ priv fn admin_bar(req: artery.Request) -> artery.Response needs { Db, Files, art
 }
 
 /// Posts, pages and projects by name, for the palette.
-priv fn find_anything(req: artery.Request) -> artery.Response needs { Db } fails { artery.BindingError } {
+priv fn find_anything(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
     if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
     // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
@@ -258,7 +258,7 @@ priv fn find_anything(req: artery.Request) -> artery.Response needs { Db } fails
 }
 
 /// Turns optional parts of the admin on or off.
-priv fn section_list(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     if req.method == "POST" {
         let form = form_of(req)
@@ -302,7 +302,7 @@ pub const ADMIN_POST: str = """
     FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id
     """
 
-pub fn admin_posts(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<dtl.Value> needs { Db } fails { artery.BindingError } {
+pub fn admin_posts(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let out: Vec<dtl.Value> = []
     for row in Db.query("$ADMIN_POST $rest", params)? {
         let d = from_row(mut c.r.heap, row)

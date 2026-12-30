@@ -2,7 +2,7 @@
 namespace ichor
 
 /// Writes a page, or with "" for its slug a new one. Pages are public at once, so they never save themselves.
-pub fn page_writer(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn page_writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let id: i64 = 0
     let f = Filled { values: [("published_on", c.for_input(c.now))] }
@@ -76,7 +76,7 @@ pub fn page_writer(req: artery.Request, slug: str) -> Option<artery.Response> ne
     .Some(res)
 }
 
-priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { cf.BindingError } {
     let base = dtl.slugify(title)
     base = dtl.sub(base, 0, std.num.min(base.len(), 240)).trim_bytes({ b => b == '-' })
     if base.len() == 0 || base == "new" { base = "page" }
@@ -85,7 +85,7 @@ priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { artery.B
     untaken(base, taken)
 }
 
-priv fn show_page_writer(req: artery.Request, mut c: Ctx, id: i64, f: Filled) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_page_writer(req: cf.Request, mut c: Ctx, id: i64, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let form = c.r.heap.dict()
     show_problems(mut c, form, f)
     show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))

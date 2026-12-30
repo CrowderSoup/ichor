@@ -29,7 +29,7 @@ pub struct Warmth {
 pub fn Warmth.score(w: Warmth) -> i64 { w.likes + 2 * w.reposts + 3 * w.replies }
 
 /// Likes, reposts and replies by the host they went to.
-priv fn warmths() -> Map<str, Warmth> needs { Db } fails { artery.BindingError } {
+priv fn warmths() -> Map<str, Warmth> needs { Db } fails { cf.BindingError } {
     let all: Map<str, Warmth> = Map.new()
     for row in Db.query("""
         WITH a (kind, u) AS (
@@ -96,7 +96,7 @@ const ENTRY_OF: str = """
     """
 
 /// Posts, with what the owner already said to them. Those of the warmest people come first.
-priv fn items(mut c: Ctx, rest: str, params: Vec<artery.Value>) -> Vec<Item> needs { Db } fails { artery.BindingError } {
+priv fn items(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs { Db } fails { cf.BindingError } {
     let rows = Db.query("$ENTRY_OF $rest", params)?
     if rows.len() == 0 { return [] }
     let warm = warmths()?
@@ -214,7 +214,7 @@ priv fn set_notes(mut c: Ctx, person: dtl.Value, move notes: Vec<dtl.Value>) {
 
 // --- Pages ----------------------------------------------------------------------------------
 
-pub fn reader_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData, artery.Fetch } fails { artery.BindingError, dtl.Error } {
+pub fn reader_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let n = at.len()
     let one: str = if n > 1 { at[1].clone() } else { "" }
@@ -241,7 +241,7 @@ pub fn reader_section(req: artery.Request, at: Vec<str>) -> Option<artery.Respon
 }
 
 /// Today's edition, unless there is something to say first.
-priv fn front_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn front_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     if count("FROM feeds WHERE level <> 'gone'", [])? == 0 { return first_page(req, mut c)? }
     let t = timetable()?
@@ -250,7 +250,7 @@ priv fn front_page(req: artery.Request) -> artery.Response needs { Db, Files, ar
     show_edition(req, mut c, t, latest, latest)?
 }
 
-priv fn edition_page(req: artery.Request, day: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn edition_page(req: cf.Request, day: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let t = timetable()?
     let latest = t.latest(c.r.heap, c.now)
@@ -276,9 +276,9 @@ priv fn name_edition(mut c: Ctx, t: Timetable, e: Edition, latest: Edition) {
 }
 
 /// The posts of an edition.
-priv fn posts_in(mut c: Ctx, e: Edition) -> Vec<Item> needs { Db } fails { artery.BindingError } { items(mut c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? }
+priv fn posts_in(mut c: Ctx, e: Edition) -> Vec<Item> needs { Db } fails { cf.BindingError } { items(mut c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? }
 
-priv fn show_edition(req: artery.Request, mut c: Ctx, t: Timetable, e: Edition, latest: Edition) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_edition(req: cf.Request, mut c: Ctx, t: Timetable, e: Edition, latest: Edition) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let all = posts_in(mut c, e)?
     // The first edition of someone who just started is still coming in.
     let coming = if e.day == latest.day { count("FROM feeds WHERE fetched_at IS NULL AND last_error = '' AND level NOT IN ('paused', 'gone')", [])? } else { 0 }
@@ -294,7 +294,7 @@ priv fn show_edition(req: artery.Request, mut c: Ctx, t: Timetable, e: Edition, 
 }
 
 /// After some days away: a few long reads, and a line for each person. Nothing if nobody wrote.
-priv fn welcome_back(req: artery.Request, mut c: Ctx, t: Timetable, latest: Edition) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn welcome_back(req: cf.Request, mut c: Ctx, t: Timetable, latest: Edition) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let all = items(mut c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at DESC, e.id DESC LIMIT 2000", [text(t.read_at), text(latest.to)])?
     if all.len() == 0 { return .None }
     let picks: Vec<dtl.Value> = []
@@ -329,7 +329,7 @@ priv fn welcome_back(req: artery.Request, mut c: Ctx, t: Timetable, latest: Edit
 }
 
 /// Everything one person wrote since a day.
-priv fn person_page(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn person_page(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let rows = Db.query("SELECT name, site_url FROM feeds WHERE id = ? AND level <> 'gone'", [int(id)])?
     if rows.len() == 0 { return .None }
@@ -345,7 +345,7 @@ priv fn person_page(req: artery.Request, id: i64) -> Option<artery.Response> nee
     .Some(show(req, mut c, "site_admin/reader/person.html", READER)?)
 }
 
-priv fn kept_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn kept_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let out: Vec<dtl.Value> = []
     for r in Db.query("$ENTRY_OF WHERE e.kept_at IS NOT NULL ORDER BY e.kept_at DESC, e.id DESC LIMIT 300", [])? {
@@ -362,7 +362,7 @@ priv fn kept_page(req: artery.Request) -> artery.Response needs { Db, Files, art
 }
 
 /// What Today says about the newest edition: its long reads, and who else is in it. Nothing before anyone is followed.
-pub fn edition_card(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+pub fn edition_card(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     c.set_none(["edition"])
     if count("FROM feeds WHERE level NOT IN ('paused', 'gone')", [])? == 0 { return }
     let t = timetable()?
@@ -371,7 +371,7 @@ pub fn edition_card(mut c: Ctx) needs { Db } fails { artery.BindingError } {
     let names: Vec<str> = []
     let total: i64 = 0
     let warm = warmths()?
-    let rows: Vec<(i64, artery.Row)> = []
+    let rows: Vec<(i64, cf.Row)> = []
     for r in Db.query("SELECT e.title, e.words, iif(f.level = 'passing', 'passing', e.shape) AS shape, f.name AS who, f.photo AS face, f.level, f.site_url, f.address FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? ORDER BY e.out_at, e.id LIMIT 400", [text(e.from), text(e.to)])? {
         rows.push((rank_of(warm, r.text("level"), r.text("site_url"), r.text("address")), r.clone()))
     }
@@ -420,7 +420,7 @@ priv fn field_of(kind: str) -> str {
 
 /// Posts a like, a repost or a bookmark, or takes the one there is back. A like that was taken back comes
 /// back out of the trash.
-priv fn respond(kind: str, url: str, title: str, on: bool) needs { Db } fails { artery.BindingError } {
+priv fn respond(kind: str, url: str, title: str, on: bool) needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT slug, deleted FROM posts WHERE kind = ? AND ${field_of(kind)} = ? ORDER BY deleted, id DESC", [text(kind), text(url)])?
     if !on {
         for r in rows { if r.int("deleted") == 0 { if post_to_change(r.text("slug"))? is .Some(d) { d.set_deleted(ADMIN, true)? } } }
@@ -437,10 +437,10 @@ priv fn respond(kind: str, url: str, title: str, on: bool) needs { Db } fails { 
     d.save(ADMIN, "create", "create $kind from the reader")?
 }
 
-priv fn undo_with(req: artery.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> Outcome { Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
+priv fn undo_with(req: cf.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> Outcome { Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
 
 /// What can be done to a post. `on` is 0 to take it back.
-priv fn act_on(req: artery.Request, id: i64, what: str) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT e.url, e.title, f.id AS feed_id, f.name, f.level FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?", [int(id)])?
     if rows.len() == 0 { return .Some(cant(req, form, READER, "That post isn't here any more.")) }

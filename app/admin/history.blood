@@ -7,7 +7,7 @@ const ENTRY: str = """
     """
 
 /// A change: who made it, what it was in a few words, and when.
-priv fn entry_of(mut c: Ctx, row: artery.Row) -> dtl.Value {
+priv fn entry_of(mut c: Ctx, row: cf.Row) -> dtl.Value {
     let d = from_row(mut c.r.heap, row)
     let source = row.text("source")
     let who: str = if source == "admin" { "You" } else if !row.is_null("app") { row.text("app") } else if source == "mcp" { "An agent" } else if source == "micropub" { "An app" } else if source == "system" { "Ichor" } else { source_label(source) }
@@ -32,7 +32,7 @@ const FIELD_LABELS: [(str, str); 11] = [
 ]
 
 /// A field of a kept post, in words.
-priv fn field_words(c: Ctx, name: str, v: dtl.Value, projects: Vec<artery.Row>) -> str {
+priv fn field_words(c: Ctx, name: str, v: dtl.Value, projects: Vec<cf.Row>) -> str {
     let h = c.r.heap
     match name {
         "tags" => {
@@ -52,7 +52,7 @@ priv fn field_words(c: Ctx, name: str, v: dtl.Value, projects: Vec<artery.Row>) 
 }
 
 /// Every change to a post, and what one of them did.
-pub fn history(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let posts = admin_posts(mut c, "WHERE p.slug = ?", [text(slug)])?
     if posts.len() == 0 { return .None }
@@ -81,7 +81,7 @@ pub fn history(req: artery.Request, slug: str) -> Option<artery.Response> needs 
     .Some(show(req, mut c, "site_admin/write/history.html", "/admin/posts/")?)
 }
 
-priv fn changes_between(mut c: Ctx, old: str, new: str) -> dtl.Value needs { Db } fails { artery.BindingError } {
+priv fn changes_between(mut c: Ctx, old: str, new: str) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let before = from_json(mut c.r.heap, old)
     let after = from_json(mut c.r.heap, new)
     let projects = Db.query("SELECT id, name FROM projects", [])?
@@ -123,7 +123,7 @@ priv fn photo_list(h: dtl.Heap, state: dtl.Value) -> str {
 }
 
 /// Puts a post back the way it was before a change. That is a change too, so it can be undone.
-pub fn go_back(req: artery.Request, slug: str) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+pub fn go_back(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let parts = req.path().split("/")
     let revision = std.num.parse_i64(parts[parts.len() - 2]) ?? 0
     let .Some(d) = post_to_change(slug)? else { return .None }

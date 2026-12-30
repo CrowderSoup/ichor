@@ -17,14 +17,14 @@ priv struct Keys {
     akismet: str
 }
 
-priv fn keys() -> Keys needs { artery.Vars } {
-    Keys { turnstile_site: artery.Vars.get("TURNSTILE_SITE_KEY") ?? "", turnstile: artery.Vars.get("TURNSTILE_SECRET_KEY") ?? "", akismet: artery.Vars.get("AKISMET_API_KEY") ?? "" }
+priv fn keys() -> Keys needs { cf.Vars } {
+    Keys { turnstile_site: cf.Vars.get("TURNSTILE_SITE_KEY") ?? "", turnstile: cf.Vars.get("TURNSTILE_SECRET_KEY") ?? "", akismet: cf.Vars.get("AKISMET_API_KEY") ?? "" }
 }
 
 priv fn Keys.ready(k: Keys) -> bool { k.turnstile_site.len() > 0 && k.turnstile.len() > 0 && k.akismet.len() > 0 }
 
 /// Gives a post's page its form, as Django would have made it.
-pub fn show_form(mut c: Ctx, form: CommentForm) needs { artery.Vars } {
+pub fn show_form(mut c: Ctx, form: CommentForm) needs { cf.Vars } {
     let k = keys()
     let on = true_at(c.r.heap, c.settings, "comments_enabled")
     c.r.set("comments_enabled", dtl.Value.Bool(on))
@@ -81,8 +81,8 @@ priv fn is_email(s: str) -> bool {
 priv fn typed_url(s: str) -> Option<str> {
     let full: str = if s.contains("://") { s.clone() } else { "http://$s" }
     for i in 0..full.len() { if full.byte(i) <= 32 || full.byte(i) == '"' || full.byte(i) == '<' || full.byte(i) == '>' { return .None } }
-    let host = html.split_url(full).host()
-    if !html.is_web(full) || full.len() > 2000 || !host.contains(".") || host.starts_with(".") || host.contains(":") { return .None }
+    let host = site_html.split_url(full).host()
+    if !site_html.is_web(full) || full.len() > 2000 || !host.contains(".") || host.starts_with(".") || host.contains(":") { return .None }
     .Some(full)
 }
 
@@ -97,7 +97,7 @@ pub fn read_comment(sent: Vec<(str, str)>) -> CommentForm {
     f
 }
 
-pub fn comment(req: artery.Request, slug: str) -> artery.Response needs { Db, Files, artery.RequestData, artery.Fetch, artery.Vars } fails { artery.BindingError, dtl.Error } {
+pub fn comment(req: cf.Request, slug: str) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     if !is_own_form(req) { return forbidden() }
     let c = open_site(req)?
     let live = Db.query("SELECT p.id FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.slug = ? AND $LIVE", [text(slug)])?
@@ -119,7 +119,7 @@ pub fn comment(req: artery.Request, slug: str) -> artery.Response needs { Db, Fi
     if f.problems.len() > 0 { return post_page(mut c, slug, f)? }
     let agent = req.header("user-agent") ?? ""
     let referrer = req.header("referer") ?? ""
-    if !html.is_web(referrer) || referrer.len() > 2000 { referrer = "" }
+    if !site_html.is_web(referrer) || referrer.len() > 2000 { referrer = "" }
     let verdict = post_form("https://${k.akismet}.rest.akismet.com/1.1/comment-check", [
         ("blog", "${c.origin}/"), ("user_ip", ip.clone()), ("user_agent", agent.clone()), ("referrer", referrer.clone()), ("permalink", "${c.origin}/blog/post/$slug/"), ("comment_type", "comment"),
         ("comment_author", f.name.clone()), ("comment_author_email", f.email.clone()), ("comment_author_url", f.url.clone()), ("comment_content", f.content.clone()), ("comment_date_gmt", c.now.clone()),
@@ -140,7 +140,7 @@ pub fn comment(req: artery.Request, slug: str) -> artery.Response needs { Db, Fi
 }
 
 /// Says what the last request did, once.
-pub fn say_thanks(req: artery.Request, mut c: Ctx) -> bool needs { artery.RequestData } {
+pub fn say_thanks(req: cf.Request, mut c: Ctx) -> bool {
     if get_cookie(req, "ichor_said") != "comment" { return false }
     let m = c.r.heap.text("Thanks! Your comment is awaiting moderation.")
     set_list(mut c, "messages", [m])

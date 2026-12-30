@@ -4,7 +4,7 @@ namespace ichor
 const FORM_ID: str = "site-form"
 
 /// Everything under /admin/site/.
-pub fn site_section(req: artery.Request, at: Vec<str>) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn site_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let n = at.len()
     if n == 1 { return .Some(site_page(req)?) }
@@ -48,13 +48,13 @@ const BASICS: [(str, str, str); 13] = [
 ]
 
 /// The owner's card, or 0 when there is none yet.
-priv fn card_id() -> i64 needs { Db } fails { artery.BindingError } {
+priv fn card_id() -> i64 needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT h.id FROM hcards h JOIN site s ON h.user_id = s.site_author_id ORDER BY h.id LIMIT 1", [])?
     if rows.len() > 0 { rows[0].int("id") } else { 0 }
 }
 
 /// Links or addresses of the card as rows of a form: `urls-0-value`.
-priv fn card_rows(mut f: Filled, prefix: str, card: i64) needs { Db } fails { artery.BindingError } {
+priv fn card_rows(mut f: Filled, prefix: str, card: i64) needs { Db } fails { cf.BindingError } {
     let rows = Db.query("SELECT id, value, ${if prefix == "urls" { "kind" } else { "''" }} AS kind FROM hcard_$prefix WHERE hcard_id = ? ORDER BY id", [int(card)])?
     for i in 0..rows.len() { for x in ["id", "value", "kind"] { f.values.push(("$prefix-$i-$x", if x == "id" { "${rows[i].int("id")}" } else { rows[i].text(x) })) } }
     // One more, to add one.
@@ -65,7 +65,7 @@ priv fn card_rows(mut f: Filled, prefix: str, card: i64) needs { Db } fails { ar
 
 priv fn row_count(f: Filled, prefix: str) -> i64 { std.num.max(0i64, std.num.min(100i64, std.num.parse_i64(f.of("$prefix-TOTAL_FORMS")) ?? 0)) }
 
-pub fn site_page(req: artery.Request) -> artery.Response needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+pub fn site_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let card = card_id()?
     if req.method != "POST" {
@@ -103,12 +103,12 @@ pub fn site_page(req: artery.Request) -> artery.Response needs { Db, Files, arte
     done(req, [], "/admin/site/", Outcome { text: "Saved." })
 }
 
-priv fn id_or_null(f: Filled, name: str) -> artery.Value { if f.of(name).len() > 0 { text(f.of(name)) } else { artery.Value.Null } }
+priv fn id_or_null(f: Filled, name: str) -> cf.Value { if f.of(name).len() > 0 { text(f.of(name)) } else { cf.Value.Null } }
 
-priv fn flag(f: Filled, name: str) -> artery.Value { int(if f.of(name).len() > 0 { 1 } else { 0 }) }
+priv fn flag(f: Filled, name: str) -> cf.Value { int(if f.of(name).len() > 0 { 1 } else { 0 }) }
 
 /// A column as text. Numbers, too, as the ids here are.
-priv fn shown_text(row: artery.Row, name: str) -> str {
+priv fn shown_text(row: cf.Row, name: str) -> str {
     for i in 0..row.columns.len() {
         if row.columns[i] != name { continue }
         match row.values[i] {
@@ -120,11 +120,11 @@ priv fn shown_text(row: artery.Row, name: str) -> str {
     ""
 }
 
-priv fn check_site(mut f: Filled) needs { Db } fails { artery.BindingError } {
+priv fn check_site(mut f: Filled) needs { Db } fails { cf.BindingError } {
     for x in [("title", 255u64), ("tagline", 1024), ("name", 255), ("nickname", 255), ("org_name", 255), ("job_title", 255), ("role", 255), ("locality", 255), ("region", 255), ("country_name", 255)] {
         if dtl.char_count(f.of(x.0)) > x.1 { f.bad(x.0, "Use at most ${x.1} characters.") }
     }
-    for name in ["site_url", "uid"] { if f.of(name).len() > 0 && !html.is_web(f.of(name)) { f.bad(name, "Enter a valid URL.") } }
+    for name in ["site_url", "uid"] { if f.of(name).len() > 0 && !site_html.is_web(f.of(name)) { f.bad(name, "Enter a valid URL.") } }
     for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && !is_day(f.of(name)) { f.bad(name, "Enter a valid date.") } }
     if f.of("activity_units") != "imperial" && f.of("activity_units") != "metric" { f.bad("activity_units", "Choose one.") }
     if f.of("home_feed_mode") != "blog" && f.of("home_feed_mode") != "home" { f.bad("home_feed_mode", "Choose one.") }
@@ -147,12 +147,12 @@ priv fn check_site(mut f: Filled) needs { Db } fails { artery.BindingError } {
             }
             let mail = prefix == "emails" || f.of("$prefix-$i-kind") == "email"
             if mail && !is_email(value) { f.bad("$prefix-$i-value", "Enter a valid email address.") }
-            if !mail && !html.is_web(value) { f.bad("$prefix-$i-value", "Enter a valid URL.") }
+            if !mail && !site_html.is_web(value) { f.bad("$prefix-$i-value", "Enter a valid URL.") }
         }
     }
 }
 
-priv fn save_card(f: Filled, given: i64, home: str, photos: Vec<(Vec<u8>, str)>) needs { Db, Files } fails { artery.BindingError } {
+priv fn save_card(f: Filled, given: i64, home: str, photos: Vec<(Vec<u8>, str)>) needs { Db, Files } fails { cf.BindingError } {
     let card = given
     let any = photos.len() > 0
     for x in CARD { if f.of(x.0).len() > 0 { any = true } }
@@ -161,7 +161,7 @@ priv fn save_card(f: Filled, given: i64, home: str, photos: Vec<(Vec<u8>, str)>)
     if card == 0 && !any { return }
     if card == 0 { card = Db.run("INSERT INTO hcards (user_id) VALUES ((SELECT site_author_id FROM site))", [])?.last_row_id }
     let sets: Vec<str> = []
-    let values: Vec<artery.Value> = []
+    let values: Vec<cf.Value> = []
     for x in CARD {
         // A date that isn't there is NULL.
         sets.push(if x.0 == "bday" || x.0 == "anniversary" { "${x.0} = NULLIF(?, '')" } else { "${x.0} = ?" })
@@ -200,7 +200,7 @@ priv fn of_form(widget: str) -> str {
     widget.clone()
 }
 
-priv fn choices_of(sql: str, none: str) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+priv fn choices_of(sql: str, none: str) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let out: Vec<(str, str)> = [("", none.clone())]
     for row in Db.query(sql, [])? { out.push(("${row.int("id")}", row.text("name"))) }
     out
@@ -218,7 +218,7 @@ priv fn hinted(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, hi
     if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "help_text", hint.clone()) }
 }
 
-priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> artery.Response needs { Files, Db, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn show_site(req: cf.Request, mut c: Ctx, f: Filled, card: i64) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let site = c.r.heap.dict()
     for x in BASICS {
         let v = f.of(x.0)
@@ -353,7 +353,7 @@ priv fn show_site(req: artery.Request, mut c: Ctx, f: Filled, card: i64) -> arte
 }
 
 /// Every address on the site that a redirect or a menu could lead to, with its name.
-pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { artery.BindingError } {
+pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let known: Vec<(str, str)> = [("/", "Home")]
     for name in THEME_PAGES { if c.is_on(name) { known.push(("/$name/", dtl.title(name))) } }
     for row in Db.query("SELECT slug, title FROM pages ORDER BY title", [])? { known.push((c.page_url(row.text("slug")), row.text("title"))) }
@@ -362,7 +362,7 @@ pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { artery.Bindi
     known
 }
 
-pub fn destinations(mut c: Ctx) needs { Db } fails { artery.BindingError } {
+pub fn destinations(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let all = c.r.heap.dict()
     for x in known_places(c)? { if c.r.heap.get(all, x.0).is_none() { set_text(mut c.r.heap, all, x.0, x.1.clone()) } }
     c.r.set("destinations", all)
@@ -376,7 +376,7 @@ const SITE_PAGE: str = "/admin/site/"
 priv fn is_place(name: str) -> bool { name == "main_menu" || name == "footer_menu" }
 
 /// What is wrong with a link for a menu, or "".
-priv fn link_problem(form: Vec<(str, str)>, menu: i64, item: i64) -> str needs { Db } fails { artery.BindingError } {
+priv fn link_problem(form: Vec<(str, str)>, menu: i64, item: i64) -> str needs { Db } fails { cf.BindingError } {
     let name: str = field(form, "text").trim()
     let url: str = field(form, "url").trim()
     if name.len() == 0 { return "Give it a name." }
@@ -388,7 +388,7 @@ priv fn link_problem(form: Vec<(str, str)>, menu: i64, item: i64) -> str needs {
 }
 
 /// Adds a link to the top menu or the footer, or puts a removed one back.
-priv fn menu_add(req: artery.Request, place: str) -> artery.Response needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn menu_add(req: cf.Request, place: str) -> cf.Response needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     if !is_place(place) { return cant(req, form, SITE_PAGE, "There is no such menu.") }
     let menu: i64 = Db.query("SELECT COALESCE(${place}_id, 0) AS id FROM site", [])?[0].int("id")
@@ -400,11 +400,11 @@ priv fn menu_add(req: artery.Request, place: str) -> artery.Response needs { Db,
     }
     let weight = (try std.num.parse_i64(field(form, "weight"))).ok()
     let name: str = field(form, "text").trim()
-    let _ = Db.run("INSERT INTO menu_items (menu_id, text, url, weight) VALUES (?1, ?2, ?3, COALESCE(?4, (SELECT MAX(weight) + 1 FROM menu_items WHERE menu_id = ?1), 0))", [int(menu), text(name), text(field(form, "url").trim()), if weight is .Some(w) { int(w) } else { artery.Value.Null }])?
+    let _ = Db.run("INSERT INTO menu_items (menu_id, text, url, weight) VALUES (?1, ?2, ?3, COALESCE(?4, (SELECT MAX(weight) + 1 FROM menu_items WHERE menu_id = ?1), 0))", [int(menu), text(name), text(field(form, "url").trim()), if weight is .Some(w) { int(w) } else { cf.Value.Null }])?
     done(req, form, SITE_PAGE, Outcome { text: "$name is in the menu." })
 }
 
-priv fn menu_item_edit(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn menu_item_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT menu_id FROM menu_items WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return .None }
@@ -415,7 +415,7 @@ priv fn menu_item_edit(req: artery.Request, id: i64) -> Option<artery.Response> 
     .Some(done(req, form, SITE_PAGE, Outcome { text: "Saved $name." }))
 }
 
-priv fn menu_item_remove(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn menu_item_remove(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let rows = Db.query("DELETE FROM menu_items WHERE id = ? RETURNING menu_id, text, url, weight", [int(id)])?
     if rows.len() == 0 { return .None }
     let r = rows[0]
@@ -429,7 +429,7 @@ priv fn menu_item_remove(req: artery.Request, id: i64) -> Option<artery.Response
     .Some(done(req, form_of(req), SITE_PAGE, o))
 }
 
-priv fn menu_order(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn menu_order(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     if Db.query("SELECT 1 AS n FROM menus WHERE id = ?", [int(id)])?.len() == 0 { return .None }
     let ids: Vec<str> = []
@@ -444,7 +444,7 @@ priv fn menu_order(req: artery.Request, id: i64) -> Option<artery.Response> need
 }
 
 /// Swaps in, or deletes, a menu that isn't on the site.
-priv fn menu_use(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn menu_use(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let form = form_of(req)
     let rows = Db.query("SELECT title FROM menus WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return .None }
@@ -477,11 +477,11 @@ pub fn from_problem(path: str) -> str {
 pub fn to_problem(target: str) -> str {
     if target.len() > 2000 { return "to must be at most 2000 characters." }
     let plain = dtl.word_count(target) == 1 && !target.contains("\\")
-    if plain && (target.starts_with("/") && !target.starts_with("//") || html.is_web(target)) { "" } else { "to must be a site path starting with / or an http(s) URL." }
+    if plain && (target.starts_with("/") && !target.starts_with("//") || site_html.is_web(target)) { "" } else { "to must be a site path starting with / or an http(s) URL." }
 }
 
 /// Every redirect. A POST adds one, or saves the one that is open.
-priv fn redirect_list(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, Files, artery.RequestData } fails { artery.BindingError, dtl.Error } {
+priv fn redirect_list(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("from_path", c.param("from")), ("to_path", ""), ("redirect_type", "permanently")] }
     c.set_none(["current"])
@@ -542,7 +542,7 @@ priv fn redirect_list(req: artery.Request, id: i64) -> Option<artery.Response> n
     .Some(show(req, mut c, "site_admin/site/redirects.html", REDIRECTS)?)
 }
 
-priv fn redirect_delete(req: artery.Request, id: i64) -> Option<artery.Response> needs { Db, artery.RequestData } fails { artery.BindingError } {
+priv fn redirect_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
     let rows = Db.query("DELETE FROM redirects WHERE id = ? RETURNING from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type", [int(id)])?
     if rows.len() == 0 { return .None }
     let fields: Vec<(str, str)> = []

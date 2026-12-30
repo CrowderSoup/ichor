@@ -2,5 +2,5 @@
 Package {
     name: "feed_run"
     entry: "feed_run.main"
-    deps: [Dep { name: "dtl" }, Dep { name: "html" }]
+    deps: [Dep { name: "dtl" }, Dep { name: "site_html" }]
 }
