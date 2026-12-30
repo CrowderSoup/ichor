@@ -24,6 +24,7 @@ Two files in `connectors/bluesky/`. What it is, which Ichor can read without run
 ```json
 {
   "api": 1,
+  "version": "1.0.0",
   "name": "bluesky",
   "label": "Bluesky",
   "hosts": ["public.api.bsky.app"],
@@ -182,6 +183,29 @@ It can't read your drafts, tokens, database or other sites, and can't write anyw
 it says you posted is published. So installing one from someone else means trusting them to publish on your site. The first version only has
 those that come with Ichor. Installing others needs its own design: a page that says what it may do, pinned versions, and new posts as
 drafts until you trust it.
+
+## Where they live, and installing more
+
+Those that come with Ichor are folders in its own repository, `connectors/<name>/`, so that the engine and all of them change and are tested
+together. They're loaded the way an installed one would be, with nothing special about them. One that someone else writes is the same folder
+in a repository of its own.
+
+Later the admin gets a page with the plugins you have, their updates, and a search for new ones. That comes after goals and projects are
+plugins, because those need more than connectors do, such as pages and stored data. What it will be:
+
+- **A catalog that is a Git repository**, as [Thorn](https://github.com/anomalyco/thorn) has [one](https://github.com/anomalyco/thorn-packages).
+  An entry names the author's repository, a version and the hash of its files. Adding one is a pull request. It is published as a static index,
+  so there is no service to keep running.
+- **Ichor keeps its own copy** of what is installed, with its older versions, as it does with themes. The catalog can be away, or drop a
+  plugin, and the site goes on.
+- **Nothing updates by itself.** An update shows what changes in what it may do, and asking for another host needs a yes again.
+
+Three rules hold from the start, because they can't be changed later:
+
+- A `name` is lowercase letters and digits, belongs to one plugin, and never changes. It is kept with every post. A `-` in it
+  would also be taken for a part of a collector's state, such as `bluesky-reactions`.
+- `version` goes up with every change, and the same version is always the same files.
+- `api` says which version of this design it was written for, so that Ichor can refuse one it doesn't fit.
 
 ## Getting there
 
