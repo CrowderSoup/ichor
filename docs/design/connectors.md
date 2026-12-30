@@ -19,7 +19,7 @@ Blood. That line exists already: the engine asks a `Network` the same few things
 
 ## A connector
 
-Two files in `connectors/bluesky/`. What it is, which Ichor can read without running anything:
+Two files in `plugins/bluesky/`. What it is, which Ichor can read without running anything:
 
 ```json
 {
@@ -188,7 +188,7 @@ drafts until you trust it.
 
 ## Where they live, and installing more
 
-Those that come with Ichor are folders in its own repository, `connectors/<name>/`, so that the engine and all of them change and are tested
+Those that come with Ichor are folders in its own repository, `plugins/<name>/`, so that the engine and all of them change and are tested
 together. They're loaded the way an installed one would be, with nothing special about them. One that someone else writes is the same folder
 in a repository of its own.
 
@@ -215,7 +215,7 @@ Each step can ship by itself.
 
 1. **The engine stops knowing names.** Done. `social.blood` gets the batch size, the notifications and the schedule from the `Network`, and
    `accounts` changes. Still all Blood.
-2. **Bluesky.** Done. The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
+2. **Bluesky.** Done. The interpreter, `get`, and `plugins/bluesky`. Both versions read the same recorded answers, and what they
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
 3. **RSS**, the first new one. Done. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
    that was made for short posts. If it takes more than `article`, `getFeed`, `site` and marking the original, the design was wrong somewhere.

@@ -5,7 +5,7 @@ You will be able to publish each kind of post, add photos and GPX tracks, undo c
 ## Before you start
 
 - Sign in at `https://<your-domain>/admin/`. Replace `<your-domain>` with your site's address, such as `example.com`. For a local site see [quickstart.md](quickstart.md); for Cloudflare see [deploy.md](deploy.md).
-- The sidebar lists **Today**, **Inbox**, **Reader**, **Content**, **Projects**, **Goals**, **Numbers**, **Connections** and **Site**. **Projects** and **Goals** appear once you have one, or after you turn them on under **Site** → **Sections**. No terminal is needed.
+- The sidebar lists **Today**, **Inbox**, **Reader**, **Content**, **Projects**, **Goals**, **Numbers**, **Connections** and **Site**. **Projects** appears once you have one, and it and **Goals** after you turn them on under **Site** → **Sections**. No terminal is needed.
 
 ## Choose a kind of post
 
@@ -172,21 +172,21 @@ Choosing a **Project** in the writer offers its commits as notes; **Written abou
 
 ## Goals
 
-Goals track what you want to get done this year. If **Goals** is missing, turn it on under **Site** → **Sections** with **Turn on Goals**. Open **Goals** (`/admin/goals/`); year chips switch years. **Start <year>** copies the previous year's active goals without logged items or picked posts. **New goal** opens `/admin/goals/new/`.
+Goals track what you want to get done this year. They are a plugin, which is off on a new site: turn it on under **Site** → **Sections** with **Turn on Goals**. **Turn it off** there takes it out of the menu, off your site and away from your agents; what you kept stays, and is back when you turn it on. Open **Goals** (`/admin/goals/`); year chips switch years. **Start <year>** copies the previous year's active goals without logged items or picked posts. **New goal** opens `/admin/goals/new/`.
 
 1. Under **How does it count?**, pick **Posts you pick** (`linked_posts`), **Every post of a kind** (`post_kinds`), **Things you log** (`items`), or **Your best on Strava** (`strava_best`): pick or tag posts; count chosen kinds; log items; track your best Strava activity.
 2. Fill in **What do you want to do?**, **How many** (above zero) and **Of what** (unit for the first three).
 3. Add the mode's fields:
-   - **Posts you pick**: optional **Tag**, and **Picked posts** (URLs or slugs, one per line). Picked posts count any date; tagged posts count when published in the dates.
+   - **Posts you pick**: optional **Tag**, and **Posts you picked** (URLs or slugs, one per line). Picked posts count any date; tagged posts count when published in the dates.
    - **Every post of a kind**: tick at least one kind under **Which kinds count**.
    - **Things you log**: under **Logged so far**, add **Title**, **Who made it**, **Date** and **Link**; tick **Remove** to delete.
    - **Your best on Strava**: **Measure** (Distance, Moving time or Elevation gain) and optional **Activity types** (such as `Run, TrailRun`; blank means any). The target uses Site **Distances**: km or miles, minutes for moving time, meters or feet for elevation.
 4. Add **A note about it**. Under **When, order and address**, set **Year** for January 1 to December 31, or clear it and give **Starts on** and **Ends on** (end not before start). **Short name** is the slug. Keep **Show it on your site** ticked.
-5. Click **Save goal**. **Delete this goal** removes it and logged items permanently; untick **Show it on your site** to hide it.
+5. Click **Save goal**. **Delete this goal** removes it and what you logged; the message offers **Undo**. Untick **Show it on your site** to hide it.
 
 What counts: **Posts you pick** counts live picked posts and live posts with its tag published in the dates (drafts and trash do not); related live posts get **Count it** or **No**, and **No** stops asking. **Every post of a kind** counts live posts of those kinds in the dates. **Things you log** counts every logged item. **Your best on Strava** is the best live Strava activity in the dates, narrowed by activity types when given, by distance, moving time or elevation; manual Activity posts have no Strava numbers.
 
-Admin cards show count, target, progress bar, what counted and **Done!** at target (bar stops at 100). Today shows a **Goals** summary. Goals show only in a theme that renders them on the homepage or Now page; the built-in theme does not ([themes.md](themes.md)).
+Admin cards show count, target, progress bar, what counted and **Done!** at target (bar stops at 100). Today shows a **Goals** summary. Everything you do with goals can be undone from the message that says it was done. Goals show only in a theme that renders them on the homepage or Now page; the built-in theme does not ([themes.md](themes.md)).
 
 ## If something goes wrong
 

@@ -76,19 +76,16 @@ priv layer NoFiles: ichor.Files {
     fn serve(_key: str) -> cf.Response { cf.Response.not_found() }
 }
 
-/// What the goals plugin shows, and what Ichor's own goals do, as themes get them.
-priv fn both(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
+/// What a plugin shows, as themes get it, or why there is nothing.
+priv fn shown(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
     let c = provide { NoFiles } { ichor.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
-    let new: str = match p.show(code, c.r.heap, c.site_json()) {
+    match p.show(code, c.r.heap, c.site_json()) {
         .Ok(s) => {
             let v = ichor.from_json(mut c.r.heap, s)
             dtl.json_text(c.r.heap, v)
         }
         .Err(why) => ichor.quoted(why),
     }
-    let all = ichor.goals_begun(mut c)?
-    let old = c.r.heap.list(move all)
-    "{\"new\":$new,\"old\":${dtl.json_text(c.r.heap, old)}}"
 }
 
 /// `{ plugin, make }`, `{ plugin, show }` with the code, `{ plugin, code }` for the inside of a function, or `{ plugin, write }`.
@@ -102,7 +99,7 @@ priv fn does(line: str) -> str needs { ichor.Db } {
             if n > 0 { ichor.Db.batch(all)? }
             return "$n"
         }
-        if (try v.get("show")).ok() is .Some(code) { return both(p, code.as_str() ?? "")? }
+        if (try v.get("show")).ok() is .Some(code) { return shown(p, code.as_str() ?? "")? }
         if (try v.get("code")).ok() is .Some(code) {
             return provide { ichor.Within_plugin(p, dtl.Heap.new()) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
         }

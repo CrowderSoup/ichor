@@ -154,7 +154,7 @@ These descriptions are what MCP consent checkboxes show; a non-MCP page lists on
 | `undelete` | Restore deleted posts | Pair with `delete` so mistakes can be undone. Does nothing else. |
 | `media` | Upload images | For agents that upload or attach images. `create` also allows uploads. |
 | `analytics` | Read visit counts | Only for questions about visits. Read-only; bots excluded by default; ranges clamp at 90 days. |
-| `site` | Edit pages, menus, redirects, goals, and site settings | Only when changing those; also covers projects. Pages and settings go public after confirmation. Broad. |
+| `site` | Edit pages, menus, redirects, projects, site settings, and what your plugins keep, such as goals | Only when changing those; also covers projects. Pages and settings go public after confirmation. Broad. |
 | `moderate` | Approve, reject, spam, or delete comments, and accept or reject webmentions | Only for inbox triage. Changes public comments and may report to Akismet. |
 | `themes` | Edit theme drafts, and publish or activate a theme after a dry run | For theme work. Edits stay in drafts; publishing or activating takes a second confirming call. A theme can run scripts on your site, so with this an app could do anything you can: grant it only to one you trust that far. |
 
@@ -196,7 +196,7 @@ These prompts stay draft-first and tell the agent not to publish. Share the retu
 
 These return a plan, a `confirm_token` and a message starting "Nothing changed yet." on the first call. Call again with the same arguments plus `confirm_token` within 10 minutes. The token is tied to the token, tool, arguments and state the plan saw; if anything changed, get a fresh plan.
 
-`delete_post`, `revert_post`, `upsert_page`, `update_menu`, `update_settings`, `upsert_goal`, `remove_goal_item`, `publish_theme`, `activate_theme`, `revert_theme`, and `upsert_project` when it would make a project public.
+`delete_post`, `revert_post`, `upsert_page`, `update_menu`, `update_settings`, `publish_theme`, `activate_theme`, `revert_theme`, `upsert_goal`, `remove_goal_item`, and `upsert_project` when it would make a project public.
 
 Everything else applies on the first call if you have the scope. That includes `create_post` with `status=published`, `publish_post`, `update_post`, `upsert_redirect`, `add_goal_item`, `discard_theme_draft` (cannot be undone), `moderate`, and uploads. `create_post` makes a draft unless asked otherwise.
 
@@ -318,7 +318,7 @@ Readers can also sign in with their own website on a post page to send you a web
 
 ## Tools
 
-The 41 tools below come from `builtin/tools.json`. `tools/list` returns only the ones your token's scopes unlock; calling a hidden one names the scope it needs. `get_site` has no scope and works for any MCP token. Where two scopes are listed, either one is enough. **(two steps)** means the tool is described under [Two-step confirmations](#two-step-confirmations).
+The 37 tools below come from `builtin/tools.json`, and four more from the Goals plugin while it is on (`plugins/goals/tools.json`). `tools/list` returns only the ones your token's scopes unlock; calling a hidden one names the scope it needs. `get_site` has no scope and works for any MCP token. Where two scopes are listed, either one is enough. **(two steps)** means the tool is described under [Two-step confirmations](#two-step-confirmations).
 
 ### Start here
 

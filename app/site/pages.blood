@@ -63,7 +63,7 @@ pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
 pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("core/index.html")?
     let visible = visible_kinds(c)
-    c.set_empty(["recent_posts", "lately", "release_radar", "project_cards", "goals"])
+    c.set_empty(["recent_posts", "lately", "release_radar", "project_cards"])
     c.set_none(["home_page", "on_foot", "project_totals"])
     c.r.set("articles_this_year", dtl.Value.Int(0))
     if visible.contains("article") {
@@ -100,7 +100,7 @@ pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
         let month = on_foot(mut c)?
         c.r.set("on_foot", month)
     }
-    if c.loaded.uses("goals") { goals(mut c)? }
+    plugins_shown(mut c, true)?
     if true_at(c.r.heap, c.settings, "home_page_id") && c.loaded.uses("home_page") {
         let found = page_where(mut c, "g.id = (SELECT home_page_id FROM site)", [])?
         c.r.set("home_page", found)
@@ -347,8 +347,8 @@ pub fn theme_page(mut c: Ctx, name: str) -> cf.Response needs { Files, Db } fail
     c.prepare(template)?
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
     page_context(mut c, it, if name == "now" { "Now" } else { "About" }, "/$name/")
-    c.set_empty(["start_here", "project_cards", "goals"])
-    if name == "now" && c.loaded.uses("goals") { goals(mut c)? }
+    c.set_empty(["start_here", "project_cards"])
+    plugins_shown(mut c, name == "now")?
     if name == "about" && c.loaded.uses("project_cards") {
         let cards = public_cards(mut c)?
         set_cards(mut c, "project_cards", cards)

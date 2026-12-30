@@ -27,7 +27,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Themes: `packages/dtl` is Django's template language. A theme has a draft and a published
   revision; drafts have preview links, publishing is one pointer change, and any revision can come
   back. The built-in theme takes over when a stored one can't be read.
-- MCP at `/mcp`: 41 tools, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
+- MCP at `/mcp`: 37 tools and those of plugins, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
   and themes, with its three prompts and guides. What everyone sees at once takes two calls: a plan with a token, then
   the change. A token can use sixty tools a minute (`MCP_RATE_LIMIT`), and what agents did is kept for 90 days without its secrets.
 - Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
@@ -36,6 +36,8 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   reactions. What a like or a reply is about is asked for once, in the background, and kept.
 - Signing in at `/admin/login/` with the owner's key. IndieAuth gives apps and MCP clients their
   tokens, and visitors can sign in with their own site.
+- Plugins, in JavaScript: tables, pages in the admin, tools for agents, and something for themes to show, without ever running
+  while a visitor waits (`docs/design/plugins.md`). Goals is one, and so is what reads Bluesky, Mastodon and your other sites.
 - Micropub, with uploads. Every change to a post keeps what was there before.
 - Webmentions, both ways. **Sending is off** until it is turned on under Connections.
 - Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set `GITHUB_WEBHOOK_SECRET`, or
@@ -56,7 +58,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   come from Cloudflare. No other site is asked anything about a visitor.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
-  redirects, themes (with zips in and out), projects, goals, connections, and the writer,
+  redirects, themes (with zips in and out), projects, connections, and the writer,
   which shows text, pictures and tables as they will be, and saves drafts while you type. Every change to a post can be undone from its history. GPX tracks
   lose their ends before they are saved. Uploads that could run a script, such as SVG and HTML, are refused;
   a project's logo can be an SVG, and is served so that nothing in it runs.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write app/builtin.blood: the built-in theme, the site's own templates and static files, and what
-the MCP server says about them, the connectors and plugins, and the version. Run it after changing anything in builtin/, connectors/ or plugins/, or the version in package.json.
+the MCP server says about them, the plugins, and the version. Run it after changing anything in builtin/ or plugins/, or the version in package.json.
 
 A Worker has no disk, and these must work when storage doesn't, so they are part of the module.
 """
@@ -36,6 +36,8 @@ out += lookup("theme_file", "A file of the built-in theme.", theme)
 out += lookup("site_template", "One of the site's own templates, which every theme can include or replace.", files(SOURCE / "site"))
 version = lambda m: f"/static/{m[1]}?v={hashlib.sha256((SOURCE / 'static' / m[1]).read_bytes()).hexdigest()[:10]}"
 admin = {p: re.sub(r"\{% admin_static '([^']+)' %\}", version, t) for p, t in files(SOURCE / "admin").items()}
+# A plugin has its own icon for the menu.
+admin |= {f"icons/{p.parent.name}.svg": p.read_text() for p in sorted((ROOT / "plugins").glob("*/icon.svg"))}
 out += lookup("admin_template", "A template under site_admin/, which no theme can replace.", admin)
 out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
 icons = {p.relative_to(SOURCE / "static").as_posix(): base64.b64encode(p.read_bytes()).decode() for p in sorted((SOURCE / "static").rglob("*.png"))}
@@ -46,12 +48,14 @@ for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "T
     data = json.loads((SOURCE / f"{name}.json").read_text())
     out += f"/// {doc}\npub fn {name}() -> str {{ {literal(json.dumps(data, ensure_ascii=False))} }}\n\n"
 code = lambda folder: {p: json.dumps(json.loads(t)) if p.endswith(".json") else t for p, t in files(ROOT / folder).items()}
-connectors = code("connectors")
-plugins = code("plugins")
-out += lookup("connector_file", "A file of a connector that comes with Ichor, such as bluesky/connector.js.", connectors)
-out += f"/// The names of the connectors that come with Ichor.\npub fn connectors() -> Vec<str> {{ [{', '.join(literal(p.split('/')[0]) for p in connectors if p.endswith('/connector.json'))}] }}\n\n"
+plugins = {p: t for p, t in code("plugins").items() if not p.endswith(".svg")}
 out += lookup("plugin_file", "A file of a plugin that comes with Ichor, such as goals/plugin.json.", plugins)
-out += f"/// The names of the plugins that come with Ichor.\npub fn plugins() -> Vec<str> {{ [{', '.join(literal(p.split('/')[0]) for p in plugins if p.endswith('/plugin.json'))}] }}\n\n"
+# One that says how to connect brings in what is on another site.
+names = [p.split("/")[0] for p in plugins if p.endswith("/plugin.json")]
+connectors = [n for n in names if "connect" in json.loads(plugins[f"{n}/plugin.json"])]
+listed = lambda some: ", ".join(literal(n) for n in some)
+out += f"/// The plugins that bring in what is on other sites.\npub fn connectors() -> Vec<str> {{ [{listed(connectors)}] }}\n\n"
+out += f"/// The other plugins, which can be turned on and off.\npub fn plugins() -> Vec<str> {{ [{listed(n for n in names if n not in connectors)}] }}\n\n"
 out += f"/// The version of Ichor, from package.json.\npub fn version() -> str {{ {literal(json.loads((ROOT / 'package.json').read_text())['version'])} }}\n"
 (ROOT / "app/builtin.blood").write_text(out)
 print(f"app/builtin.blood: {len(out)} bytes, {len(theme)} theme files")

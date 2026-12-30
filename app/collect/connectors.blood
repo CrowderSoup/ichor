@@ -1,11 +1,11 @@
-/// Connectors: what reads a service is JavaScript in connectors/, and says what is there in plain terms. Here that
+/// Connectors: what reads a service is a plugin, JavaScript in plugins/, and says what is there in plain terms. Here that
 /// becomes posts and reactions. Nothing in it is trusted to be Markdown or an address. docs/design/connectors.md has
 /// the shapes.
 namespace ichor
 
 const MOST_ARTICLE: u64 = 200000
 
-/// What a connector says about itself, in its connector.json.
+/// What a connector says about itself, in its plugin.json.
 pub struct Connector {
     name: str
     label: str
@@ -33,10 +33,11 @@ pub struct Connector {
 }
 
 pub fn connector(name: str) -> Option<Connector> {
-    let .Some(about) = ichor.builtin.connector_file("$name/connector.json") else { return .None }
+    let .Some(about) = ichor.builtin.plugin_file("$name/plugin.json") else { return .None }
     let h = dtl.Heap.new()
     let d = from_json(mut h, about)
     let connect = dict_at(h, d, "connect")
+    if !(connect is .Dict(_)) { return .None }
     let hosts: Vec<str> = []
     for x in list_at(h, d, "hosts") { hosts.push(h.str_of(x)) }
     .Some(Connector { name: name.clone(), label: text_at(h, d, "label"), hosts, asks: text_at(h, connect, "ask"), example: text_at(h, connect, "example"), batch: number_at(h, d, "check").to_u64()
@@ -87,7 +88,7 @@ priv fn Connector.read(c: Connector, url: str, accept: str) -> (script.Answer, s
 
 /// What a function of a connector returns.
 pub fn Connector.call(c: Connector, mut h: dtl.Heap, function: str, given: str) -> Result<dtl.Value, Trouble> needs { cf.Fetch } {
-    let code = ichor.builtin.connector_file("${c.name}/connector.js") ?? ""
+    let code = ichor.builtin.plugin_file("${c.name}/plugin.js") ?? ""
     match provide { Within(c) } { script.call(c.label, code, function, given) } {
         .Failed { why, again, missing } => .Err(Trouble { why: "The ${c.label} connector stopped. ${one_line(why, 200)}", again, missing }),
         .Ok(answer) => {

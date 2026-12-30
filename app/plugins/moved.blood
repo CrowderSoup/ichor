@@ -1,0 +1,29 @@
+/// What was a part of Ichor itself before it was a plugin. Its data moves over once, when the plugin is first looked at. The old
+/// tables stay for one release, so that going back is possible, and then this file goes with them.
+namespace ichor
+
+/// Whether a plugin starts as on, because the site had it before.
+priv fn was_used(name: str) -> bool needs { Db } fails { cf.BindingError } {
+    if name != "goals" { return false }
+    Db.query("SELECT EXISTS (SELECT 1 FROM goals) OR COALESCE(json_extract(admin_sections, '$$.goals'), 0) AS used FROM site", [])?[0].int("used") == 1
+}
+
+/// Puts what there was into the plugin's tables.
+priv fn moved_in(name: str) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
+    if name != "goals" { return out }
+    for sql in [
+        // An earlier copy, from when the plugin was only being tried.
+        "DELETE FROM \"plugin_undo\" WHERE plugin = 'goals'",
+        "DELETE FROM \"plugin_goals_goals\"",
+        """
+        INSERT INTO "plugin_goals_goals" (id, title, slug, note, mode, target, unit, year, starts, ends, tag, options, place, active)
+        SELECT id, title, slug, note, mode, target, unit, year, starts_on, ends_on, COALESCE((SELECT tag FROM tags WHERE id = tag_id), ''),
+          json_object('kinds', json(kinds), 'metric', metric, 'sports', json(activity_types)), sort_order, is_active FROM goals
+        """,
+        "INSERT INTO \"plugin_goals_items\" (id, goal, title, creator, day, url) SELECT id, goal_id, title, creator, date, url FROM goal_items",
+        // One that was picked counts, whatever else was said about it.
+        "INSERT INTO \"plugin_goals_picks\" (goal, post, counts) SELECT goal_id, post_id, MIN(declined) = 0 FROM goal_posts GROUP BY goal_id, post_id",
+    ] { out.push(cf.Statement { sql: sql.clone() }) }
+    out
+}

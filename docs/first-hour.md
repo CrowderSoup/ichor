@@ -13,7 +13,7 @@ This takes you from an empty Ichor site to one that looks like yours: your name,
 1. Open `https://<your-domain>/admin/` (or `http://localhost:8787/admin/`).
 2. **You, not your agent:** Type your key in `Owner key` and select `Sign in`.
 
-You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, `Content`, `Numbers`, `Connections` and `Site`. `Projects` and `Goals` stay hidden until something uses them or you turn them on under `Site` > `Advanced`.
+You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, `Content`, `Numbers`, `Connections` and `Site`. `Projects` stays hidden until something uses it, and `Goals` until you turn it on, under `Site` > `Advanced`.
 
 ## Set your time zone
 

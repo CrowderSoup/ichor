@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Check the pages that the goals plugin has in the admin, which are drawn from what it says. Next to Ichor's own for as long as
-those are there.
+"""Check the goals plugin on a site: its pages in the admin, which are drawn from what it says, its tools, and that off is off.
 
     npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_goals.py [http://localhost:8787]
@@ -9,11 +8,13 @@ import hashlib
 import html
 import json
 import re
+from pathlib import Path
 
-from checks import check, cron, db, done, http_, one, until
+from checks import check, db, done, http_, one, plugins_ready, until
 
+PLUGIN_JSON = Path(__file__).parent.parent / "plugins/goals/plugin.json"
 SAME = {"Sec-Fetch-Site": "same-origin"}
-AT = "/admin/plugins/goals/"
+AT = "/admin/goals/"
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]["Set-Cookie"].split(";")[0]}
 rows = lambda sql, *args: [tuple(r) for r in db.execute(sql, args)]
 
@@ -61,38 +62,21 @@ def undo(answer):
     return do(answer["undo"]["fields"], at=answer["undo"]["url"])
 
 
-check("before it is set up, it says so", "still being set up" in get(AT) or one("SELECT 1 FROM plugins"))
 db.execute("INSERT INTO goals (title, slug, mode, target, starts_on, ends_on) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30')")
 db.execute("INSERT INTO goals (title, slug, mode, target, unit, year) VALUES ('Forty hikes', 'forty-hikes', 'linked_posts', 40, 'hikes', strftime('%Y', 'now'))")
 for n, (title, when) in enumerate((("Solstice hike", "+0 days"), ("Hike to nowhere", "-1 hours"), ("Soup today", "+0 days"), ("Old hike", "-60 days"))):
     db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES (?, ?, 'article', 'x', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds', ?))", (title, f"hike-{n}", when))
-cron()
-until("the plugin is ready", "SELECT version != '' AS ready, shown != '{}' AS shown FROM plugins WHERE name = 'goals'", want={"ready": 1, "shown": 1})
+plugins_ready()
+until("the plugin is ready", "SELECT is_on, shown != '{}' AS shown FROM plugins WHERE name = 'goals'", want={"is_on": 1, "shown": 1})
 
 
-# --- The same as Ichor's own list
-def cards(body):
-    """The cards of a list as what is said on them, and where it leads."""
-    out = []
-    for card in re.findall(r'<section class="wb-card" id="[^"]*">(.*?)</section>', body, re.S):
-        card = re.sub(r"/admin/(plugins/)?goals/", "GOALS/", card)
-        links = re.findall(r'<a [^>]*href="([^"]*)"', card)
-        parts = [" ".join(x.split()) for x in re.sub(r"<[^>]*>", "\n", card).split("\n") if x.strip()]
-        out.append((sorted(" ".join(parts).replace(" ·", "").split()), links, re.findall(r'aria-valuenow="[^"]*"', card)))
-    return out
+# --- The list
+body = get(AT)
+check("the goals of this year are there", "Run a half" in body and "Last year" not in body and "Last year" in get(AT + "?year=2025") and "not on your site" in body)
+check("a goal between two dates can be found by its years", all("Long walk" in get(AT + f"?year={y}") for y in (2022, 2023)) and "Long walk" not in body)
+check("it is in the menu, and on Today", f'href="{AT}"' in body and "<h2>Goals</h2>" in get("/admin/") and "7 / 25 books" in get("/admin/"))
 
-
-for query in ("", "?year=2025", "?year=2022", "?year=1999", "?year=x"):
-    old, new = get("/admin/goals/" + query), get(AT + query)
-    check(f"the list {query} says the same", cards(old) == cards(new) and cards(old), "\n".join(f"{a}\n{b}" for a, b in zip(cards(old), cards(new)) if a != b))
-    years = lambda body: re.findall(r'href="(?:/admin/plugins/goals/)?(\?year=\d+)"( aria-current="page")?', body)
-    check("and has the same years", years(old) == years(new) and years(old), (years(old), years(new)))
-    head = lambda body: re.sub(r"<[^>]*>", " ", body[body.index("<header class=\"wb-head"):body.index("</header>")]).split()
-    check("and head", head(old) == head(new), (head(old), head(new)))
-today = lambda body: re.search(r"<h2>Goals</h2>.*?</section>", body, re.S)[0].replace("/plugins/", "/")
-check("so does its card on Today", re.sub(r"\s+", "", today(get("/admin/"))) == re.sub(r"\s+", "", today(get("/admin/?try=goals").split("<h2>Goals</h2>", 1)[1].join(["<h2>Goals</h2>", ""]).split("</section>", 1)[1])))
-
-# --- The same as Ichor's own tools
+# --- The tools. check_agent.py has more
 ALL = "read site"
 for scopes in (ALL, "read"):
     raw = "goals-" + scopes
@@ -106,55 +90,42 @@ def rpc(at, method, params, scopes=ALL):
     return json.loads(answer)
 
 
-OWN, PLUGIN = "/mcp", "/mcp?try=goals"
-by_name = lambda at, scopes: {t["name"]: t for t in rpc(at, "tools/list", {}, scopes)["result"]["tools"]}
-for scopes in (ALL, "read"):
-    check(f"the same tools for {scopes}", by_name(OWN, scopes) == by_name(PLUGIN, scopes) and "list_goals" in by_name(OWN, scopes))
+MCP = "/mcp"
+names = lambda scopes: {t["name"] for t in rpc(MCP, "tools/list", {}, scopes)["result"]["tools"]}
+TOOLS = {"list_goals", "upsert_goal", "add_goal_item", "remove_goal_item"}
+check("its tools are there, as far as a token may", TOOLS <= names(ALL) and names("read") & TOOLS == {"list_goals"})
 
 
-def both(name, scopes=ALL, /, **args):
-    """What both say, which is the same. A plan is confirmed, and then it is what came of that."""
-    said = [rpc(at, "tools/call", {"name": name, "arguments": args}, scopes)["result"] for at in (OWN, PLUGIN)]
-    results = [r.get("structuredContent") or r["content"][0]["text"] for r in said]
-    tokens = [r.pop("confirm_token", None) if isinstance(r, dict) else None for r in results]
-    check(f"{name} {args} says the same", results[0] == results[1] and bool(tokens[0]) == bool(tokens[1]), "\n".join(json.dumps(r) for r in results))
-    if not tokens[0]:
-        return results[0]
-    for at in (OWN, PLUGIN):
-        check("it needs its own token", rpc(at, "tools/call", {"name": name, "arguments": {**args, "confirm_token": "x"}}, scopes)["result"]["isError"])
-    done = [rpc(at, "tools/call", {"name": name, "arguments": {**args, "confirm_token": token}}, scopes)["result"] for at, token in zip((OWN, PLUGIN), tokens)]
-    done = [r.get("structuredContent") or r["content"][0]["text"] for r in done]
-    check(f"{name} {args} does the same", done[0] == done[1] and isinstance(done[0], dict), "\n".join(json.dumps(r) for r in done))
-    return done[0]
+def tool(name, /, **args):
+    """What it gives, or the text of its refusal. A plan is confirmed."""
+    answer = rpc(MCP, "tools/call", {"name": name, "arguments": args})["result"]
+    given = answer.get("structuredContent") or answer["content"][0]["text"]
+    if isinstance(given, dict) and "confirm_token" in given:
+        return given["plan"], tool(name, **args, confirm_token=given["confirm_token"])
+    return given
 
 
-check("all goals", len(both("list_goals", include_inactive=True)["goals"]) > len(both("list_goals")["goals"]) > 3)
-both("list_goals", "read")
-both("upsert_goal", "read", slug="x")
 draft = "draft-for-goals"
 db.execute("INSERT INTO posts (title, slug, kind, content) VALUES ('Draft', ?, 'note', 'x')", (draft,))
-live = [r[0] for r in rows("SELECT slug FROM posts WHERE deleted = 0 AND went_live_at IS NOT NULL ORDER BY id LIMIT 3")]
-for args in (
-    {"slug": "soups"}, {"slug": "soups", "title": "Soups"}, {"slug": "soups", "title": "Soups\r\n", "mode": "items", "target": 12, "unit": "soups", "year": 2026, "note": "a\r\nb"}, {"slug": "soups", "target": 12}, {"slug": "soups"},
-    {"slug": "soups", "target": 20.5, "starts_on": "2026-01-01", "ends_on": "2026-06-30"}, {"slug": "soups", "ends_on": "2026-07-30"}, {"slug": "soups", "ends_on": "2025-07-30"}, {"slug": "soups", "ends_on": "soon"}, {"slug": "soups", "year": 2026, "ends_on": "2026-01-01"},
-    {"slug": "soups", "year": 26}, {"slug": "soups", "target": 0}, {"slug": "soups", "target": "x"}, {"slug": "soups", "title": "x" * 256}, {"slug": "soups", "unit": "x" * 33}, {"slug": "soups", "order": -3, "is_active": False}, {"slug": "so ups", "title": "x", "mode": "items", "target": 1},
-    {"slug": "chosen", "title": "Picked", "mode": "linked_posts", "target": 2, "tag": "Slow Food", "posts": [live[1], f"https://example.com/blog/post/{live[0]}/", draft]}, {"slug": "chosen", "posts": [live[0], live[1], draft]}, {"slug": "chosen", "posts": [live[2]], "tag": None}, {"slug": "chosen", "posts": []}, {"slug": "chosen", "posts": ["none"]},
-    {"slug": "far", "title": "Far", "mode": "strava_best", "metric": "distance", "activity_types": ["run", "TrailRun"], "target": 26.2}, {"slug": "far", "target": 26.2}, {"slug": "far", "title": "Farther"}, {"slug": "far", "metric": "elevation"}, {"slug": "far", "metric": "elevation", "target": 1500}, {"slug": "far", "metric": "moving_time", "target": 90},
-    {"slug": "far", "activity_types": ["Naps"]}, {"slug": "far", "activity_types": []}, {"slug": "far", "mode": "items"}, {"slug": "far", "mode": "post_kinds", "kinds": ["article", "note"], "target": 7}, {"slug": "far", "kinds": []}, {"slug": "far", "kinds": ["poem"]}, {"slug": "k", "title": "k", "mode": "strava_best", "target": 1},
-):
-    both("upsert_goal", **args)
-    both("list_goals", include_inactive=True)
-for args in ({"goal": "soups", "title": ' "Pho" ', "creator": "Me", "date": "2026-02-03"}, {"goal": "soups", "title": "Ramen", "url": "https://example.com/r"}, {"goal": "far", "title": "x"}, {"goal": "none", "title": "x"}, {"goal": 'n"o', "title": "x"}, {"goal": "soups", "title": " "}, {"goal": "soups", "title": "é" * 513},
-             {"goal": "soups", "title": "é" * 512}, {"goal": "soups", "title": "x", "creator": "x" * 256}, {"goal": "soups", "title": "x", "date": "then"}, {"goal": "soups", "title": "x", "url": "ftp://x"}):
-    both("add_goal_item", **args)
-item = next(g for g in both("list_goals", include_inactive=True)["goals"] if g["slug"] == "soups")["items"][0]["id"]
-for args in ({"goal": "soups", "item_id": item}, {"goal": "soups", "item_id": item}, {"goal": "far", "item_id": item}, {"goal": "none", "item_id": 1}):
-    both("remove_goal_item", **args)
-both("list_goals", include_inactive=True)
+live = [r[0] for r in rows("SELECT slug FROM posts WHERE deleted = 0 AND went_live_at IS NOT NULL ORDER BY id LIMIT 2")]
+plan, made = tool("upsert_goal", slug="chosen", title="Chosen", mode="linked_posts", target=2, tag="Slow Food", posts=[live[1], f"https://example.com/blog/post/{live[0]}/", draft])
+check("a draft can be picked, and counts once it is out", plan["after"]["posts"] == sorted([*live, draft]) and made["goal"]["items_total"] == 2, (plan, made))
+check("the order of posts is no change", "Nothing would change" in tool("upsert_goal", slug="chosen", posts=[draft, *live])["message"])
+plan, made = tool("upsert_goal", slug="chosen", posts=[live[0]], tag=None)
+check("fewer posts and no tag", plan["changed"] == ["tag", "posts"] and plan["after"]["tag"] is None and made["goal"]["items_total"] == 1, plan)
+for args, why in (({"slug": "so ups", "title": "x", "mode": "items", "target": 1}, "slug: Use only letters"), ({"slug": "chosen", "title": "x" * 256}, "title: Use at most 255"), ({"slug": "chosen", "ends_on": "soon"}, "ends_on: Enter a valid date"), ({"slug": "chosen", "mode": "strava_best"}, "Pass target too"),
+                  ({"slug": "chosen", "mode": "strava_best", "metric": "distance", "target": 5, "activity_types": ["Jog"]}, "activity_types: Jog isn't"), ({"slug": "chosen", "year": 26}, "year: Enter a four-digit")):
+    check(f"{args}: {why}", why in (said := tool("upsert_goal", **args)), said)
+tool("upsert_goal", slug="soups", title="Soups\r\n", mode="items", target=20.5, year=2026, note="a\r\nb", order=-3, is_active=False)
+check("words are cleaned", (goal("soups")["title"], goal("soups")["note"], goal("soups")["place"], goal("soups")["active"]) == ("Soups", "a\nb", -3, 0), goal("soups"))
+added = tool("add_goal_item", goal="soups", title=" Pho & 'co' ")
+check("a title is kept as it is", added["message"].startswith("Added \"Pho & 'co'\" to Soups (item ") and added["goal"]["items"][0]["title"] == "Pho & 'co'", added)
+for args, why in (({"title": " "}, "must not be empty"), ({"title": "é" * 513}, "at most 512"), ({"title": "x", "creator": "x" * 256}, "at most 255"), ({"title": "x", "url": "ftp://x"}, "valid URL")):
+    check(f"{why}", why in (said := tool("add_goal_item", goal="soups", **args)), said)
 # A plan is only good for what it saw.
-plan = rpc(PLUGIN, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30}})["result"]["structuredContent"]
+plan = rpc(MCP, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30}})["result"]["structuredContent"]
 db.execute("UPDATE plugin_goals_goals SET note = 'other', revision = revision + 1 WHERE slug = 'soups'")
-late = rpc(PLUGIN, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30, "confirm_token": plan["confirm_token"]}})["result"]
+late = rpc(MCP, "tools/call", {"name": "upsert_goal", "arguments": {"slug": "soups", "target": 30, "confirm_token": plan["confirm_token"]}})["result"]
 check("not when it changed since", late["isError"] and "fresh plan" in late["content"][0]["text"] and one("SELECT target FROM plugin_goals_goals WHERE slug = 'soups'")["target"] == 20.5, late)
 check("and the log has what it said", one("SELECT tool, status FROM agent_log ORDER BY id DESC LIMIT 1") == {"tool": "upsert_goal", "status": "tool_error"})
 
@@ -268,8 +239,33 @@ check("and only the owner looks", http_(AT, headers=SAME)[0] == 302)
 for path in ("9999/", "0/", "new/x/", "x/", "1.5/", "../goals/"):
     if path != "../goals/":
         get(AT + path, 404)
-get("/admin/plugins/none/", 404)
+get("/admin/bluesky/", 404)
 check("an address says nothing on the page", "<script>alert" not in http_(AT + "?year=%3Cscript%3Ealert(1)%3C/script%3E", headers=owner)[1])
 check("a page to go back to stays inside", do({**log, "title": "", "_page": "//evil.example/"}, 302, accept="text/html")["Location"] == AT)
+# --- Off is off
+public = lambda: get("/", who={})
+seen = json.loads(one("SELECT shown FROM plugins WHERE name = 'goals'")["shown"])
+check("it says what it shows", len(seen["goals"]) > 3)
+kept = [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")]
+said = do({"section": "goals", "on": "0"}, at="/admin/site/sections/")
+check("it goes, and says that nothing is lost", "Goals is off" in said["text"], said)
+check("it isn't in the menu or on Today", f'href="{AT}"' not in get("/admin/") and "<h2>Goals</h2>" not in get("/admin/"))
+get(AT, 404)
+do(log, 404)
+check("agents don't have it", not TOOLS & names(ALL) and "Unknown tool" in rpc(MCP, "tools/call", {"name": "list_goals", "arguments": {}})["error"]["message"])
+changes = "UPDATE posts SET kind = 'article' WHERE id = 1"
+db.execute("UPDATE plugins SET shown_day = 'never'")
+db.execute(changes)
+plugins_ready()
+plugins_ready()
+check("it doesn't run", one("SELECT shown_day FROM plugins WHERE name = 'goals'")["shown_day"] == "never")
+do({"section": "goals", "on": "1"}, at="/admin/site/sections/")
+check("and all of it comes back at once", [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")] == kept and "<h2>Goals</h2>" in get("/admin/") and TOOLS <= names(ALL) and one("SELECT shown_day FROM plugins")["shown_day"] != "never")
+db.execute("UPDATE goals SET title = 'Old'")
+db.execute("UPDATE plugins SET version = '0.0.1'")
+check("with another version it waits for its tables", "still being set up" in get(AT) and "still being set up" in do(log, 400)["text"] and "still being set up" in tool("list_goals"))
+plugins_ready()
+until("then it works", "SELECT version FROM plugins", want={"version": json.load(open(PLUGIN_JSON))["version"]})
+check("what there was before moves over only once", [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")] == kept and not rows("SELECT 1 FROM plugin_goals_goals WHERE title = 'Old'"))
 check("it all went well", one("SELECT * FROM collector_states WHERE name = 'plugin-goals'") is None)
 done()

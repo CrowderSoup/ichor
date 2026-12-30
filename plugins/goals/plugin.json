@@ -1,9 +1,9 @@
 {
   "api": 1,
-  "version": "0.4.0",
+  "version": "1.0.0",
   "name": "goals",
   "label": "Goals",
-  "about": "Track what you want to get done this year.",
+  "about": "Track what you want to get done this year, such as books read or pictures posted. Some goals count themselves from your posts.",
   "reads": ["posts"],
   "shows": ["goals"],
   "today": true,

@@ -5,20 +5,23 @@
 /// Its `tool` says what changes, or answers. Its `done` answers once that is saved.
 namespace ichor
 
-/// Every tool there is, as JSON. A plugin's comes in the place of one of Ichor's with the same name, and says whose it is.
-pub fn all_tools(tried: str) -> str {
+/// Ichor's tools and those of these plugins, as JSON. A plugin's says whose it is.
+pub fn all_tools(plugins: Vec<str>) -> str {
     let all = ichor.builtin.tools()
-    for name in ichor.builtin.plugins() {
-        if !is_in_use(name, tried) { continue }
+    for name in plugins {
         let .Some(own) = ichor.builtin.plugin_file("$name/tools.json") else { continue }
         let h = dtl.Heap.new()
         let theirs = from_json(mut h, own)
         let names: Vec<str> = []
-        for i in 0..h.list_len(theirs) { names.push(text_at(h, h.at(theirs, i), "name")) }
         let out: Vec<str> = []
-        let ours = from_json(mut h, all)
-        for i in 0..h.list_len(ours) { if !names.contains(text_at(h, h.at(ours, i), "name")) { out.push(dtl.json_text(h, h.at(ours, i))) } }
+        let before = from_json(mut h, all)
+        for i in 0..h.list_len(before) {
+            names.push(text_at(h, h.at(before, i), "name"))
+            out.push(dtl.json_text(h, h.at(before, i)))
+        }
         for i in 0..h.list_len(theirs) {
+            // It can't stand in for one that is there already.
+            if names.contains(text_at(h, h.at(theirs, i), "name")) { continue }
             set_text(mut h, h.at(theirs, i), "plugin", name.clone())
             out.push(dtl.json_text(h, h.at(theirs, i)))
         }
@@ -32,7 +35,8 @@ pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs {
     let name = text_at(who.h, tool, "name")
     let plugin = text_at(who.h, tool, "plugin")
     let code = ichor.builtin.plugin_file("$plugin/plugin.js") ?? ""
-    let p = read_plugin(ichor.builtin.plugin_file("$plugin/plugin.json") ?? "") catch { BadAsk { why } => fail Refused { message: why } }
+    let .Some(p) = own_plugin(plugin) else { fail Refused { message: "$name isn't available on this site." } }
+    if !has_its_tables(p)? { fail Refused { message: NOT_READY } }
     let c = open_site(req)?
     let given = Obj.new()
     given.raw("site", c.site_json())
@@ -86,9 +90,9 @@ priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.B
         if posts.contains(key) {
             let words: Vec<str> = []
             for x in who.items(key) { words.push(who.h.str_of(x)) }
-            let f = Filled { values: [("posts_text", std.text.join(words, "\n"))] }
-            o.raw(key, array(posts_named(mut f)?))
-            if f.problems.len() > 0 { fail Refused { message: "$key: ${f.problems[0].1}" } }
+            let found = posts_named(words)?
+            if found.problem.len() > 0 { fail Refused { message: "$key: ${found.problem}" } }
+            o.raw(key, array(found.ids))
         } else { o.raw(key, dtl.json_text(who.h, who.h.get(who.args, key) ?? dtl.Value.None)) }
     }
     o.done()

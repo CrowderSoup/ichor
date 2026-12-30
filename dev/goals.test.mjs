@@ -1,17 +1,16 @@
-// The goals plugin says the same as the goals in app/site/goals.blood, until it takes over from them.
-//
-// ICHOR_EXPORT=ichor.sql node --test dev/goals.test.mjs   also compares them on a real site, exported with `wrangler d1 export`.
+// What the goals plugin shows. goals.expected.json is what Ichor said of the same goals when they were a part of it: for each day
+// the goals with their id, summary, percent, how many things count, and a hash of all that themes get.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { restorable } from "../tools/restorable.mjs";
 import { goals, site } from "./plugin_site.mjs";
 
 const root = join(import.meta.dirname, "..");
 const code = readFileSync(join(root, "plugins/goals/plugin.js"), "utf8");
-const copying = readFileSync(join(root, "app/plugins/plugins.blood"), "utf8").split("fn copied_goals()")[1];
+const copying = readFileSync(join(root, "app/plugins/moved.blood"), "utf8").split("fn moved_in(")[1];
 /** The statements that put the site's goals into the plugin's tables, as Ichor has them. */
 const copy = [...copying.matchAll(/"""([\s\S]*?)"""|^ {8}"((?:DELETE|INSERT).*)",$/gm)].map((m) => m[1] ?? m[2].replaceAll('\\"', '"'));
 
@@ -29,14 +28,7 @@ function dice(seed) {
 	return { upto, one: (list) => list[upto(list.length)], some: (list) => list.filter(() => next() < 0.4), chance: (p) => next() < p };
 }
 
-/** What both say, without what only Ichor's own had by accident and no theme was told of. */
-async function both(at) {
-	const said = await at.does({ plugin: goals, show: code });
-	assert.equal(typeof said, "object", said);
-	assert.equal(typeof said.new, "object", said.new);
-	for (const { goal } of said.old) for (const name of ["tag_id", "kinds", "activity_types"]) delete goal[name];
-	return said;
-}
+const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
 
 const day = (n) => new Date(Date.UTC(2024, 0, 1 + n)).toISOString().slice(0, 10);
 const moment = (d) => `${day(d.upto(1100))}T${d.one(["00:00:00.000", "05:59:59.999", "06:00:00.000", "07:00:00.000", "12:34:56.789", "23:59:59.999"])}+00:00`;
@@ -67,43 +59,22 @@ function fill(db, d) {
 	}
 }
 
-test("both say the same of any goals, on any day", async () => {
-	assert.equal(copy.length, 4);
-	const seen = { goals: 0, items: 0, modes: new Set() };
-	for (let seed = 1; seed <= 60; seed++) {
-		const d = dice(seed * 7919);
+test("it says what Ichor did of any goals, on any day", async () => {
+	assert.equal(copy.length, 5);
+	const expected = JSON.parse(readFileSync(join(root, "dev/goals.expected.json"), "utf8"));
+	assert.equal(Object.keys(expected).length, 60);
+	for (const [seed, days] of Object.entries(expected)) {
 		const at = site(empty());
-		fill(at.db, d);
+		fill(at.db, dice(seed * 7919));
 		await at.make();
 		for (const sql of copy) at.db.exec(sql);
-		for (let i = 0; i < 4; i++) {
-			at.now = `${day(d.upto(1100))}T${d.one(["00:00:00.000", "06:30:00.000", "18:14:59.000", "23:59:59.999"])}+00:00`;
-			const said = await both(at);
-			assert.deepEqual(said.new.goals, said.old, `seed ${seed}, ${at.now}`);
-			for (const { goal, items } of said.old) {
-				seen.goals++;
-				seen.items = Math.max(seen.items, items.length);
-				seen.modes.add(goal.mode);
-			}
+		for (const [now, said] of Object.entries(days)) {
+			at.now = now;
+			const { goals: shown } = await at.does({ plugin: goals, show: code });
+			assert.deepEqual(shown.map((g) => [g.goal.id, g.summary, g.raw_percent, g.items.length, createHash("sha256").update(JSON.stringify(sorted(g))).digest("hex").slice(0, 12)]), said, `seed ${seed}, ${now}`);
 		}
 		at.stop();
 	}
-	assert(seen.goals > 300 && seen.items > 500 && seen.modes.size === 4, JSON.stringify([seen.goals, seen.items, ...seen.modes]));
-});
-
-test("both say the same of a real site", { skip: !process.env.ICHOR_EXPORT }, async (t) => {
-	const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
-	db.exec(`BEGIN; ${restorable(readFileSync(process.env.ICHOR_EXPORT, "utf8"))}\nCOMMIT;`);
-	const at = site(db);
-	await at.make();
-	for (const sql of copy) db.exec(sql);
-	for (let n = 0; n < 800; n += 9) {
-		at.now = `${new Date(Date.UTC(2025, 6, 1 + n)).toISOString().slice(0, 10)}T06:30:00.000+00:00`;
-		const said = await both(at);
-		assert.deepEqual(said.new.goals, said.old, at.now);
-		if (n % 90 === 0) t.diagnostic(`${at.now.slice(0, 10)}: ${said.old.map((g) => `${g.goal.title}: ${g.summary}`).join(", ")}`);
-	}
-	at.stop();
 });
 
 test("a plugin only sees what everyone does, and only gives what a page can have", async () => {
@@ -130,6 +101,6 @@ test("a plugin only sees what everyone does, and only gives what a page can have
 		["'x'", /has to be an object/],
 		["missing('Nothing')", /^Nothing$/],
 	])
-		assert.match((await at.does({ plugin: goals, show: `const show = () => (${shown})` })).new, why);
+		assert.match(await at.does({ plugin: goals, show: `const show = () => (${shown})` }), why);
 	at.stop();
 });

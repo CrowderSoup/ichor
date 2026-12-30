@@ -1,6 +1,6 @@
 # Plugins, starting with goals
 
-A design. Of the steps [below](#getting-there), the first two are built. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
+All of it is built, and Goals is a plugin. The parts that say "today" are how it was before. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
 to show on the site, and tools for agents. This says how a plugin gets those, with goals as the first one.
 
 ## The idea
@@ -16,7 +16,7 @@ three kinds of things:
 
 A plugin has real tables, but Ichor makes them and writes to them. It never sends HTML, and never runs while a visitor waits.
 
-## What goals are today
+## What goals were
 
 About 600 lines of Blood for counting and the admin, and 190 for agents. Three tables: `goals`, `goal_items` (books you logged) and `goal_posts`
 (posts you said do or don't count). Four ways to count:
@@ -37,17 +37,17 @@ that stays, and themes don't have to change.
 plugins/goals/
   plugin.json     what it is, and what it may do
   plugin.js       the functions
-  tools.json      the agent tools, as they are described to agents now
+  tools.json      the agent tools, as they are described to agents
+  icon.svg        for the menu
 ```
 
 ```json
 {
   "api": 1, "version": "1.0.0", "name": "goals", "label": "Goals",
   "about": "Track what you want to get done this year.",
-  "icon": "flag",
   "reads": ["posts"],
   "shows": ["goals"],
-  "menu": true,
+  "today": true,
   "tables": { }
 }
 ```
@@ -55,8 +55,8 @@ plugins/goals/
 Ichor can read this without running anything. `reads` is what the owner agrees to when installing: here, posts that are public, and nothing
 else. `tables` is below. A plugin that leaves out `hosts`, as this one does, can't reach the internet at all.
 
-A connector is a plugin whose `plugin.json` has `connect` in it. So `connectors/` becomes `plugins/`, and there is one kind of thing to
-install, update and turn off. Nobody else has written one yet, so this is the time to change it.
+A connector is a plugin whose `plugin.json` has `connect` in it. They are all in `plugins/`, so there is one kind of thing to
+install and update.
 
 ## Its data
 
@@ -239,8 +239,10 @@ answer is written as addresses, so a plugin never reads a draft, and an agent th
 shows nothing on the site, has no agent tools, and never runs. Its data stays, and is there when it is turned on again. Nothing else in Ichor may
 count on a plugin being there.
 
-Today the switch only hides the menu. A site that has it off, and goals in its theme, would lose them from the site. So on such a site Goals starts as on.
-Goals comes with Ichor, and is off on a new site.
+Before, the switch only hid the menu. A site that had it off, and goals in its theme, would have lost them from the site. So a site that has goals starts
+with the plugin on. On a new site it is off, and its tables are made when it is turned on.
+
+A new version of a plugin waits for its tables, which takes a minute at most. Until then its pages and tools say so, and the site shows what it did.
 
 Removing a plugin for good asks whether to drop its tables. That comes with the installer.
 
@@ -262,18 +264,16 @@ Each step can ship by itself.
 2. **Counting.** Done. `posts`, `activities` and `show`. `dev/goals.test.mjs` runs both versions on goals of every kind, in several time zones and on many days,
    and what themes get is the same. It left out three things of a goal that no theme was told of: `tag_id`, `kinds` and `activity_types`. What the plugin shows is kept
    up to date on the site, but nothing uses it yet.
-3. **The admin.** Done. `page`, `act` and `today`, the parts that Ichor draws (`app/plugins/pages.blood`), and undo. The pages are at `/admin/plugins/goals/` and
-   the card is on `/admin/?try=goals`, both without a link to them. They work on the copy, so what is changed there doesn't show on the site, and
-   is gone when the goals are copied again. `dev/check_goals.py` compares them with Ichor's own.
-4. **Agents.** Done. `tool` and `done`, with the confirming step (`app/plugins/tools.blood`). They are at `/mcp?try=goals` and work on the copy.
-   `dev/check_goals.py` calls both versions with the same arguments and compares what they say.
-5. **The switch.** The goals are copied again, as they are by then, and the plugin takes over. Off is off, the Blood code goes, and `connectors/`
-   becomes `plugins/`. The old tables stay for one release, so that going back is possible.
+3. **The admin.** Done. `page`, `act` and `today`, the parts that Ichor draws (`app/plugins/pages.blood`), and undo. `dev/check_goals.py` compared them with
+   Ichor's own, and has what they do.
+4. **Agents.** Done. `tool` and `done`, with the confirming step (`app/plugins/tools.blood`). Both versions were called with the same
+   arguments, and said the same.
+5. **The switch.** Done. The first time that Ichor sees the plugin, it moves the goals over (`app/plugins/moved.blood`), once. The Blood code is gone, and
+   `dev/goals.expected.json` has what it said about 60 made-up sites, which the plugin still has to say. The old tables stay for one release, so that going
+   back is possible. What was changed in between isn't in them. Then they go, together with `moved.blood`.
 
-Until the last step the old code and the old tables are what the site uses.
-
-It worked if the checks for goals pass without changes to what they expect, and no Blood file has the word goal in it, apart from the theme's list
-of names.
+No Blood file has the word goal in it now, apart from `moved.blood` and the names that themes know. The agent tools pass their checks without changes to what
+those expect.
 
 **It won't be less code.** Around 790 lines of Blood become a few hundred of JavaScript, and what Ichor needs to run plugins, now with tables, is probably
 more than was saved. For goals alone this wouldn't be worth it. It is for the plugins after it, which get all this for nothing.

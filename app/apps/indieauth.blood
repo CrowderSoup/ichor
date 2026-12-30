@@ -14,7 +14,7 @@ pub const SCOPES: [(str, str); 11] = [
     ("undelete", "Restore deleted posts"),
     ("media", "Upload images"),
     ("analytics", "Read visit counts"),
-    ("site", "Edit pages, menus, redirects, goals, and site settings"),
+    ("site", "Edit pages, menus, redirects, projects, site settings, and what your plugins keep"),
     ("moderate", "Approve, reject, spam, or delete comments, and accept or reject webmentions"),
     ("themes", "Edit theme drafts, and publish or activate a theme after a dry run"),
 ]

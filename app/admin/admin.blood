@@ -42,9 +42,6 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "reader" => reader_section(req, at)?,
         "projects" => projects_section(req, at)?,
-        "goals" => goals_section(req, at)?,
-        // Until a plugin has taken over, its pages are here, for its own copy of the data.
-        "plugins" => if n > 1 { plugin_section(req, one, "/admin/plugins/$one/", first_tab(one), at[2..at.len()].to_vec())? } else { .None },
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
@@ -53,7 +50,7 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "site" => site_section(req, at)?,
         "numbers" => numbers_section(req, at)?,
         "connections" => connections_section(req, at)?,
-        _ => .None,
+        _ => if ichor.builtin.plugins().contains(at[0]) { plugin_section(req, at[0], at[1..n].to_vec())? } else { .None },
     }
     if found is .Some(res) { return res }
     let c = open_admin(req)?
@@ -122,18 +119,18 @@ pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { set_c
 
 // --- The frame ------------------------------------------------------------------------------
 
-/// (key, label, whether it is below the line)
-const PLACES: [(str, str, bool); 9] = [
-    ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false), ("projects", "Projects", false), ("goals", "Goals", false),
+/// (key, label, whether it is below the line). Plugins come after the projects.
+const PLACES: [(str, str, bool); 8] = [
+    ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false), ("projects", "Projects", false),
     ("numbers", "Numbers", false), ("connections", "Connections", true), ("site", "Site", true),
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 23] = [
+const TABS: [(str, str, str, bool); 22] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
-    ("projects", "Projects", "/admin/projects/", false), ("goals", "Goals", "/admin/goals/", false),
+    ("projects", "Projects", "/admin/projects/", false),
     ("numbers", "Numbers", "/admin/numbers/", false),
     ("connections", "Connections", "/admin/connections/", false), ("connections", "Webmentions", "/admin/connections/webmentions/", true),
     ("connections", "Apps and agents", "/admin/connections/apps/", true),
@@ -142,32 +139,41 @@ const TABS: [(str, str, str, bool); 23] = [
     ("site", "Site", "/admin/site/", false), ("site", "Themes", "/admin/site/themes/", true), ("site", "Redirects", "/admin/site/redirects/", true), ("site", "Sections", "/admin/site/sections/", true),
 ]
 
-/// (key, label, what it is for)
-const SECTIONS: [(str, str, str); 2] = [
-    ("projects", "Projects", "Give each thing you make its own page, with a logo, a status and the posts you write about it. Code projects can also show their commits and releases."),
-    ("goals", "Goals", "Track what you want to get done this year, such as books read or pictures posted. Some goals count themselves from your posts."),
-]
+/// A part of the admin that not everyone wants.
+priv struct Section {
+    key: str
+    label: str
+    /// What it is for.
+    pitch: str
+    is_on: bool
+    /// Off is off for a plugin. Projects only leave the menu.
+    is_plugin: bool
+}
 
-/// Whether each section shows, in the order of SECTIONS. A choice made by hand wins over use.
-priv fn sections(c: Ctx) -> Vec<bool> needs { Db } fails { cf.BindingError } {
-    let used = Db.query("SELECT EXISTS (SELECT 1 FROM projects) AS projects, EXISTS (SELECT 1 FROM goals) AS goals", [])?
+priv fn sections(c: Ctx) -> Vec<Section> needs { Db } fails { cf.BindingError } {
     let h = dtl.Heap.new()
     let chosen = from_json(mut h, c.setting("admin_sections"))
-    let out: Vec<bool> = []
-    for s in SECTIONS { out.push(if h.get(chosen, s.0) is .Some(v) { h.truthy(v) } else { used[0].int(s.0) == 1 }) }
+    // A choice made by hand wins over use.
+    let shows = if h.get(chosen, "projects") is .Some(v) { h.truthy(v) } else { Db.query("SELECT EXISTS (SELECT 1 FROM projects) AS used", [])?[0].int("used") == 1 }
+    let pitch: str = "Give each thing you make its own page, with a logo, a status and the posts you write about it. Code projects can also show their commits and releases."
+    let out: Vec<Section> = [Section { key: "projects", label: "Projects", pitch, is_on: shows, is_plugin: false }]
+    let on = plugins_on()?
+    for p in own_plugins() { out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), is_plugin: true }) }
     out
 }
 
-/// TABS, and a page for each connector.
+/// TABS, and a page for each connector and each plugin.
 priv fn all_tabs() -> Vec<(str, str, str, bool)> {
     let out: Vec<(str, str, str, bool)> = []
     for t in TABS { out.push((t.0.clone(), t.1.clone(), t.2.clone(), t.3)) }
     for name in ichor.builtin.connectors() { if connector(name) is .Some(by) { out.push(("connections", by.label.clone(), connector_home(by), true)) } }
+    for p in own_plugins() { out.push((p.name.clone(), p.label.clone(), plugin_home(p.name), false)) }
     out
 }
 
 pub fn first_tab(place: str) -> str {
     for t in TABS { if t.0 == place { return t.2.clone() } }
+    if ichor.builtin.plugins().contains(place) { return plugin_home(place) }
     "/admin/"
 }
 
@@ -189,12 +195,17 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
     let places: Vec<dtl.Value> = []
     // What the palette offers before anyone types.
     let offers: Vec<str> = [link_to("New post", "/admin/posts/new/", "write")]
-    if on[0] { offers.push(link_to("Add a project", "/admin/projects/from-repo/", "write")) }
+    if on[0].is_on { offers.push(link_to("Add a project", "/admin/projects/from-repo/", "write")) }
     offers.push(link_to("New page", "/admin/pages/new/", "write"))
     offers.push(link_to("Upload a file", "/admin/files/", "write"))
+    let every: Vec<(str, str, bool)> = []
     for p in PLACES {
+        every.push((p.0.clone(), p.1.clone(), p.2))
+        if p.0 == "projects" { for s in on { if s.is_plugin { every.push((s.key.clone(), s.label.clone(), false)) } } }
+    }
+    for p in every {
         let hidden = false
-        for i in 0..SECTIONS.len() { if SECTIONS[i].0 == p.0 && !on[i] { hidden = true } }
+        for s in on { if s.key == p.0 && !s.is_on { hidden = true } }
         // A hidden section still shows while someone is in it, so they aren't lost.
         if hidden && p.0 != place { continue }
         let d = c.r.heap.dict()
@@ -219,11 +230,15 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
         places.push(d)
     }
     for x in [("Your profile", "you"), ("Menus", "menus"), ("What shows where", "feeds"), ("Comment settings", "comments"), ("robots.txt", "advanced")] { offers.push(link_to(x.0, "/admin/site/#${x.1}", "Site")) }
-    for i in 0..SECTIONS.len() { if !on[i] { offers.push(link_to(SECTIONS[i].1, "/admin/site/sections/", "turn on")) } }
+    let hides = false
+    for s in on { if !s.is_on {
+        hides = true
+        offers.push(link_to(s.label, "/admin/site/sections/", "turn on"))
+    } }
     offers.push(link_to("View site", "/", "go"))
     let all = c.r.heap.list(move places)
     c.r.heap.set(nav, "places", all)
-    c.r.heap.set(nav, "hidden", dtl.Value.Bool(on.contains(false)))
+    c.r.heap.set(nav, "hidden", dtl.Value.Bool(hides))
     let destinations = from_json(mut c.r.heap, array(offers))
     c.r.heap.set(nav, "destinations", destinations)
     c.r.set("nav", nav)
@@ -276,28 +291,29 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
     let c = open_admin(req)?
     if req.method == "POST" {
         let form = form_of(req)
-        for s in SECTIONS {
-            if s.0 != field(form, "section") { continue }
+        for s in sections(c)? {
+            if s.key != field(form, "section") { continue }
             let on = field(form, "on") == "1"
-            let _ = Db.run("UPDATE site SET admin_sections = json_set(admin_sections, '$$.' || ?, json(?))", [text(s.0), text(if on { "true" } else { "false" })])?
-            if on { return done(req, form, first_tab(s.0), Outcome { text: "${s.1} is on. You'll find it in the menu from now on." }) }
-            return done(req, form, "/admin/site/sections/", Outcome { text: "${s.1} is out of the menu. Nothing was deleted." })
+            if s.is_plugin { turn_plugin(s.key, on)? } else { let _ = Db.run("UPDATE site SET admin_sections = json_set(admin_sections, '$$.' || ?, json(?))", [text(s.key), text(if on { "true" } else { "false" })])? }
+            if on { return done(req, form, first_tab(s.key), Outcome { text: "${s.label} is on. You'll find it in the menu from now on." }) }
+            return done(req, form, "/admin/site/sections/", Outcome { text: if s.is_plugin { "${s.label} is off. Nothing was deleted, and it's all there when you turn it on again." } else { "${s.label} is out of the menu. Nothing was deleted." } })
         }
         return not_found(mut c)?
     }
     let on = sections(c)?
     let out: Vec<dtl.Value> = []
-    for i in 0..SECTIONS.len() {
+    for x in on {
         let s = c.r.heap.dict()
-        for x in [("key", SECTIONS[i].0.clone()), ("label", SECTIONS[i].1.clone()), ("pitch", SECTIONS[i].2.clone())] { set_text(mut c.r.heap, s, x.0, x.1.clone()) }
+        for y in [("key", x.key.clone()), ("label", x.label.clone()), ("pitch", x.pitch.clone())] { set_text(mut c.r.heap, s, y.0, y.1.clone()) }
+        c.r.heap.set(s, "is_plugin", dtl.Value.Bool(x.is_plugin))
         let place = c.r.heap.dict()
-        c.loaded.also.push("site_admin/icons/${SECTIONS[i].0}.svg")
-        set_text(mut c.r.heap, place, "icon", "site_admin/icons/${SECTIONS[i].0}.svg")
-        set_text(mut c.r.heap, place, "url", first_tab(SECTIONS[i].0))
+        c.loaded.also.push("site_admin/icons/${x.key}.svg")
+        set_text(mut c.r.heap, place, "icon", "site_admin/icons/${x.key}.svg")
+        set_text(mut c.r.heap, place, "url", first_tab(x.key))
         c.r.heap.set(s, "place", place)
         let d = c.r.heap.dict()
         c.r.heap.set(d, "section", s)
-        c.r.heap.set(d, "on", dtl.Value.Bool(on[i]))
+        c.r.heap.set(d, "on", dtl.Value.Bool(x.is_on))
         out.push(d)
     }
     set_list(mut c, "sections", move out)

@@ -12,7 +12,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
-from checks import BASE, THERE, check, database, db, done, got, http_, one, pages, png, until
+from checks import BASE, THERE, check, database, db, done, got, http_, one, plugins_ready, pages, png, until
 
 ALL = "read draft create update delete undelete media site moderate analytics themes"
 calls = 0
@@ -61,6 +61,7 @@ def page(path):
 
 
 # --- The protocol ---
+plugins_ready()
 names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
 check("every tool is there", len(names) == 41, names)
 check("few for one who only reads", (few := {t["name"] for t in rpc("tools/list", scopes="read")["result"]["tools"]}) >= {"get_site", "search_posts", "list_goals", "strava_recent"} and not few & {"create_post", "analytics", "list_pages", "moderate"}, few)
@@ -260,7 +261,7 @@ check("nothing to change", "Nothing would change" in call("upsert_goal", slug="s
 plan, g = confirm("upsert_goal", slug="posts-picked", title="Picked", mode="linked_posts", target=2, tag="Slow Food", posts=[new["url"]])
 check("posts count", g["goal"]["items_total"] == 1 and g["goal"]["items"][0]["id"] == new["id"] and plan["plan"]["after"]["tag"] == "slow-food", g)
 plan, g = confirm("upsert_goal", slug="far", title="Far", mode="strava_best", metric="distance", activity_types=["Run"], target=26.2)
-check("a distance in the site's units", g["goal"]["target"] == 26.2 and one("SELECT target FROM goals WHERE slug = 'far'")["target"] > 42000, g)
+check("a distance in the site's units", g["goal"]["target"] == 26.2 and one("SELECT target FROM plugin_goals_goals WHERE slug = 'far'")["target"] > 42000, g)
 for words, bad in ((("required when creating",), {"slug": "x"}), (("not both",), {"slug": "soups", "year": 2026, "starts_on": "2026-01-01"}), (("target",), {"slug": "soups", "target": 0}), (("target too",), {"slug": "far", "metric": "elevation"}), (("sport type",), {"slug": "far", "activity_types": ["Naps"]}), (("No post found",), {"slug": "posts-picked", "posts": ["none"]}), (("kind",), {"slug": "k", "title": "k", "mode": "post_kinds", "target": 1})):
     refused("a bad goal", "upsert_goal", *words, **bad)
 refused("not by hand", "add_goal_item", "counts by strava_best", goal="far", title="x")

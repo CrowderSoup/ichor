@@ -9,24 +9,26 @@ namespace ichor
 const MOST_AGAIN: i64 = 3
 const NOTHING: std.json.Value = std.json.Value.Null
 
-/// Everything under a plugin's address, which is `base`. `rest` is what comes after it.
-pub fn plugin_section(req: cf.Request, name: str, base: str, tab: str, rest: Vec<str>) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let .Some(code) = ichor.builtin.plugin_file("$name/plugin.js") else { return .None }
-    let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => return .None }
+/// Everything under a plugin's address. `rest` is what comes after it.
+pub fn plugin_section(req: cf.Request, name: str, rest: Vec<str>) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+    let (.Some(code), .Some(p)) = (ichor.builtin.plugin_file("$name/plugin.js"), own_plugin(name)) else { return .None }
+    if !plugins_on()?.contains(name) { return .None }
+    let is_ready = has_its_tables(p)?
     let c = open_admin(req)?
     let form = form_of(req)
-    let here = Place { p, code, base: base.clone(), tab: tab.clone() }
+    let here = Place { p, code, base: plugin_home(name), is_ready }
     let at = std.text.join(rest, "/")
     if req.method == "POST" {
+        if !is_ready { return .Some(cant(req, [], here.base, NOT_READY)) }
         if at == "do" { return here.does(req, mut c, form)? }
         if at != "undo" { return .None }
         return .Some(match here.p.undo(field(form, "undo"))? {
             .Done { .. } => {
                 show_plugins(name)?
-                done(req, [], base, Outcome { text: "Put back." })
+                done(req, [], here.base, Outcome { text: "Put back." })
             }
-            .Refused { why } => cant(req, [], base, why),
-            .Stale => cant(req, [], base, "It was changed since."),
+            .Refused { why } => cant(req, [], here.base, why),
+            .Stale => cant(req, [], here.base, "It was changed since."),
         })
     }
     here.page(req, mut c, "$at${if req.query_string().len() > 0 { "?${req.query_string()}" } else { "" }}", [], [])?
@@ -37,7 +39,7 @@ priv struct Place {
     p: Plugin
     code: str
     base: str
-    tab: str
+    is_ready: bool
 }
 
 pub fn Ctx.site_json(c: Ctx) -> str {
@@ -124,11 +126,9 @@ priv fn Place.page(here: Place, req: cf.Request, mut c: Ctx, at: str, sent: Vec<
     given.raw("query", query.done())
     let broken: str = ""
     let shown = "{}"
-    match here.p.ask(here.code, c.r.heap, "page", given.done()) {
-        .Err(why) => {
-            let ready = Db.query("SELECT 1 FROM plugins WHERE name = ?", [text(here.p.name)])?.len() > 0
-            broken = if ready { why } else { "It is still being set up. Look again in a minute." }
-        }
+    let said: Result<std.json.Value, str> = if here.is_ready { here.p.ask(here.code, c.r.heap, "page", given.done()) } else { .Err(NOT_READY) }
+    match said {
+        .Err(why) => { broken = why },
         .Ok(v) => {
             // Only a page with a form has a place for problems.
             if problems.len() > 0 && !(member(v, "form") is .Some(.Object { .. })) { return .Some(cant(req, [], here.address(at), problems[0].1)) }
@@ -139,7 +139,7 @@ priv fn Place.page(here: Place, req: cf.Request, mut c: Ctx, at: str, sent: Vec<
         }
     }
     let page = from_json(mut c.r.heap, shown)
-    if broken.len() > 0 { set_text(mut c.r.heap, page, "title", "Something is wrong with this plugin") }
+    if broken.len() > 0 { set_text(mut c.r.heap, page, "title", if here.is_ready { "Something is wrong with this plugin" } else { here.p.label.clone() }) }
     for card in list_at(c.r.heap, page, "cards") {
         for f in list_at(c.r.heap, dict_at(c.r.heap, card, "form"), "fields") { small_field(mut c, f) }
     }
@@ -162,26 +162,16 @@ priv fn Place.page(here: Place, req: cf.Request, mut c: Ctx, at: str, sent: Vec<
         c.r.set(x.0, v)
     }
     c.r.set("problems", dtl.Value.Bool(problems.len() > 0))
-    .Some(show(req, mut c, "site_admin/plugins/page.html", here.tab)?)
-}
-
-/// Plugins that don't stand in for Ichor's own code yet. Their cards on Today and their tools are only there for who asks, with
-/// `?try=goals`.
-const NOT_IN_USE_YET: [str; 1] = ["goals"]
-
-pub fn is_in_use(name: str, tried: str) -> bool {
-    for x in NOT_IN_USE_YET { if x == name && x != tried { return false } }
-    true
+    .Some(show(req, mut c, "site_admin/plugins/page.html", here.base)?)
 }
 
 /// What plugins have on Today. It is made in the background, together with what they show.
-pub fn plugin_cards(mut c: Ctx, tried: str) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
+pub fn plugin_cards(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
     let out: Vec<dtl.Value> = []
-    for row in Db.query("SELECT name, today FROM plugins WHERE today != 'null' ORDER BY name", [])? {
+    for row in Db.query("SELECT name, today FROM plugins WHERE $IS_ON AND today != 'null' ORDER BY name", [])? {
         let name = row.text("name")
-        if !is_in_use(name, tried) { continue }
-        let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => continue }
-        let here = Place { p, code: "", base: "/admin/plugins/$name/", tab: "" }
+        let .Some(p) = own_plugin(name) else { continue }
+        let here = Place { p, code: "", base: plugin_home(name), is_ready: true }
         let v = std.json.Value.parse(row.text("today")) catch { _ => continue }
         out.push(from_json(mut c.r.heap, here.linked(v)))
     }
@@ -343,6 +333,27 @@ priv fn slugs_of(h: dtl.Heap, ids: dtl.Value) -> str needs { Db } fails { cf.Bin
     std.text.join(out, "\n")
 }
 
+/// Posts that were named by address or slug, by id.
+pub struct Named {
+    ids: Vec<str> = []
+    /// Which aren't there, or "".
+    problem: str = ""
+}
+
+pub fn posts_named(given: Vec<str>) -> Named needs { Db } fails { cf.BindingError } {
+    let out = Named {}
+    let missing: Vec<str> = []
+    for x in given {
+        let path = site_html.split_url(x).path
+        while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
+        let parts = path.split("/")
+        let rows = Db.query("SELECT id FROM posts WHERE slug = ?", [text(parts[parts.len() - 1])])?
+        if rows.len() == 0 { missing.push(x.clone()) } else if !out.ids.contains("${rows[0].int("id")}") { out.ids.push("${rows[0].int("id")}") }
+    }
+    if missing.len() > 0 { out.problem = "No post found for: ${std.text.join(missing, ", ")}" }
+    out
+}
+
 // --- What someone did ------------------------------------------------------------------------
 
 /// The rows of a list that was sent, without the ones that nobody filled in.
@@ -408,9 +419,9 @@ priv fn fields_json(sent: Vec<(str, str)>, mut problems: Vec<(str, str)>) -> str
             o.raw(name, array(rows))
         } else if name.ends_with(":posts") {
             let own = dtl.sub(name, 0, name.len() - 6)
-            let f = Filled { values: [("posts_text", x.1.clone())] }
-            o.raw(own, array(posts_named(mut f)?))
-            for p in f.problems { problems.push((own.clone(), p.1.clone())) }
+            let found = posts_named(dtl.words_of(x.1))?
+            o.raw(own, array(found.ids))
+            if found.problem.len() > 0 { problems.push((own.clone(), found.problem)) }
         } else {
             let all = all_of(sent, name)
             o.text(name, all[all.len() - 1])

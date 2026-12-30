@@ -47,6 +47,9 @@ pub struct Table {
 pub struct Plugin {
     pub name: str
     pub version: str
+    /// What the owner sees, and what it is for.
+    pub label: str
+    pub about: str
     /// What of the site it may ask for: `posts` are the ones that everyone sees.
     pub reads: Vec<str>
     /// The names that themes know what it shows by.
@@ -92,7 +95,7 @@ priv fn is_name(s: str) -> bool {
 pub fn read_plugin(json: str) -> Plugin fails { BadAsk } {
     let v = std.json.Value.parse(json) catch { _ => fail wrong("plugin.json isn't JSON.") }
     let name = text_in(v, "name")
-    let p = Plugin { name: name.clone(), version: text_in(v, "version"), reads: names_in(v, "reads"), shows: names_in(v, "shows"), today: member(v, "today") is .Some(.Bool { value: true }), tables: [] }
+    let p = Plugin { name: name.clone(), version: text_in(v, "version"), label: text_in(v, "label"), about: text_in(v, "about"), reads: names_in(v, "reads"), shows: names_in(v, "shows"), today: member(v, "today") is .Some(.Bool { value: true }), tables: [] }
     // Without a _ , so that plugin_a_b_c can only be table b_c of plugin a.
     if !is_name(name) || name.contains("_") { fail wrong("A plugin's name is lowercase letters and digits.") }
     let .Some(given) = member(v, "tables") else { return p }

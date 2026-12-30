@@ -16,7 +16,7 @@ db.execute("INSERT INTO goals (id, title, slug, mode, target, year, tag_id) VALU
 db.execute("INSERT INTO goal_items (goal_id, title, date) VALUES (72, 'It''s one', '2026-02-03')")
 db.execute("INSERT INTO goal_posts (goal_id, post_id, declined) VALUES (72, 1, 0), (72, 1, 1), (72, 2, 1)")
 cron()
-until("the goals plugin is ready", "SELECT * FROM plugins WHERE name = 'goals'", want={"version": "0.4.0"})
+until("the goals plugin is ready", "SELECT * FROM plugins WHERE name = 'goals'", want={"version": "1.0.0"})
 check("nothing went wrong", one("SELECT * FROM collector_states WHERE name LIKE 'plugin-%'") is None)
 for old, new in [("goals", "goals"), ("goal_items", "items")]:
     ids = [r["id"] for r in many(f"SELECT id FROM {old} ORDER BY id")]
@@ -37,7 +37,7 @@ until("what goes wrong is said", "SELECT last_error LIKE '%not today%' AS said F
 check("half of it isn't there", one("SELECT 1 FROM pragma_table_info('plugin_goals_items') WHERE name = 'url'") is None and one("SELECT COUNT(*) AS n FROM plugin_goals_picks WHERE goal = 72")["n"] == 2)
 db.execute("DROP TRIGGER refuse")
 cron()
-until("the next time it works", "SELECT version FROM plugins WHERE name = 'goals'", want={"version": "0.4.0"})
+until("the next time it works", "SELECT version FROM plugins WHERE name = 'goals'", want={"version": "1.0.0"})
 check("and what was missing is there", one("SELECT url FROM plugin_goals_items LIMIT 1") == {"url": ""} and one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'plugin_goals_goals:unique:slug'")["n"] == 1)
 check("and it isn't a problem anymore", one("SELECT * FROM collector_states WHERE name LIKE 'plugin-%'") is None)
 
@@ -54,9 +54,9 @@ def waits(what, ok):
 
 
 year = one("SELECT strftime('%Y', 'now') AS y")["y"]
-db.execute("UPDATE goals SET is_active = 0")
-db.execute("INSERT INTO goals (id, title, slug, mode, target, year, kinds) VALUES (73, 'Scribble', 'scribble', 'post_kinds', 4, ?, '[\"note\"]')", (year,))
-db.execute("UPDATE plugins SET version = '0.0.1'")
+db.execute("UPDATE plugin_goals_goals SET active = 0")
+db.execute("INSERT INTO plugin_goals_goals (id, revision, title, slug, mode, target, year, options, active) VALUES (73, 1, 'Scribble', 'scribble', 'post_kinds', 4, ?, '{\"kinds\":[\"note\"],\"metric\":\"\",\"sports\":[]}', 1)", (year,))
+db.execute("UPDATE plugins SET shown_day = ''")
 cron()
 waits("what the plugin shows is kept", lambda s: "scribble" in s)
 before = shown()["scribble"]["current"]
@@ -77,8 +77,8 @@ waits("a new day has it made again", lambda s: "scribble" in s)
 db.execute("UPDATE posts SET deleted = 1 WHERE id = 901")
 same = {"Sec-Fetch-Site": "same-origin"}
 owner = {**same, "Cookie": http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, same)[2]["Set-Cookie"].split(";")[0]}
-db.execute("UPDATE goals SET mode = 'items' WHERE id = 72")
-check("a book is logged", http_("/admin/goals/72/log/", {"title": "Emma"}, {**owner, "Accept": "application/json"})[0] == 200)
+db.execute("UPDATE plugin_goals_goals SET mode = 'items' WHERE id = 72")
+check("a book is logged", http_("/admin/goals/do/", {"_act": "log", "_id": 72, "title": "Emma", "creator": ""}, {**owner, "Accept": "application/json"})[0] == 200)
 waits("a change shows without the clock", lambda s: s["scribble"]["current"] == before)
 check("it went well all along", one("SELECT * FROM collector_states WHERE name = 'plugin-goals'") is None)
 done()

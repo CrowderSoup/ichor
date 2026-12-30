@@ -78,10 +78,10 @@ check("finding", found == [{"label": "Colophon", "url": "/admin/pages/colophon/"
 for where in ("find", "posts", "pages", "files", "inbox", "site/redirects", "connections/webmentions", "connections/requests"):
     get(f"/admin/{where}/?q=" + "abcdefghij" * 8)  # more than D1 takes in a LIKE
 check("finding escapes", json.loads(get("/admin/find/?q=%25%25"))["results"] == [])
-where, said = press("/admin/site/sections/", section="goals", on="0")
-check("a section goes", where == "/admin/site/sections/" and "out of the menu" in said["text"] and 'href="/admin/goals/"' not in get("/admin/posts/"), (where, said))
-press("/admin/site/sections/", section="goals", on="1")
-check("and comes back", 'href="/admin/goals/"' in get("/admin/posts/"))
+where, said = press("/admin/site/sections/", section="projects", on="0")
+check("a section goes", where == "/admin/site/sections/" and "out of the menu" in said["text"] and 'href="/admin/projects/"' not in get("/admin/posts/"), (where, said))
+press("/admin/site/sections/", section="projects", on="1")
+check("and comes back", 'href="/admin/projects/"' in get("/admin/posts/"))
 
 # --- Today
 db.execute("INSERT INTO commits (project_id, sha, subject, authored_at) SELECT 1, 'busy' || value, 'Do thing ' || value, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-14 days') FROM json_each('[1,2,3,4,5,6,7,8,9]')")

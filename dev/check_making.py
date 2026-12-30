@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Projects and Goals parts of the admin.
+"""Check the Projects part of the admin. check_goals.py has the goals.
 
     npm run dev:pretend       (in another terminal, after npm run dev:db)
     python3 dev/check_making.py [http://localhost:8787]
@@ -12,7 +12,7 @@ import re
 from checks import BASE, answers, check, db, done, got, http_, one, pages, png
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
-PROJECTS, GOALS = "/admin/projects/", "/admin/goals/"
+PROJECTS = "/admin/projects/"
 headers = http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]
 owner = {**SAME, "Cookie": headers["Set-Cookie"].split(";")[0]}
 
@@ -50,9 +50,9 @@ def as_json(x, status=200, **headers):
     return (status, json.dumps(x).encode(), {"X-Kind": "json", **headers})
 
 
-for path in (PROJECTS, PROJECTS + "new/", PROJECTS + "ichor/", GOALS, GOALS + "1/"):
+for path in (PROJECTS, PROJECTS + "new/", PROJECTS + "ichor/"):
     check(f"{path} needs the owner", http_(path)[0] == 302)
-check("so does deleting", http_(PROJECTS + "ichor/delete/", {}, SAME)[0] == 302 and http_(GOALS + "1/delete/", {}, SAME)[0] == 302 and project("ichor") and one("SELECT 1 FROM goals WHERE id = 1"))
+check("so does deleting", http_(PROJECTS + "ichor/delete/", {}, SAME)[0] == 302 and project("ichor"))
 body = get(PROJECTS)
 check("private ones are listed for the owner", "private</span>" in body and "Kettle" in body)
 new = {"name": "vTodo", "status": "active"}
@@ -123,116 +123,4 @@ check("deleting keeps the posts", not project("vtodo") and one("SELECT project_i
 get(PROJECTS + "vtodo/", 404)
 
 
-# --- Goals
-def goal(slug):
-    return one("SELECT * FROM goals WHERE slug = ?", slug)
-
-
-def items(n):
-    return [r[0] for r in rows("SELECT title FROM goal_items WHERE goal_id = ? ORDER BY id", n)]
-
-
-def fill(path):
-    """What a browser would send for the goal's form."""
-    body = get(path)
-    inner = body[body.index("data-goal-form"):]
-    inner = inner[:inner.index("</form>")]
-    out = {}
-    for tag in re.findall(r"<input [^>]*>", inner):
-        a = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
-        if a.get("type") in ("checkbox", "radio"):
-            if re.search(r"\schecked", tag):
-                out.setdefault(a["name"], []).append(a.get("value", "on"))
-        else:
-            out[a["name"]] = a.get("value", "")
-    for name, inside in re.findall(r'<select name="([^"]*)"[^>]*>(.*?)</select>', inner, re.S):
-        chosen = re.search(r'value="([^"]*)" selected', inside)
-        out[name] = chosen[1] if chosen else ""
-    for name, inside in re.findall(r'<textarea name="([^"]*)"[^>]*>\n(.*?)</textarea>', inner, re.S):
-        out[name] = inside
-    return out
-
-
-body = get(GOALS)
-check("the goals of this year are there", "Run a half" in body and "Last year" not in body and "Last year" in get(GOALS + "?year=2025") and "not on your site" in body)
-for n in range(1, 9):
-    before = [rows("SELECT * FROM goals WHERE id = ?", n), rows("SELECT * FROM goal_items WHERE goal_id = ? ORDER BY id", n), rows("SELECT * FROM goal_posts WHERE goal_id = ?", n)]
-    send(f"{GOALS}{n}/", 200, fill(f"{GOALS}{n}/"))
-    after = [rows("SELECT * FROM goals WHERE id = ?", n), rows("SELECT * FROM goal_items WHERE goal_id = ? ORDER BY id", n), rows("SELECT * FROM goal_posts WHERE goal_id = ?", n)]
-    check(f"saving goal {n} as it is changes nothing", before == after, (before, after))
-
-form = fill(GOALS + "new/")
-check("a new one starts with this year", form["year"] == "2026" and form["mode"] == ["items"] and form["is_active"] == ["on"], form)
-form.update({"title": "Read more", "target": "12", "unit": "books"})
-send(GOALS + "new/", 200, {**form, "items-TOTAL_FORMS": "2", "items-0-title": "Piranesi", "items-0-creator": "Susanna Clarke", "items-0-date": "2026-02-01", "items-1-title": ""})
-it = goal("read-more")
-check("with what was logged", items(it["id"]) == ["Piranesi"] and '1<small class="wb-mono"> /12' in get(GOALS))
-edit = fill(f"{GOALS}{it['id']}/")
-send(f"{GOALS}{it['id']}/", 200, {**edit, "items-0-DELETE": "on", "items-1-title": "Dune"})
-check("things come and go", items(it["id"]) == ["Dune"], items(it["id"]))
-half = {**form, "title": "Half", "mode": "strava_best", "target": "13.1", "metric": "distance", "activity_types": "run, TrailRun, run"}
-send(GOALS + "new/", 200, half)
-check("a distance is typed in miles and kept in meters", (goal("half")["target"], json.loads(goal("half")["activity_types"])) == (21082.354, ["Run", "TrailRun"]), goal("half"))
-db.execute("UPDATE goals SET target = 21097 WHERE slug = 'half'")
-edit = fill(f"{GOALS}{goal('half')['id']}/")
-check("it shows rounded", edit["target"] == "13.11", edit)
-send(f"{GOALS}{goal('half')['id']}/", 200, {**edit, "title": "Half!"})
-check("and rounding doesn't change it", (goal("half")["title"], goal("half")["target"]) == ("Half!", 21097))
-first, second = [r[0] for r in rows("SELECT slug FROM posts WHERE deleted = 0 ORDER BY id LIMIT 2")]
-send(GOALS + "new/", 200, {**form, "title": "Picked", "mode": "linked_posts", "tag_text": "Day Hike", "posts_text": f"{first}\r\nhttps://example.com/blog/post/{second}/"})
-check("posts are named by slug or address", len(rows("SELECT * FROM goal_posts WHERE goal_id = ?", goal("picked")["id"])) == 2 and one("SELECT tag FROM tags WHERE id = ?", goal("picked")["tag_id"])["tag"] == "day-hike")
-count = one("SELECT COUNT(*) AS n FROM goals")["n"]
-for bad, why in (({"mode": "post_kinds"}, "Pick at least one kind"), ({"mode": "strava_best"}, "Pick what to measure"), ({"activity_types": "Jog"}, "Jog isn't a Strava sport type"), ({"year": ""}, "Set a year, or a start date"),
-                 ({"starts_on": "2026-01-01", "ends_on": "2026-02-01"}, "Set a year, or a start date"), ({"year": "", "starts_on": "2026-03-01", "ends_on": "2026-02-01"}, "isn't before it"), ({"posts_text": "nope"}, "No post found for: nope"),
-                 ({"target": "0"}, "above zero"), ({"target": "nan"}, "above zero"), ({"slug": "read"}, "has this name"), ({"items-0-creator": "x"}, "Give it a title"), ({"year": "26"}, "four-digit")):
-    body = send(GOALS + "new/", 200, {**form, "title": "Bad", **bad}, accept="text/html")
-    check(f"{bad}: {why}", "Nothing was saved yet." in body and why in body, bad)
-check("and nothing was saved", one("SELECT COUNT(*) AS n FROM goals")["n"] == count)
-
-answer = send(f"{GOALS}{it['id']}/log/", 200, {"title": "Emma", "creator": "Jane Austen"})
-check("logging says how far along it is", answer["text"] == "Logged. That's 2 of 12." and items(it["id"]) == ["Dune", "Emma"], answer)
-send(answer["undo"]["url"], 200, answer["undo"]["fields"])
-check("and can be undone", items(it["id"]) == ["Dune"])
-send(f"{GOALS}{it['id']}/log/", 400, {"title": " "})
-send(f"{GOALS}2/log/", 404, {"title": "x"})
-
-send(GOALS + "new/", 200, {**form, "title": "40 hikes", "mode": "linked_posts", "unit": "hikes", "target": "40"})
-hikes = goal("40-hikes")["id"]
-for n, (title, when) in enumerate((("Solstice hike", "now"), ("Hike to nowhere", "-1 hours"), ("Soup today", "now"), ("Old hike", "-60 days"))):
-    db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES (?, ?, 'article', 'x', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds', ?))", (title, f"hike-{n}", "+0 days" if when == "now" else when))
-
-
-def offered():
-    body = get(GOALS)
-    return re.findall(r'href="/blog/post/(hike-\d)/', body[body.index(f'id="goal-{hikes}"'):].split("</section>")[0].split("wb-plain")[0])
-
-
-check("recent posts that sound like it are offered", offered() == ["hike-0", "hike-1"], offered())
-ids = [r[0] for r in rows("SELECT id FROM posts WHERE slug LIKE 'hike-_' ORDER BY slug")]
-said = send(f"{GOALS}{hikes}/count/", 200, {"post": ids[0], "answer": "yes"})
-check("yes counts it", said["text"] == "Counted. That's 1 of 40.", said)
-no = send(f"{GOALS}{hikes}/count/", 200, {"post": ids[1], "answer": "no"})
-check("no stops asking", offered() == [], offered())
-send(no["undo"]["url"], 200, no["undo"]["fields"])
-check("until that is undone", offered() == ["hike-1"], offered())
-send(f"{GOALS}{hikes}/count/", 404, {"post": 99999, "answer": "yes"})
-send(f"{GOALS}{hikes}/count/", 404, {"post": ids[1], "answer": "maybe"})
-
-db.execute("INSERT INTO goals (title, slug, mode, target, starts_on, ends_on) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30')")
-check("a goal between two dates can be found by its years", all("Long walk" in get(GOALS + f"?year={y}") for y in (2022, 2023)) and "Long walk" not in get(GOALS))
-db.execute("DELETE FROM goals WHERE slug = 'long-walk'")
-today = one("SELECT strftime('%Y-%m', 'now') AS m")["m"]
-if today[5:] >= "11":
-    year = int(today[:4]) + 1
-    db.execute("UPDATE goals SET title = 'Read in 2026', slug = 'read-2026' WHERE id = 1")
-    active = one("SELECT COUNT(*) AS n FROM goals WHERE year = ? AND is_active = 1", year - 1)["n"]
-    check("the next year can start", f"Start {year}" in get(GOALS))
-    send(GOALS + "start-year/", 200, {})
-    send(GOALS + "start-year/", 400, {})
-    copy = goal(f"read-{year}")
-    check("as a copy with nothing counted", copy and copy["title"] == f"Read in {year}" and items(copy["id"]) == [] and one("SELECT COUNT(*) AS n FROM goals WHERE year = ?", year)["n"] == active, copy)
-    check("which the site doesn't show yet", "from January 1" in get(GOALS + f"?year={year}") and f"Read in {year}" not in get("/", who={}))
-send(f"{GOALS}{it['id']}/delete/", 200, {})
-check("a goal can go", not goal("read-more") and items(it["id"]) == [])
-get(GOALS + "9999/", 404)
 done()

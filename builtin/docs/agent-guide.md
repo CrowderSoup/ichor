@@ -46,7 +46,7 @@ send webmentions to the pages they reply to, like, repost, or bookmark.
   path exactly, including any trailing slash.
 - update_settings changes an allowlisted set of fields. It does not change the
   active theme.
-- Goals: list_goals shows progress. upsert_goal and remove_goal_item show a plan
+- Goals, if the site has them on: list_goals shows progress. upsert_goal and remove_goal_item show a plan
   first; add_goal_item (a book read, say) applies on the first call.
 
 ## Rules

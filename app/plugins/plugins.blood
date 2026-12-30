@@ -1,10 +1,49 @@
-/// The plugins that come with Ichor. docs/design/plugins.md says what they will be. So far they have tables, and
-/// what they show is made and kept, but nothing uses it yet.
+/// The plugins that come with Ichor and have a place of their own: tables, pages, tools, and something for themes. Here they are
+/// turned on and off, and asked what the site should show. docs/design/plugins.md says why it is all like this. Those that bring in
+/// what is on other sites are in app/collect/.
 namespace ichor
 
-/// Makes the tables of plugins that are new here, or have another version than last time.
+pub fn plugin_home(name: str) -> str { "/admin/$name/" }
+
+/// All of them, on or not. One that can't be read isn't there, and `ready_plugins` says why.
+pub fn own_plugins() -> Vec<Plugin> {
+    let out: Vec<Plugin> = []
+    for name in ichor.builtin.plugins() { if own_plugin(name) is .Some(p) { out.push(p) } }
+    out
+}
+
+priv fn own_plugin(name: str) -> Option<Plugin> {
+    let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => return .None }
+    .Some(p)
+}
+
+/// One that isn't decided yet was a part of Ichor until now, so it is on.
+const IS_ON: str = "is_on IS NOT 0"
+
+/// The names of those that are on.
+pub fn plugins_on() -> Vec<str> needs { Db } fails { cf.BindingError } {
+    let out: Vec<str> = []
+    for row in Db.query("SELECT name FROM plugins WHERE $IS_ON ORDER BY name", [])? { if ichor.builtin.plugins().contains(row.text("name")) { out.push(row.text("name")) } }
+    out
+}
+
+/// Whether its tables are those that this version of it needs, so that its code can run.
+priv fn has_its_tables(p: Plugin) -> bool needs { Db } fails { cf.BindingError } { Db.query("SELECT 1 FROM plugins WHERE name = ? AND version = ? AND is_on = 1", [text(p.name), text(p.version)])?.len() > 0 }
+
+const NOT_READY: str = "It is still being set up. Look again in a minute."
+
+/// Off is off: it isn't in the menu, shows nothing, has no tools and never runs. What it kept stays.
+pub fn turn_plugin(name: str, on: bool) needs { Db } fails { cf.BindingError } {
+    let _ = Db.run("INSERT INTO plugins (name, version, is_on) VALUES (?1, '', ?2) ON CONFLICT DO UPDATE SET is_on = excluded.is_on", [text(name), int(if on { 1 } else { 0 })])?
+    if !on { return }
+    ready_plugins()?
+    show_plugins(name)?
+}
+
+/// Makes the tables of plugins that are on, and new here or of another version than last time. The first time that Ichor sees
+/// one, it decides whether it is on.
 priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
-    let ready = Db.query("SELECT name, version FROM plugins", [])?
+    let known = Db.query("SELECT name, version, is_on FROM plugins", [])?
     for name in ichor.builtin.plugins() {
         let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch {
             BadAsk { why } => {
@@ -12,19 +51,45 @@ priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
                 continue
             }
         }
-        let is_ready = false
-        for row in ready { if row.text("name") == name && row.text("version") == p.version { is_ready = true } }
-        if is_ready { continue }
+        let version: str = ""
+        let is_decided = false
+        let is_on = false
+        for row in known {
+            if row.text("name") != name { continue }
+            version = row.text("version")
+            is_decided = !row.is_null("is_on")
+            is_on = is_decided && row.int("is_on") == 1
+        }
+        if is_decided && (!is_on || version == p.version) { continue }
+        if !is_decided && !was_used(name)? {
+            turn_plugin(name, false)?
+            continue
+        }
         try {
             let all = p.to_make()?
-            if name == "goals" { for x in copied_goals() { all.push(x.clone()) } }
-            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version) VALUES (?, ?) ON CONFLICT DO UPDATE SET version = excluded.version, seen = -1", params: [text(name), text(p.version)] })
+            if !is_decided { for x in moved_in(name) { all.push(x.clone()) } }
+            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version, is_on) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET version = excluded.version, is_on = 1, seen = -1", params: [text(name), text(p.version)] })
             all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [text("plugin-$name")] })
             Db.batch(all)?
         } catch {
             BadAsk { why } => went_wrong("plugin-$name", why)?,
             cf.BindingError { reason, .. } => went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
         }
+    }
+}
+
+/// The names that themes know what plugins show by.
+const FROM_PLUGINS: [str; 1] = ["goals"]
+
+/// Sets what plugins show, as they last said it, if this page has a place for it and its theme uses it. Else there is none of it.
+pub fn plugins_shown(mut c: Ctx, here: bool) needs { Db } fails { cf.BindingError } {
+    c.set_empty(FROM_PLUGINS.to_vec())
+    let any = false
+    for name in FROM_PLUGINS { if c.loaded.uses(name) { any = true } }
+    if !here || !any { return }
+    for row in Db.query("SELECT shown FROM plugins WHERE $IS_ON ORDER BY name", [])? {
+        let shown = from_json(mut c.r.heap, row.text("shown"))
+        for name in FROM_PLUGINS { if c.r.heap.get(shown, name) is .Some(v) { c.r.set(name, v) } }
     }
 }
 
@@ -93,7 +158,7 @@ priv fn unsafe_part(v: std.json.Value) -> Option<str> {
 /// Has plugins say again what the site should show, if something changed since, or a new day began. With `now`, that one does in
 /// any case. What is the same isn't written, because pages are made again after a write.
 priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT p.name, p.changes, p.seen, p.shown, p.today, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s", [])?
+    let rows = Db.query("SELECT p.name, p.version, p.changes, p.seen, p.shown, p.today, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s WHERE p.is_on = 1", [])?
     for row in rows {
         let clock = dtl.Heap.new()
         clock.clock = clock_of(row.text("clock_changes"))
@@ -101,7 +166,9 @@ priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
         let name = row.text("name")
         if if now.len() > 0 { name != now } else { row.int("changes") == row.int("seen") && row.text("shown_day") == today } { continue }
         let .Some(code) = ichor.builtin.plugin_file("$name/plugin.js") else { continue }
-        let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => continue }
+        let .Some(p) = own_plugin(name) else { continue }
+        // Its tables are made first.
+        if p.version != row.text("version") { continue }
         let site = Obj.new()
         site.text("today", today)
         site.text("units", row.text("activity_units"))
@@ -122,22 +189,4 @@ priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
         }
         let _ = Db.run("UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", [int(row.int("changes")), text(today), text(name)])?
     }
-}
-
-/// Puts the goals as they are now into the plugin's tables, in place of an earlier copy. Until the plugin takes over nothing reads
-/// them, and the goals that count are still the ones in `goals`.
-priv fn copied_goals() -> Vec<cf.Statement> {
-    let out: Vec<cf.Statement> = []
-    for sql in [
-        "DELETE FROM \"plugin_goals_goals\"",
-        """
-        INSERT INTO "plugin_goals_goals" (id, title, slug, note, mode, target, unit, year, starts, ends, tag, options, place, active)
-        SELECT id, title, slug, note, mode, target, unit, year, starts_on, ends_on, COALESCE((SELECT tag FROM tags WHERE id = tag_id), ''),
-          json_object('kinds', json(kinds), 'metric', metric, 'sports', json(activity_types)), sort_order, is_active FROM goals
-        """,
-        "INSERT INTO \"plugin_goals_items\" (id, goal, title, creator, day, url) SELECT id, goal_id, title, creator, date, url FROM goal_items",
-        // One that was picked counts, whatever else was said about it.
-        "INSERT INTO \"plugin_goals_picks\" (goal, post, counts) SELECT goal_id, post_id, MIN(declined) = 0 FROM goal_posts GROUP BY goal_id, post_id",
-    ] { out.push(cf.Statement { sql: sql.clone() }) }
-    out
 }

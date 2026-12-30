@@ -167,6 +167,16 @@ def cron():
     http_("/cdn-cgi/local/scheduled")
 
 
+def plugins_ready():
+    """Has the site decide which plugins are on, and make their tables. It does that every minute."""
+    for _ in range(20):
+        cron()
+        if one("SELECT 1 FROM plugins WHERE is_on IS NOT NULL AND (is_on = 0 OR shown_day != '')"):
+            return
+        time.sleep(0.25)
+    sys.exit("The plugins weren't made ready.")
+
+
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
 db = database()
 db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")

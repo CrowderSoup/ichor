@@ -84,15 +84,6 @@
       {% if not drafts and not scheduled_posts %}<p class="wb-muted">No drafts. A blank page, then.</p><p><a class="wb-btn wb-ghost wb-sm" href="{% url 'site_admin:post_create' %}">Start one</a></p>{% endif %}
     </section>
 
-    {% if goals %}
-      <section class="wb-card">
-        <div class="wb-top"><h2>Goals</h2><a class="wb-link" href="{% url 'site_admin:goal_list' %}">All →</a></div>
-        {% for progress in goals %}
-          <a class="wb-goal" href="{% url 'site_admin:goal_edit' goal_id=progress.goal.pk %}"><span><b>{{ progress.goal.title }}</b><span class="wb-mono">{{ progress.summary }}</span></span><span class="wb-track"><i style="width:{{ progress.percent }}%"></i></span></a>
-        {% endfor %}
-      </section>
-    {% endif %}
-
     {% for card in plugin_cards %}
       <section class="wb-card">
         <div class="wb-top"><h2>{{ card.title }}</h2>{% if card.more %}<a class="wb-link" href="{{ card.more.href }}">{{ card.more.label }} →</a>{% endif %}</div>

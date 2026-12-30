@@ -11,11 +11,11 @@
           {% csrf_token %}
           <input type="hidden" name="section" value="{{ entry.section.key }}">
           <input type="hidden" name="on" value="{{ entry.on|yesno:'0,1' }}">
-          {% if entry.on %}<a class="wb-btn" href="{{ entry.section.place.url }}">Open {{ entry.section.label }}</a> <button type="submit" class="wb-btn wb-ghost">Take it out of the menu</button>
+          {% if entry.on %}<a class="wb-btn" href="{{ entry.section.place.url }}">Open {{ entry.section.label }}</a> <button type="submit" class="wb-btn wb-ghost">{% if entry.section.is_plugin %}Turn it off{% else %}Take it out of the menu{% endif %}</button>
           {% else %}<button type="submit" class="wb-btn">Turn on {{ entry.section.label }}</button>{% endif %}
         </form>
       </section>
     {% endfor %}
   </div>
-  <p class="wb-note">Turning a section off only hides it here. Nothing is deleted, and your public pages don't change.</p>
+  <p class="wb-note">Nothing is deleted when you turn something off. Projects only leave the menu, and stay on your site. Everything else here also goes from your site, and your agents can't use it.</p>
 {% endblock %}

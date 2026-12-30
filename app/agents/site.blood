@@ -7,7 +7,7 @@ const HOUSE_RULES: [str; 9] = [
     "create_post makes a draft unless you pass status=published (needs the create scope).",
     "Share a draft's preview_url with the user; publish only when they ask.",
     "Every post change is a revision; revert_post undoes it on this site, but can't unsend webmentions or toots.",
-    "delete_post, revert_post, upsert_page, update_menu, update_settings, upsert_goal, remove_goal_item, publish_theme, activate_theme, and revert_theme take two calls: a plan with a confirm_token, then the change.",
+    "delete_post, revert_post, upsert_page, update_menu, update_settings, publish_theme, activate_theme, and revert_theme take two calls, and so do others that say so: a plan with a confirm_token, then the change.",
     "Theme edits go to a draft, also for the active theme. Share the preview_url; publish_theme makes it live.",
     "Projects marked private must not be named in anything public. upsert_project needs a second, confirmed call to make one public.",
     "Pages have no drafts: upsert_page publishes immediately once confirmed.",
