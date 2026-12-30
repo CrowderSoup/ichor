@@ -59,6 +59,8 @@ pub fn show_form(mut c: Ctx, form: CommentForm) needs { cf.Vars } {
         set_text(mut c.r.heap, d, "id_for_label", "id_$name")
         set_text(mut c.r.heap, d, "label", f.1.clone())
         set_text(mut c.r.heap, d, "name", name.clone())
+        // For themes that write their own fields.
+        set_text(mut c.r.heap, d, "value", f.3.clone())
         let field = c.r.heap.dict()
         c.r.heap.set(field, "required", dtl.Value.Bool(f.4))
         c.r.heap.set(d, "field", field)
