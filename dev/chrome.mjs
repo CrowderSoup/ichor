@@ -30,12 +30,14 @@ export async function chrome({ width = 1280, height = 900, mobile = false } = {}
 	const answers = {};
 	/** What went wrong in the page's scripts */
 	const problems = [];
+	/** What the page asked before going on, and what to answer. */
+	const asked = { all: [], yes: true };
 	const send = (method, params = {}) => new Promise((resolve) => ((answers[++last] = resolve), socket.send(JSON.stringify({ id: last, method, params }))));
 	socket.onmessage = ({ data }) => {
 		const said = JSON.parse(data);
 		if (said.method === "Runtime.exceptionThrown") problems.push(said.params.exceptionDetails.exception?.description?.slice(0, 600));
 		if (said.method === "Runtime.consoleAPICalled" && said.params.type === "error") problems.push(said.params.args.map((arg) => arg.description || arg.value).join(" ").slice(0, 600));
-		if (said.method === "Page.javascriptDialogOpening") send("Page.handleJavaScriptDialog", { accept: true });
+		if (said.method === "Page.javascriptDialogOpening") (asked.all.push(said.params.message), send("Page.handleJavaScriptDialog", { accept: asked.yes }));
 		answers[said.id]?.(said.result ?? said.error);
 	};
 	for (const domain of ["Page", "Runtime", "DOM"]) await send(`${domain}.enable`);
@@ -100,5 +102,5 @@ export async function chrome({ width = 1280, height = 900, mobile = false } = {}
 		await gone;
 		rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 	};
-	return { send, run, until, go, press, type, mouse, place, click, shot, stop, problems };
+	return { send, run, until, go, press, type, mouse, place, click, shot, stop, problems, asked };
 }

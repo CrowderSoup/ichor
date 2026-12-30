@@ -68,10 +68,7 @@ priv fn Hook.draw(h: Hook, mut v: web.View<web.Empty>) {
     v.div(class: "wb-row") { v =>
         v.div(class: "wb-grow") { v =>
             put(mut v, "h3", "", h.label)
-            let label = "Address for ${h.label}"
-            v.el("input", class: "wb-mono", label: label) { v =>
-                for x in [("type", "text"), ("value", h.url.clone()), ("readonly", ""), ("data-select", "")] { v.attr(x.0, x.1) }
-            }
+            to_copy(mut v, h.url, "Address for ${h.label}", "wb-btn wb-ghost wb-sm", "data-copy")
             put(mut v, "p", "wb-muted wb-small", h.line)
         }
         if h.is_on { v.span(class: if h.is_broken { "wb-dot wb-bad" } else { "wb-dot" }, role: "img", label: if h.is_broken { "Not working" } else { "Working" }) { _v => () } }

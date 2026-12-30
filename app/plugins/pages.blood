@@ -125,7 +125,7 @@ pub fn Place.leads(here: Place, v: std.json.Value) -> str { if member(v, "to") i
 
 priv fn Place.does_of(here: Place, v: std.json.Value) -> desk.Does {
     let act = text_in(v, "act")
-    let weight = match text_in(v, "look") { "hot" => desk.Weight.Hot, "link" => desk.Weight.Link, "plain" => desk.Weight.Plain, _ => if act.len() > 0 { desk.Weight.Ghost } else { desk.Weight.Plain } }
+    let weight = match text_in(v, "look") { "hot" => desk.Weight.Hot, "ghost" => desk.Weight.Ghost, "link" => desk.Weight.Link, "plain" => desk.Weight.Plain, _ => if act.len() > 0 { desk.Weight.Ghost } else { desk.Weight.Plain } }
     desk.Does { label: text_in(v, "label"), to: here.leads(v), act, id: plain_in(v, "id"), sends: pairs_in(v, "fields"), hint: text_in(v, "hint"), first: text_in(v, "first"), weight }
 }
 

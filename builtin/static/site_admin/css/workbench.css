@@ -450,6 +450,7 @@ body .wb-float .cm-completionDetail { margin-left: auto; color: var(--admin-mute
 .wb-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 12px; }
 .wb-wide { grid-column: 1 / -1; }
 .wb-tight { margin: 0; }
+.wb-card > :is(h2, p) + :is(.wb-fields, .wb-stack) { margin-top: 14px; }
 .wb-check { display: flex; gap: 10px; align-items: baseline; }
 .wb-check small { display: block; }
 .wb-checks { display: grid; gap: 8px; margin: 12px 0 0; border: 1px solid var(--admin-border); border-radius: 12px; padding: 10px 14px 14px; font-size: 13.5px; }
@@ -522,6 +523,7 @@ body .wb-float .cm-completionDetail { margin-left: auto; color: var(--admin-mute
 .wb-pick { margin-top: 6px; }
 .wb-pick input { width: 14px; height: 14px; margin-right: 4px; border-radius: 4px; vertical-align: -2px; }
 .wb-item { display: grid; grid-template-columns: 2fr 1.3fr 150px 1.3fr; gap: 10px; align-items: end; margin-top: 14px; border-top: 1px solid var(--admin-border); padding-top: 14px; }
+.wb-card > .wb-item:first-child { margin-top: 0; border-top: 0; padding-top: 0; }
 .wb-item .wb-check { grid-column: 1 / -1; font-size: 13.5px; }
 .wb-detail-body { margin: 16px 0 0; }
 summary { cursor: pointer; }
