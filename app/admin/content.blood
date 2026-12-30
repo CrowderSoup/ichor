@@ -63,49 +63,40 @@ priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let number = page_number(c, last)
     // Drafts first: they're what's left to do.
     let rest: str = "${dtl.sub(where_, (try where_.find("WHERE")).ok() ?? 0, where_.len())} ORDER BY p.published_on DESC NULLS FIRST, p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}"
-    let found = admin_posts(mut c, rest, params)?
+    let found = own_posts(rest, params)?
     let ids: Vec<str> = []
-    for p in found { ids.push("${id_of(c, p)}") }
+    for p in found { ids.push("${p.id}") }
     let made = Db.query("""
         SELECT r.post_id, r.source, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id
         WHERE r.action = 'create' AND r.post_id IN (SELECT value FROM json_each(?))
         """, [text(array(ids))])?
     // How often each was opened.
     let views = Db.query("SELECT p.id, COUNT(*) AS n FROM posts p JOIN visits v ON v.path = '/blog/post/' || p.slug || '/' WHERE p.id IN (SELECT value FROM json_each(?)) AND v.is_bot = 0 GROUP BY p.id", [text(array(ids))])?
-    let rows: Vec<dtl.Value> = []
+    let posts: Vec<desk.PostLine> = []
     for p in found {
-        let from: str = if text_at(c.r.heap, p, "source") != "manual" { text_at(c.r.heap, p, "get_source_display") } else { "You" }
+        let from: str = if p.source != "manual" { p.source_label.clone() } else { "You" }
         for m in made {
-            if from != "You" || id_of(c, p) != m.int("post_id") { continue }
+            if from != "You" || p.id != m.int("post_id") { continue }
             if m.text("source") == "mcp" || m.text("source") == "micropub" { from = if !m.is_null("app") { m.text("app") } else if m.text("source") == "mcp" { "An agent" } else { "An app" } }
         }
-        let d = c.r.heap.dict()
-        c.r.heap.set(d, "post", p)
-        set_text(mut c.r.heap, d, "from", from)
-        for v in views { if v.int("id") == id_of(c, p) { c.r.heap.set(d, "views", dtl.Value.Int(v.int("n"))) } }
-        rows.push(d)
+        let opened: i64 = 0
+        for v in views { if v.int("id") == p.id { opened = v.int("n") } }
+        posts.push(desk.PostLine {
+            id: p.id, slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), state: p.state.clone(), when: c.when(p.published, if p.state == "scheduled" { "M j, g:i A" } else { "M j, Y" })?, from
+            about: p.about.clone(), about_is_public: p.about_is_public, views: opened
+        })
     }
-    set_list(mut c, "rows", move rows)
-    let page = page_of(mut c, found, number, last, total, 25)
-    c.r.set("page", page)
-    let picks = from_json(mut c.r.heap, "{\"mine\":\"made by me\",\"collected\":\"came in on its own\",\"draft\":\"drafts\",\"scheduled\":\"scheduled\"}")
-    c.r.set("picks", picks)
     let used: Vec<str> = []
     for row in Db.query("SELECT DISTINCT kind FROM posts WHERE deleted = 0", [])? { used.push(row.text("kind")) }
-    let kinds: Vec<str> = []
-    for k in KINDS { if used.contains(k.0) { kinds.push(text_array([k.0.clone(), k.1.clone()])) } }
-    let list = from_json(mut c.r.heap, array(kinds))
-    c.r.set("kinds", list)
-    c.r.set("has_projects", dtl.Value.Bool(has_subjects()?))
-    c.set_text("status", status)
-    c.set_text("kind", kind)
-    c.set_text("query", query)
-    c.set_text("pages_query", other_query(c))
-    show(req, mut c, "site_admin/content/posts.html", "/admin/posts/")?
+    let kinds: Vec<(str, str)> = []
+    for k in KINDS { if used.contains(k.0) { kinds.push((k.0.clone(), k.1.lower())) } }
+    let turn = turn(number, last, shown_of(number, 25, found.len(), total), other_query(c))
+    let at = address_of(req)
+    admin_page(req, desk.posts_page(frame(req, c, "Posts", "/admin/posts/")?, desk.Posts { status, kind, query, next: dtl.quote(at, "/"), at, kinds, has_subjects: has_subjects()?, posts, turn }))
 }
 
-/// The id of a post or a file.
-priv fn id_of(c: Ctx, d: dtl.Value) -> i64 { if c.r.heap.get(d, "pk") is .Some(.Int(id)) { id } else { 0 } }
+/// Which part of a list a page has: "26–50 of 112".
+priv fn shown_of(number: i64, size: i64, shown: u64, total: i64) -> str { "${(number - 1) * size + 1}–${(number - 1) * size + shown.to_i64()} of $total" }
 
 priv fn posts_count(n: u64) -> str { "$n post${if n == 1 { "" } else { "s" }}" }
 
@@ -162,21 +153,18 @@ pub fn trash_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let total = count("FROM posts p $rest", [like.clone()])?
     let last = std.num.max(1i64, (total + 24) / 25)
     let number = page_number(c, last)
-    let found = admin_posts(mut c, "$rest ORDER BY p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}", [like])?
-    let rows: Vec<dtl.Value> = []
+    let found = own_posts("$rest ORDER BY p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}", [like])?
+    let ids: Vec<str> = []
+    for p in found { ids.push("${p.id}") }
+    let removed = Db.query("SELECT post_id, MAX(created_at) AS at FROM post_revisions WHERE action = 'delete' AND post_id IN (SELECT value FROM json_each(?)) GROUP BY post_id", [text(array(ids))])?
+    let posts: Vec<desk.Gone> = []
     for p in found {
-        let id = id_of(c, p)
-        let gone = Db.query("SELECT MAX(created_at) AS when__at FROM post_revisions WHERE post_id = ? AND action = 'delete'", [int(id)])?
-        let d = from_row(mut c.r.heap, gone[0])
-        c.r.heap.set(d, "post", p)
-        rows.push(d)
+        let when: str = ""
+        for row in removed { if row.int("post_id") == p.id { when = c.when(row.text("at"), "M j, Y")? } }
+        posts.push(desk.Gone { slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), from: if p.source == "manual" { "" } else { p.source_label.clone() }, when })
     }
-    set_list(mut c, "rows", move rows)
-    let page = page_of(mut c, found, number, last, total, 25)
-    c.r.set("page", page)
-    c.set_text("query", query)
-    c.set_text("pages_query", other_query(c))
-    show(req, mut c, "site_admin/content/trash.html", "/admin/trash/")?
+    let turn = turn(number, last, shown_of(number, 25, found.len(), total), other_query(c))
+    admin_page(req, desk.trash_page(frame(req, c, "Trash", "/admin/trash/")?, desk.Trash { query, posts, turn }))
 }
 
 // --- Pages ----------------------------------------------------------------------------------
@@ -188,8 +176,8 @@ pub fn page_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
     let c = open_admin(req)?
     let query: str = c.param("q").trim()
     let links = Db.query("SELECT rtrim(i.url, '/') AS url, i.menu_id = s.main_menu_id AS main FROM site s JOIN menu_items i ON i.menu_id IN (s.main_menu_id, s.footer_menu_id)", [])?
-    let rows: Vec<dtl.Value> = []
-    for row in Db.query("SELECT title, slug, updated_at AS updated_at__at, published_on AS published_on__at FROM pages WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) OR instr(lower(content), lower(?1)) ORDER BY title", [text(query)])? {
+    let pages: Vec<desk.PageLine> = []
+    for row in Db.query("SELECT title, slug, COALESCE(NULLIF(updated_at, ''), published_on) AS edited FROM pages WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) OR instr(lower(content), lower(?1)) ORDER BY title", [text(query)])? {
         let slug = row.text("slug")
         let url = c.page_url(slug)
         let main = false
@@ -199,16 +187,10 @@ pub fn page_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
             // A menu can still have a page's old address, which redirects.
             for at in [dtl.sub(url, 0, url.len() - 1), "/page/$slug"] { if to == at || to == "${c.origin}$at" { if l.int("main") == 1 { main = true } else { footer = true } } }
         }
-        let d = c.r.heap.dict()
-        let page = from_row(mut c.r.heap, row)
-        c.r.heap.set(d, "page", page)
-        set_text(mut c.r.heap, d, "url", url)
-        set_text(mut c.r.heap, d, "linked", if main && footer { "In the menu and In the footer" } else if main { "In the menu" } else if footer { "In the footer" } else { "" })
-        rows.push(d)
+        let linked: str = if main && footer { "In the menu and In the footer" } else if main { "In the menu" } else if footer { "In the footer" } else { "" }
+        pages.push(desk.PageLine { title: row.text("title"), slug, url, linked, edited: c.when(row.text("edited"), "M j, Y")? })
     }
-    set_list(mut c, "rows", move rows)
-    c.set_text("query", query)
-    show(req, mut c, "site_admin/content/pages.html", "/admin/pages/")?
+    admin_page(req, desk.pages_page(frame(req, c, "Pages", "/admin/pages/")?, desk.Pages { query, next: dtl.quote(address_of(req), "/"), pages }))
 }
 
 pub fn page_delete(req: cf.Request, slug: str) -> cf.Response needs { Db } fails { cf.BindingError } {
@@ -243,10 +225,11 @@ pub fn content_files(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.R
     .None
 }
 
-const FILE: str = """
-    f.id AS pk, f.kind, f.key, f.key AS __str__, f.alt_text, f.caption, f.created_at AS created_at__at, json_object('url', '/media/' || f.key, 'name', f.key) AS file__json,
-      CASE f.kind WHEN 'image' THEN 'Image' WHEN 'video' THEN 'Video' ELSE 'Document' END AS get_kind_display
-    """
+/// A file as the screens show it.
+priv fn upload_of(row: cf.Row) -> desk.Upload {
+    let kind = row.text("kind")
+    desk.Upload { id: row.int("id"), kind_label: match kind { "image" => "Image", "video" => "Video", _ => "Document" }, kind, key: row.text("key"), alt: row.text("alt_text"), caption: row.text("caption") }
+}
 
 priv fn file_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
@@ -255,34 +238,26 @@ priv fn file_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let kind = c.param("kind")
     if kind != "image" && kind != "video" && kind != "doc" { kind = "" }
     let query: str = c.param("q").trim()
-    let unused: Vec<str> = []
-    let unused_ids: Vec<dtl.Value> = []
+    let unused: Vec<i64> = []
+    let unused_ids: Vec<str> = []
     for row in Db.query("WITH $TEXTS SELECT f.id FROM files f WHERE $UNUSED", [])? {
-        unused.push("${row.int("id")}")
-        unused_ids.push(dtl.Value.Int(row.int("id")))
+        unused.push(row.int("id"))
+        unused_ids.push("${row.int("id")}")
     }
-    let counts = Db.query("SELECT COUNT(*) AS \"all\", COALESCE(SUM(kind = 'image' AND alt_text = ''), 0) AS undescribed, ${unused.len()} AS unused, COUNT(DISTINCT kind) AS kinds FROM files", [])?
-    let d = from_row(mut c.r.heap, counts[0])
-    c.r.set("counts", d)
+    let counts = Db.query("SELECT COUNT(*) AS n, COALESCE(SUM(kind = 'image' AND alt_text = ''), 0) AS undescribed, COUNT(DISTINCT kind) AS kinds FROM files", [])?[0]
     let which: str = match show_ { "undescribed" => "f.kind = 'image' AND f.alt_text = ''", "unused" => "f.id IN (SELECT value FROM json_each(?3))", _ => "1" }
     let rest: str = "FROM files f WHERE $which AND (?1 = '' OR f.kind = ?1) AND (?2 = '' OR instr(lower(f.key), lower(?2)) OR instr(lower(f.alt_text), lower(?2)) OR instr(lower(f.caption), lower(?2)))"
     let params: Vec<cf.Value> = [text(kind), text(query)]
-    if show_ == "unused" { params.push(text(array(unused))) }
+    if show_ == "unused" { params.push(text(array(unused_ids))) }
     let total = count(rest, params)?
     let last = std.num.max(1i64, (total + 47) / 48)
     let number = page_number(c, last)
-    let found: Vec<dtl.Value> = []
-    for row in Db.query("SELECT $FILE $rest ORDER BY f.created_at DESC, f.id DESC LIMIT 48 OFFSET ${(number - 1) * 48}", params)? { found.push(from_row(mut c.r.heap, row)) }
-    let page = page_of(mut c, move found, number, last, total, 48)
-    c.r.set("page", page)
-    set_list(mut c, "unused_ids", move unused_ids)
-    let kinds = from_json(mut c.r.heap, if counts[0].int("kinds") > 1 { "[[\"image\",\"images\"],[\"doc\",\"documents\"],[\"video\",\"videos\"]]" } else { "[]" })
-    c.r.set("kinds", kinds)
-    c.set_text("show", show_)
-    c.set_text("kind", kind)
-    c.set_text("query", query)
-    c.set_text("pages_query", other_query(c))
-    show(req, mut c, "site_admin/content/media.html", "/admin/files/")?
+    let files: Vec<desk.Upload> = []
+    for row in Db.query("SELECT f.id, f.kind, f.key, f.alt_text, f.caption $rest ORDER BY f.created_at DESC, f.id DESC LIMIT 48 OFFSET ${(number - 1) * 48}", params)? { files.push(upload_of(row)) }
+    let turn = turn(number, last, shown_of(number, 48, files.len(), total), other_query(c))
+    admin_page(req, desk.media_page(frame(req, c, "Media", "/admin/files/")?, desk.Media {
+        show: show_, kind, query, next: dtl.quote(address_of(req), "/"), all: counts.int("n"), undescribed: counts.int("undescribed"), unused, has_kinds: counts.int("kinds") > 1, files, turn
+    }))
 }
 
 priv fn file_create(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
@@ -302,9 +277,9 @@ priv fn file_create(req: cf.Request) -> cf.Response needs { Db, Files } fails { 
     done(req, sent.fields, home, Outcome { text: if kinds.len() == 1 { "Uploaded ${sent.files[0].name}." } else { "Uploaded ${kinds.len()} files." } })
 }
 
-/// Where a file is used: (what, title, admin address).
-priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { cf.BindingError } {
-    let out: Vec<(str, str, str)> = []
+/// Where a file is used.
+priv fn uses_of(id: i64) -> Vec<desk.Use> needs { Db } fails { cf.BindingError } {
+    let out: Vec<desk.Use> = []
     // Two queries, because D1 takes a UNION of five at most.
     let attached = Db.query("""
         SELECT 'Post' AS label, p.title, '/admin/posts/' || p.slug || '/' AS url FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.file_id = ?1
@@ -314,20 +289,20 @@ priv fn uses_of(id: i64) -> Vec<(str, str, str)> needs { Db } fails { cf.Binding
         UNION ALL SELECT 'Site icon', 'Settings', '/admin/site/' FROM site WHERE favicon_id = ?1
         """, [int(id)])?
     let shown = Db.query("WITH $TEXTS SELECT 'In the text of a ' || lower(label) AS label, title, url FROM texts WHERE instr(body, (SELECT key FROM files WHERE id = ?)) > 0", [int(id)])?
-    for row in attached { out.push((row.text("label"), row.text("title"), row.text("url"))) }
-    for row in shown { out.push((row.text("label"), row.text("title"), row.text("url"))) }
+    for row in attached { out.push(desk.Use { label: row.text("label"), title: row.text("title"), url: row.text("url") }) }
+    for row in shown { out.push(desk.Use { label: row.text("label"), title: row.text("title"), url: row.text("url") }) }
     out
 }
 
 priv fn file_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let rows = Db.query("SELECT $FILE FROM files f WHERE f.id = ?", [int(id)])?
+    let rows = Db.query("SELECT id, kind, key, alt_text, caption, created_at FROM files WHERE id = ?", [int(id)])?
     if rows.len() == 0 { return .None }
     let form: Vec<(str, str)> = if req.method == "POST" { form_of(req) } else { [] }
     let back = back_to(req, if req.method == "POST" { field(form, "next") } else { c.param("next") }, "/admin/files/")
     let alt = rows[0].text("alt_text")
     let caption = rows[0].text("caption")
-    let problems: Vec<(str, str)> = []
+    let problems: Vec<str> = []
     if req.method == "POST" {
         alt = field(form, "alt_text").trim()
         if wants_json(req) {
@@ -336,34 +311,23 @@ priv fn file_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, F
             return .Some(done(req, form, back, Outcome { text: if alt.len() > 0 { "Described." } else { "Description removed." } }))
         }
         caption = field(form, "caption").trim()
-        if dtl.char_count(alt) > 255 { problems.push(("alt_text", "Use at most 255 characters.")) } else {
+        if dtl.char_count(alt) > 255 { problems.push("Use at most 255 characters.") } else {
             let _ = Db.run("UPDATE files SET alt_text = ?, caption = ? WHERE id = ?", [text(alt), text(caption), int(id)])?
             return .Some(done(req, [], back, Outcome { text: "Saved." }))
         }
     }
-    let f = c.r.heap.dict()
-    form_field(mut c, f, "alt_text", "Alt text", text_area("alt_text", alt, " rows=\"2\" maxlength=\"255\""), problems)
-    form_field(mut c, f, "caption", "Caption", text_area("caption", caption, " rows=\"2\""), problems)
-    c.r.set("form", f)
-    let asset = from_row(mut c.r.heap, rows[0])
-    c.r.set("asset", asset)
     let key = rows[0].text("key")
-    c.set_text("name", dtl.sub(key, ((try key.rfind("/")).ok() ?? 0) + 1, key.len()))
-    c.set_text("back", back)
-    let uses: Vec<dtl.Value> = []
-    for u in uses_of(id)? {
-        let d = c.r.heap.dict()
-        for x in [("label", u.0.clone()), ("title", u.1.clone()), ("url", u.2.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
-        uses.push(d)
-    }
-    set_list(mut c, "uses", move uses)
-    .Some(show(req, mut c, "site_admin/content/file.html", "/admin/files/")?)
+    .Some(admin_page(req, desk.file_page(frame(req, c, "File", "/admin/files/")?, desk.OneFile {
+        file: upload_of(rows[0]), name: dtl.sub(key, ((try key.rfind("/")).ok() ?? 0) + 1, key.len()), uploaded: c.when(rows[0].text("created_at"), "M j, Y")?, back
+        alt: desk.Field { name: "alt_text", ask: "Describe it for people who can't see it", look: .Long, value: alt, most: 255, errors: problems }
+        caption: desk.Field { name: "caption", ask: "Caption", look: .Long, value: caption }, uses: uses_of(id)?
+    })))
 }
 
 /// Deletes a file that nothing uses. Returns its key's name to say, or why not.
 pub fn drop_file(id: i64) -> Option<str> needs { Db, Files } fails { cf.BindingError } {
     let uses = uses_of(id)?
-    if uses.len() > 0 { return .Some("${uses[0].0}: ${uses[0].1}") }
+    if uses.len() > 0 { return .Some("${uses[0].label}: ${uses[0].title}") }
     let rows = Db.query("DELETE FROM files WHERE id = ? RETURNING key", [int(id)])?
     // Rows of older versions can share a file.
     if rows.len() > 0 && count("FROM files WHERE key = ?", [text(rows[0].text("key"))])? == 0 { Files.delete("media/${rows[0].text("key")}")? }

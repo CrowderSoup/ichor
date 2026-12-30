@@ -55,21 +55,20 @@ priv fn add_to(mut all: Vec<(str, i64)>, name: str, n: i64) {
     all.push((name.clone(), n))
 }
 
-priv fn bars_of(mut c: Ctx, rows: Vec<(str, i64)>, labels: Vec<(str, str)>) -> dtl.Value {
-    let out: Vec<dtl.Value> = []
-    for i in 0..rows.len() {
-        if i.to_i64() >= ROWS { break }
-        let d = c.r.heap.dict()
-        let label = rows[i].0.clone()
-        for l in labels { if l.0 == rows[i].0 { label = l.1.clone() } }
-        set_text(mut c.r.heap, d, "key", rows[i].0.clone())
-        set_text(mut c.r.heap, d, "label", label)
-        c.r.heap.set(d, "count", dtl.Value.Int(rows[i].1))
-        c.r.heap.set(d, "width", dtl.Value.Int(percent(rows[i].1, rows[0].1)))
-        out.push(d)
+/// The first few, called by what `labels` has for them.
+priv fn most_of(rows: Vec<(str, i64)>, labels: Vec<(str, str)>) -> Vec<desk.Counted> {
+    let out: Vec<desk.Counted> = []
+    for x in rows {
+        if out.len().to_i64() >= ROWS { break }
+        let label = x.0.clone()
+        for l in labels { if l.0 == x.0 { label = l.1.clone() } }
+        out.push(desk.Counted { key: x.0.clone(), label, count: x.1, width: percent(x.1, rows[0].1) })
     }
-    c.r.heap.list(move out)
+    out
 }
+
+/// A day as `Dec 22`.
+priv fn short_day(day: i64) -> str fails { dtl.Error } { dtl.format_date(date_of(day), "M j")? }
 
 priv fn percent(n: i64, of: i64) -> i64 { if of == 0 { 0 } else { dtl.round_even(n.to_f64() / of.to_f64() * 100.0) } }
 
@@ -101,14 +100,7 @@ priv fn numbers(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.B
     for n in [7i64, 30] { if n < longest { spans.push(n) } }
     spans.push(longest)
     let days = spans[if spans.len() > 1 { 1 } else { 0 }]
-    let choices: Vec<dtl.Value> = []
-    for n in spans {
-        if c.param("days") == "$n" { days = n }
-        let label = c.r.heap.text(if n == LONGEST { "Year" } else { "$n days" })
-        choices.push(c.r.heap.list([dtl.Value.Int(n), label]))
-    }
-    set_list(mut c, "choices", move choices)
-    c.r.set("days", dtl.Value.Int(days))
+    for n in spans { if c.param("days") == "$n" { days = n } }
 
     let until = c.today()
     let since = until - days + 1
@@ -161,15 +153,28 @@ priv fn numbers(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.B
     }
     sources.sort_by({ a, b => b.1.cmp(a.1) })
 
-    let report = c.r.heap.dict()
-    c.r.heap.set(report, "total", dtl.Value.Int(total))
-    c.r.heap.set(report, "since", dtl.Value.Date(date_of(since)))
-    c.r.heap.set(report, "until", dtl.Value.Date(date_of(until)))
     // Against as many days before, if those are still kept.
     let first = Db.query("SELECT COALESCE(MIN(started_at), '') AS at, (SELECT COUNT(*) FROM visits WHERE started_at >= ? AND is_bot = 1) AS bots FROM visits", [c.midnight(since)])?
-    c.r.heap.set(report, "bots", dtl.Value.Int(first[0].int("bots")))
-    c.r.heap.set(report, "change", dtl.Value.None)
-    if earlier > 0 && first[0].text("at").len() > 0 && c.day(first[0].text("at")) <= before { c.r.heap.set(report, "change", dtl.Value.Int(percent(total - earlier, earlier))) }
+    let change: Option<i64> = .None
+    if earlier > 0 && first[0].text("at").len() > 0 && c.day(first[0].text("at")) <= before { change = .Some(percent(total - earlier, earlier)) }
+
+    // A day that stands out, and what people came for.
+    let best: u64 = 0
+    for k in 0..counts.len() { if counts[k] > counts[best] { best = k } }
+    let sorted = counts.clone()
+    sorted.sort()
+    let middle = sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]
+    let best_day = since + best.to_i64()
+    let peak: Option<desk.Peak> = .None
+    if counts[best] >= 20 && counts[best] >= middle {
+        let most = Db.query("SELECT rtrim(path, '/') || '/' AS path FROM visits WHERE started_at >= ? AND started_at < ? AND is_bot = 0 AND (status = 200 OR status IS NULL) AND $UNTRACKED AND $READ GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1", [c.midnight(best_day), c.midnight(best_day + 1)])?
+        if most.len() > 0 {
+            let path = most[0].text("path")
+            let page = path.clone()
+            for t in titles(c, [path.clone()])? { if t.0 == path { page = t.1.clone() } }
+            peak = .Some(desk.Peak { when: short_day(best_day)?, count: counts[best], page })
+        }
+    }
 
     // A bar for each day, or for each week when that would be too many.
     let step: u64 = if days > 60 { 7 } else { 1 }
@@ -183,49 +188,24 @@ priv fn numbers(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.B
     }
     let top: i64 = 0
     for g in groups { top = std.num.max(top, g) }
-    let bars: Vec<dtl.Value> = []
+    let columns: Vec<desk.DayBar> = []
     for k in 0..groups.len() {
-        let d = c.r.heap.dict()
         let from = since + (k * step).to_i64()
-        c.r.heap.set(d, "since", dtl.Value.Date(date_of(from)))
-        c.r.heap.set(d, "until", dtl.Value.Date(date_of(std.num.min(from + step.to_i64() - 1, until))))
-        c.r.heap.set(d, "count", dtl.Value.Int(groups[k]))
-        c.r.heap.set(d, "height", dtl.Value.Int(percent(groups[k], top)))
-        bars.push(d)
-    }
-    let list = c.r.heap.list(move bars)
-    c.r.heap.set(report, "bars", list)
-
-    // A day that stands out, and what people came for.
-    let best: u64 = 0
-    for k in 0..counts.len() { if counts[k] > counts[best] { best = k } }
-    let sorted = counts.clone()
-    sorted.sort()
-    let middle = sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]
-    c.r.heap.set(report, "peak", dtl.Value.None)
-    if counts[best] >= 20 && counts[best] >= middle {
-        let day = since + best.to_i64()
-        let most = Db.query("SELECT rtrim(path, '/') || '/' AS path FROM visits WHERE started_at >= ? AND started_at < ? AND is_bot = 0 AND (status = 200 OR status IS NULL) AND $UNTRACKED AND $READ GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 1", [c.midnight(day), c.midnight(day + 1)])?
-        if most.len() > 0 {
-            let path = most[0].text("path")
-            let name = path.clone()
-            for t in titles(c, [path.clone()])? { if t.0 == path { name = t.1.clone() } }
-            let d = c.r.heap.dict()
-            c.r.heap.set(d, "day", dtl.Value.Date(date_of(day)))
-            c.r.heap.set(d, "count", dtl.Value.Int(counts[best]))
-            set_text(mut c.r.heap, d, "page", name)
-            c.r.heap.set(report, "peak", d)
-        }
+        let to = std.num.min(from + step.to_i64() - 1, until)
+        columns.push(desk.DayBar {
+            when: if to == from { short_day(from)? } else { "${short_day(from)?} to ${short_day(to)?}" }, count: groups[k], height: percent(groups[k], top), is_peak: peak.is_some() && from == best_day
+        })
     }
     let keys: Vec<str> = []
     for p in paths { keys.push(p.0.clone()) }
     let labels = titles(c, keys)?
-    for x in [("pages", paths.clone(), labels), ("sources", sources.clone(), []), ("countries", countries.clone(), [])] {
-        let v = bars_of(mut c, x.1, x.2)
-        c.r.heap.set(report, x.0, v)
-    }
-    c.r.set("report", report)
-    show(req, mut c, "site_admin/numbers/index.html", "/admin/numbers/")?
+    let f = frame(req, c, "Numbers", "/admin/numbers/")?
+    f.files.scripts.push(ichor.builtin.asset("js/numbers.js"))
+    let choices: Vec<desk.Span> = []
+    for n in spans { choices.push(desk.Span { days: n, label: if n == LONGEST { "Year" } else { "$n days" } }) }
+    admin_page(req, desk.numbers_page(f, desk.Numbers {
+        spans: choices, days, total, change, since: short_day(since)?, until: short_day(until)?, columns, peak, pages: most_of(paths, labels), sources: most_of(sources, []), countries: most_of(countries, []), bots: first[0].int("bots")
+    }))
 }
 
 /// People who came today, or None when nobody did.
