@@ -52,7 +52,7 @@ plugins/goals/
 }
 ```
 
-Ichor can read this without running anything. `reads` is what the owner agrees to when installing: here, posts that are public, and nothing
+`version` goes up with every change, also of `plugin.js`: it is how Ichor knows to look at the tables again. Ichor can read this without running anything. `reads` is what the owner agrees to when installing: here, posts that are public, and nothing
 else. `tables` is below. A plugin that leaves out `hosts`, as this one does, can't reach the internet at all.
 
 A connector is a plugin whose `plugin.json` has `connect` in it. They are all in `plugins/`, so there is one kind of thing to
@@ -280,7 +280,7 @@ more than was saved. For goals alone this wouldn't be worth it. It is for the pl
 
 ## Not in this
 
-- **Projects.** They have public pages, webhooks, private ones that must never show, and posts that point to them. [Projects as a plugin](projects.md) is the design for that.
+- **Projects.** They have public pages, webhooks, private ones that must never show, and posts that point to them. [Projects as a plugin](projects.md) is about that.
 - **A look of its own on the site.** Themes decide how goals look, as now. A plugin that nobody's theme knows needs a way to be placed on a page, which
   is for the first one that has this problem.
 - **Installing plugins from others.** Everything here is made for it, but the page, the catalog and the updates are a step of their own.

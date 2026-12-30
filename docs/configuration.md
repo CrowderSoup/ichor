@@ -27,7 +27,7 @@ These are read when the Worker is built and deployed.
 | `ICHOR_SECRETS` | Space- or comma-separated names of secrets to bind from `secrets.json`. | Optional. New sites need none. | empty | `ICHOR_SECRETS="CONNECTION_KEY AKISMET_API_KEY"` |
 | `ICHOR_PRETEND` | For checks only: a local server that stands in for every other site and dummy values for keys. `npm run dev:pretend` sets it. Deploy stops while it is set. | Optional. Never set on a live site. | empty | `ICHOR_PRETEND=http://127.0.0.1:8799` |
 | `TURNSTILE_SITE_KEY` | Public key for the Cloudflare Turnstile comment challenge. Comments need this, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY`. | Optional. | empty | `TURNSTILE_SITE_KEY=0x4AAAAAAAexample` |
-| `FORGEJO_URL` | Address of a Forgejo server for projects and starting projects from repos. | Optional. | empty | `FORGEJO_URL=https://git.example.com` |
+| `FORGEJO_URL` | Address of a Forgejo server for projects and starting projects from repos. The admin has a field for it too, and this wins. | Optional. | empty | `FORGEJO_URL=https://git.example.com` |
 | `FORGEJO_MIRROR_URL` | Where visitors see your code, when your Forgejo mirrors its repos under the same owner and names. Pages and the feed then link there; the admin and your apps keep the Forgejo's addresses. Mirrors carry commits and tags but not a release's files. Needs `FORGEJO_URL`. | Optional. | empty | `FORGEJO_MIRROR_URL=https://github.com` |
 | `BLUESKY_HANDLE` | How Bluesky was connected before; now it is under **Connections** in the admin. A handle that is set here is connected once, by itself. | No longer needed. | empty | |
 | `MCP_RATE_LIMIT` | MCP tool calls allowed per token per minute. | Optional. | `60` | `MCP_RATE_LIMIT=120` |
@@ -74,8 +74,8 @@ The app reads these eight secret names. Put values in `secrets.json` and their n
 | `TURNSTILE_SECRET_KEY` | Secret key of your Cloudflare Turnstile widget, used to verify comment answers. Needed with `TURNSTILE_SITE_KEY` and `AKISMET_API_KEY`. | For comments. | `0x4AAAAAAAexample-secret` |
 | `AKISMET_API_KEY` | Your Akismet key for checking comments and social replies for spam and receiving moderation decisions. | For comments. | `example1234567890` |
 | `STRAVA_CLIENT_SECRET` | Secret of your Strava API app (strava.com/settings/api). Needs `STRAVA_CLIENT_ID`. | For Strava. | `replace-with-strava-secret` |
-| `GITHUB_WEBHOOK_SECRET` | Verifies GitHub webhook signatures at `/collect/forge`; must match the GitHub webhook. | Optional. | `replace-with-random-text` |
-| `FORGEJO_WEBHOOK_SECRET` | Verifies Forgejo/Gitea webhook signatures at `/collect/forge`; must match the Forgejo webhook. | Optional. | `replace-with-random-text` |
+| `GITHUB_WEBHOOK_SECRET` | Verifies GitHub's webhook signatures. The admin has a field for it too, and this wins. | Optional. | `replace-with-random-text` |
+| `FORGEJO_WEBHOOK_SECRET` | Verifies Forgejo's and Gitea's webhook signatures. The admin has a field for it too, and this wins. | Optional. | `replace-with-random-text` |
 | `GITHUB_TOKEN` | GitHub API token for private repositories and higher rate limits. | Optional. | `ghp_replace_with_token` |
 | `FORGEJO_TOKEN` | Forgejo API token for private repositories and higher rate limits. Needs `FORGEJO_URL`. | Optional. | `replace-with-forgejo-token` |
 

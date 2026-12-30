@@ -131,7 +131,7 @@ Edit `secrets.json` (and `deploy.env` if names or text settings change), keep `I
 | `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` | If they are not from the same widget, new comments fail with `Turnstile verification failed.` Existing comments stay. | Change both together from the same widget, then deploy. |
 | `AKISMET_API_KEY` | New comments are refused or saved as pending with a spam-check error; social replies stop showing automatically; moderation decisions are not sent to Akismet. | Put the current key in `secrets.json`, deploy, and try a test comment. |
 | `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET` | Token refresh and imports fail with `Strava doesn't accept this connection any more. Reconnect it.` | Update both from the Strava app, deploy, reconnect Strava and turn its webhook on again. |
-| `GITHUB_WEBHOOK_SECRET` or `FORGEJO_WEBHOOK_SECRET` | Deliveries to `/collect/forge` return 403 `The signature doesn't match.` | Set the same new secret in the GitHub or Forgejo webhook. Forgejo also needs `FORGEJO_URL`. |
+| `GITHUB_WEBHOOK_SECRET` or `FORGEJO_WEBHOOK_SECRET` | Deliveries return 403 `The signature doesn't match.` | Set the same new secret in the GitHub or Forgejo webhook. Forgejo also needs `FORGEJO_URL`. |
 | `GITHUB_TOKEN` or `FORGEJO_TOKEN` | Private repositories and starting projects from them fail; public ones still work with lower limits. | Put the new token in `secrets.json` and deploy. |
 
 Changing `FORGEJO_URL` sends Forgejo projects to the new server; update project repository addresses if you moved servers. Changing `MCP_RATE_LIMIT` applies to the next tool call; `0` blocks all calls. Changing `BLUESKY_HANDLE` starts resolving the new handle; old posts stay. **You, not your agent:** creating new keys and revoking old ones at the providers is yours to do.
@@ -172,7 +172,7 @@ Ichor needs **Workers Paid**: a page takes more CPU than the Free plan's 10 ms, 
 There is no delete-site button in the admin. Do the external connections first.
 
 1. Back up D1 (`npx wrangler d1 export ...`) and copy the R2 bucket if you may want the content later. Deletion cannot be undone.
-2. Turn off or disconnect Strava's webhook on **Connections → Strava**, and remove GitHub and Forgejo webhooks ending in `/collect/forge`. **You, not your agent:** settings in Strava, GitHub, Forgejo, Akismet and Turnstile are yours to do.
+2. Turn off or disconnect Strava's webhook on **Connections → Strava**, and remove GitHub and Forgejo webhooks for `/hooks/projects/…` or `/collect/forge`. **You, not your agent:** settings in Strava, GitHub, Forgejo, Akismet and Turnstile are yours to do.
 3. With a domain, delete the Worker in front first: `npx wrangler delete --name <ICHOR_NAME>-front`. Then delete the Worker: `npx wrangler delete <ICHOR_NAME>` (`--dry-run` previews it). `npx cf workers delete <ICHOR_NAME>` also works.
 4. Delete the database: `npx cf d1 delete <database-id>` (`--force` skips the question).
 5. Empty and delete the bucket: list with `npx cf r2 objects list --bucket-name <ICHOR_NAME>-files`, delete the objects in the Cloudflare dashboard or with `rclone delete r2:<ICHOR_NAME>-files`, then `npx cf r2 buckets delete <ICHOR_NAME>-files`. The bucket must be empty with no multipart uploads or notification rules.

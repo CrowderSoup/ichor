@@ -37,11 +37,11 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Signing in at `/admin/login/` with the owner's key. IndieAuth gives apps and MCP clients their
   tokens, and visitors can sign in with their own site.
 - Plugins, in JavaScript: tables, pages in the admin, tools for agents, and something for themes to show, without ever running
-  while a visitor waits (`docs/design/plugins.md`). Goals is one, and so is what reads Bluesky, Mastodon and your other sites.
+  while a visitor waits (`docs/design/plugins.md`). Goals and projects are two, and so is what reads Bluesky, Mastodon and your other sites.
 - Micropub, with uploads. Every change to a post keeps what was there before.
 - Webmentions, both ways. **Sending is off** until it is turned on under Connections.
-- Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set `GITHUB_WEBHOOK_SECRET`, or
-  `FORGEJO_WEBHOOK_SECRET` and `FORGEJO_URL`, and add a webhook for `/collect/forge` with the same secret.
+- Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set a secret under
+  Connections, and add a webhook there with the same one. Turning projects off turns all of it off.
 - Posts from Mastodon and Bluesky, with their pictures, likes and replies, every ten minutes. Threads become one
   post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
   Posts from before that are counted first, and brought in if you say so.

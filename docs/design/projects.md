@@ -1,9 +1,9 @@
 # Projects as a plugin
 
-A design. Of the steps [below](#getting-there), the first two are built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
+How projects became a plugin. All of the steps [below](#getting-there) are built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
 a plugin answers questions, Ichor does everything. Projects need five things that goals didn't. This is about those.
 
-## What projects are today
+## What projects were
 
 Around 1,700 lines of Blood, six tables, and some forty places elsewhere in Ichor that ask about them.
 
@@ -111,7 +111,7 @@ just thinking about the old state, that answer isn't kept.
   "forgejo": { "ask": "Your Forgejo", "type": "url" }, "forgejo_token": { "ask": "Its token", "secret": true, "for": "forgejo" },
   "github_hook": { "ask": "Webhook secret", "secret": true }
 },
-"hooks": { "github": { "sha256": "x-hub-signature-256", "secret": "github_hook" } },
+"hooks": [{ "name": "github", "label": "GitHub", "event": ["x-github-event"], "signature": ["x-hub-signature-256"], "starts": "sha256=", "secret": "github_hook" }],
 "daily": { "digests": "07:00" }
 ```
 
@@ -189,7 +189,7 @@ disconnecting Mastodon. Those of private projects stay hidden. A site that has p
 
 ## Getting there
 
-Each step can ship by itself, and until the last one your site uses what it does now.
+The first two went out by themselves, and the rest at once.
 
 1. **Subjects.** Done. The table, `posts` pointing to it, and Ichor asking it instead of `projects` (`app/site/subjects.blood`). Until the switch, triggers in the
    database keep it the same as `projects`, with the same ids. On a copy of a real site, 1,383 pages were the same as before, also with a project turned
@@ -199,14 +199,16 @@ Each step can ship by itself, and until the last one your site uses what it does
    On a copy of a real site, 187 pages were the same as Ichor's own, and a project's page took about half the time. `dev/check_projects.py` compares them with a theme that writes
    down all there is, and `dev/check_private.py` looks for private projects with the plugin too. It is a `"draft"`: it only runs where someone puts it in the database, as those
    checks do, so a site doesn't notice it.
-3. **Collecting.** Settings, hooks, `work`, and posts. The checks have a made-up GitHub and Forgejo, and both versions have to end up with the same commits, releases and posts.
-4. **The admin.** You look at it before it goes further, as with goals.
-5. **Agents.** Both versions get the same calls.
-6. **The switch.** The data moves over once, with the same ids. The old tables stay for a release.
+3. **Collecting.** Done. Settings, hooks, `work` and posts (`app/plugins/background.blood`), and a page for the settings (`app/plugins/settings_page.blood`).
+   `dev/check_collecting.py` has a made-up GitHub and Forgejo.
+4. **The admin.** Done, with families as a list of your own.
+5. **Agents.** Done. The tools pass the same checks as before.
+6. **The switch.** Done. `migrations/0026_projects_plugin.sql` says that the plugin isn't decided yet. The first who looks at the site after that, a visitor or the minute's run, has it
+   copy everything and show it, which takes a second (`settle_plugins`). The old tables stay for a release, and nothing writes them any more.
 
-It worked if every page is the same as before, no post was made twice, and no Blood file knows what a commit is.
+On a copy of a real site with 20 projects and 2,800 commits, all 1,218 public pages were the same as before, and saving each project without a change changed nothing.
 
-**It won't be less code** than now, taken together. What it gives is that Ichor no longer knows about repos, that private things are safe in one place instead of in
+**It isn't less code**, taken together. What it gives is that Ichor no longer knows about repos, that private things are safe in one place instead of in
 forty, and that the next plugin can have pages, webhooks and posts too. After this, a plugin can do nearly all that Ichor's own parts do. So the place to
 find and install them comes next.
 

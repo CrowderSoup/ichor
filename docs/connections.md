@@ -11,8 +11,8 @@ Ichor can copy Mastodon and Bluesky posts, show what you write on another site o
 | [Bluesky](#bluesky) | none | none | No |
 | [Your other sites](#your-other-sites) | none | none | No |
 | [Strava](#strava) | `STRAVA_CLIENT_ID` | `STRAVA_CLIENT_SECRET`, `CONNECTION_KEY` | Yes for variable and secrets; admin takes effect at once |
-| [GitHub](#github-webhooks-and-projects-from-repos) | none | `GITHUB_WEBHOOK_SECRET`, optional `GITHUB_TOKEN` | Yes for secrets; webhook is on GitHub |
-| [Forgejo](#forgejo-webhooks-and-projects-from-repos) | `FORGEJO_URL` | `FORGEJO_WEBHOOK_SECRET`, optional `FORGEJO_TOKEN` | Yes for variable and secrets; webhook is on Forgejo |
+| [GitHub](#github-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on GitHub |
+| [Forgejo](#forgejo-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on Forgejo |
 | [Comments](#comments-turnstile-and-akismet) | `TURNSTILE_SITE_KEY` | `TURNSTILE_SECRET_KEY`, `AKISMET_API_KEY` | Yes for variable and secrets; Site switch is at once |
 
 ## Before you start
@@ -178,29 +178,32 @@ A project fills in from a public GitHub repository: name, description, language,
 
 **What you need**
 
-`GITHUB_WEBHOOK_SECRET` in `secrets.json` and `ICHOR_SECRETS`, optionally `GITHUB_TOKEN` for API reads and higher limits. Make a webhook secret with `openssl rand -hex 32`. Webhook `https://<your-domain>/collect/forge` (no trailing slash), content type `application/json`, events `push` and `release` (others do nothing). GitHub signs deliveries with HMAC-SHA256 using the secret.
+The Projects plugin on, under **Site → Sections**, and `CONNECTION_KEY` in `secrets.json` and `ICHOR_SECRETS`, because secrets are kept encrypted with it. A webhook secret, from `openssl rand -hex 32`. Optionally a GitHub token, for higher limits. The webhook's address is `https://<your-domain>/hooks/projects/github` (no trailing slash), its content type `application/json`, and its events `push` and `release` (others do nothing). GitHub signs deliveries with HMAC-SHA256 using the secret.
+
+`GITHUB_WEBHOOK_SECRET` and `GITHUB_TOKEN` on the Worker do the same, and win from what is set in the admin. A webhook for `/collect/forge`, the address from before, keeps working.
 
 **Steps**
 
-1. Add the secret names to `ICHOR_SECRETS` and values to `secrets.json`, then run `npm run deploy`.
+1. Open **Connections**, and **Settings** or **Connect** beside GitHub (`/admin/connections/projects/`). Fill **GitHub webhook secret** and click **Save**. You should see "Saved."
 2. Open **Projects** (`/admin/projects/`) → **Add from a repo**. Enter `avery/thing`, `https://github.com/avery/thing` or `git@github.com:avery/thing.git` and click **Add it**. You should see "Added <name>. Only you can see it until you make it public."
 3. Open the project → **Make it public** → **Yes, make it public**. You should see "It is public now. Its commits and releases will show up in a few minutes." This also reads the whole history; the webhook can wait.
-4. **You, not your agent:** In GitHub, open **Settings → Webhooks** and add a webhook ([guide](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks)). Set **Payload URL** to `https://<your-domain>/collect/forge`, **Content type** to `application/json`, and **Secret** to `GITHUB_WEBHOOK_SECRET`. Choose **Pushes** and **Releases** (or send everything), keep **Active** checked and save. GitHub sends a test delivery straight away.
+4. **You, not your agent:** In GitHub, open **Settings → Webhooks** and add a webhook ([guide](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks)). Set **Payload URL** to the address that the same page shows for GitHub, **Content type** to `application/json`, and **Secret** to the same secret. Choose **Pushes** and **Releases** (or send everything), keep **Active** checked and save. GitHub sends a test delivery straight away.
 
 **How to tell it worked**
 
-The dot beside GitHub on **Connections** only means `GITHUB_WEBHOOK_SECRET` is set. It does not prove the webhook works. Check both:
+The dot beside GitHub on **Connections** only means there is a secret, and that the last delivery didn't go wrong. It does not prove the webhook works. Check both:
 
 1. **On GitHub:** open the webhook's **Recent Deliveries**. The test, and later each push or release, should show `202` with `{"ok": true}`. Errors are under **If something goes wrong**.
-2. **In Ichor:** **Connections → Coming in** shows the public repo count and last push time. The project's edit page shows `owner/repo · last push <date>`; its public page shows the new commit, and a published release becomes a release post. Allow a minute or two after the push.
+2. **In Ichor:** **Connections → Coming in** shows when the last push came. The project's edit page shows `owner/repo · last push <date>`; its public page shows the new commit, and a published release becomes a release post. Allow a minute or two after the push.
 
-If a public project's repo turns private, **Connections** shows "`<project>`'s repo went private" and stops collecting; what is shown stays up.
+If a public project's repo turns private, **Today** shows "`<project>`'s repo went private" and nothing new is collected; what is shown stays up.
 
 **Disconnect**
 
 - **You, not your agent:** In GitHub, open **Settings → Webhooks** and delete the webhook.
 - In Ichor, click **Make it private** to stop collecting, or **Delete this project**; its posts stay.
-- If you no longer use GitHub, remove `GITHUB_WEBHOOK_SECRET` and `GITHUB_TOKEN` from `deploy.env` (`ICHOR_SECRETS`) and `secrets.json`, then run `npm run deploy`.
+- If you no longer use GitHub, tick **Forget this one** under its secrets on the settings page and click **Save**. What is on the Worker goes from `deploy.env` (`ICHOR_SECRETS`) and `secrets.json`, with a deploy.
+- To stop with projects altogether, turn them off under **Site → Sections**. Nothing is collected or shown then. The data stays, and so do release and digest posts.
 
 ## Forgejo webhooks and projects from repos
 
@@ -210,29 +213,31 @@ The same as GitHub from your own Forgejo: projects from repositories, commits, r
 
 **What you need**
 
-`FORGEJO_URL` in `deploy.env`, such as `https://git.example.com` (no API path, no trailing slash). `FORGEJO_WEBHOOK_SECRET` in `secrets.json` and `ICHOR_SECRETS`, optionally `FORGEJO_TOKEN`. Make a secret with `openssl rand -hex 32`. Webhook `https://<your-domain>/collect/forge` (no trailing slash), content type `application/json`, events `push` and `release` (others do nothing). Forgejo signs deliveries with HMAC-SHA256 using the secret.
+The same as for GitHub, and your Forgejo's address, such as `https://git.example.com` (no API path). A token only if your Forgejo asks for one to read public repos. The webhook's address is `https://<your-domain>/hooks/projects/forgejo` (no trailing slash), its content type `application/json`, and its events `push` and `release` (others do nothing). Forgejo signs deliveries with HMAC-SHA256 using the secret.
+
+`FORGEJO_URL`, `FORGEJO_MIRROR_URL`, `FORGEJO_WEBHOOK_SECRET` and `FORGEJO_TOKEN` on the Worker do the same, and win from what is set in the admin.
 
 **Steps**
 
-1. In `deploy.env`, set `FORGEJO_URL` and name `FORGEJO_WEBHOOK_SECRET` (and `FORGEJO_TOKEN` if used) in `ICHOR_SECRETS`. Add values to `secrets.json` and run `npm run deploy`.
-2. Open **Projects** → **Add from a repo**. Enter the full Forgejo address, such as `https://git.example.com/avery/thing` or `git@git.example.com:avery/thing.git`; the host must match `FORGEJO_URL`. Click **Add it**; you should see "Added <name>. Only you can see it until you make it public."
+1. Open **Connections**, and **Settings** or **Connect** beside Forgejo. Fill **Your Forgejo** and **Forgejo webhook secret** and click **Save**. If GitHub has a mirror of your repos under the same owner and names, fill **Where your Forgejo is mirrored** too, and visitors are sent there.
+2. Open **Projects** → **Add from a repo**. Enter the full Forgejo address, such as `https://git.example.com/avery/thing` or `git@git.example.com:avery/thing.git`; the host must be that of your Forgejo. Click **Add it**; you should see "Added <name>. Only you can see it until you make it public."
 3. Open the project → **Make it public** → **Yes, make it public**, and check it says its commits and releases will show up in a few minutes.
-4. **You, not your agent:** In Forgejo, open **Settings → Webhooks** and add a webhook ([guide](https://forgejo.org/docs/latest/user/webhooks/)). Choose **Forgejo** or **Gitea**. Set **Target URL** to `https://<your-domain>/collect/forge`, **HTTP Method** to `POST`, **POST Content Type** to `application/json`, and **Secret** to `FORGEJO_WEBHOOK_SECRET`. Choose the push and release events, keep it active and save. Use **Test Delivery** for a test.
+4. **You, not your agent:** In Forgejo, open **Settings → Webhooks** and add a webhook ([guide](https://forgejo.org/docs/latest/user/webhooks/)). Choose **Forgejo** or **Gitea**. Set **Target URL** to the address that the same page shows for Forgejo, **HTTP Method** to `POST`, **POST Content Type** to `application/json`, and **Secret** to the same secret. Choose the push and release events, keep it active and save. Use **Test Delivery** for a test.
 
 **How to tell it worked**
 
-The dot beside Forgejo on **Connections** only means `FORGEJO_URL` and the secret are set. It does not prove the webhook works. Check both:
+The dot beside Forgejo on **Connections** only means there is a secret, and that the last delivery didn't go wrong. It does not prove the webhook works. Check both:
 
 1. **On Forgejo:** open the webhook's **Recent Deliveries**. A test or real delivery should show `202` with `{"ok": true}`. Errors are under **If something goes wrong**.
-2. **In Ichor:** **Connections → Coming in** shows the public repo count and last push time. The project's edit page shows `owner/repo · last push <date>`; its public page shows the new commit, and a published release becomes a release post. Allow a minute or two after the push.
+2. **In Ichor:** **Connections → Coming in** shows when the last push came. The project's edit page shows `owner/repo · last push <date>`; its public page shows the new commit, and a published release becomes a release post. Allow a minute or two after the push.
 
-If a public project's repo turns private, **Connections** shows "`<project>`'s repo went private" and stops collecting.
+If a public project's repo turns private, **Today** shows "`<project>`'s repo went private" and nothing new is collected.
 
 **Disconnect**
 
 - **You, not your agent:** In Forgejo, open **Settings → Webhooks** and delete the webhook.
 - In Ichor, click **Make it private** to stop collecting, or **Delete this project**; its posts stay.
-- If you no longer use Forgejo, remove `FORGEJO_URL`, `FORGEJO_WEBHOOK_SECRET` and `FORGEJO_TOKEN` from the deploy files and run `npm run deploy`.
+- If you no longer use Forgejo, empty its address and forget its secrets on the settings page. What is on the Worker goes from the deploy files, with a deploy.
 
 ## Comments (Turnstile and Akismet)
 
@@ -267,10 +272,10 @@ Open **Site → Comments**, untick **Let people comment** and click **Save**. Th
 ## If something goes wrong
 
 - **Deploy refuses a name in `secrets.json` or says "The following required secrets have not been set: NAME".** For the first, add the name to `ICHOR_SECRETS` or remove it from `secrets.json`. For the second, add its value to `secrets.json`. Then run `npm run deploy`.
-- **Connections says "Set GITHUB_WEBHOOK_SECRET on the Worker, then add a webhook ..."**. Add it to `ICHOR_SECRETS` and `secrets.json` and deploy. Forgejo also needs `FORGEJO_URL` in `deploy.env`.
+- **A setting of Projects says "It can't be kept without CONNECTION_KEY on the Worker."** Add one from `openssl rand -base64 32` to `ICHOR_SECRETS` and `secrets.json` and deploy.
 - **"This site can't keep a token safe yet..." or "The token can't be read, because CONNECTION_KEY changed..."**. The first means `CONNECTION_KEY` is missing, under 32 characters, or not in `ICHOR_SECRETS`; add one from `openssl rand -base64 32`, name it and deploy. The second means reconnect Mastodon or Strava, or restore the old key and deploy.
-- **A GitHub or Forgejo delivery shows `403` "The signature doesn't match."** Make the forge secret match `GITHUB_WEBHOOK_SECRET` or `FORGEJO_WEBHOOK_SECRET`. `415` means set content type to `application/json`; `413` means body over 5 MiB; `400` means not a JSON object.
-- **"This site can only read from GitHub or your Forgejo..." or "This site doesn't know where your Forgejo is."** Use a repo on GitHub or on the host in `FORGEJO_URL`; set `FORGEJO_URL` in `deploy.env` and deploy.
+- **A GitHub or Forgejo delivery shows `403` "The signature doesn't match."** Make both sides have the same secret. One on the Worker wins from the one in the admin. The Projects plugin has to be on. `415` means set content type to `application/json`; `413` means body over 5 MiB; `400` means not a JSON object.
+- **"This site can only read from GitHub or your Forgejo..." or "This site doesn't know where your Forgejo is."** Use a repo on GitHub, or on the host that **Your Forgejo** has on the settings page.
 - **"Sending is off. Turn it on under Connections first."** Turn on **Tell sites when you link to them**. If it says "Set your site's address first, on the Site page...", fill **Address** under **Site → Basics** and save.
 - **An incoming webmention never appears in the Inbox.** A gone, non-HTML or non-linking source is under **Webmentions → kept off your site**; a fetch failure appears after up to 4 tries with its error. The target must be a live `/blog/post/<slug>/` or existing `/page/<slug>/` on the same host.
 - **Comments say "Comments are enabled but spam protection keys are missing."** Set all three keys in the deploy files and run `npm run deploy`. **"Turnstile verification failed..."** means the site and secret keys do not match, or the answer expired. **"Unable to verify comment content..."** means Akismet did not answer 200; check the key and try later.
