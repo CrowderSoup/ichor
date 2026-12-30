@@ -87,6 +87,13 @@
     if (name) fresh.querySelector(`input[name="${name}"]:not([type=hidden])`)?.focus();
   };
   const broken = () => pushToast({ level: "error", text: "That didn't go through. Check your connection and try again." });
+  // What can't be taken back asks first. This listens before everything else that sends forms.
+  document.addEventListener("submit", (event) => {
+    const { confirm: first } = event.target.dataset;
+    if (!first || confirm(first)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   document.addEventListener("submit", async (event) => {
     const form = event.target.closest("form[data-quick]");
     if (!form || event.defaultPrevented) return;
