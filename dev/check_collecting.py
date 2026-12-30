@@ -43,7 +43,9 @@ def deliver(payload, event="push", forge="github", secret=None, kind="applicatio
 def settle():
     """Wait until every job that is due is done."""
     for _ in range(80):
-        if not one("SELECT 1 FROM jobs WHERE next_try_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')") and not one("SELECT 1 FROM jobs WHERE tries > 0 AND next_try_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+5 minutes') AND next_try_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+4 minutes', '+30 seconds')"):
+        # In one question, because a job can go from being worked on to being due in between.
+        now, soon = "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'", "tries > 0 AND next_try_at"
+        if not one(f"SELECT 1 FROM jobs WHERE next_try_at <= {now}) OR ({soon} < {now}, '+5 minutes') AND next_try_at > {now}, '+4 minutes', '+30 seconds'))"):
             return
         time.sleep(0.15)
     check("the jobs get done", False, rows("SELECT kind, key, progress, tries, next_try_at FROM jobs"))
@@ -259,7 +261,7 @@ push_tag("latest")
 push_tag("v3.0.0-rc.1")
 check("other tags are nothing", not one("SELECT 1 FROM plugin_projects_releases WHERE tag = 'latest'") and one("SELECT prerelease AS p FROM plugin_projects_releases WHERE tag = 'v3.0.0-rc.1'")["p"] == 1)
 push_tag("v3.0.0-rc.1", before=sha(2), after=ZERO, head_commit=None)
-check("a deleted tag is forgotten", not one("SELECT 1 FROM plugin_projects_releases WHERE tag = 'v3.0.0-rc.1'"))
+check("a deleted tag is forgotten", not one("SELECT 1 FROM plugin_projects_releases WHERE tag = 'v3.0.0-rc.1'"), (rows("SELECT * FROM jobs"), rows("SELECT * FROM collector_states")))
 
 # --- Histories
 ID = add("Past", "github", "me/past", 0)
@@ -275,7 +277,8 @@ db.execute("INSERT INTO plugin_projects_commits (project, sha, subject, at) VALU
 
 
 def visible(on, slug="past"):
-    status, body, headers = http_(f"/admin/projects/{slug}/visibility/", {"public": "1" if on else "0"}, {**owner, "Accept": "application/json"})
+    its = one("SELECT id FROM plugin_projects_projects WHERE slug = ?", slug)["id"]
+    status, body, headers = http_("/admin/projects/do/", {"_act": "visibility", "_id": its, "_page": f"{slug}/", "public": "yes" if on else ""}, {**owner, "Accept": "application/json"})
     check(f"{slug} turns {'public' if on else 'private'}", status == 200, body)
     settle()
     return json.loads(body)["text"]
