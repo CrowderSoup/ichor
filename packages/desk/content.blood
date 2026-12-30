@@ -1,0 +1,429 @@
+/// Lists of posts, pages and files, and the trash.
+namespace desk
+
+/// The page's heading, with something at the end of the same line.
+priv fn head_row(mut v: web.View<web.Empty>, title: str, line: str, class: str, aside: (mut web.View<web.Empty>) -> ()) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", title)
+            put(mut v, "p", class, line)
+        }
+        aside(mut v)
+    }
+}
+
+/// The search at the top of a list. `keeps` is what else its address says.
+priv fn list_search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, label: str) {
+    v.el("form", class: "wb-search", role: "search") { v =>
+        v.attr("method", "get")
+        for x in keeps { if x.1.len() > 0 { hidden(mut v, x.0, x.1) } }
+        v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", "Search")] { v.attr(x.0, x.1) } }
+    }
+}
+
+/// What a list says when there is nothing in it.
+priv fn nothing(mut v: web.View<web.Empty>, query: str, otherwise: str) { put(mut v, "h2", "", if query.len() > 0 { "Nothing matches “$query”." } else { otherwise.clone() }) }
+
+priv fn heading(mut v: web.View<web.Empty>, class: str, text: str) { put(mut v, "th", class, text) }
+
+/// The column with what can be done, which only a screen reader has a name for.
+priv fn actions_heading(mut v: web.View<web.Empty>, class: str) { v.el("th", class: class) { v => put(mut v, "span", "sr-only", "Actions") } }
+
+// --- Posts ----------------------------------------------------------------------------------
+
+/// A post in the list of all of them.
+pub struct PostLine {
+    pub id: i64
+    pub slug: str
+    pub kind: str
+    pub title: str
+    /// draft, scheduled or published.
+    pub state: str
+    pub when: str
+    /// Who or what made it.
+    pub from: str
+    pub about: str
+    pub about_is_public: bool
+    /// How often it was opened, or 0.
+    pub views: i64
+}
+
+pub struct Posts {
+    pub status: str
+    pub kind: str
+    pub query: str
+    /// This list's own address, for coming back to it.
+    pub at: str
+    /// That, as part of another address.
+    pub next: str
+    /// (kind, label), those that there are.
+    pub kinds: Vec<(str, str)>
+    /// Whether there is anything that a post can be about.
+    pub has_subjects: bool
+    pub posts: Vec<PostLine>
+    pub turn: Turn
+}
+
+pub fn posts_page(f: Frame, p: Posts) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+const PICKS: [(str, str); 4] = [("mine", "made by me"), ("collected", "came in on its own"), ("draft", "drafts"), ("scheduled", "scheduled")]
+
+priv fn Posts.draw(p: Posts, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Posts", "Everything on the site, wherever it came from.", "", { v => list_search(mut v, [("status", p.status.clone()), ("kind", p.kind.clone())], p.query, "Search posts") })
+    v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which posts") { v =>
+        chip(mut v, "?", p.status.len() == 0 && p.kind.len() == 0, "everything")
+        for x in PICKS { chip(mut v, "?status=${x.0}", p.status == x.0, x.1) }
+        for x in p.kinds { chip(mut v, "?kind=${x.0}", p.kind == x.0, x.1) }
+    }
+    if p.posts.len() == 0 {
+        v.section(class: "wb-card wb-nothing") { v =>
+            nothing(mut v, p.query, match p.status {
+                "draft" => "No drafts.",
+                "scheduled" => "Nothing is waiting to go out.",
+                _ => "Nothing here yet.",
+            })
+            v.p { v => link(mut v, "/admin/posts/new/", "wb-btn", "Write something") }
+        }
+        return
+    }
+    form(mut v, "/admin/posts/bulk/", "") { v =>
+        // The boxes in the table name this form.
+        v.attr("id", "bulk")
+        mark(mut v, "data-bulk")
+        hidden(mut v, "next", p.at)
+        v.div(class: "wb-savebar") { v =>
+            mark(mut v, "data-bulk-bar")
+            v.span { v =>
+                mark(mut v, "data-bulk-count")
+                v.text("With the ones you pick:")
+            }
+            put(mut v, "span", "wb-space", "")
+            send(mut v, "wb-btn wb-sm", "Make drafts", "action", "draft")
+            send(mut v, "wb-btn wb-sm", "Move to the trash", "action", "remove")
+        }
+    }
+    v.section(class: "wb-card wb-scroll") { v => v.el("table", class: "wb-table") { v =>
+        v.el("thead") { v => v.el("tr") { v =>
+            v.el("th") { v => v.el("input", label: "Select all") { v =>
+                v.attr("type", "checkbox")
+                mark(mut v, "data-bulk-all")
+            } }
+            heading(mut v, "", "Post")
+            if p.has_subjects { heading(mut v, "wb-wide-only", "Project") }
+            heading(mut v, "wb-wide-only", "From")
+            heading(mut v, "", "Date")
+            heading(mut v, "wb-wide-only", "Views")
+            actions_heading(mut v, "wb-wide-only")
+        } }
+        v.el("tbody") { v => for x in p.posts { x.draw(mut v, p.next, p.has_subjects) } }
+    } }
+    p.turn.draw(mut v)
+}
+
+priv fn PostLine.draw(p: PostLine, mut v: web.View<web.Empty>, next: str, has_subjects: bool) {
+    let is_out = p.state == "published"
+    v.el("tr") { v =>
+        mark(mut v, "data-row")
+        let select = "Select ${p.title}"
+        v.el("td") { v => v.el("input", label: select) { v => for x in [("type", "checkbox"), ("name", "post_ids"), ("value", "${p.id}"), ("form", "bulk")] { v.attr(x.0, x.1) } } }
+        v.el("td", class: "wb-main-cell") { v => v.div { v =>
+            kind_icon(mut v, p.kind)
+            link(mut v, "/admin/posts/${p.slug}/?next=$next", "", p.title)
+        } }
+        if has_subjects {
+            v.el("td", class: "wb-wide-only") { v => if p.about.len() > 0 {
+                v.text(p.about)
+                if !p.about_is_public {
+                    v.text(" ")
+                    put(mut v, "span", "wb-pill", "private")
+                }
+            } }
+        }
+        v.el("td", class: "wb-wide-only") { v => put(mut v, "span", if p.from == "You" { "wb-pill wb-you" } else { "wb-pill" }, p.from) }
+        v.el("td", class: "wb-mono") { v => match p.state {
+            "draft" => put(mut v, "span", "wb-pill wb-warn", "draft"),
+            "scheduled" => put(mut v, "span", "wb-pill wb-info", p.when),
+            _ => v.text(p.when),
+        } }
+        put(mut v, "td", "wb-mono wb-wide-only", if is_out && p.views > 0 { "${p.views}" } else { "" })
+        v.el("td", class: "wb-wide-only") { v => v.div(class: "wb-acts") { v =>
+            if is_out { link(mut v, "/blog/post/${p.slug}/", "wb-link", "View") }
+            form(mut v, "/admin/posts/${p.slug}/trash/", "") { v =>
+                mark(mut v, "data-quick")
+                let label = "Move ${p.title} to the trash"
+                v.el("button", class: "wb-link", label: label) { v => v.text("Remove") }
+            }
+        } }
+    }
+}
+
+// --- The trash ------------------------------------------------------------------------------
+
+pub struct Gone {
+    pub slug: str
+    pub kind: str
+    pub title: str
+    /// The site that it was collected from, or "" for what was made here.
+    pub from: str
+    /// The day that it was removed, or "" when nobody wrote that down.
+    pub when: str
+}
+
+pub struct Trash {
+    pub query: str
+    pub posts: Vec<Gone>
+    pub turn: Turn
+}
+
+pub fn trash_page(f: Frame, p: Trash) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Trash.draw(p: Trash, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Trash", "Off the site, but not gone. Things stay here until you delete them for good.", "", { v => if p.posts.len() > 0 || p.query.len() > 0 { list_search(mut v, [], p.query, "Search the trash") } })
+    v.section(class: "wb-card") { v =>
+        mark(mut v, "data-list")
+        for x in p.posts { x.draw(mut v) }
+        v.p(class: "wb-muted", hidden: p.posts.len() > 0) { v =>
+            mark(mut v, "data-empty")
+            v.text(if p.query.len() > 0 { "Nothing matches “${p.query}”." } else { "The trash is empty." })
+        }
+    }
+    p.turn.draw(mut v)
+}
+
+priv fn Gone.draw(p: Gone, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        kind_icon(mut v, p.kind)
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => link(mut v, "/admin/posts/${p.slug}/", "", p.title) }
+            let removed: str = if p.when.len() > 0 { "removed ${p.when}" } else { "removed a while ago" }
+            put(mut v, "p", "wb-mono", if p.from.len() > 0 { "from ${p.from} · $removed · won't be collected again" } else { removed })
+        }
+        v.div(class: "wb-actions wb-bar") { v =>
+            form(mut v, "/admin/posts/${p.slug}/trash/", "") { v =>
+                mark(mut v, "data-quick")
+                hidden(mut v, "restore", "1")
+                hidden(mut v, "next", "/admin/trash/")
+                send(mut v, "wb-btn wb-ghost wb-sm", "Put back")
+            }
+            form(mut v, "/admin/posts/${p.slug}/delete-permanent/", "") { v =>
+                v.attr("data-confirm", "Delete this for good? It can't be brought back.")
+                mark(mut v, "data-quick")
+                send(mut v, "wb-link", "Delete for good")
+            }
+        }
+    }
+}
+
+// --- Pages ----------------------------------------------------------------------------------
+
+pub struct PageLine {
+    pub slug: str
+    pub title: str
+    pub url: str
+    /// Which menus lead to it, or "".
+    pub linked: str
+    pub edited: str
+}
+
+pub struct Pages {
+    pub query: str
+    /// This list's own address, as part of another.
+    pub next: str
+    pub pages: Vec<PageLine>
+}
+
+pub fn pages_page(f: Frame, p: Pages) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Pages.draw(p: Pages, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Pages", "The ones that aren't posts, like About.", "", { v => v.div(class: "wb-bar") { v =>
+        list_search(mut v, [], p.query, "Search pages")
+        link(mut v, "/admin/pages/new/", "wb-btn", "New page")
+    } })
+    if p.pages.len() == 0 {
+        v.section(class: "wb-card wb-nothing") { v => nothing(mut v, p.query, "No pages yet.") }
+        return
+    }
+    v.section(class: "wb-card wb-scroll") { v => v.el("table", class: "wb-table") { v =>
+        v.el("thead") { v => v.el("tr") { v =>
+            heading(mut v, "", "Page")
+            heading(mut v, "", "Where it's linked")
+            heading(mut v, "wb-wide-only", "Edited")
+            actions_heading(mut v, "")
+        } }
+        v.el("tbody") { v => for x in p.pages { v.el("tr") { v =>
+            v.el("td", class: "wb-main-cell") { v =>
+                link(mut v, "/admin/pages/${x.slug}/?next=${p.next}", "", x.title)
+                put(mut v, "span", "wb-mono", x.url)
+            }
+            put(mut v, "td", "wb-muted", if x.linked.len() > 0 { x.linked.clone() } else { "Not in a menu" })
+            put(mut v, "td", "wb-mono wb-wide-only", x.edited)
+            v.el("td") { v => v.div(class: "wb-acts") { v => link(mut v, x.url, "wb-link", "View") } }
+        } } }
+    } }
+}
+
+// --- Media ----------------------------------------------------------------------------------
+
+/// A file that someone put on the site.
+pub struct Upload {
+    pub id: i64
+    /// image, video or doc.
+    pub kind: str
+    pub kind_label: str
+    /// Where it is among the uploads.
+    pub key: str
+    pub alt: str
+    pub caption: str
+}
+
+pub fn Upload.url(u: Upload) -> str { "/media/${u.key}" }
+priv fn Upload.edit_url(u: Upload) -> str { "/admin/files/${u.id}/" }
+
+pub struct Media {
+    /// undescribed, unused, or "" for all.
+    pub show: str
+    pub kind: str
+    pub query: str
+    /// This list's own address, as part of another.
+    pub next: str
+    pub all: i64
+    pub undescribed: i64
+    /// The ids of what nothing on the site shows.
+    pub unused: Vec<i64>
+    /// Whether there is more than one kind to choose from.
+    pub has_kinds: bool
+    pub files: Vec<Upload>
+    pub turn: Turn
+}
+
+pub fn media_page(f: Frame, p: Media) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Media.draw(p: Media, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Media", "Every picture and file you've put on the site.", "", { v => list_search(mut v, [("show", p.show.clone()), ("kind", p.kind.clone())], p.query, "Search files") })
+    form(mut v, "/admin/files/upload/", "") { v =>
+        v.attr("enctype", "multipart/form-data")
+        mark(mut v, "data-upload")
+        v.label(class: "wb-drop wb-drop-slim") { v =>
+            v.span { v =>
+                v.text("Drop files anywhere on this page, or ")
+                put(mut v, "u", "", "choose them")
+            }
+            v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "files"), ("multiple", "")] { v.attr(x.0, x.1) } }
+        }
+        v.el("noscript") { v => send(mut v, "wb-btn wb-sm", "Upload") }
+    }
+    v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which files") { v =>
+        chip(mut v, "?", p.show.len() == 0 && p.kind.len() == 0, "all · ${p.all}")
+        chip(mut v, "?show=undescribed", p.show == "undescribed", "no description · ${p.undescribed}")
+        chip(mut v, "?show=unused", p.show == "unused", "unused · ${p.unused.len()}")
+        if p.has_kinds { for x in [("image", "images"), ("doc", "documents"), ("video", "videos")] { chip(mut v, "?kind=${x.0}", p.kind == x.0, x.1) } }
+    }
+    if p.files.len() == 0 {
+        v.section(class: "wb-card wb-nothing") { v => nothing(mut v, p.query, match p.show {
+            "undescribed" => "Every picture has a description.",
+            "unused" => "Everything here is used somewhere.",
+            _ => "Nothing uploaded yet.",
+        }) }
+        return
+    }
+    v.div(class: "wb-shots") { v => for x in p.files { p.shot(mut v, x) } }
+    p.turn.draw(mut v)
+}
+
+priv fn Media.shot(p: Media, mut v: web.View<web.Empty>, u: Upload) {
+    let describes = p.show == "undescribed"
+    v.div(class: "wb-shot") { v =>
+        if describes { mark(mut v, "data-row") }
+        let label = if u.alt.len() > 0 { u.alt.clone() } else { u.key.clone() }
+        v.link("${u.edit_url()}?next=${p.next}", label: label) { v =>
+            if u.kind == "image" { v.el("img") { v => for x in [("src", u.url()), ("alt", ""), ("loading", "lazy")] { v.attr(x.0, x.1) } } } else { put(mut v, "span", "wb-mono", u.kind_label) }
+        }
+        if describes {
+            form(mut v, u.edit_url(), "") { v =>
+                mark(mut v, "data-quick")
+                let label = "Description of ${u.key}"
+                v.el("input", label: label) { v => for x in [("type", "text"), ("name", "alt_text"), ("maxlength", "255"), ("required", ""), ("placeholder", "Describe it, then Enter")] { v.attr(x.0, x.1) } }
+            }
+            return
+        }
+        v.p { v =>
+            v.attr("title", u.alt)
+            v.text(if u.caption.len() > 0 { u.caption.clone() } else if u.alt.len() > 0 { u.alt.clone() } else { "No description" })
+        }
+        if p.unused.contains(u.id) { put(mut v, "span", "wb-mono", "unused") }
+    }
+}
+
+/// Something on the site that shows a file.
+pub struct Use {
+    pub label: str
+    pub title: str
+    pub url: str
+}
+
+pub struct OneFile {
+    pub file: Upload
+    /// Its name without the folders.
+    pub name: str
+    pub uploaded: str
+    /// The list that they came from.
+    pub back: str
+    pub alt: Field
+    pub caption: Field
+    pub uses: Vec<Use>
+}
+
+pub fn file_page(f: Frame, p: OneFile) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn OneFile.draw(p: OneFile, mut v: web.View<web.Empty>) {
+    let url = p.file.url()
+    head_row(mut v, p.file.kind_label, "${p.name} · uploaded ${p.uploaded}", "wb-mono", { v => link(mut v, p.back, "wb-btn wb-ghost wb-sm", "Back to media") })
+    v.div(class: "wb-two") { v =>
+        v.section(class: "wb-card wb-figure") { v => match p.file.kind {
+            "image" => v.link(url) { v => v.el("img") { v =>
+                v.attr("src", url)
+                v.attr("alt", p.file.alt)
+            } },
+            "video" => v.el("video") { v => for x in [("src", url.clone()), ("controls", ""), ("preload", "metadata")] { v.attr(x.0, x.1) } },
+            _ => link(mut v, url, "wb-btn", "Open it"),
+        } }
+        v.div(class: "wb-stack") { v =>
+            form(mut v, "", "wb-card wb-stack") { v =>
+                hidden(mut v, "next", p.back)
+                for x in [p.alt.clone(), p.caption.clone()] {
+                    v.label(class: "wb-field") { v =>
+                        put(mut v, "span", "", x.ask)
+                        x.widget(mut v)
+                        errors(mut v, x.errors)
+                    }
+                }
+                v.div(class: "wb-bar") { v =>
+                    send(mut v, "wb-btn", "Save")
+                    v.el("button", class: "wb-btn wb-ghost") { v =>
+                        v.attr("type", "button")
+                        v.attr("data-copy", url)
+                        v.text("Copy address")
+                    }
+                }
+            }
+            v.section(class: "wb-card") { v =>
+                put(mut v, "h2", "", "Used in")
+                for x in p.uses {
+                    v.p(class: "wb-changed") { v =>
+                        v.text("${x.label}: ")
+                        link(mut v, x.url, "wb-link", x.title)
+                    }
+                }
+                if p.uses.len() == 0 {
+                    put(mut v, "p", "wb-muted", "Nothing on the site shows it.")
+                    form(mut v, "${p.file.edit_url()}delete/", "") { v =>
+                        v.attr("data-confirm", "Delete this file for good? It can't be brought back.")
+                        hidden(mut v, "next", p.back)
+                        send(mut v, "wb-link", "Delete it for good")
+                    }
+                }
+            }
+        }
+    }
+}
