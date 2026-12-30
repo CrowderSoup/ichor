@@ -1,6 +1,6 @@
 # Connectors
 
-A design, not built yet. A connector brings what you do elsewhere to your site. Today each one is Blood code inside Ichor. This makes
+A connector brings what you do elsewhere to your site. Each one was Blood code inside Ichor. This makes
 them small JavaScript files with one job: **say what is there.** Ichor does everything else.
 
 ## Who does what
