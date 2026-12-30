@@ -55,7 +55,7 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         "/_ichor/work" => { if posted { return work(req)? } }
         "/_ichor/visit" => { if posted { return note_visit(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
-        "/collect/forge" => { if posted { return forge_hook(req)? } }
+        "/collect/forge" => { if posted { return if plugins_on()?.contains("projects") { plugin_hook(req, "projects", "")? } else { forge_hook(req)? } } }
         "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
@@ -71,6 +71,10 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
     }
     if req.path() == "/admin" { return moved(302, "/admin/") }
     if req.path().starts_with("/admin/") { return admin(req)? }
+    if posted && req.path().starts_with("/hooks/") {
+        let parts = dtl.sub(req.path(), 7, req.path().len()).split("/")
+        if parts.len() == 2 { return plugin_hook(req, parts[0].clone(), parts[1].clone())? }
+    }
     if posted {
         if one_part(req.path(), "/blog/post/", "/comment/") is .Some(slug) { return comment(req, slug)? }
         if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
@@ -117,7 +121,7 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     let path = req.path()
     if path == "/healthz" { return cf.Response.text(200, "ok") }
     if path == "/microsub" || path.starts_with("/microsub/") { return cf.Response.text(410, "Microsub is no longer available on this site.\n") }
-    if path == "/collect/forge" { return cf.Response.text(405, "Method Not Allowed\n") }
+    if path == "/collect/forge" || path.starts_with("/hooks/") { return cf.Response.text(405, "Method Not Allowed\n") }
     if path.starts_with("/static/") {
         let name = dtl.sub(path, 8, path.len())
         let mine: str = "themes/$BUILTIN/"

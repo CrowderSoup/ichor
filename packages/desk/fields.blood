@@ -1,0 +1,240 @@
+/// Fields of a form, with their label, hint and problems.
+namespace desk
+
+pub struct Choice {
+    pub value: str
+    pub label: str
+    pub hint: str = ""
+}
+
+@derive(Eq)
+pub enum Look { Text, Long, Number, Day, Time, Url, Email, Secret, Picture, File, Check, Select, Cards, Chips, Rows }
+
+/// A row of a field that is a list. Its fields are named after the row, such as `items[0].title`.
+pub struct FieldRow {
+    pub start: str
+    /// What it is called where it is stored, or "" for a new one.
+    pub id: str = ""
+    pub is_removed: bool = false
+    pub fields: Vec<Field>
+}
+
+pub struct Field {
+    pub name: str
+    pub ask: str = ""
+    pub look: Look = .Text
+    pub value: str = ""
+    /// Of several choices, those that are on.
+    pub on: Vec<str> = []
+    pub choices: Vec<Choice> = []
+    /// What it offers while someone types.
+    pub suggestions: Vec<str> = []
+    pub rows: Vec<FieldRow> = []
+    pub hint: str = ""
+    pub errors: Vec<str> = []
+    pub placeholder: str = ""
+    /// The most characters it takes.
+    pub most: i64 = 0
+    pub lines: i64 = 2
+    pub is_needed: bool = false
+    pub is_wide: bool = false
+    /// Which answers to other fields it is for: `mode=a,b`.
+    pub when: str = ""
+    /// Which files it takes.
+    pub takes: str = ""
+    /// For a picture: what there is now, and an action that finds one.
+    pub face: Option<Face> = .None
+    pub finds: Option<Does> = .None
+}
+
+/// Its element's id, which its label names.
+pub fn Field.id(f: Field) -> str { "id_${f.name}" }
+
+priv fn Field.common(f: Field, mut v: web.View<web.Empty>) {
+    if f.most > 0 { v.attr("maxlength", "${f.most}") }
+    if f.is_needed { mark(mut v, "required") }
+    attr_if(mut v, "placeholder", f.placeholder)
+    v.attr("id", f.id())
+}
+
+priv fn Field.input(f: Field, mut v: web.View<web.Empty>, kind: str) {
+    v.el("input") { v =>
+        v.attr("type", kind)
+        v.attr("name", f.name)
+        attr_if(mut v, "value", f.value)
+        attr_if(mut v, "accept", f.takes)
+        if kind == "number" { v.attr("step", "any") }
+        if f.suggestions.len() > 0 { v.attr("list", "list_${f.name}") }
+        f.common(mut v)
+    }
+    if f.suggestions.len() == 0 { return }
+    let id = "list_${f.name}"
+    v.el("datalist", id: id) { v => for x in f.suggestions { v.el("option") { v => v.attr("value", x) } } }
+}
+
+/// What someone types in or picks from, without its label.
+pub fn Field.widget(f: Field, mut v: web.View<web.Empty>) {
+    match f.look {
+        .Long => v.el("textarea") { v =>
+            v.attr("name", f.name)
+            v.attr("cols", "40")
+            v.attr("rows", "${f.lines}")
+            f.common(mut v)
+            // A browser drops the first line break.
+            v.text("\n${f.value}")
+        },
+        .Select => v.el("select") { v =>
+            v.attr("name", f.name)
+            v.attr("id", f.id())
+            for x in f.choices { option(mut v, x.value, x.label, x.value == f.value) }
+        },
+        .Check => f.box(mut v, "checkbox", "yes", f.value.len() > 0),
+        .Number => f.input(mut v, "number"),
+        .Day => f.input(mut v, "date"),
+        .Time => f.input(mut v, "datetime-local"),
+        .Url => f.input(mut v, "url"),
+        .Email => f.input(mut v, "email"),
+        .Secret => f.input(mut v, "password"),
+        .File | .Picture => f.input(mut v, "file"),
+        _ => f.input(mut v, "text"),
+    }
+}
+
+pub fn option(mut v: web.View<web.Empty>, value: str, label: str, on: bool) {
+    v.el("option") { v =>
+        v.attr("value", value)
+        if on { mark(mut v, "selected") }
+        v.text(label)
+    }
+}
+
+priv fn Field.box(f: Field, mut v: web.View<web.Empty>, kind: str, value: str, on: bool) {
+    v.el("input") { v =>
+        v.attr("type", kind)
+        v.attr("name", f.name)
+        v.attr("value", value)
+        if on { mark(mut v, "checked") }
+        if f.look is .Check { v.attr("id", f.id()) }
+    }
+}
+
+pub fn errors(mut v: web.View<web.Empty>, all: Vec<str>) {
+    if all.len() == 0 { return }
+    v.ul(class: "errorlist") { v => for x in all { put(mut v, "li", "", x) } }
+}
+
+/// The field with everything that belongs to it.
+pub fn Field.draw(f: Field, mut v: web.View<web.Empty>) {
+    match f.look {
+        .Rows => {
+            for r in f.rows {
+                v.div(class: "wb-item") { v =>
+                    v.el("input") { v =>
+                        for x in [("type", "hidden"), ("name", "${r.start}id")] { v.attr(x.0, x.1) }
+                        attr_if(mut v, "value", r.id)
+                    }
+                    for x in r.fields { x.draw(mut v) }
+                    if r.id.len() > 0 {
+                        v.label(class: "wb-check") { v =>
+                            v.el("input") { v =>
+                                for x in [("type", "checkbox"), ("name", "${r.start}remove")] { v.attr(x.0, x.1) }
+                                if r.is_removed { mark(mut v, "checked") }
+                            }
+                            v.text(" Remove")
+                        }
+                    }
+                }
+            }
+        }
+        .Cards => v.div(class: "wb-wide") { v =>
+            v.div(class: "wb-choices", role: "radiogroup", label: f.ask) { v =>
+                for x in f.choices {
+                    v.label(class: "wb-choice") { v =>
+                        f.box(mut v, "radio", x.value, x.value == f.value)
+                        v.span { v =>
+                            put(mut v, "b", "", x.label)
+                            put(mut v, "small", "wb-muted", x.hint)
+                        }
+                    }
+                }
+            }
+            errors(mut v, f.errors)
+        },
+        .Chips => v.el("fieldset", class: "wb-wide") { v =>
+            attr_if(mut v, "data-when", f.when)
+            put(mut v, "legend", "wb-label", f.ask)
+            // So that none is an answer too.
+            hidden(mut v, f.name, "")
+            v.div(class: "wb-chips wb-pick") { v =>
+                for x in f.choices {
+                    v.label(class: "wb-chip") { v =>
+                        f.box(mut v, "checkbox", x.value, f.on.contains(x.value))
+                        v.text(" ${x.label}")
+                    }
+                }
+            }
+            errors(mut v, f.errors)
+        },
+        .Check => {
+            v.label(class: "wb-check") { v =>
+                attr_if(mut v, "data-when", f.when)
+                // Without the first, a form doesn't say that it is off.
+                hidden(mut v, f.name, "")
+                f.widget(mut v)
+                v.text(" ")
+                put(mut v, "span", "", f.ask)
+            }
+            errors(mut v, f.errors)
+        }
+        .Picture => f.draw_picture(mut v),
+        _ => v.div(class: if f.is_wide { "wb-field wb-wide" } else { "wb-field" }) { v =>
+            attr_if(mut v, "data-when", f.when)
+            v.label(class: "wb-label") { v =>
+                v.attr("for", f.id())
+                v.text(f.ask)
+            }
+            f.widget(mut v)
+            errors(mut v, f.errors)
+            if f.hint.len() > 0 { put(mut v, "small", "wb-muted", f.hint) }
+        },
+    }
+}
+
+/// What there is now, a file to put in its place, and an action that finds one.
+priv fn Field.draw_picture(f: Field, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-wide") { v =>
+        v.div(class: "wb-title-row") { v =>
+            if f.face is .Some(now) { face(mut v, now, true) }
+            v.div(class: "wb-grow") { v =>
+                v.div(class: "wb-field") { v =>
+                    v.label(class: "wb-label") { v =>
+                        v.attr("for", f.id())
+                        v.text(f.ask)
+                    }
+                    f.widget(mut v)
+                    errors(mut v, f.errors)
+                    if f.hint.len() > 0 { put(mut v, "small", "wb-muted", f.hint) }
+                }
+            }
+        }
+        let has_one = if f.face is .Some(now) { now.url.len() > 0 } else { false }
+        if has_one || f.finds.is_some() {
+            v.div(class: "wb-bar wb-note") { v =>
+                if f.finds is .Some(does) {
+                    // Its own form is outside of this one.
+                    v.el("button", class: "wb-btn wb-ghost wb-sm") { v =>
+                        v.attr("form", "finds-${f.name}")
+                        v.text(does.label)
+                    }
+                }
+                if has_one {
+                    v.label(class: "wb-check") { v =>
+                        v.el("input") { v => for x in [("type", "checkbox"), ("name", "${f.name}.remove"), ("value", "yes")] { v.attr(x.0, x.1) } }
+                        v.text(" ")
+                        put(mut v, "span", "", "Remove it")
+                    }
+                }
+            }
+        }
+    }
+}

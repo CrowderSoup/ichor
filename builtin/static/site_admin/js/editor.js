@@ -89,7 +89,6 @@
 
   const collect = (action, auto) => {
     const data = new FormData(form);
-    data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
     data.set("version", page.version);
     if (action) data.set("publishing_action", action);
     if (auto) {
@@ -247,7 +246,6 @@
 
   const post = async (url, fields) => {
     const data = new FormData();
-    data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
     Object.entries(fields).forEach(([name, value]) => data.set(name, value));
     const response = await fetch(url, { method: "POST", body: data });
     const answer = await response.json().catch(() => ({}));
@@ -345,7 +343,6 @@
     new Promise((resolve, reject) => {
       const request = new XMLHttpRequest();
       const data = new FormData();
-      data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
       data.set("photo", file);
       request.open("POST", page.uploadUrl);
       request.responseType = "json";
@@ -603,7 +600,7 @@
     item.fields.forEach(([name, value]) => values.set(name, [...(values.get(name) || []), value]));
     [...form.elements].forEach((element) => {
       const { name, type } = element;
-      if (!name || ["file", "submit", "button"].includes(type) || ["csrfmiddlewaretoken", "version"].includes(name)) return;
+      if (!name || ["file", "submit", "button"].includes(type) || name === "version") return;
       if (type === "checkbox" || type === "radio") element.checked = Boolean(values.get(name)?.includes(element.value));
       else if (values.has(name) && element !== kind) element.value = values.get(name)[0];
     });

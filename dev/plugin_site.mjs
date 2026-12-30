@@ -66,6 +66,8 @@ export function site(db) {
 	};
 	at.make = (plugin = goals) => at.does({ plugin, make: true });
 	at.write = (write, plugin = goals) => at.does({ plugin, write });
+	/** Writes what a plugin found by itself. */
+	at.found = (found, plugin = goals) => at.does({ plugin, found });
 	/** Takes back the last write that can be. */
 	at.undo = (plugin = goals) => at.does({ plugin, undo: db.prepare("SELECT id FROM plugin_undo ORDER BY rowid DESC LIMIT 1").get()?.id ?? "" });
 	/** What the plugin's code returns, or why it stopped. */

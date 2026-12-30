@@ -59,6 +59,17 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     show(req, mut c, "site_admin/today/index.html", "/admin/")?
 }
 
+/// For the template, until it is gone.
+priv fn plugin_cards(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
+    let out: Vec<dtl.Value> = []
+    for x in plugins_today()? {
+        let d = c.r.heap.dict()
+        set_text(mut c.r.heap, d, "title", text_in(x.said, "title"))
+        out.push(d)
+    }
+    out
+}
+
 /// Public projects whose repo turned private, for the owner to look at.
 pub fn hidden_repos(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let hidden: Vec<dtl.Value> = []

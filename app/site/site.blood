@@ -212,26 +212,43 @@ pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt:
 /// Compiles the page's templates. Then `loaded.uses(..)` says what the page needs.
 pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
 
+/// Whose site it is.
+pub struct Owner {
+    name: str
+    photo: str = ""
+    /// Their h-card, if they have one.
+    card: Vec<cf.Row> = []
+}
+
+pub fn owner_of(c: Ctx) -> Owner needs { Db } fails { cf.BindingError } {
+    let out = Owner { name: text_at(c.r.heap, c.settings, "full_name") }
+    if out.name.len() == 0 { out.name = text_at(c.r.heap, c.settings, "username") }
+    if c.r.heap.get(c.settings, "site_author_id") is .Some(.Int(id)) {
+        out.card = Db.query(HCARD, [int(id)])?
+        let h = dtl.Heap.new()
+        for row in out.card {
+            let card = from_row(mut h, row)
+            if text_at(h, card, "name").len() > 0 { out.name = text_at(h, card, "name") }
+            let photos = h.get(card, "photos") ?? dtl.Value.None
+            if h.list_len(photos) > 0 { out.photo = text_at(h, h.at(photos, 0), "url") }
+        }
+    }
+    out
+}
+
 /// The variables of every page.
 priv fn every_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let s = c.settings
+    let owner = owner_of(c)?
     let h = std.mem.replace(mut c.r.heap, dtl.Heap.new())
-    let author = h.get(s, "site_author_id") ?? dtl.Value.None
-    let display: str = text_at(h, s, "full_name")
-    if display.len() == 0 { display = text_at(h, s, "username") }
+    let display = owner.name.clone()
+    let photo = owner.photo.clone()
     let card = dtl.Value.None
-    let photo: str = ""
-    if author is .Int(id) {
-        let rows = Db.query(HCARD, [int(id)])?
-        if rows.len() > 0 {
-            card = from_row(mut h, rows[0])
-            if text_at(h, card, "name").len() > 0 { display = text_at(h, card, "name") }
-            let photos = h.get(card, "photos") ?? dtl.Value.None
-            if h.list_len(photos) > 0 { photo = text_at(h, h.at(photos, 0), "url") }
-            set_text(mut h, card, "primary_photo_url", photo.clone())
-            let note = h.safe(markdown(text_at(h, card, "note")))
-            h.set(card, "note_html", note)
-        }
+    if owner.card.len() > 0 {
+        card = from_row(mut h, owner.card[0])
+        set_text(mut h, card, "primary_photo_url", photo.clone())
+        let note = h.safe(markdown(text_at(h, card, "note")))
+        h.set(card, "note_html", note)
     }
     let favicon: str = text_at(h, s, "favicon_key")
     if favicon.len() > 0 {

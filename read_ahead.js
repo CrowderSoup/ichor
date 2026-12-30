@@ -17,7 +17,7 @@ const BUNDLE = /^themes\/bundles\/[0-9a-f]{64}\.json$/;
 // can only cost some speed and never show something old.
 const PRIVATE = new Set(
 	`accounts agent_log apps auth_clients auth_codes auth_consents auth_requests collector_states entries failed_requests feeds hidden_repos jobs
-	mastodon_apps owner_key photo_downloads reader refresh_tokens sessions skipped_write_ups social_waiting tokens uploads visits`.split(/\s+/),
+	mastodon_apps owner_key photo_downloads plugin_settings reader refresh_tokens sessions skipped_write_ups social_waiting tokens uploads visits`.split(/\s+/),
 );
 // When to try again, and how a try went. These change all day while no page does.
 const BOOKKEEPING = /^(tries|next_try_at|next_sync_at|synced_at|avatar_tried_at|counts|updated_at|seen|shown_day|today)$/;

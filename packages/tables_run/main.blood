@@ -107,7 +107,7 @@ priv fn does(line: str) -> str needs { ichor.Db } {
             clock.clock = ichor.clock_of("${(try v.get("clock")).ok() ?? std.json.Value.Null}")
             return provide { ichor.Within_plugin(p, clock) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
         }
-        let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else { p.write(v.get("write")?)? }
+        let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else if (try v.get("found")).ok() is .Some(found) { p.write_found(dtl.Heap.new(), found)? } else { p.write(v.get("write")?)? }
         match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
     } catch {
         ichor.BadAsk { why } => ichor.quoted("refused: $why"),

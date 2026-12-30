@@ -1,0 +1,559 @@
+/// A page of a plugin. The plugin says what is on it, and this is all that can be there.
+namespace desk
+
+/// Something to do: an action of the plugin, or a link.
+pub struct Does {
+    pub label: str
+    /// Where a link leads. Without it, it is an action.
+    pub to: str = ""
+    pub act: str = ""
+    pub id: str = ""
+    pub sends: Vec<(str, str)> = []
+    pub hint: str = ""
+    /// What to read before doing it.
+    pub first: str = ""
+    /// How much it stands out.
+    pub weight: Weight = .Ghost
+}
+
+@derive(Eq)
+pub enum Weight { Ghost, Plain, Hot, Link }
+
+pub struct Tag {
+    pub label: str
+    pub is_good: bool = false
+}
+
+/// A switch that saves itself.
+pub struct Toggle {
+    pub act: str
+    pub id: str
+    pub name: str
+    pub label: str
+    pub is_on: bool
+    /// Whether its label is next to it, or only read out.
+    pub is_named: bool = false
+}
+
+pub struct Row {
+    pub icon: str = ""
+    /// A post's kind, for its icon.
+    pub kind: str = ""
+    pub title: str
+    pub to: str = ""
+    pub line: str = ""
+    pub actions: Vec<Does> = []
+}
+
+pub struct Bar {
+    pub title: str
+    pub line: str
+    pub to: str
+    pub percent: i64
+}
+
+/// What something looks like on the site. It follows a form while someone types: `from` says which field each part is from.
+pub struct Preview {
+    pub face: Face
+    pub title: str
+    pub tag: str = ""
+    pub text: str = ""
+    pub pill: str = ""
+    pub from: Vec<(str, str)> = []
+}
+
+pub struct Card {
+    pub id: str = ""
+    pub title: str
+    pub to: str = ""
+    pub note: str = ""
+    pub number: str = ""
+    pub of: str = ""
+    pub percent: i64 = -1
+    pub line: str = ""
+    pub tag: str = ""
+    pub text: str = ""
+    pub preview: Option<Preview> = .None
+    pub toggle: Option<Toggle> = .None
+    /// A form in one line.
+    pub quick: Option<Quick> = .None
+    pub rows: Vec<Row> = []
+    /// What to say when there are no rows.
+    pub none: str = ""
+    pub actions: Vec<Does> = []
+    pub more: Option<Does> = .None
+}
+
+pub struct Quick {
+    pub act: str
+    pub id: str
+    pub button: str
+    pub fields: Vec<Field>
+}
+
+/// What is in one place of a table.
+pub struct Cell {
+    pub text: str = ""
+    pub to: str = ""
+    pub face: Option<Face> = .None
+    pub tag: Option<Tag> = .None
+    pub toggle: Option<Toggle> = .None
+    pub is_mono: bool = false
+    pub is_quiet: bool = false
+}
+
+pub struct Column {
+    pub label: str
+    /// Whether there is only room for it on a wide screen.
+    pub is_wide: bool = false
+}
+
+pub struct Table {
+    pub columns: Vec<Column>
+    pub rows: Vec<TableRow>
+    /// The action that saves the order, or "" when it can't be changed.
+    pub order: str = ""
+    /// Buttons that show only some rows, by their group.
+    pub groups: Vec<(str, str)> = []
+}
+
+pub struct TableRow {
+    pub id: str
+    pub name: str
+    pub group: str = ""
+    pub cells: Vec<Cell>
+}
+
+pub struct Section {
+    pub title: str = ""
+    pub text: str = ""
+    pub fields: Vec<Field>
+    pub when: str = ""
+    pub is_folded: bool = false
+    pub is_open: bool = false
+}
+
+pub struct Form {
+    pub act: str
+    pub id: str = ""
+    pub button: str
+    pub sections: Vec<Section>
+    pub beside: Vec<Field> = []
+    pub remove: Option<Does> = .None
+    /// Whether it saves from a bar that shows once something changed.
+    pub has_bar: bool = false
+}
+
+pub struct Page {
+    pub title: str
+    pub intro: str = ""
+    pub mono: str = ""
+    pub back: Option<Does> = .None
+    pub face: Option<Face> = .None
+    pub tags: Vec<Tag> = []
+    pub chips_label: str = ""
+    /// (address, label, whether it is where you are)
+    pub chips: Vec<(str, str, bool)> = []
+    pub actions: Vec<Does> = []
+    /// Something that the owner should know first.
+    pub warning: str = ""
+    pub cards: Vec<Card> = []
+    pub table: Option<Table> = .None
+    pub empty: Option<Empty> = .None
+    pub form: Option<Form> = .None
+    /// Cards next to the form.
+    pub side: Vec<Card> = []
+}
+
+pub struct Empty {
+    pub title: str
+    pub text: str
+    pub action: Option<Does> = .None
+}
+
+/// Where a plugin's pages are, and which one this is.
+pub struct Here {
+    pub base: str
+    pub at: str
+    /// Why the page can't be shown.
+    pub broken: str = ""
+    pub has_problems: bool = false
+    /// A problem that no field has.
+    pub general: str = ""
+}
+
+/// The form of an action. `body` has what else it sends.
+priv fn Here.acts(h: Here, mut v: web.View<web.Empty>, act: str, id: str, class: str, body: (mut web.View<web.Empty>) -> ()) {
+    form(mut v, "${h.base}do/", class) { v =>
+        body(mut v)
+        hidden(mut v, "_act", act)
+        hidden(mut v, "_id", id)
+        hidden(mut v, "_page", h.at)
+    }
+}
+
+priv fn Does.class(d: Does) -> str {
+    match d.weight {
+        .Ghost => "wb-btn wb-ghost",
+        .Plain => "wb-btn",
+        .Hot => "wb-btn wb-hot",
+        .Link => "wb-link",
+    }
+}
+
+/// A button or a link, with `more` for its class.
+priv fn Here.does(h: Here, mut v: web.View<web.Empty>, d: Does, more: str = "") {
+    let class: str = if more.len() > 0 && !(d.weight is .Link) { "${d.class()} $more" } else { d.class() }
+    if d.act.len() == 0 {
+        link(mut v, d.to, class, d.label)
+        return
+    }
+    if d.first.len() == 0 {
+        h.button(mut v, d, class, d.label)
+        return
+    }
+    v.el("details", class: "wb-note") { v =>
+        put(mut v, "summary", "wb-link", "${d.label}…")
+        put(mut v, "p", "wb-note", d.first)
+        v.div(class: "wb-note") { v => h.button(mut v, d, class, "Yes, ${lowered(d.label)}") }
+    }
+}
+
+priv fn Here.button(h: Here, mut v: web.View<web.Empty>, d: Does, class: str, text: str) {
+    h.acts(mut v, d.act, d.id, "") { v =>
+        for x in d.sends { hidden(mut v, x.0, x.1) }
+        v.el("button", class: class, title: d.hint) { v => v.text(text) }
+    }
+}
+
+priv fn lowered(s: str) -> str { if s.len() == 0 { "" } else { "${s[0..1].lower()}${s[1..s.len()]}" } }
+
+priv fn Here.toggle(h: Here, mut v: web.View<web.Empty>, t: Toggle) {
+    h.acts(mut v, t.act, t.id, "") { v =>
+        mark(mut v, "data-quick")
+        mark(mut v, "data-keep")
+        hidden(mut v, t.name, "")
+        if t.is_named {
+            v.label(class: "wb-check") { v =>
+                t.draw(mut v)
+                v.text(" ")
+                put(mut v, "span", "", t.label)
+            }
+        } else { t.draw(mut v) }
+        v.el("noscript") { v => send(mut v, "wb-link", "Save") }
+    }
+}
+
+priv fn Toggle.draw(t: Toggle, mut v: web.View<web.Empty>) {
+    v.el("input", class: "wb-switch", role: "switch", label: if t.is_named { "" } else { t.label }) { v =>
+        for x in [("type", "checkbox"), ("name", t.name.clone()), ("value", "yes"), ("data-switch", "")] { v.attr(x.0, x.1) }
+        if t.is_on { mark(mut v, "checked") }
+    }
+}
+
+priv fn tag_pill(mut v: web.View<web.Empty>, t: Tag) { put(mut v, "span", if t.is_good { "wb-pill wb-go" } else { "wb-pill" }, t.label) }
+
+pub fn draw_plugin(mut v: web.View<web.Empty>, h: Here, p: Page) {
+    p.heading(mut v, h)
+    if h.broken.len() > 0 {
+        v.div(class: "wb-problems wb-narrow", role: "alert") { v =>
+            put(mut v, "b", "", "This page can't be shown.")
+            v.text(" ${h.broken}")
+        }
+    }
+    if p.warning.len() > 0 { put(mut v, "p", "wb-problems wb-below", p.warning) }
+    if p.cards.len() > 0 { v.div(class: "wb-halves") { v => for c in p.cards { c.draw(mut v, h) } } }
+    if p.table is .Some(t) { t.draw(mut v, h) }
+    if p.empty is .Some(e) {
+        v.section(class: "wb-card wb-nothing") { v =>
+            put(mut v, "h2", "", e.title)
+            put(mut v, "p", "wb-muted", e.text)
+            if e.action is .Some(d) { v.p { v => h.does(mut v, d) } }
+        }
+    }
+    if p.form is .Some(f) {
+        if p.side.len() == 0 { f.draw(mut v, h, "wb-stack wb-narrow") } else {
+            v.div(class: "wb-two") { v =>
+                f.draw(mut v, h, "wb-stack")
+                v.div(class: "wb-stack") { v => for c in p.side { c.draw(mut v, h) } }
+            }
+        }
+        for s in f.sections { for x in s.fields { if x.finds is .Some(d) {
+            h.acts(mut v, d.act, d.id, "") { v => v.attr("id", "finds-${x.name}") }
+        } } }
+        if f.remove is .Some(d) {
+            h.acts(mut v, d.act, d.id, "wb-narrow wb-note") { v =>
+                for x in d.sends { hidden(mut v, x.0, x.1) }
+                send(mut v, "wb-link", d.label)
+            }
+        }
+    }
+}
+
+priv fn Page.words(p: Page, mut v: web.View<web.Empty>) {
+    v.div { v =>
+        if p.back is .Some(d) { v.p { v => link(mut v, d.to, "wb-link", "← ${d.label}") } }
+        put(mut v, "h1", "", p.title)
+        if p.intro.len() > 0 { put(mut v, "p", "", p.intro) }
+        if p.mono.len() > 0 { put(mut v, "p", "wb-mono", p.mono) }
+    }
+}
+
+priv fn Page.heading(p: Page, mut v: web.View<web.Empty>, h: Here) {
+    let has_bar = p.chips.len() > 0 || p.actions.len() > 0 || p.tags.len() > 0
+    v.header(class: if has_bar { "wb-head wb-head-row" } else { "wb-head" }) { v =>
+        if p.face is .Some(f) {
+            v.div(class: "wb-title-row") { v =>
+                face(mut v, f, true)
+                p.words(mut v)
+            }
+        } else { p.words(mut v) }
+        if has_bar {
+            v.div(class: "wb-bar") { v =>
+                if p.chips.len() > 0 {
+                    v.nav(class: "wb-chips", label: if p.chips_label.len() > 0 { p.chips_label } else { "Show" }) { v =>
+                        for x in p.chips {
+                            v.link(x.0, class: "wb-chip") { v =>
+                                if x.2 { v.attr("aria-current", "page") }
+                                v.text(x.1)
+                            }
+                        }
+                    }
+                }
+                for t in p.tags { tag_pill(mut v, t) }
+                for d in p.actions { h.does(mut v, d) }
+            }
+        }
+    }
+}
+
+pub fn Card.draw(c: Card, mut v: web.View<web.Empty>, h: Here) {
+    let id: str = if c.id.len() > 0 { "card-${c.id}" } else { "" }
+    v.section(class: "wb-card", id: id) { v =>
+        v.div(class: "wb-top wb-tight") { v =>
+            v.h2 { v => if c.to.len() > 0 { link(mut v, c.to, "", c.title) } else { v.text(c.title) } }
+            if c.note.len() > 0 { put(mut v, "span", "wb-mono", c.note) }
+            if c.number.len() > 0 {
+                v.span(class: "wb-big") { v =>
+                    v.text(c.number)
+                    if c.of.len() > 0 { put(mut v, "small", "wb-mono", " /${c.of}") }
+                }
+            }
+        }
+        if c.percent >= 0 { track(mut v, c.title, c.percent) }
+        if c.line.len() > 0 || c.tag.len() > 0 {
+            v.p(class: "wb-mono wb-goal-how") { v =>
+                v.text(c.line)
+                if c.tag.len() > 0 {
+                    if c.line.len() > 0 { v.text(" · ") }
+                    put(mut v, "span", "wb-pill wb-warn", c.tag)
+                }
+            }
+        }
+        if c.preview is .Some(x) { x.draw(mut v) }
+        if c.text.len() > 0 { put(mut v, "p", "wb-note", c.text) }
+        if c.toggle is .Some(t) { v.div(class: "wb-note") { v => h.toggle(mut v, t) } }
+        if c.quick is .Some(q) {
+            h.acts(mut v, q.act, q.id, "wb-log") { v =>
+                mark(mut v, "data-quick")
+                v.attr("data-refresh", "#card-${c.id}")
+                for f in q.fields {
+                    v.el("input", label: f.ask) { v =>
+                        v.attr("name", f.name)
+                        v.attr("placeholder", f.ask)
+                        if f.most > 0 { v.attr("maxlength", "${f.most}") }
+                        if f.is_needed { mark(mut v, "required") }
+                    }
+                }
+                send(mut v, "wb-btn wb-sm", q.button)
+            }
+        }
+        for r in c.rows { r.draw(mut v, h, c.id) }
+        if c.rows.len() == 0 && c.none.len() > 0 { put(mut v, "p", "wb-muted", c.none) }
+        for d in c.actions { v.div(class: "wb-note") { v => h.does(mut v, d, "wb-sm") } }
+        if c.more is .Some(d) { v.p(class: "wb-goal-more") { v => link(mut v, d.to, "wb-link", "${d.label} →") } }
+    }
+}
+
+pub fn track(mut v: web.View<web.Empty>, label: str, percent: i64) {
+    v.span(class: "wb-track", role: "progressbar", label: label) { v =>
+        for x in [("aria-valuemin", "0"), ("aria-valuemax", "100"), ("aria-valuenow", "$percent")] { v.attr(x.0, x.1) }
+        v.el("i") { v => v.attr("style", "width:$percent%") }
+    }
+}
+
+/// Which field of the form a part of it follows, or "".
+priv fn Preview.field(p: Preview, part: str) -> str {
+    for x in p.from { if x.0 == part { return x.1.clone() } }
+    ""
+}
+
+/// A script fills these in again while someone types.
+priv fn Preview.draw(p: Preview, mut v: web.View<web.Empty>) {
+    v.el("article", class: "wb-card wb-preview") { v =>
+        mark(mut v, "data-preview")
+        v.div(class: "wb-title-row") { v =>
+            v.span { v =>
+                if p.face.url.len() == 0 {
+                    attr_if(mut v, "data-letter-from", p.field("title"))
+                    attr_if(mut v, "data-color-from", p.field("color"))
+                }
+                face(mut v, p.face)
+            }
+            v.h3 { v =>
+                attr_if(mut v, "data-from", p.field("title"))
+                v.text(p.title)
+            }
+            if p.tag.len() > 0 { put(mut v, "span", "wb-pill", p.tag) }
+        }
+        v.p(class: "wb-muted") { v =>
+            attr_if(mut v, "data-from", p.field("text"))
+            v.text(p.text)
+        }
+        if p.pill.len() > 0 {
+            v.span(class: "wb-pill wb-go") { v =>
+                attr_if(mut v, "data-from", p.field("pill"))
+                v.text(p.pill)
+            }
+        }
+    }
+}
+
+priv fn Row.draw(r: Row, mut v: web.View<web.Empty>, h: Here, card: str) {
+    v.div(class: "wb-row") { v =>
+        if r.actions.len() > 0 { mark(mut v, "data-row") }
+        if r.kind.len() > 0 { kind_icon(mut v, r.kind) } else { v.span(class: if r.actions.len() > 0 { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v => v.text(r.icon) } }
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => if r.to.len() > 0 { link(mut v, r.to, "", r.title) } else { v.text(r.title) } }
+            if r.line.len() > 0 { put(mut v, "p", "wb-mono", r.line) }
+        }
+        if r.actions.len() == 0 { return }
+        v.div(class: "wb-actions wb-bar") { v =>
+            for i in 0..r.actions.len() {
+                let d = r.actions[i]
+                if d.act.len() == 0 {
+                    link(mut v, d.to, if i > 0 { "wb-btn wb-ghost wb-sm" } else { "wb-btn wb-sm" }, d.label)
+                    continue
+                }
+                h.acts(mut v, d.act, d.id, "") { v =>
+                    mark(mut v, "data-quick")
+                    if card.len() > 0 { v.attr("data-refresh", "#card-$card") }
+                    for x in d.sends { hidden(mut v, x.0, x.1) }
+                    send(mut v, if i > 0 { "wb-btn wb-ghost wb-sm" } else { "wb-btn wb-sm" }, d.label)
+                }
+            }
+        }
+    }
+}
+
+priv fn Table.draw(t: Table, mut v: web.View<web.Empty>, h: Here) {
+    if t.groups.len() > 1 {
+        v.div(class: "wb-chips wb-filter wb-swipe") { v =>
+            pick(mut v, "", "all ${t.rows.len()}")
+            for g in t.groups { pick(mut v, g.0, g.1) }
+        }
+    }
+    let can_order = t.order.len() > 0
+    v.section(class: "wb-card wb-scroll") { v =>
+        v.el("table", class: "wb-table") { v =>
+            v.el("thead") { v => v.el("tr") { v =>
+                if can_order { v.el("th") { v => put(mut v, "span", "sr-only", "Order") } }
+                for c in t.columns { put(mut v, "th", if c.is_wide { "wb-wide-only" } else { "" }, c.label) }
+            } }
+            v.el("tbody") { v =>
+                if can_order {
+                    v.attr("data-sort", "${h.base}do/")
+                    v.attr("data-sort-act", t.order)
+                }
+                for r in t.rows { v.el("tr") { v =>
+                    v.attr("data-sort-id", r.id)
+                    v.attr("data-group", r.group)
+                    if can_order { v.el("td") { v => handle(mut v, r.name) } }
+                    for i in 0..r.cells.len() { r.cells[i].draw(mut v, h, i == 0, i < t.columns.len() && t.columns[i].is_wide) }
+                } }
+            }
+        }
+    }
+}
+
+/// What a row is dragged by.
+pub fn handle(mut v: web.View<web.Empty>, name: str) {
+    let label = "Move $name. Drag, or use the up and down arrow keys."
+    v.el("button", class: "wb-handle", label: label) { v =>
+        v.attr("type", "button")
+        mark(mut v, "data-handle")
+        v.text("⠿")
+    }
+}
+
+priv fn pick(mut v: web.View<web.Empty>, key: str, label: str) {
+    v.el("button", class: "wb-chip") { v =>
+        v.attr("type", "button")
+        v.attr("data-pick", key)
+        v.attr("aria-pressed", if key.len() == 0 { "true" } else { "false" })
+        v.text(label)
+    }
+}
+
+priv fn Cell.draw(c: Cell, mut v: web.View<web.Empty>, h: Here, is_main: bool, is_wide: bool) {
+    let class: str = ""
+    for x in [(is_main, "wb-main-cell wb-half"), (c.is_mono, "wb-mono"), (is_wide, "wb-wide-only"), (c.is_quiet, "wb-muted")] { if x.0 { class = if class.len() > 0 { "$class ${x.1}" } else { x.1.clone() } } }
+    v.el("td", class: class) { v =>
+        if is_main { v.div { v => c.inside(mut v, h, "") } } else { c.inside(mut v, h, "wb-link") }
+    }
+}
+
+priv fn Cell.inside(c: Cell, mut v: web.View<web.Empty>, h: Here, link_class: str) {
+    if c.face is .Some(f) { face(mut v, f) }
+    if c.tag is .Some(t) { tag_pill(mut v, t) }
+    if c.toggle is .Some(t) { h.toggle(mut v, t) }
+    if c.to.len() > 0 { link(mut v, c.to, link_class, c.text) } else { v.text(c.text) }
+}
+
+priv fn Form.draw(f: Form, mut v: web.View<web.Empty>, h: Here, class: str) {
+    h.acts(mut v, f.act, f.id, class) { v =>
+        mark(mut v, "data-dirty")
+        mark(mut v, "data-whens")
+        for s in f.sections { for x in s.fields { if x.look is .Picture || x.look is .File {
+            v.attr("enctype", "multipart/form-data")
+        } } }
+        if h.has_problems { problems(mut v, "Nothing was saved yet.", if h.general.len() > 0 { h.general } else { "Fix what's marked below." }) }
+        for s in f.sections { s.draw(mut v, h) }
+        if f.has_bar {
+            v.div(class: "wb-savebar") { v =>
+                mark(mut v, "data-dirty-bar")
+                put(mut v, "span", "", "Unsaved changes")
+                put(mut v, "span", "wb-space", "")
+                send(mut v, "wb-btn wb-hot wb-sm", f.button)
+            }
+        } else {
+            v.div(class: "wb-bar") { v =>
+                for x in f.beside { x.draw(mut v) }
+                put(mut v, "span", "wb-space", "")
+                send(mut v, "wb-btn wb-hot", f.button)
+            }
+        }
+    }
+}
+
+priv fn Section.draw(s: Section, mut v: web.View<web.Empty>, h: Here) {
+    if s.is_folded {
+        v.el("details", class: "wb-card") { v =>
+            attr_if(mut v, "data-when", s.when)
+            if s.is_open || h.has_problems { mark(mut v, "open") }
+            v.el("summary") { v => put(mut v, "b", "", s.title) }
+            v.div(class: "wb-fields wb-detail-body") { v => for f in s.fields { f.draw(mut v) } }
+        }
+        return
+    }
+    v.section(class: "wb-card") { v =>
+        attr_if(mut v, "data-when", s.when)
+        if s.title.len() > 0 { put(mut v, "h2", "", s.title) }
+        if s.text.len() > 0 { put(mut v, "p", "wb-muted", s.text) }
+        let is_plain = false
+        for f in s.fields { if f.look is .Rows || f.look is .Cards { is_plain = true } }
+        if is_plain { for f in s.fields { f.draw(mut v) } } else { v.div(class: "wb-fields wb-tight") { v => for f in s.fields { f.draw(mut v) } } }
+    }
+}
+
+pub fn plugin_page(f: Frame, h: Here, p: Page) -> Vec<u8> { f.page { v => draw_plugin(mut v, h, p) } }

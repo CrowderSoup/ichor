@@ -1,0 +1,269 @@
+/// What is around every page: the menu, the tabs, the palette, and what it has to say.
+namespace desk
+
+/// A place in the menu.
+pub struct Place {
+    pub key: str
+    pub label: str
+    pub url: str
+    /// An SVG.
+    pub icon: str
+    /// Whether it comes after the line.
+    pub is_below: bool = false
+    pub is_current: bool = false
+}
+
+pub struct Tab {
+    pub label: str
+    pub url: str
+    pub is_current: bool = false
+}
+
+/// A script or stylesheet of the admin, by the name that it has in builtin/static/site_admin/, at an address that changes with it.
+pub struct Files {
+    pub icon: str
+    pub styles: str
+    pub theme: str
+    pub manifest: str
+    pub apple: str
+    pub scripts: Vec<str>
+}
+
+pub struct Frame {
+    pub title: str
+    pub site: str
+    /// The site's own icon, or "".
+    pub favicon: str
+    pub files: Files
+    pub places: Vec<Place>
+    pub tabs: Vec<Tab>
+    /// Where a page came from that has no tab of its own.
+    pub back: Option<Tab> = .None
+    /// Whether there are sections to turn on.
+    pub has_more: bool = false
+    /// How many messages wait.
+    pub waiting: i64 = 0
+    pub me: str = ""
+    pub photo: str = ""
+    pub initials: str = ""
+    /// Icons that aren't a place's own.
+    pub pen: str
+    pub more: str
+    /// JSON for the scripts: where the palette leads, and what the page has to say.
+    pub destinations: str = "[]"
+    pub messages: str = "[]"
+}
+
+/// A whole page. `content` draws what is in the middle.
+pub fn Frame.page(f: Frame, content: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
+    f.bare({ v =>
+        v.div(class: "wb-app") { v =>
+            f.menu(mut v)
+            v.main_el(class: "wb-main") { v =>
+                f.above(mut v)
+                content(mut v)
+            }
+        }
+        f.bottom(mut v)
+    }, { _v => () })
+}
+
+/// A page without the menu, such as the writer. `after` comes last, for scripts of its own.
+pub fn Frame.bare(f: Frame, body: (mut web.View<web.Empty>) -> (), after: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
+    let v = web.View.from_core<web.Empty>(web.ViewCore.new_ssr(32768))
+    v.html(web.Html.trusted("<!doctype html>"))
+    v.el("html", lang: "en") { v =>
+        v.el("head") { v => f.head(mut v) }
+        v.el("body") { v =>
+            v.attr("data-write-url", "/admin/posts/new/")
+            body(mut v)
+            f.palette(mut v)
+            v.div(class: "wb-toasts", id: "site-admin-toast-stack", role: "status") { _v => () }
+            json(mut v, "site-admin-messages-data", f.messages)
+            for x in f.files.scripts { script(mut v, x) }
+            after(mut v)
+        }
+    }
+    let web.View { core, routed: _ } = v
+    core.into_ssr_bytes()
+}
+
+/// Part of a page, without anything around it.
+pub fn part(body: (mut web.View<web.Empty>) -> ()) -> str {
+    let v = web.View.from_core<web.Empty>(web.ViewCore.new_ssr(4096))
+    body(mut v)
+    let web.View { core, routed: _ } = v
+    core.into_ssr_html()
+}
+
+/// An icon of the admin's own.
+pub fn svg(mut v: web.View<web.Empty>, icon: str) { v.html(web.Html.trusted(icon)) }
+
+pub fn script(mut v: web.View<web.Empty>, src: str) { v.el("script") { v => v.attr("src", src) } }
+
+/// Data for a script. What is in it can't end it.
+pub fn json(mut v: web.View<web.Empty>, id: str, data: str) {
+    v.el("script", id: id) { v =>
+        v.attr("type", "application/json")
+        v.html(web.Html.trusted(data.replace(">", "\\u003E").replace("<", "\\u003C").replace("&", "\\u0026")))
+    }
+}
+
+priv fn tag(mut v: web.View<web.Empty>, name: str, attrs: Vec<(str, str)>) { v.el(name) { v => for x in attrs { v.attr(x.0, x.1) } } }
+
+const FONTS: str = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+
+pub fn Frame.head(f: Frame, mut v: web.View<web.Empty>) {
+    let its = f.files
+    tag(mut v, "meta", [("charset", "utf-8")])
+    tag(mut v, "meta", [("name", "viewport"), ("content", "width=device-width,initial-scale=1,viewport-fit=cover")])
+    tag(mut v, "link", [("rel", "icon"), ("href", its.icon.clone())])
+    tag(mut v, "link", [("rel", "preconnect"), ("href", "https://fonts.googleapis.com")])
+    tag(mut v, "link", [("rel", "preconnect"), ("href", "https://fonts.gstatic.com"), ("crossorigin", "")])
+    tag(mut v, "link", [("href", FONTS.clone()), ("rel", "stylesheet")])
+    tag(mut v, "link", [("rel", "stylesheet"), ("href", its.styles.clone())])
+    script(mut v, its.theme)
+    tag(mut v, "link", [("rel", "manifest"), ("href", its.manifest.clone())])
+    tag(mut v, "link", [("rel", "apple-touch-icon"), ("href", its.apple.clone())])
+    tag(mut v, "meta", [("name", "apple-mobile-web-app-title"), ("content", "Ichor")])
+    tag(mut v, "meta", [("name", "theme-color"), ("content", "#f6f2ea")])
+    put(mut v, "title", "", "${f.title} · ${f.site}")
+}
+
+/// The tabs of a place, or the way back to it.
+priv fn Frame.above(f: Frame, mut v: web.View<web.Empty>) {
+    if f.back is .Some(back) {
+        v.p(class: "wb-below") { v => link(mut v, back.url, "wb-link", "← ${back.label}") }
+        return
+    }
+    if f.tabs.len() < 2 { return }
+    let label: str = ""
+    for p in f.places { if p.is_current { label = p.label.clone() } }
+    v.nav(class: "wb-tabs", label: label) { v =>
+        for t in f.tabs {
+            v.link(t.url) { v =>
+                if t.is_current { v.attr("aria-current", "page") }
+                v.text(t.label)
+            }
+        }
+    }
+}
+
+/// How many messages wait, which a script keeps up to date.
+priv fn waiting(mut v: web.View<web.Empty>, tag: str, class: str, n: i64) {
+    v.el(tag, class: class, title: "To review", hidden: n == 0) { v =>
+        mark(mut v, "data-waiting")
+        mark(mut v, "data-waiting-badge")
+        v.text("$n")
+    }
+}
+
+priv fn Frame.log_out(f: Frame, mut v: web.View<web.Empty>) {
+    form(mut v, "/admin/logout/", "") { v => quiet(mut v, "submit", "", "Log out") }
+}
+
+priv fn quiet(mut v: web.View<web.Empty>, kind: str, flag: str, text: str) {
+    v.el("button", class: "wb-quiet") { v =>
+        v.attr("type", kind)
+        if flag.len() > 0 { mark(mut v, flag) }
+        v.text(text)
+    }
+}
+
+priv fn Frame.menu(f: Frame, mut v: web.View<web.Empty>) {
+    v.aside(class: "wb-side") { v =>
+        v.link("/", class: "wb-brand") { v =>
+            if f.favicon.len() > 0 { picture(mut v, f.favicon) } else { v.span(class: "wb-brand-letter", decorative: true) { v => v.text(first_letter(f.site)) } }
+            v.span { v =>
+                put(mut v, "b", "", f.site)
+                put(mut v, "small", "", "view site ↗")
+            }
+        }
+        v.link("/admin/posts/new/", class: "wb-write") { v =>
+            v.text("Write ")
+            put(mut v, "kbd", "", "C")
+        }
+        v.el("button", class: "wb-find") { v =>
+            v.attr("type", "button")
+            mark(mut v, "data-palette-open")
+            v.text("Find or do… ")
+            v.el("kbd") { v =>
+                mark(mut v, "data-palette-key")
+                v.text("Ctrl K")
+            }
+        }
+        v.nav(label: "Admin") { v =>
+            let was_below = false
+            for p in f.places {
+                if p.is_below && !was_below { v.div(class: "wb-line") { _v => () } }
+                was_below = p.is_below
+                v.link(p.url, class: "wb-nav") { v =>
+                    if p.is_current { v.attr("aria-current", "page") }
+                    svg(mut v, p.icon)
+                    v.text(p.label)
+                    if p.key == "inbox" { waiting(mut v, "span", "wb-count", f.waiting) }
+                }
+            }
+            if f.has_more {
+                v.link("/admin/site/sections/", class: "wb-nav wb-nav-more") { v =>
+                    svg(mut v, f.pen)
+                    v.text("Add a section")
+                }
+            }
+        }
+        v.div(class: "wb-foot") { v =>
+            v.link("/admin/site/#you", class: "wb-me") { v =>
+                if f.photo.len() > 0 { picture(mut v, f.photo) } else { v.span(decorative: true) { v => v.text(f.initials) } }
+                put(mut v, "b", "", f.me)
+            }
+            quiet(mut v, "button", "data-admin-theme-toggle", "Dark mode")
+            f.log_out(mut v)
+        }
+    }
+}
+
+/// One that says nothing, because what it is of is next to it.
+pub fn picture(mut v: web.View<web.Empty>, src: str, class: str = "") {
+    v.el("img", class: class) { v =>
+        v.attr("src", src)
+        v.attr("alt", "")
+    }
+}
+
+/// The menu on a small screen.
+priv fn Frame.bottom(f: Frame, mut v: web.View<web.Empty>) {
+    v.nav(class: "wb-tabbar", label: "Admin, small screens") { v =>
+        for p in f.places {
+            if p.key != "today" && p.key != "inbox" && p.key != "reader" { continue }
+            if p.key == "reader" { v.link("/admin/posts/new/", class: "wb-plus", label: "Write") { v => svg(mut v, f.pen) } }
+            v.link(p.url) { v =>
+                if p.is_current { v.attr("aria-current", "page") }
+                svg(mut v, p.icon)
+                v.text(p.label)
+                if p.key == "inbox" { waiting(mut v, "b", "", f.waiting) }
+            }
+        }
+        v.el("button") { v =>
+            v.attr("type", "button")
+            mark(mut v, "data-palette-open")
+            svg(mut v, f.more)
+            v.text("More")
+        }
+    }
+}
+
+priv fn Frame.palette(f: Frame, mut v: web.View<web.Empty>) {
+    v.el("dialog", class: "wb-palette", id: "admin-palette", label: "Find or do") { v =>
+        v.attr("data-find-url", "/admin/find/")
+        v.el("input", label: "Find or do", role: "combobox") { v =>
+            for x in [("type", "search"), ("placeholder", "Find a post, page, setting or action"), ("aria-expanded", "true"), ("aria-controls", "admin-palette-results"), ("autocomplete", "off")] { v.attr(x.0, x.1) }
+        }
+        v.ul(id: "admin-palette-results", role: "listbox", label: "Results") { _v => () }
+        v.div(class: "wb-palette-foot") { v =>
+            quiet(mut v, "button", "data-admin-theme-toggle", "Dark mode")
+            f.log_out(mut v)
+            quiet(mut v, "button", "data-palette-close", "Close")
+        }
+    }
+    json(mut v, "admin-destinations", f.destinations)
+}

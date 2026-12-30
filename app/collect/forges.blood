@@ -2,7 +2,6 @@
 /// projects. Webhooks bring what is new, and reading a whole history brings the rest.
 namespace ichor
 
-const MOST_HOOK_BYTES: u64 = 5242880
 /// GitHub puts at most this many commits in one push event.
 const MOST_IN_PUSH: u64 = 2048
 

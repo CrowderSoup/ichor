@@ -18,13 +18,14 @@ const PROJECTS_MOVE: [str; 11] = [
     "DELETE FROM \"plugin_projects_families\"",
     "INSERT INTO \"plugin_projects_families\" (slug, name, place) SELECT * FROM (VALUES ('vsuite', 'vSuite', 1), ('indieweb', 'IndieWeb', 2), ('hardware', 'Hardware', 3), ('games', 'Games', 4), ('dotfiles', 'Dotfiles', 5)) WHERE column1 IN (SELECT family FROM projects)",
     """
-    INSERT INTO "plugin_projects_projects" (id, name, slug, public, family, status, description, stack, color, logo, featured, place, started, runs_on, live_url, repo_url, forge, repo, repo_id, branch)
-    SELECT id, name, slug, is_public, (SELECT f.id FROM "plugin_projects_families" f WHERE f.slug = family), status, description, stack, color, logo_id, featured, sort_order, started_on, runs_on, live_url, repo_url, forge, repo_name, repo_id, default_branch
+    INSERT INTO "plugin_projects_projects" (id, name, slug, public, family, status, description, stack, color, logo, featured, place, started, runs_on, live_url, repo_url, forge, repo, repo_id, branch, hidden, skipped)
+    SELECT id, name, slug, is_public, (SELECT f.id FROM "plugin_projects_families" f WHERE f.slug = family), status, description, stack, color, logo_id, featured, sort_order, started_on, runs_on, live_url, repo_url, forge, repo_name, repo_id, default_branch,
+      EXISTS (SELECT 1 FROM hidden_repos WHERE project_id = projects.id), (SELECT through FROM skipped_write_ups WHERE project_id = projects.id)
     FROM projects
     """,
     "INSERT INTO \"plugin_projects_related\" (project, other) SELECT project_id, other_id FROM related_projects ORDER BY 1, 2",
     "INSERT INTO \"plugin_projects_commits\" (id, project, sha, subject, at, url) SELECT id, project_id, sha, subject, authored_at, url FROM commits",
-    "INSERT INTO \"plugin_projects_releases\" (id, project, tag, sha, at, tagged, prerelease, url, release_id, post) SELECT id, project_id, tag, sha, released_at, tagged_at, prerelease, url, release_id, post_id FROM releases",
+    "INSERT INTO \"plugin_projects_releases\" (id, project, tag, sha, at, tagged, prerelease, url, release_id, source_id, post) SELECT id, project_id, tag, sha, released_at, tagged_at, prerelease, url, release_id, source_id, post_id FROM releases",
     "DELETE FROM \"plugin_undo\" WHERE plugin = 'projects'",
 ]
 

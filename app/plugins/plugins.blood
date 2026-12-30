@@ -268,22 +268,3 @@ priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs
     if out.len() > 0 { Db.batch(out)? }
     Db.query("SELECT 1 FROM plugins p WHERE p.name = ? AND $PUBLIC = ?", [text(name), text(public)])?.len() > 0
 }
-
-/// Notes what the Worker's variables say of plugins' settings. They win from what was set in the admin.
-priv fn settings_from_worker() needs { Db, cf.Vars } fails { cf.BindingError } {
-    for row in Db.query("SELECT name, settings FROM plugins WHERE is_on = 1", [])? {
-        let .Some(p) = own_plugin(row.text("name")) else { continue }
-        let h = dtl.Heap.new()
-        let all = from_json(mut h, row.text("settings"))
-        let is_new = false
-        for x in p.settings {
-            if x.1.len() == 0 { continue }
-            let value: str = cf.Vars.get(x.1) ?? ""
-            if value == text_at(h, all, x.0) { continue }
-            set_text(mut h, all, x.0, value)
-            is_new = true
-        }
-        // What it shows can be different with another setting.
-        if is_new { let _ = Db.run("UPDATE plugins SET settings = ?, changes = changes + 1 WHERE name = ?", [text(dtl.json_text(h, all)), text(p.name)])? }
-    }
-}

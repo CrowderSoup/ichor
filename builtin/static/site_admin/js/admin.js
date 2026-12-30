@@ -42,7 +42,6 @@
   // Small actions: a form marked data-quick is sent in the background. Its row goes
   // away, and comes back with Undo. "quick:done" and "quick:undone" let a page do more.
   const send = async (url, data) => {
-    data.set("csrfmiddlewaretoken", document.body.dataset.csrf);
     const response = await fetch(url, { method: "POST", body: data, headers: { Accept: "application/json" } });
     const type = response.headers.get("Content-Type") || "";
     if (!type.includes("application/json")) throw new Error(`Status ${response.status}`);
@@ -183,6 +182,8 @@
       const data = new FormData();
       data.set("order", order());
       try {
+        // A plugin's pages do everything at one address, and say what.
+        if (list.dataset.sortAct) data.set("_act", list.dataset.sortAct);
         pushToast(await send(list.dataset.sort, data));
       } catch {
         broken();

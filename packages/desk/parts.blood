@@ -1,0 +1,123 @@
+/// The small things that pages are made of.
+namespace desk
+
+/// An attribute without a value, if it applies.
+pub fn mark(mut v: web.View<web.Empty>, name: str, on: bool = true) { if on { v.attr(name, "") } }
+
+/// An attribute, unless there is nothing to say.
+pub fn attr_if(mut v: web.View<web.Empty>, name: str, value: str) { if value.len() > 0 { v.attr(name, value) } }
+
+pub fn put(mut v: web.View<web.Empty>, tag: str, class: str, text: str) { v.el(tag, class: class) { v => v.text(text) } }
+
+pub fn link(mut v: web.View<web.Empty>, to: str, class: str, text: str) { v.link(to, class: class) { v => v.text(text) } }
+
+pub fn hidden(mut v: web.View<web.Empty>, name: str, value: str) {
+    v.el("input") { v =>
+        v.attr("type", "hidden")
+        v.attr("name", name)
+        v.attr("value", value)
+    }
+}
+
+/// A form that belongs to the admin. `body` can still give it attributes, before anything that is in it.
+pub fn form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut web.View<web.Empty>) -> ()) {
+    v.el("form", class: class) { v =>
+        v.attr("method", "post")
+        attr_if(mut v, "action", to)
+        body(mut v)
+    }
+}
+
+/// A button that sends its form, with a name and value if it has them.
+pub fn send(mut v: web.View<web.Empty>, class: str, text: str, name: str = "", value: str = "") {
+    v.el("button", class: class) { v =>
+        if name.len() > 0 {
+            v.attr("name", name)
+            v.attr("value", value)
+        }
+        v.text(text)
+    }
+}
+
+/// "post" or "posts".
+pub fn many(n: i64, one: str) -> str { if n == 1 { one.clone() } else { "${one}s" } }
+
+/// The first page's heading, with what can be done next to it.
+pub fn head(mut v: web.View<web.Empty>, title: str, line: str = "") {
+    v.header(class: "wb-head") { v =>
+        put(mut v, "h1", "", title)
+        if line.len() > 0 { put(mut v, "p", "", line) }
+    }
+}
+
+/// What a kind of post looks like in a list.
+pub fn kind_icon(mut v: web.View<web.Empty>, kind: str) {
+    v.span(class: if kind == "article" { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v =>
+        v.text(match kind {
+            "article" => "A",
+            "note" => "N",
+            "photo" => "▣",
+            "activity" => "↗",
+            "like" => "♥",
+            "repost" => "⇄",
+            "reply" => "↩",
+            "bookmark" => "★",
+            "release" => "⬆\u{FE0E}",
+            "digest" => "Σ",
+            "checkin" => "⌖",
+            _ => "◷",
+        })
+    }
+}
+
+/// A picture, or a letter on a color.
+pub struct Face {
+    pub url: str = ""
+    pub color: str = ""
+    pub name: str = ""
+}
+
+pub fn face(mut v: web.View<web.Empty>, f: Face, large: bool = false) {
+    if f.url.len() > 0 {
+        v.el("img", class: if large { "wb-ico wb-logo wb-lg" } else { "wb-ico wb-logo" }) { v =>
+            v.attr("src", f.url)
+            v.attr("alt", "")
+        }
+        return
+    }
+    v.span(class: if large { "wb-ico wb-letter wb-lg" } else { "wb-ico wb-letter" }, decorative: true) { v =>
+        v.attr("style", "background:${if is_color(f.color) { f.color.clone() } else { "#57534e" }}")
+        v.text(first_letter(f.name))
+    }
+}
+
+pub fn is_color(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for i in 1..7u64 {
+        let b = s.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') { return false }
+    }
+    true
+}
+
+pub fn first_letter(name: str) -> str {
+    if name.len() == 0 { return "" }
+    let end: u64 = 1
+    while end < name.len() && !name.is_char_boundary(end) { end += 1 }
+    name[0..end].upper()
+}
+
+/// Something to say above a form that wasn't saved.
+pub fn problems(mut v: web.View<web.Empty>, bold: str, text: str) {
+    v.div(class: "wb-problems", role: "alert") { v =>
+        put(mut v, "b", "", bold)
+        v.text(" $text")
+    }
+}
+
+/// Links to the pages before and after.
+pub struct Turn {
+    pub previous: str = ""
+    pub next: str = ""
+    pub line: str = ""
+}

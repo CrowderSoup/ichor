@@ -21,7 +21,8 @@ pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { cf.BindingEr
 priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if spare {
         ready_plugins()?
-        settings_from_worker()?
+        note_settings()?
+        plugins_when_due()?
         digests_when_due()?
         social_when_due()?
         strava_when_due()?
@@ -31,7 +32,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
     let kind = job.text("kind")
     // The social collectors note how each of their parts went by themselves.
     let own = kind == "social" || kind == "social-look"
-    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else if own { job.text("key") } else { kind.clone() }
+    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else if own { job.text("key") } else if kind == "plugin" { state_of_job(job.text("key")) } else { kind.clone() }
     if job.int("tries") > MOST_JOB_TRIES {
         went_wrong(state, "It stopped halfway every time, so it was given up.")?
         let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
@@ -40,6 +41,7 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
     let step = match kind {
         "forge-event" => forge_event(job.text("data"))?,
         "forge-history" => history_step(job)?,
+        "plugin" => plugin_step(job)?,
         "social" => social_step(job)?,
         "social-look" => count_older(job)?,
         "strava" => strava_step(job)?,
@@ -61,8 +63,9 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
             let tries = job.int("tries")
             if trouble.again && tries < MOST_JOB_TRIES {
                 // A minute, then four times as long each time; a history can wait longer.
-                let wait: i64 = if kind == "forge-history" { 10 } else { 1 }
-                for _ in 1..tries { wait *= if kind == "forge-history" { 2 } else { 4 } }
+                let wait: i64 = if kind == "forge-history" { 10 } else if kind == "plugin" { plugin_job(state).1 } else { 1 }
+                let times: i64 = if wait > 1 { 2 } else { 4 }
+                for _ in 1..tries { wait *= times }
                 let _ = Db.run("UPDATE jobs SET next_try_at = ${in_minutes(wait)} WHERE id = ?", [id])?
             } else { let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])? }
         }

@@ -5,30 +5,178 @@
   "label": "Projects",
   "about": "What you make, with a page for each project. Commits and releases come from GitHub and Forgejo.",
   "draft": true,
-  "reads": ["posts"],
-  "shows": ["project_cards", "project_totals", "live_commit"],
+  "reads": [
+    "posts"
+  ],
+  "shows": [
+    "project_cards",
+    "project_totals",
+    "live_commit"
+  ],
   "pages": [
-    { "at": "/projects/", "template": "projects/index.html", "shows": ["project_cards", "project_totals", "families", "featured", "private_count"] },
+    {
+      "at": "/projects/",
+      "template": "projects/index.html",
+      "shows": [
+        "project_cards",
+        "project_totals",
+        "families",
+        "featured",
+        "private_count"
+      ]
+    },
     {
       "at": "/projects/{slug}/",
       "template": "projects/detail.html",
-      "shows": ["project", "card", "last_commit", "heatmap", "timeline", "changelog", "write_ups", "related_projects", "unwritten"]
+      "shows": [
+        "project",
+        "card",
+        "last_commit",
+        "heatmap",
+        "timeline",
+        "changelog",
+        "write_ups",
+        "related_projects",
+        "unwritten"
+      ]
     }
   ],
-  "subjects": { "table": "projects", "as": "project", "label": "Project", "name": "name", "slug": "slug", "public": "public" },
-  "settings": { "mirror": { "worker": "FORGEJO_MIRROR_URL" } },
+  "subjects": {
+    "table": "projects",
+    "as": "project",
+    "label": "Project",
+    "name": "name",
+    "slug": "slug",
+    "public": "public",
+    "place": "place"
+  },
+  "settings": {
+    "github_hook": {
+      "ask": "GitHub webhook secret",
+      "secret": true,
+      "worker": "GITHUB_WEBHOOK_SECRET"
+    },
+    "github_token": {
+      "ask": "GitHub token",
+      "hint": "Not needed. With one, GitHub answers more questions an hour.",
+      "secret": true,
+      "worker": "GITHUB_TOKEN"
+    },
+    "forgejo": {
+      "ask": "Your Forgejo",
+      "type": "url",
+      "worker": "FORGEJO_URL"
+    },
+    "forgejo_hook": {
+      "ask": "Forgejo webhook secret",
+      "secret": true,
+      "worker": "FORGEJO_WEBHOOK_SECRET"
+    },
+    "forgejo_token": {
+      "ask": "Forgejo token",
+      "hint": "Only if your Forgejo asks for one to read public repos.",
+      "secret": true,
+      "worker": "FORGEJO_TOKEN"
+    },
+    "mirror": {
+      "ask": "Where your Forgejo is mirrored",
+      "hint": "Visitors are sent there, such as to https://github.com.",
+      "type": "url",
+      "worker": "FORGEJO_MIRROR_URL"
+    }
+  },
+  "hosts": [
+    {
+      "label": "GitHub",
+      "host": "api.github.com",
+      "token": "github_token",
+      "as": "Bearer"
+    },
+    {
+      "label": "Forgejo",
+      "setting": "forgejo",
+      "token": "forgejo_token",
+      "as": "token"
+    }
+  ],
+  "hooks": [
+    {
+      "name": "forgejo",
+      "event": [
+        "x-forgejo-event",
+        "x-gitea-event"
+      ],
+      "signature": [
+        "x-forgejo-signature",
+        "x-gitea-signature"
+      ],
+      "secret": "forgejo_hook"
+    },
+    {
+      "name": "github",
+      "event": [
+        "x-github-event"
+      ],
+      "signature": [
+        "x-hub-signature-256"
+      ],
+      "starts": "sha256=",
+      "secret": "github_hook"
+    }
+  ],
+  "daily": {
+    "digests": "07:00"
+  },
+  "makes": {
+    "release": [
+      "github",
+      "forgejo"
+    ],
+    "digest": [
+      "digest"
+    ]
+  },
+  "jobs": {
+    "digests": {
+      "label": "Weekly digests"
+    },
+    "history": {
+      "label": "Fetching a repo's history",
+      "wait": 10
+    },
+    "github": {
+      "label": "GitHub's webhook"
+    },
+    "forgejo": {
+      "label": "Forgejo's webhook"
+    }
+  },
   "tables": {
-    "families": { "name": "text", "slug": { "type": "text", "unique": true }, "place": "integer" },
+    "families": {
+      "name": "text",
+      "slug": {
+        "type": "text",
+        "unique": true
+      },
+      "place": "integer"
+    },
     "projects": {
       "name": "text",
-      "slug": { "type": "text", "unique": true },
+      "slug": {
+        "type": "text",
+        "unique": true
+      },
       "public": "yes/no",
-      "family": { "to": "families?" },
+      "family": {
+        "to": "families?"
+      },
       "status": "text",
       "description": "text",
       "stack": "json",
       "color": "text",
-      "logo": { "to": "site.files?" },
+      "logo": {
+        "to": "site.files?"
+      },
       "featured": "yes/no",
       "place": "integer",
       "started": "day?",
@@ -38,20 +186,54 @@
       "forge": "text",
       "repo": "text",
       "repo_id": "text",
-      "branch": "text"
+      "branch": "text",
+      "hidden": "yes/no",
+      "skipped": "day?"
     },
-    "related": { "project": { "to": "projects" }, "other": { "to": "projects" }, "unique": [["project", "other"]] },
+    "related": {
+      "project": {
+        "to": "projects"
+      },
+      "other": {
+        "to": "projects"
+      },
+      "unique": [
+        [
+          "project",
+          "other"
+        ]
+      ]
+    },
     "commits": {
-      "project": { "to": "projects" },
+      "collected": true,
+      "project": {
+        "to": "projects"
+      },
       "sha": "text",
       "subject": "text",
-      "at": { "type": "time", "index": true },
+      "at": {
+        "type": "time",
+        "index": true
+      },
       "url": "text",
-      "unique": [["project", "sha"]],
-      "index": [["project", "at"]]
+      "unique": [
+        [
+          "project",
+          "sha"
+        ]
+      ],
+      "index": [
+        [
+          "project",
+          "at"
+        ]
+      ],
+      "seen": "integer"
     },
     "releases": {
-      "project": { "to": "projects" },
+      "project": {
+        "to": "projects"
+      },
       "tag": "text",
       "sha": "text",
       "at": "time",
@@ -59,9 +241,22 @@
       "prerelease": "yes/no",
       "url": "text",
       "release_id": "text",
-      "post": { "to": "site.posts?" },
-      "unique": [["project", "tag"]],
-      "index": [["project", "at"]]
+      "post": {
+        "to": "site.posts?"
+      },
+      "unique": [
+        [
+          "project",
+          "tag"
+        ]
+      ],
+      "index": [
+        [
+          "project",
+          "at"
+        ]
+      ],
+      "source_id": "text"
     }
   }
 }
