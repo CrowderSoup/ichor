@@ -35,11 +35,18 @@ pub struct D1Run {
     pub last_row_id: i64 = 0
 }
 
+pub struct Statement {
+    pub sql: str
+    pub params: Vec<Value> = []
+}
+
 pub service D1 {
     /// The rows that `sql` gives, with `params` for its `?`.
     fn query(binding: str, sql: str, params: Vec<Value>) -> Vec<Row> fails { BindingError };
     /// Runs a statement that gives no rows.
     fn run(binding: str, sql: str, params: Vec<Value>) -> D1Run fails { BindingError };
+    /// Runs all of them in one transaction: if one fails, none of them happened.
+    fn batch(binding: str, all: Vec<Statement>) fails { BindingError };
 }
 
 /// The value in column `name` (`Null` when there is no such column).
@@ -77,7 +84,8 @@ pub fn Row.is_null(r: Row, name: str) -> bool {
 // A value is a tag byte then its payload: 0 null; 1 int, i64 LE; 2 real, f64 bits LE; 3 text and
 // 4 blob, u32 LE length then bytes. Params cross as u32 count then values; rows come back as
 // u32 column count, columns (u32 length + UTF-8), u32 row count, then values row by row. A run
-// comes back as changes (u64 LE) and last rowid (i64 LE).
+// comes back as changes (u64 LE) and last rowid (i64 LE). A batch is a u32 count, then for each
+// statement its SQL (u32 length + UTF-8) and its params.
 
 priv fn put_u64(mut out: std.bytes.Bytes, v: u64) {
     out.push_u64_le(v)
@@ -94,6 +102,17 @@ pub fn encode_values(values: Vec<Value>) -> std.bytes.Bytes {
             Value.Text { value } => { out.push_byte(3); out.push_u32_le(value.len().to_u32()); out.push_str(value) },
             Value.Blob { value } => { out.push_byte(4); out.push_u32_le(value.len().to_u32()); out.push_bytes(value) },
         }
+    }
+    out
+}
+
+pub fn encode_statements(all: Vec<Statement>) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_u32_le(all.len().to_u32())
+    for x in all {
+        out.push_u32_le(x.sql.len().to_u32())
+        out.push_str(x.sql)
+        out.push_bytes(encode_values(x.params).view_of())
     }
     out
 }

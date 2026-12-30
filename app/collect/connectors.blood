@@ -66,6 +66,7 @@ priv layer Within(c: Connector): script.Ask needs { cf.Fetch } {
         a.body = "{\"title\":${quoted(f.title)},\"posts\":${array(posts)}}"
         a
     }
+    fn data(_what: str, _given: str) -> script.Answer { script.Answer { status: 0, why: "A connector has no tables." } }
 }
 
 /// What is at an address, and where that was in the end.

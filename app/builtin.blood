@@ -243,5 +243,16 @@ pub fn connector_file(path: str) -> Option<str> {
 /// The names of the connectors that come with Ichor.
 pub fn connectors() -> Vec<str> { ["bluesky", "mastodon", "rss"] }
 
+/// A file of a plugin that comes with Ichor, such as goals/plugin.json.
+pub fn plugin_file(path: str) -> Option<str> {
+    match path {
+        "goals/plugin.json" => .Some("{\"api\": 1, \"version\": \"0.1.0\", \"name\": \"goals\", \"label\": \"Goals\", \"about\": \"Track what you want to get done this year.\", \"tables\": {\"goals\": {\"title\": \"text\", \"slug\": {\"type\": \"text\", \"unique\": true}, \"note\": \"text\", \"mode\": \"text\", \"target\": \"number\", \"unit\": \"text\", \"year\": \"integer?\", \"starts\": \"day?\", \"ends\": \"day?\", \"tag\": \"text\", \"options\": \"json\", \"place\": \"integer\", \"active\": \"yes/no\"}, \"items\": {\"goal\": {\"to\": \"goals\"}, \"title\": \"text\", \"creator\": \"text\", \"day\": \"day?\", \"url\": \"text\"}, \"picks\": {\"goal\": {\"to\": \"goals\"}, \"post\": {\"to\": \"site.posts\"}, \"counts\": \"yes/no\"}}}"),
+        _ => .None,
+    }
+}
+
+/// The names of the plugins that come with Ichor.
+pub fn plugins() -> Vec<str> { ["goals"] }
+
 /// The version of Ichor, from package.json.
 pub fn version() -> str { "0.4.1" }

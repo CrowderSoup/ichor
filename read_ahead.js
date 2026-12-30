@@ -27,6 +27,8 @@ export const isRead = (sql) => /^\s*(SELECT|WITH)\b/i.test(sql);
 
 /** Whether a statement that writes could change a public page. */
 export function isPublicWrite(sql) {
+	// A plugin's own tables, and making them. A page only has what was kept of its answer, in `plugins`.
+	if (/^\s*(?:INSERT\s+INTO|DELETE\s+FROM|UPDATE|CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX)\s+"plugin_/i.test(sql)) return false;
 	const found = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|DELETE\s+FROM|UPDATE(?:\s+OR\s+\w+)?)\s+["`[]?(\w+)/i.exec(sql);
 	if (!found) return !isRead(sql);
 	if (PRIVATE.has(found[1].toLowerCase())) return false;
@@ -178,9 +180,16 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 							if ((result.meta?.changes ?? 1) > 0 || /\bpost_writes\b/.test(sql)) writes(sql);
 							return result;
 						},
+						sql,
+						values,
 					};
 				},
 			};
+		},
+		async batch(all) {
+			const results = await db.batch(all.map(({ sql, values }) => db.prepare(sql).bind(...values)));
+			for (const { sql } of all) if (!isRead(sql)) writes(sql);
+			return results;
 		},
 	};
 

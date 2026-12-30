@@ -8,6 +8,7 @@ priv layer Pretend: Ask {
         Answer { status: 200, body: "{\"n\": 41}", next: "https://a.example/2" }
     }
     fn feed(url: str) -> Answer { Answer { status: 200, body: "{\"title\": \"$url\"}" } }
+    fn data(what: str, given: str) -> Answer { if given.contains("nowhere") { Answer { status: 0, why: "There is no nowhere" } } else { Answer { status: 200, body: "[{\"asked\": \"$what\", \"of\": $given}]" } } }
 }
 
 priv fn said(code: str) -> str needs { Ask } {
@@ -20,6 +21,16 @@ test "a script is given something, asks, and answers" {
         assert said("return (await getFeed('https://a.example/feed')).title") == "[\"https://a.example/feed\"]"
         assert said("try { await get('page') } catch (e) { return e.status }") == "[200]"
         assert said("try { await get('gone') } catch (e) { return [e.message, e.missing, e.status, e.data.error] }") == "[[\"It is gone\",true,404,\"x\"]]"
+    }
+}
+
+test "it can ask its own tables" {
+    provide { Pretend } {
+        assert said("return await rows('goals', { limit: 2 })") == "[[{\"asked\":\"rows\",\"of\":{\"table\":\"goals\",\"limit\":2}}]]"
+        assert said("return (await row('goals', 3)).of.where") == "[{\"id\":3}]"
+        assert said("return (await total('goals'))[0].asked") == "[\"total\"]"
+        assert said("await rows('nowhere')") == "{\"why\":\"There is no nowhere\",\"again\":false,\"missing\":false}"
+        assert said("while (true) await rows('goals')").contains("too many times")
     }
 }
 

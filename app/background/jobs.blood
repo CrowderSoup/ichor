@@ -20,6 +20,7 @@ pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { cf.BindingEr
 /// Does one step of the job that has waited longest. With time to `spare`, looks at the clock too.
 priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if spare {
+        ready_plugins()?
         digests_when_due()?
         social_when_due()?
         strava_when_due()?

@@ -1,6 +1,6 @@
 # Plugins, starting with goals
 
-A design, not built yet. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
+A design. Of the steps [below](#getting-there), the first is built. [Connectors](connectors.md) only bring posts in. Goals need more: data of their own, pages in the admin, something
 to show on the site, and tools for agents. This says how a plugin gets those, with goals as the first one.
 
 ## The idea
@@ -65,16 +65,23 @@ A plugin says which tables it needs, and Ichor makes them: real ones in the site
 ```json
 "tables": {
   "goals": {
-    "title": "text", "slug": { "type": "text", "unique": true }, "mode": "text", "target": "number", "unit": "text",
+    "title": "text", "slug": { "type": "text", "unique": true }, "note": "text", "mode": "text", "target": "number", "unit": "text",
     "year": "integer?", "starts": "day?", "ends": "day?", "tag": "text", "options": "json", "place": "integer", "active": "yes/no"
   },
-  "items": { "goal": { "to": "goals", "index": true }, "title": "text", "creator": "text", "day": "day?", "url": "text" },
-  "picks": { "goal": { "to": "goals", "index": true }, "post": { "to": "site.posts" }, "counts": "yes/no" }
+  "items": { "goal": { "to": "goals" }, "title": "text", "creator": "text", "day": "day?", "url": "text" },
+  "picks": { "goal": { "to": "goals" }, "post": { "to": "site.posts" }, "counts": "yes/no" }
 }
 ```
 
 In the database that is `plugin_goals_goals`, `plugin_goals_items` and `plugin_goals_picks`. Every row also has an `id`, and a `revision` that Ichor
-counts. A `?` means that it may be empty. When a goal is deleted its items go with it, and so do the picks of a post that is deleted for good.
+counts. An id is never used again. A `?` means that it may be empty.
+
+- **Types** are `text`, `integer`, `number`, `yes/no`, `day`, `time` (a moment, kept in UTC) and `json`.
+- **`to`** is a row of a table above it, of the same table, or a post. When a goal is deleted its items go with it, and so do the picks of a post that is
+  deleted for good. With `goals?` the item would stay, and refer to nothing.
+- **What a new row leaves out** is `""`, 0, no or null. A day, a time or a reference has to be there, unless it has a `?`.
+- **`"index": true`** makes a column quick to look up. References have that already. For columns together, a table has `"index": [["project", "at"]]`, or
+  `"unique": [["project", "sha"]]`.
 
 **The plugin chooses how it stores things, column by column.** What it wants to search, sort, count or connect is a column. What it only wants to
 have back is `json`, such as `options` above, with the kinds of post or sports that a goal counts. A table with nothing but a `json` column is a
@@ -85,16 +92,17 @@ is adding a column, not moving to another kind of storage.
 
 ```js
 await rows("items", { where: { goal: 3 }, order: "-day", limit: 50 })
-await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last.id })       // the next page
-await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // counted by the database
+await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last })          // the next page
+await row("goals", 3)                                                                              // or null
+await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // [{ by: "2026-12-01", total: 120 }, ...]
 await posts({ kinds, tag, ids, from, to, like })                                                   // public posts, newest first
 ```
 
-`where` takes a value, a list, or `from` and `to`. `rows` can bring what a row refers to with `with: ["post"]`. The database does the work, so this holds
-for a hundred thousand rows as well as for four.
+`where` takes a value, null, a list, or `from`, `to` and `before`. `rows` gives 500 at most, and `after` takes the last one of them to go on from. The database
+does the work, so this holds for a hundred thousand rows as well as for four. A name that doesn't exist is an error that says which do.
 
 A post comes as `{ id, title, url, day, kind, tags, activity }`. `activity` has a Strava activity's type, distance, time and climb. Drafts,
-private projects' posts and scheduled posts are never in it, not by way of `with` either. `day` is in the site's time zone, and every call is told
+private projects' posts and scheduled posts are never in it. `day` is in the site's time zone, and every call is told
 what day it is today, because a plugin has no clock.
 
 **There is no SQL in a plugin.** The tables are next to your drafts and tokens, and D1 has no way to let a query see only some of them. Ichor would have
@@ -118,7 +126,7 @@ Ichor checks that each value fits its column, and writes it all in one transacti
 
 ### When a new version needs other tables
 
-- **New tables, columns and indexes** are made by Ichor, by comparing `plugin.json` with what is there. A new column needs a default, or a `?`.
+- **New tables, columns and indexes** are made by Ichor, by comparing `plugin.json` with what is there. A new day, time or reference needs a `?`.
 - **Nothing is renamed or changed to another type.** The plugin adds a new column, and its `upgrade({ from })` fills it from the old one, some
   rows at a time.
 - **What a version no longer names stays** in the database until the owner cleans up, so that going back a version works.
@@ -232,9 +240,9 @@ out what it reads, which is why `reads` only ever has what is public.
 
 Each step can ship by itself.
 
-1. **Tables.** Making them from `plugin.json`, `rows`, `total`, and writing in one transaction, which Ichor's database layer can't do yet. A copy
-   of the goals goes in, with the same ids, to try things on.
-2. **Counting.** `posts` and `show`. Both versions run on real goals and on odd ones, and what themes get has to be the same. This also
+1. **Tables.** Done. Making them from `plugin.json`, `rows`, `row`, `total`, and writing in one transaction (`app/plugins/`). A copy of the goals is in
+   the tables, with the same ids, to try things on. Nothing reads it yet. `upgrade` comes with the first version that needs it.
+2. **Counting.** `posts` and `show`. Both versions run on real goals and on odd ones, and what themes get has to be the same. For that the goals are copied again. This also
    shows how long it takes in Cloudflare's runtime.
 3. **The admin.** `page`, `act` and `today`, the parts that Ichor draws, and undo.
 4. **Agents.** `tool`, with the confirming step.
@@ -256,8 +264,3 @@ more than was saved. For goals alone this wouldn't be worth it. It is for the pl
 - **A look of its own on the site.** Themes decide how goals look, as now. A plugin that nobody's theme knows needs a way to be placed on a page, which
   is for the first one that has this problem.
 - **Installing plugins from others.** Everything here is made for it, but the page, the catalog and the updates are a step of their own.
-
-## Tried already
-
-On D1 as it runs on this machine: making tables and adding columns while the site runs, a group of statements that fails and leaves nothing behind, one
-that is refused because a row had changed, and picks that go when their post does. All of it worked. Step 1 has to show the same on Cloudflare.

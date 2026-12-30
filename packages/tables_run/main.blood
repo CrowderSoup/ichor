@@ -1,0 +1,105 @@
+/// Each line it reads is a thing to do, and each it writes the answer, or something to ask the database first.
+namespace tables_run
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The next line, or "" at the end. The other side waits for an answer to each, so there is never a second one yet.
+priv fn hear() -> str needs { std.sys.Stdio } {
+    let got = std.bytes.Bytes.new()
+    while ((try std.sys.Stdio.read_in(mut got)).ok() ?? 0u64) > 0 {
+        let b = got.view_of()
+        if b[b.len() - 1] == 10 { break }
+    }
+    std.text.from_utf8_lossy(got.view_of()).trim()
+}
+
+priv fn param(v: cf.Value) -> str {
+    match v {
+        .Null | .Blob { .. } => "null",
+        .Int { value } => "$value",
+        .Real { value } => "$value",
+        .Text { value } => ichor.quoted(value),
+    }
+}
+
+priv fn statement(sql: str, params: Vec<cf.Value>) -> str {
+    let all: Vec<str> = []
+    for x in params { all.push(param(x)) }
+    "[${ichor.quoted(sql)},${ichor.array(all)}]"
+}
+
+/// What the other side says: rows, or why not.
+priv fn asked(line: str) -> std.json.Value needs { std.sys.Stdio } fails { cf.BindingError } {
+    say(line)
+    let v = std.json.Value.parse(hear()) catch { _ => fail cf.BindingError { binding: "DB", reason: "no answer" } }
+    if v is .Str { value } { fail cf.BindingError { binding: "DB", reason: value.clone() } }
+    v
+}
+
+priv layer Asks: ichor.Db needs { std.sys.Stdio } {
+    fn query(sql: str, params: Vec<cf.Value>) -> Vec<cf.Row> fails { cf.BindingError } {
+        let out: Vec<cf.Row> = []
+        let v = asked("{\"query\":${statement(sql, params)}}")?
+        let std.json.Value.List { items } = v else { return out }
+        for i in 0..items.len() {
+            let std.json.Value.Object { keys, values } = items.get(i) else { continue }
+            let row = cf.Row { columns: [], values: [] }
+            for j in 0..keys.len() {
+                row.columns.push(keys.get(j).clone())
+                row.values.push(match values.get(j) {
+                    .Str { value } => cf.Value.Text { value: value.clone() },
+                    .Number { value } => if values.get(j).as_i64() is .Some(n) { cf.Value.Int { value: n } } else { cf.Value.Real { value: std.num.parse_f64(value.text) ?? 0.0 } },
+                    _ => cf.Value.Null,
+                })
+            }
+            out.push(row)
+        }
+        out
+    }
+    fn run(sql: str, params: Vec<cf.Value>) -> cf.D1Run fails { cf.BindingError } {
+        let _ = asked("{\"batch\":[${statement(sql, params)}]}")?
+        cf.D1Run {}
+    }
+    fn batch(all: Vec<cf.Statement>) fails { cf.BindingError } {
+        let out: Vec<str> = []
+        for x in all { out.push(statement(x.sql, x.params)) }
+        let _ = asked("{\"batch\":${ichor.array(out)}}")?
+    }
+}
+
+priv layer Tables(p: ichor.Plugin): script.Ask needs { ichor.Db } {
+    fn get(_url: str) -> script.Answer { script.Answer { status: 0, why: "There is no internet." } }
+    fn feed(_url: str) -> script.Answer { script.Answer { status: 0, why: "There is no internet." } }
+    fn data(what: str, given: str) -> script.Answer { p.answer(what, given) }
+}
+
+/// `{ plugin, make }`, `{ plugin, code }` or `{ plugin, write }`.
+priv fn does(line: str) -> str needs { ichor.Db } {
+    try {
+        let v = std.json.Value.parse(line)?
+        let p = ichor.read_plugin("${v.get("plugin")?}")?
+        if (try v.get("make")).ok() is .Some(_) {
+            let all = p.to_make()?
+            let n = all.len()
+            if n > 0 { ichor.Db.batch(all)? }
+            return "$n"
+        }
+        if (try v.get("code")).ok() is .Some(code) {
+            return provide { Tables(p) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
+        }
+        match p.write(v.get("write")?)? { .Done => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
+    } catch {
+        ichor.BadAsk { why } => ichor.quoted("refused: $why"),
+        cf.BindingError { reason, .. } => ichor.quoted("failed: $reason"),
+        _ => "\"what?\"",
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    while true {
+        let line = hear()
+        if line.len() == 0 { return 0 }
+        say("{\"done\":${provide { Asks } { does(line) }}}")
+    }
+    0
+}

@@ -34,9 +34,9 @@ class Out {
 }
 
 // D1 values (packages/cf/d1.blood): tag byte, then 1 i64 / 2 f64 / 3 text / 4 blob payloads.
-function decodeValues(b) {
+function decodeValues(b, from = { at: 0 }) {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
-  let at = 0;
+  let { at } = from;
   const n = v.getUint32(at, true); at += 4;
   const out = [];
   for (let i = 0; i < n; i++) {
@@ -50,7 +50,18 @@ function decodeValues(b) {
       out.push(tag === 3 ? dec.decode(bytes) : bytes);
     }
   }
+  from.at = at;
   return out;
+}
+
+function decodeStatements(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const from = { at: 4 };
+  return Array.from({ length: v.getUint32(0, true) }, () => {
+    const start = from.at + 4, end = start + v.getUint32(from.at, true);
+    from.at = end;
+    return [dec.decode(b.slice(start, end)), decodeValues(b, from)];
+  });
 }
 
 function encodeValue(o, x) {
@@ -182,6 +193,11 @@ function imports(slot) {
 				}
 				const { meta } = await statement.run();
 				return hold(encodeRun(meta?.changes ?? 0, meta?.last_row_id ?? 0));
+			}),
+			cf_d1_batch: on("batch", "D1 database", async (db, p, n) => {
+				const all = decodeStatements(view(p, n));
+				if (all.length) await db.batch(all.map(([sql, values]) => db.prepare(sql).bind(...values)));
+				return 0;
 			}),
 			cf_r2_get: on("head", "R2 bucket", async (bucket, kp, kn) => {
 				const o = await bucket.get(text(kp, kn));

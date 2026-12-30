@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write app/builtin.blood: the built-in theme, the site's own templates and static files, and what
-the MCP server says about them, the connectors, and the version. Run it after changing anything in builtin/ or connectors/, or the version in package.json.
+the MCP server says about them, the connectors and plugins, and the version. Run it after changing anything in builtin/, connectors/ or plugins/, or the version in package.json.
 
 A Worker has no disk, and these must work when storage doesn't, so they are part of the module.
 """
@@ -45,9 +45,13 @@ out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manife
 for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs."), ("prompts", "The MCP prompts and the scopes each needs.")):
     data = json.loads((SOURCE / f"{name}.json").read_text())
     out += f"/// {doc}\npub fn {name}() -> str {{ {literal(json.dumps(data, ensure_ascii=False))} }}\n\n"
-connectors = {p: json.dumps(json.loads(t)) if p.endswith(".json") else t for p, t in files(ROOT / "connectors").items()}
+code = lambda folder: {p: json.dumps(json.loads(t)) if p.endswith(".json") else t for p, t in files(ROOT / folder).items()}
+connectors = code("connectors")
+plugins = code("plugins")
 out += lookup("connector_file", "A file of a connector that comes with Ichor, such as bluesky/connector.js.", connectors)
 out += f"/// The names of the connectors that come with Ichor.\npub fn connectors() -> Vec<str> {{ [{', '.join(literal(p.split('/')[0]) for p in connectors if p.endswith('/connector.json'))}] }}\n\n"
+out += lookup("plugin_file", "A file of a plugin that comes with Ichor, such as goals/plugin.json.", plugins)
+out += f"/// The names of the plugins that come with Ichor.\npub fn plugins() -> Vec<str> {{ [{', '.join(literal(p.split('/')[0]) for p in plugins if p.endswith('/plugin.json'))}] }}\n\n"
 out += f"/// The version of Ichor, from package.json.\npub fn version() -> str {{ {literal(json.loads((ROOT / 'package.json').read_text())['version'])} }}\n"
 (ROOT / "app/builtin.blood").write_text(out)
 print(f"app/builtin.blood: {len(out)} bytes, {len(theme)} theme files")

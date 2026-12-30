@@ -76,6 +76,19 @@ test("after a write, nothing old is used", async () => {
 	assert(it.changed());
 });
 
+test("a group of writes is one trip, and only counts when it went well", async () => {
+	const { trips, env } = pretend({});
+	const group = async (...all) => {
+		const it = await readAhead(get("/"), env, { page: false });
+		await it.env.DB.batch(all.map((sql) => it.env.DB.prepare(sql).bind(1))).catch(() => {});
+		return it.changed();
+	};
+	assert.equal(await group("SELECT 1", "UPDATE posts SET title = ?"), true);
+	assert.deepEqual(trips, [["SELECT 1", "UPDATE posts SET title = ?"]]);
+	assert.equal(await group("UPDATE posts SET title = ?", "SELECT broken"), false);
+	assert.equal(await group('INSERT INTO "plugin_goals_items" (title) VALUES (?)'), false);
+});
+
 test("a batch that fails leaves the page as it was without one", async () => {
 	const answers = { "SELECT broken": [{ a: 1 }] };
 	const { env } = pretend(answers);
@@ -119,8 +132,8 @@ test("a theme's bundle is read once, and other files every time", async () => {
 });
 
 test("what could change a public page is told from what can't", () => {
-	const yes = ["INSERT INTO post_writes (post_id) VALUES (?)", "UPDATE site SET title = ?, tagline = ?", "DELETE FROM menu_items WHERE id = ?", "INSERT OR IGNORE INTO tags (tag) VALUES (?)", "UPDATE webmentions SET status = ?, next_try_at = NULL WHERE id = ?", "\n  UPDATE posts SET went_live_at = strftime('%Y, SET', 'now') WHERE id = 1 RETURNING id", "INSERT INTO something_new (a) VALUES (1)"];
-	const no = ["INSERT INTO visits (path) VALUES (?)", "UPDATE tokens SET last_used_at = ?", "DELETE FROM sessions", "UPDATE webmentions SET tries = tries + 1, next_try_at = strftime('%Y', 'now', '+5 minutes') WHERE id = (SELECT id FROM webmentions LIMIT 1) RETURNING *", "UPDATE social_posts SET next_sync_at = 1\n WHERE id = 2", "SELECT 1", "WITH a AS (SELECT 1) SELECT * FROM a"];
+	const yes = ["INSERT INTO post_writes (post_id) VALUES (?)", "UPDATE site SET title = ?, tagline = ?", "DELETE FROM menu_items WHERE id = ?", "INSERT OR IGNORE INTO tags (tag) VALUES (?)", "UPDATE webmentions SET status = ?, next_try_at = NULL WHERE id = ?", "\n  UPDATE posts SET went_live_at = strftime('%Y, SET', 'now') WHERE id = 1 RETURNING id", "INSERT INTO something_new (a) VALUES (1)", "UPDATE plugins SET shown = ?"];
+	const no = ['CREATE TABLE "plugin_goals_goals" (id INTEGER)', 'CREATE UNIQUE INDEX "plugin_goals_goals:unique:slug" ON "plugin_goals_goals" ("slug")', 'DELETE FROM "plugin_goals_items" WHERE id = 1', "INSERT INTO visits (path) VALUES (?)", "UPDATE tokens SET last_used_at = ?", "DELETE FROM sessions", "UPDATE webmentions SET tries = tries + 1, next_try_at = strftime('%Y', 'now', '+5 minutes') WHERE id = (SELECT id FROM webmentions LIMIT 1) RETURNING *", "UPDATE social_posts SET next_sync_at = 1\n WHERE id = 2", "SELECT 1", "WITH a AS (SELECT 1) SELECT * FROM a"];
 	for (const sql of yes) assert(isPublicWrite(sql), sql);
 	for (const sql of no) assert(!isPublicWrite(sql), sql);
 });

@@ -4,6 +4,6 @@ Package {
     name: "cf_host"
     deps: [Dep { name: "cf" }]
     ffi: Ffi {
-        symbols: ["cf_take", "cf_pending", "cf_var", "cf_log", "cf_d1", "cf_fetch", "cf_r2_get", "cf_r2_head", "cf_r2_put", "cf_r2_delete"]
+        symbols: ["cf_take", "cf_pending", "cf_var", "cf_log", "cf_d1", "cf_d1_batch", "cf_fetch", "cf_r2_get", "cf_r2_head", "cf_r2_put", "cf_r2_delete"]
     }
 }

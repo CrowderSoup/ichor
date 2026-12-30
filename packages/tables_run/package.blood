@@ -1,0 +1,6 @@
+/// A plugin's tables on a real SQLite, for dev/tables.test.mjs, which has it.
+Package {
+    name: "tables_run"
+    entry: "tables_run.main"
+    deps: [Dep { name: "cf" }, Dep { name: "ichor" }, Dep { name: "script" }]
+}

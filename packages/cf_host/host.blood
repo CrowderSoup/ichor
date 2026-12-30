@@ -12,6 +12,7 @@ pub extern service Sys {
     fn var(name: [u8]) -> i32 = "cf_var";
     fn log(line: [u8]) = "cf_log";
     fn d1(binding: [u8], sql: [u8], params: [u8], rows: u32) -> i32 = "cf_d1";
+    fn d1_batch(binding: [u8], statements: [u8]) -> i32 = "cf_d1_batch";
     fn fetch(req: [u8]) -> i32 = "cf_fetch";
     fn r2_get(binding: [u8], key: [u8]) -> i32 = "cf_r2_get";
     fn r2_head(binding: [u8], key: [u8]) -> i32 = "cf_r2_head";
@@ -62,6 +63,10 @@ pub layer cf.D1.Live: cf.D1 needs { Sys } {
         if n < 0 { fail failed(binding, n) }
         let bytes: Vec<u8> = taken_bytes(n)
         try { cf.decode_run(bytes)? } catch { std.Malformed { .. } => fail malformed(binding) }
+    }
+    fn batch(binding: str, all: Vec<cf.Statement>) fails { cf.BindingError } {
+        let n: i32 = Sys.d1_batch(binding, cf.encode_statements(all).view_of())
+        if n < 0 { fail failed(binding, n) }
     }
 }
 

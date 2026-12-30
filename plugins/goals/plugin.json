@@ -1,0 +1,26 @@
+{
+  "api": 1,
+  "version": "0.1.0",
+  "name": "goals",
+  "label": "Goals",
+  "about": "Track what you want to get done this year.",
+  "tables": {
+    "goals": {
+      "title": "text",
+      "slug": { "type": "text", "unique": true },
+      "note": "text",
+      "mode": "text",
+      "target": "number",
+      "unit": "text",
+      "year": "integer?",
+      "starts": "day?",
+      "ends": "day?",
+      "tag": "text",
+      "options": "json",
+      "place": "integer",
+      "active": "yes/no"
+    },
+    "items": { "goal": { "to": "goals" }, "title": "text", "creator": "text", "day": "day?", "url": "text" },
+    "picks": { "goal": { "to": "goals" }, "post": { "to": "site.posts" }, "counts": "yes/no" }
+  }
+}

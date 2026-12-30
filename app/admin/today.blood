@@ -70,6 +70,7 @@ pub fn collector_label(name: str) -> str {
         "forge-digests" => "Weekly digests",
         "forge-history" => "Fetching a repo's history",
         _ => {
+            if name.starts_with("plugin-") { return "The ${dtl.sub(name, 7, name.len())} plugin" }
             let parts = name.split("-")
             let source = source_label(parts[0])
             match if parts.len() > 1 { parts[1] } else { "" } {

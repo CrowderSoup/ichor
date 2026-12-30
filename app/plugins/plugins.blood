@@ -1,0 +1,46 @@
+/// The plugins that come with Ichor. docs/design/plugins.md says what they will be. So far they only have tables.
+namespace ichor
+
+/// Makes the tables of plugins that are new here, or have another version than last time.
+priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
+    let ready = Db.query("SELECT name, version FROM plugins", [])?
+    for name in ichor.builtin.plugins() {
+        let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch {
+            BadAsk { why } => {
+                went_wrong("plugin-$name", why)?
+                continue
+            }
+        }
+        let is_ready = false
+        for row in ready { if row.text("name") == name && row.text("version") == p.version { is_ready = true } }
+        if is_ready { continue }
+        try {
+            let all = p.to_make()?
+            if name == "goals" { for x in copied_goals() { all.push(x.clone()) } }
+            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version) VALUES (?, ?) ON CONFLICT DO UPDATE SET version = excluded.version", params: [text(name), text(p.version)] })
+            all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [text("plugin-$name")] })
+            Db.batch(all)?
+        } catch {
+            BadAsk { why } => went_wrong("plugin-$name", why)?,
+            cf.BindingError { reason, .. } => went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
+        }
+    }
+}
+
+/// Puts the goals as they are now into the plugin's tables, in place of an earlier copy. Until the plugin takes over nothing reads
+/// them, and the goals that count are still the ones in `goals`.
+priv fn copied_goals() -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
+    for sql in [
+        "DELETE FROM \"plugin_goals_goals\"",
+        """
+        INSERT INTO "plugin_goals_goals" (id, title, slug, note, mode, target, unit, year, starts, ends, tag, options, place, active)
+        SELECT id, title, slug, note, mode, target, unit, year, starts_on, ends_on, COALESCE((SELECT tag FROM tags WHERE id = tag_id), ''),
+          json_object('kinds', json(kinds), 'metric', metric, 'sports', json(activity_types)), sort_order, is_active FROM goals
+        """,
+        "INSERT INTO \"plugin_goals_items\" (id, goal, title, creator, day, url) SELECT id, goal_id, title, creator, date, url FROM goal_items",
+        // One that was picked counts, whatever else was said about it.
+        "INSERT INTO \"plugin_goals_picks\" (goal, post, counts) SELECT goal_id, post_id, MIN(declined) = 0 FROM goal_posts GROUP BY goal_id, post_id",
+    ] { out.push(cf.Statement { sql: sql.clone() }) }
+    out
+}
