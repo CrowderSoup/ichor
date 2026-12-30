@@ -28,7 +28,7 @@ export function site(db) {
 	assert.equal(built.status, 0, built.stderr);
 	if (!db) {
 		db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
-		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3); CREATE TABLE plugin_undo (id TEXT PRIMARY KEY, plugin TEXT, data TEXT, created_at TEXT);\n" + SUBJECTS);
+		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3); CREATE TABLE plugin_undo (id TEXT PRIMARY KEY, plugin TEXT, data TEXT, created_at TEXT); CREATE TABLE plugins (name TEXT PRIMARY KEY, changes INTEGER NOT NULL DEFAULT 0);\n" + SUBJECTS);
 	}
 	const child = spawn(join(temp, "run"), { stdio: ["pipe", "pipe", "inherit"] });
 	running.add(child);

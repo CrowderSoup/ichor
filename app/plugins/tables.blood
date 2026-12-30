@@ -734,7 +734,10 @@ pub fn Plugin.keep_subjects(p: Plugin) -> Vec<cf.Statement> {
 }
 
 priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>) -> Wrote needs { Db } fails { cf.BindingError } {
-    try { Db.batch(all)? } catch {
+    let every = all.clone()
+    // Whoever writes, the site shows it: this is what `show_plugins` looks at.
+    every.push(cf.Statement { sql: "UPDATE plugins SET changes = changes + 1 WHERE name = ?", params: [text(p.name)] })
+    try { Db.batch(every)? } catch {
         cf.BindingError { binding, reason } => {
             if reason.contains(STALE_SAYS) { return Wrote.Stale }
             if (try reason.find("UNIQUE constraint failed: ")).ok() is .Some(at) {
