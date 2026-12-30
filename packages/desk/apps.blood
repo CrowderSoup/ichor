@@ -1,0 +1,327 @@
+/// Apps and agents: what can get in, what they did, and who was turned away.
+namespace desk
+
+/// Something that can get in.
+pub struct App {
+    pub name: str
+    pub can: str
+    pub used: str
+    /// The app's own page, if it is one, or the token that the owner made. The other is 0.
+    pub client: i64
+    pub token: i64
+}
+
+priv fn app_url(id: i64) -> str { "/admin/connections/apps/$id/" }
+
+/// A form that ends a token.
+priv fn ends_token(mut v: web.View<web.Empty>, token: i64, text: str, question: str = "") {
+    form(mut v, "/admin/connections/tokens/$token/revoke/", "") { v =>
+        if question.len() > 0 { confirm(mut v, question) }
+        mark(mut v, "data-quick")
+        send(mut v, "wb-link", text)
+    }
+}
+
+pub fn App.draw(a: App, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text(first_letter(a.name)) }
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => if a.client > 0 { link(mut v, app_url(a.client), "", a.name) } else { v.text(a.name) } }
+            put(mut v, "p", "wb-mono", "${a.can} · used ${a.used}")
+        }
+        if a.client > 0 { link(mut v, app_url(a.client), "wb-link", "Manage") } else if a.token > 0 { ends_token(mut v, a.token, "Remove", "Remove it? Whatever uses this token stops working.") }
+    }
+}
+
+/// An app that signed in before and can't now.
+pub struct PastApp {
+    pub id: i64
+    pub name: str
+    pub address: str
+}
+
+pub struct Apps {
+    /// A token that was just made, which shows once, or "".
+    pub new_token: str
+    /// Where agents connect, and what to call that.
+    pub mcp_url: str
+    pub mcp_name: str
+    pub apps: Vec<App>
+    pub past: Vec<PastApp>
+    pub name: Field
+    pub scopes: Field
+    pub expires: Field
+}
+
+pub fn apps_page(f: Frame, p: Apps) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+/// Text to take along, which selects itself when clicked. `copies` is what the button has that says so.
+priv fn to_copy(mut v: web.View<web.Empty>, text: str, label: str, button: str, copies: str) {
+    v.div(class: "wb-log wb-note") { v =>
+        v.el("input", label: label) { v => for x in [("type", "text"), ("readonly", ""), ("value", text.clone()), ("data-select", "")] { v.attr(x.0, x.1) } }
+        v.el("button", class: button) { v =>
+            v.attr("type", "button")
+            v.attr(copies, text)
+            v.text("Copy")
+        }
+    }
+}
+
+priv fn Apps.draw(p: Apps, mut v: web.View<web.Empty>) {
+    head(mut v, "Apps and agents", "Anything that signs in with your site, and what it can do.")
+    v.div(class: "wb-two") { v =>
+        v.div(class: "wb-stack") { v =>
+            if p.new_token.len() > 0 {
+                v.section(class: "wb-card") { v =>
+                    mark(mut v, "data-new-token")
+                    put(mut v, "h2", "", "Copy this now. It won't be shown again.")
+                    to_copy(mut v, p.new_token, "The token", "wb-btn wb-sm", "data-copy-text")
+                    put(mut v, "p", "wb-label", "For Claude Code, run this:")
+                    put(mut v, "pre", "wb-code", "claude mcp add --transport http ${p.mcp_name} ${p.mcp_url} --header \"Authorization: Bearer ${p.new_token}\"")
+                }
+            }
+            v.section(class: "wb-card") { v =>
+                mark(mut v, "data-list")
+                put(mut v, "h2", "", "Can get in")
+                for a in p.apps { a.draw(mut v) }
+                if p.apps.len() == 0 { put(mut v, "p", "wb-muted wb-note", "Nothing can, except you.") }
+            }
+            if p.past.len() > 0 {
+                v.el("details", class: "wb-card") { v =>
+                    v.el("summary") { v =>
+                        put(mut v, "b", "", "${p.past.len()} that signed in before")
+                        v.text(" ")
+                        put(mut v, "span", "wb-mono", "They'd have to ask again")
+                    }
+                    for x in p.past { x.draw(mut v) }
+                }
+            }
+        }
+        v.div(class: "wb-stack") { v =>
+            v.section(class: "wb-card") { v =>
+                put(mut v, "h2", "", "Connect an agent")
+                put(mut v, "p", "wb-muted wb-small wb-note", "In Claude and most other agents, add this address as a connector. It asks you what it may do.")
+                to_copy(mut v, p.mcp_url, "Address", "wb-btn wb-ghost wb-sm", "data-copy")
+            }
+            form(mut v, "", "wb-card wb-stack") { v =>
+                v.div { v =>
+                    put(mut v, "h2", "", "Make a token")
+                    put(mut v, "p", "wb-muted wb-small", "For scripts, and agents that can't ask you.")
+                }
+                p.name.draw(mut v)
+                boxes(mut v, p.scopes)
+                p.expires.draw(mut v)
+                v.div { v => send(mut v, "wb-btn", "Make it") }
+            }
+            v.p { v => link(mut v, "/admin/connections/apps/new/", "wb-link", "Register an app by hand") }
+        }
+    }
+}
+
+priv fn PastApp.draw(x: PastApp, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => link(mut v, app_url(x.id), "", if x.name.len() > 0 { x.name } else { x.address }) }
+            if x.name.len() > 0 { put(mut v, "p", "wb-mono", x.address) }
+        }
+        form(mut v, "${app_url(x.id)}remove/", "") { v =>
+            mark(mut v, "data-quick")
+            send(mut v, "wb-link", "Forget")
+        }
+    }
+}
+
+/// A list of boxes to tick, each on its own line.
+priv fn boxes(mut v: web.View<web.Empty>, f: Field) {
+    v.el("fieldset", class: "wb-checks wb-tight") { v =>
+        put(mut v, "legend", "", f.ask)
+        for i in 0..f.choices.len() {
+            let x = f.choices[i]
+            v.label(class: "wb-check") { v =>
+                v.el("input") { v =>
+                    for y in [("type", "checkbox"), ("name", f.name.clone()), ("value", x.value.clone()), ("id", "${f.id()}_$i")] { v.attr(y.0, y.1) }
+                    mark(mut v, "checked", f.on.contains(x.value))
+                }
+                v.text(" ")
+                put(mut v, "span", "", x.label)
+            }
+        }
+        errors(mut v, f.errors)
+    }
+}
+
+// --- One app --------------------------------------------------------------------------------
+
+pub struct AppToken {
+    pub id: i64
+    pub can: str
+    /// Since when, and when it was last used.
+    pub line: str
+}
+
+pub struct AppPage {
+    /// 0 for one that isn't here yet.
+    pub id: i64
+    pub title: str = "Register an app"
+    pub address: str = ""
+    pub tokens: Vec<AppToken> = []
+    /// Whether the owner's approval is remembered.
+    pub is_remembered: bool = false
+    /// Why its own description couldn't be read, or "".
+    pub fetch_error: str = ""
+    pub fields: Vec<Field>
+}
+
+pub fn app_page(f: Frame, p: AppPage) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn AppPage.draw(p: AppPage, mut v: web.View<web.Empty>) {
+    head(mut v, p.title, if p.id > 0 { p.address } else { "Only needed for one that can't describe itself." })
+    v.div(class: "wb-stack wb-narrow") { v =>
+        if p.id > 0 {
+            v.section(class: "wb-card") { v =>
+                mark(mut v, "data-list")
+                put(mut v, "h2", "", "What it can do")
+                for t in p.tokens {
+                    v.div(class: "wb-row") { v =>
+                        mark(mut v, "data-row")
+                        v.div(class: "wb-grow") { v =>
+                            put(mut v, "h3", "", t.can)
+                            put(mut v, "p", "wb-mono", t.line)
+                        }
+                        ends_token(mut v, t.id, "Sign it out")
+                    }
+                }
+                v.p(class: "wb-muted wb-note", hidden: p.tokens.len() > 0) { v =>
+                    mark(mut v, "data-empty")
+                    v.text("Nothing right now. It isn't signed in.")
+                }
+                if p.is_remembered { put(mut v, "p", "wb-muted wb-small wb-note", "You told your site to remember your approval, so it can sign in again without asking.") }
+                form(mut v, "${app_url(p.id)}remove/", "wb-note") { v =>
+                    confirm(mut v, "Remove it? It would have to ask again.")
+                    send(mut v, "wb-btn wb-ghost wb-sm", "Remove access")
+                }
+            }
+        }
+        let is_open = p.id == 0
+        for f in p.fields { if f.errors.len() > 0 { is_open = true } }
+        v.el("details", class: "wb-card") { v =>
+            mark(mut v, "open", is_open)
+            v.el("summary") { v => put(mut v, "b", "", "Details") }
+            if p.fetch_error.len() > 0 { put(mut v, "p", "wb-mono wb-note", "Its own description couldn't be read: ${p.fetch_error}") }
+            form(mut v, "", "wb-stack wb-note") { v =>
+                for f in p.fields { f.draw(mut v) }
+                v.div { v => send(mut v, "wb-btn", "Save") }
+            }
+        }
+    }
+}
+
+// --- Logs -----------------------------------------------------------------------------------
+
+/// Something that an agent asked for.
+pub struct Call {
+    pub tool: str
+    /// What it came to, short and in full. The second is "" when the first has all of it.
+    pub title: str
+    pub message: str
+    pub who: str
+    pub when: str
+    pub is_ok: bool
+    /// JSON to read, or "".
+    pub arguments: str
+}
+
+pub struct AgentLog {
+    /// How many days it is kept.
+    pub days: i64
+    /// What the list is narrowed to, or "".
+    pub status: str
+    pub tool: str
+    pub calls: Vec<Call>
+    pub turn: Turn
+}
+
+pub fn agent_log_page(f: Frame, p: AgentLog) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn AgentLog.draw(p: AgentLog, mut v: web.View<web.Empty>) {
+    head(mut v, "What agents did", "Everything they asked your site to do, kept for ${p.days} days. Posts can be put back from their history.")
+    v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which calls") { v =>
+        chip(mut v, "?", p.status.len() == 0 && p.tool.len() == 0, "everything")
+        chip(mut v, "?status=tool_error", p.status == "tool_error", "didn't work")
+        if p.tool.len() > 0 { chip(mut v, "?", true, "${p.tool} ×") }
+    }
+    v.section(class: "wb-card") { v =>
+        for x in p.calls { x.draw(mut v) }
+        if p.calls.len() == 0 { put(mut v, "p", "wb-muted", "Nothing here.") }
+    }
+    p.turn.draw(mut v)
+}
+
+priv fn Call.draw(x: Call, mut v: web.View<web.Empty>) {
+    v.el("details", class: "wb-row wb-entry") { v =>
+        v.el("summary") { v =>
+            put(mut v, "h3", "", x.title)
+            v.p(class: "wb-mono") { v =>
+                v.text("${x.who} · ${x.tool} · ${x.when}")
+                if !x.is_ok {
+                    v.text(" · ")
+                    put(mut v, "span", "wb-hot-text", "didn't work")
+                }
+            }
+        }
+        if x.message.len() > 0 { put(mut v, "p", "", x.message) }
+        if x.arguments.len() > 0 { put(mut v, "pre", "wb-code", x.arguments) }
+        v.p { v => link(mut v, "?tool=${x.tool}", "wb-link", "Only ${x.tool}") }
+    }
+}
+
+/// A request that was turned away.
+pub struct Refusal {
+    pub title: str
+    pub line: str
+    /// What asked, and from where.
+    pub who: str
+    /// (what it is, the text)
+    pub parts: Vec<(str, str)>
+}
+
+pub struct RequestLog {
+    /// micropub, indieauth or "".
+    pub source: str
+    pub query: str
+    pub refusals: Vec<Refusal>
+    pub turn: Turn
+}
+
+pub fn request_log_page(f: Frame, p: RequestLog) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn RequestLog.draw(p: RequestLog, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Failed requests", "Apps and bots that asked your site to post or sign in, and were turned away.") { v =>
+        head_search(mut v, if p.source.len() > 0 { [("source", p.source.clone())] } else { [] }, p.query, "Search failed requests")
+    }
+    v.nav(class: "wb-chips wb-filter", label: "Which requests") { v =>
+        chip(mut v, "?", p.source.len() == 0, "everything")
+        chip(mut v, "?source=micropub", p.source == "micropub", "posting")
+        chip(mut v, "?source=indieauth", p.source == "indieauth", "signing in")
+    }
+    v.section(class: "wb-card") { v =>
+        for x in p.refusals {
+            v.el("details", class: "wb-row wb-entry") { v =>
+                v.el("summary") { v =>
+                    put(mut v, "h3", "", x.title)
+                    put(mut v, "p", "wb-mono", x.line)
+                }
+                put(mut v, "p", "wb-mono", x.who)
+                for y in x.parts {
+                    if y.1.len() == 0 { continue }
+                    put(mut v, "p", "wb-label", y.0)
+                    put(mut v, "pre", "wb-code", y.1)
+                }
+            }
+        }
+        if p.refusals.len() == 0 { put(mut v, "p", "wb-muted", "None.") }
+    }
+    p.turn.draw(mut v)
+}

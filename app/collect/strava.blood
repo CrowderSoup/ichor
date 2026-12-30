@@ -157,8 +157,14 @@ pub fn strava_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, 
         }
     }
     let c = open_admin(req)?
-    show_account(mut c, "strava")?
-    show(req, mut c, "site_admin/connections/strava.html", STRAVA_PAGE)?
+    let p = desk.Strava { account: .None }
+    for x in accounts_on("strava")? { p.account = .Some(x.clone()) }
+    for row in Db.query("SELECT auto_post, webhook_id <> '' AS has_webhook, webhook_token NOT LIKE '$IN_ADDRESS%' AS is_old FROM accounts WHERE network = 'strava'", [])? {
+        p.posts_itself = row.int("auto_post") == 1
+        p.has_webhook = row.int("has_webhook") == 1
+        p.is_old_webhook = p.has_webhook && row.int("is_old") == 1
+    }
+    admin_page(req, desk.strava_page(frame(req, c, "Strava", STRAVA_PAGE)?, p))
 }
 
 /// Lists activities to pick from. A POST brings those in.
@@ -177,31 +183,37 @@ pub fn strava_import(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch
     let c = open_admin(req)?
     let page = std.num.clamp(std.num.parse_i64(c.param("page")) ?? 1, 1, 10000)
     let path: str = "/athlete/activities?page=$page&per_page=30"
+    let days: Vec<str> = []
     for name in ["after", "before"] {
         let day = c.param(name)
         if is_day(day) { path.push("&$name=${seconds_of(moment(c.r.heap, day_in(day), 0))}") }
-        c.set_text(name, if is_day(day) { day } else { "" })
+        days.push(if is_day(day) { day } else { "" })
     }
+    let p = desk.StravaImport { after: days[0].clone(), before: days[1].clone(), trouble: "", activities: [], turn: desk.Turn { line: "Page $page" } }
+    let h = dtl.Heap.new()
     let list: Vec<dtl.Value> = []
-    match ask_strava(a, mut c.r.heap, path)? {
-        .Ok(v) => { for i in 0..c.r.heap.list_len(v) { list.push(c.r.heap.at(v, i)) } }
-        .Err(t) => c.set_text("trouble", t.why),
+    match ask_strava(a, mut h, path)? {
+        .Ok(v) => { for i in 0..h.list_len(v) { list.push(h.at(v, i)) } }
+        .Err(t) => { p.trouble = t.why }
     }
     let ids: Vec<str> = []
-    for x in list { ids.push(id_at(c.r.heap, x, "id")) }
+    for x in list { ids.push(id_at(h, x, "id")) }
     let here: Vec<str> = []
     for row in Db.query("SELECT strava_id FROM activities WHERE strava_id IN (SELECT value FROM json_each(?))", [text(text_array(ids))])? { here.push(row.text("strava_id")) }
     let units = c.setting("activity_units")
     for i in 0..list.len() {
-        c.r.heap.set(list[i], "imported", dtl.Value.Bool(here.contains(ids[i])))
-        let far = dtl.number(c.r.heap, c.r.heap.get(list[i], "distance") ?? dtl.Value.None) ?? 0.0
-        let shown = distance_value(far, units)
-        set_text(mut c.r.heap, list[i], "distance_distance", "${grouped(shown.0, 1)} ${shown.1}")
+        let far = amount(h, list[i], "distance")
+        let kind = text_at(h, list[i], "sport_type")
+        let began = text_at(h, list[i], "start_date_local")
+        p.activities.push(desk.Activity {
+            id: ids[i].clone(), name: text_at(h, list[i], "name"), kind: if kind.len() > 0 { kind } else { "Activity" }, day: dtl.sub(began, 0, std.num.min(10u64, began.len())), distance: if far != 0.0 { distance_text(far, units) } else { "" }
+            is_here: here.contains(ids[i])
+        })
     }
-    c.r.set("has_next_page", dtl.Value.Bool(list.len() == 30))
-    c.r.set("page", dtl.Value.Int(page))
-    set_list(mut c, "activities", move list)
-    show(req, mut c, "site_admin/connections/strava_import.html", STRAVA_PAGE)?
+    let rest: str = "&after=${p.after}&before=${p.before}"
+    if page > 1 { p.turn.previous = "?page=${page - 1}$rest" }
+    if list.len() == 30 { p.turn.next = "?page=${page + 1}$rest" }
+    admin_page(req, desk.strava_import_page(frame(req, c, "Bring in activities", STRAVA_PAGE)?, p))
 }
 
 priv fn is_number(s: str) -> bool {

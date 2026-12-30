@@ -1,0 +1,745 @@
+/// What feeds the site, what goes out, and whether it works.
+namespace desk
+
+/// Something that feeds the site, or could.
+pub struct Source {
+    pub icon: str
+    pub name: str
+    pub what: str
+    /// Whose it is, and when something last came.
+    pub line: str = ""
+    pub url: str = ""
+    pub action: str = "Settings"
+    /// How to turn it on, when that isn't a button.
+    pub setup: str = ""
+    pub is_broken: bool = false
+}
+
+/// Webmentions that this site sent, by what became of them.
+pub struct Sent {
+    pub delivered: i64
+    pub refused: i64
+    pub timed_out: i64
+    pub queued: i64
+}
+
+/// A theme that can go back to its version `number`, as long as `published` is still the newest.
+pub struct ThemeBack {
+    pub slug: str
+    pub number: i64
+    pub published: i64
+}
+
+/// Something that an agent did.
+pub struct Change {
+    pub text: str
+    /// Who, and how long ago.
+    pub line: str
+    /// The post that it was done to, and where to see what changed.
+    pub post: str = ""
+    pub post_url: str = ""
+    /// Where to send a form that puts the post back, or "".
+    pub undo: str = ""
+    pub theme: Option<ThemeBack> = .None
+}
+
+/// A public project whose repo turned private.
+pub struct HiddenRepo {
+    pub face: Face
+    pub name: str
+    pub url: str
+}
+
+pub struct Connections {
+    pub can_check: bool
+    pub has_older: bool
+    pub on: Vec<Source>
+    pub off: Vec<Source>
+    pub sent: Sent
+    pub is_sending: bool
+    pub apps: Vec<App>
+    /// Names of those that nobody used for long.
+    pub unused: Vec<str>
+    /// (what isn't working, why and since when)
+    pub problems: Vec<(str, str)>
+    /// (address that crashed, how many times)
+    pub crashed: Vec<(str, i64)>
+    pub hidden_repos: Vec<HiddenRepo>
+    pub failed_requests: i64
+    pub changes: Vec<Change>
+}
+
+/// What to ask before a form is sent.
+pub fn confirm(mut v: web.View<web.Empty>, question: str) { v.attr("data-confirm", question) }
+
+/// A page's heading with something next to it.
+pub fn head_row(mut v: web.View<web.Empty>, title: str, line: str, beside: (mut web.View<web.Empty>) -> ()) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", title)
+            put(mut v, "p", "", line)
+        }
+        beside(mut v)
+    }
+}
+
+/// A search at the top of a page. `keeps` is what else its address says.
+pub fn head_search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, label: str) {
+    v.el("form", class: "wb-search", role: "search") { v =>
+        v.attr("method", "get")
+        for x in keeps { hidden(mut v, x.0, x.1) }
+        v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", "Search")] { v.attr(x.0, x.1) } }
+    }
+}
+
+priv fn icon(mut v: web.View<web.Empty>, class: str, text: str) { v.span(class: class, decorative: true) { v => v.text(text) } }
+
+/// A switch in a form that saves itself. `label` is the id of what it is called.
+priv fn switch_input(mut v: web.View<web.Empty>, name: str, value: str, label: str, on: bool) {
+    v.el("input", class: "wb-switch", role: "switch") { v =>
+        for x in [("type", "checkbox"), ("name", name.clone())] { v.attr(x.0, x.1) }
+        attr_if(mut v, "value", value)
+        v.attr("aria-labelledby", label)
+        mark(mut v, "data-switch")
+        mark(mut v, "checked", on)
+    }
+    v.el("noscript") { v => send(mut v, "wb-link", "Save") }
+}
+
+pub fn connections_page(f: Frame, p: Connections) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Connections.draw(p: Connections, mut v: web.View<web.Empty>) {
+    head(mut v, "Connections", "What feeds your site, what can act on it, and whether it's all working.")
+    v.div(class: "wb-two") { v =>
+        v.div(class: "wb-stack") { v =>
+            p.coming_in(mut v)
+            p.going_out(mut v)
+            p.can_act(mut v)
+        }
+        v.div(class: "wb-stack") { v =>
+            p.trouble(mut v)
+            v.section(class: "wb-card") { v =>
+                top(mut v, "What agents did lately", "/admin/connections/agents/", "All →")
+                for c in p.changes { c.draw(mut v) }
+                if p.changes.len() == 0 {
+                    v.p(class: "wb-muted") { v =>
+                        v.text("Nothing yet. ")
+                        link(mut v, "/admin/connections/apps/", "wb-link", "Connect one")
+                        v.text(" and ask it to draft something.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Connections.coming_in(p: Connections, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        v.div(class: "wb-top") { v =>
+            put(mut v, "h2", "", "Coming in")
+            if p.can_check {
+                form(mut v, "/admin/connections/check/", "") { v =>
+                    mark(mut v, "data-quick")
+                    send(mut v, "wb-btn wb-ghost wb-sm", "Check now")
+                }
+            }
+        }
+        for s in p.on { s.draw(mut v) }
+        if p.off.len() > 0 {
+            v.el("details", class: "wb-note") { v =>
+                put(mut v, "summary", "wb-link", "More you can connect")
+                for s in p.off { s.offer(mut v) }
+            }
+        }
+        if p.has_older { v.p(class: "wb-small wb-note") { v => link(mut v, "/admin/connections/older/", "wb-link", "Bring in posts from before you connected →") } }
+    }
+}
+
+priv fn Source.draw(s: Source, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        icon(mut v, "wb-ico wb-plain", s.icon)
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "h3", "", s.name)
+            put(mut v, "p", "wb-mono", s.line)
+        }
+        put(mut v, "span", "wb-muted wb-wide-only wb-small", s.what)
+        v.span(class: if s.is_broken { "wb-dot wb-bad" } else { "wb-dot" }, role: "img", label: if s.is_broken { "Not working" } else { "Working" }) { _v => () }
+        if s.url.len() > 0 { link(mut v, s.url, "wb-link", s.action) }
+    }
+}
+
+/// One that isn't connected yet.
+priv fn Source.offer(s: Source, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        icon(mut v, "wb-ico wb-plain", s.icon)
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "h3", "", s.name)
+            put(mut v, "p", "wb-muted wb-small", if s.setup.len() > 0 { "${s.what}. ${s.setup}" } else { s.what.clone() })
+        }
+        if s.setup.len() == 0 { link(mut v, s.url, "wb-btn wb-sm", "Connect") }
+    }
+}
+
+priv fn Connections.going_out(p: Connections, mut v: web.View<web.Empty>) {
+    let n = p.sent
+    let line: str = "${n.delivered} delivered · ${n.refused} to sites that don't take them"
+    if n.queued > 0 { line.push(" · ${n.queued} waiting to go") }
+    if n.timed_out > 0 { line.push(" · ${n.timed_out} never answered") }
+    v.section(class: "wb-card") { v =>
+        top(mut v, "Going out", "/admin/connections/webmentions/?show=outgoing", "All →")
+        v.div(class: "wb-row") { v =>
+            icon(mut v, "wb-ico wb-plain", "@")
+            v.div(class: "wb-grow") { v =>
+                put(mut v, "h3", "", "Webmentions to sites you link to")
+                put(mut v, "p", "wb-mono", line)
+            }
+            if n.timed_out > 0 {
+                form(mut v, "/admin/connections/webmentions/retry/", "") { v =>
+                    mark(mut v, "data-quick")
+                    send(mut v, "wb-btn wb-ghost wb-sm", "Try ${n.timed_out} again")
+                }
+            }
+        }
+        form(mut v, "/admin/connections/sending/", "wb-row") { v =>
+            mark(mut v, "data-quick")
+            mark(mut v, "data-keep")
+            v.div(class: "wb-grow") { v =>
+                v.h3(id: "sending") { v => v.text("Tell sites when you link to them") }
+                put(mut v, "p", "wb-muted wb-small", "Nothing is sent while this is off. Posts you publish meanwhile aren't announced later.")
+            }
+            switch_input(mut v, "on", "1", "sending", p.is_sending)
+        }
+        put(mut v, "p", "wb-muted wb-small wb-note", "Mastodon and Bluesky are read-only. Nothing is posted there.")
+    }
+}
+
+priv fn Connections.can_act(p: Connections, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card", id: "apps") { v =>
+        top(mut v, "Apps and agents", "/admin/connections/apps/", "All, or add one →")
+        for a in p.apps { a.draw(mut v) }
+        if p.apps.len() == 0 { put(mut v, "p", "wb-muted", "Nothing has signed in lately.") }
+        let n = p.unused.len()
+        if n == 0 { return }
+        let some: Vec<str> = []
+        for i in 0..std.num.min(4u64, n) { some.push(p.unused[i].clone()) }
+        v.div(class: "wb-row") { v =>
+            icon(mut v, "wb-ico wb-plain", "…")
+            v.div(class: "wb-grow") { v =>
+                put(mut v, "h3", "", "$n ${many(n.to_i64(), "app")} you haven't used in 90 days")
+                put(mut v, "p", "wb-mono", "${std.text.join(some, ", ")}${if n > 4 { " and more" } else { "" }} can still sign in")
+            }
+            form(mut v, "/admin/connections/apps/unused/", "") { v =>
+                confirm(mut v, "Remove them all? They would have to ask again.")
+                send(mut v, "wb-btn wb-ghost wb-sm", "Remove all")
+            }
+        }
+    }
+}
+
+priv fn Connections.trouble(p: Connections, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        put(mut v, "h2", "", "Problems")
+        for x in p.problems {
+            v.div(class: "wb-row") { v =>
+                icon(mut v, "wb-ico", "!")
+                v.div(class: "wb-grow") { v =>
+                    put(mut v, "h3", "", "${x.0} isn't working")
+                    put(mut v, "p", "wb-mono", x.1)
+                }
+            }
+        }
+        for x in p.crashed {
+            v.div(class: "wb-row") { v =>
+                icon(mut v, "wb-ico", "!")
+                v.div(class: "wb-grow") { v =>
+                    v.h3 { v =>
+                        link(mut v, x.0, "", x.0)
+                        v.text(" crashed")
+                    }
+                    put(mut v, "p", "wb-mono", "${x.1} ${many(x.1, "time")} in the last day")
+                }
+            }
+        }
+        for x in p.hidden_repos { x.draw(mut v) }
+        if p.problems.len() + p.crashed.len() + p.hidden_repos.len() == 0 {
+            v.div(class: "wb-nothing wb-calm") { v =>
+                v.p(decorative: true) { v => v.text("🍲") }
+                put(mut v, "h3", "", "Nothing is broken.")
+                put(mut v, "p", "wb-muted wb-small", "If a connection fails, it shows here and on Today.")
+            }
+        }
+        v.p(class: "wb-muted wb-small wb-note") { v =>
+            let n = p.failed_requests
+            if n > 0 { v.text("$n ${many(n, "request")} to your site's own endpoints failed this week. Those are nearly always bots, so they aren't counted as problems. ") }
+            link(mut v, "/admin/connections/requests/", "wb-link", "Failed requests →")
+        }
+    }
+}
+
+priv fn HiddenRepo.draw(r: HiddenRepo, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        face(mut v, r.face)
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v =>
+                link(mut v, r.url, "", r.name)
+                v.text("'s repo went private")
+            }
+            put(mut v, "p", "wb-mono", "Nothing new is collected for it")
+        }
+    }
+}
+
+priv fn Change.draw(c: Change, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        icon(mut v, "wb-ico", "✎")
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v =>
+                v.text(c.text)
+                if c.post_url.len() > 0 {
+                    v.text(" “")
+                    link(mut v, c.post_url, "", c.post)
+                    v.text("”")
+                }
+            }
+            put(mut v, "p", "wb-mono", c.line)
+        }
+        if c.undo.len() > 0 {
+            form(mut v, c.undo, "") { v =>
+                confirm(mut v, "Put the post back the way it was before this?")
+                send(mut v, "wb-link", "Undo")
+            }
+        } else if c.theme is .Some(t) {
+            form(mut v, "/admin/site/themes/", "") { v =>
+                confirm(mut v, "Go back to the version before? It changes your site at once.")
+                for x in [("action", "revert"), ("slug", t.slug.clone()), ("active", t.slug.clone()), ("number", "${t.number}"), ("published", "${t.published}")] { hidden(mut v, x.0, x.1) }
+                send(mut v, "wb-link", "Undo")
+            }
+        }
+    }
+}
+
+// --- One network ---------------------------------------------------------------------------
+
+/// Someone's account on a network, or a site of theirs.
+pub struct Account {
+    pub id: i64
+    pub name: str
+    pub username: str
+    pub photo: str
+}
+
+priv fn Account.head(a: Account, mut v: web.View<web.Empty>, at: str, does: (mut web.View<web.Empty>) -> ()) {
+    v.section(class: "wb-card") { v => v.div(class: "wb-from") { v =>
+        if a.photo.len() > 0 { picture(mut v, a.photo, "wb-face") }
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "b", "", if a.name.len() > 0 { a.name } else { a.username })
+            if a.username.len() > 0 { put(mut v, "p", "wb-mono", "$at${a.username}") }
+        }
+        does(mut v)
+    } }
+}
+
+pub struct Network {
+    /// What its addresses have, and what people call it.
+    pub key: str
+    pub label: str
+    /// What to ask for, and an example of it.
+    pub asks: str
+    pub example: str
+    /// Whether it is a site of the owner's, whether they sign in there, and whether there can be several.
+    pub is_site: bool
+    pub signs_in: bool
+    pub is_many: bool
+    pub accounts: Vec<Account>
+    pub own_address: str
+}
+
+pub fn network_page(f: Frame, p: Network) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Network.draw(p: Network, mut v: web.View<web.Empty>) {
+    head(mut v, p.label, if p.is_site { "What you write on another site of yours shows up here in full, with a line that says where it appeared first. Only new posts come by themselves." }
+        else if p.signs_in { "Your new posts are copied here, with their likes and replies. It only asks to read, and never posts." }
+        else { "Your new posts are copied here, with their likes and replies. It only reads what is public, and never posts." })
+    v.div(class: "wb-stack wb-narrow") { v =>
+        for a in p.accounts {
+            a.head(mut v, if p.is_site { "" } else { "@" }) { v =>
+                form(mut v, "/admin/connections/${p.key}/disconnect/", "") { v =>
+                    confirm(mut v, "Disconnect ${if p.is_site { a.username.clone() } else { p.label.clone() }}? What was copied stays.")
+                    hidden(mut v, "id", "${a.id}")
+                    send(mut v, "wb-btn wb-ghost wb-sm", "Disconnect")
+                }
+            }
+        }
+        if !p.is_many && p.accounts.len() > 0 { return }
+        v.section(class: "wb-card") { v =>
+            form(mut v, if p.signs_in { "/${p.key}/auth/start/" } else { "/admin/connections/${p.key}/connect/" }, "wb-stack") { v =>
+                v.label(class: "wb-field") { v =>
+                    put(mut v, "span", "", p.asks)
+                    v.el("input") { v => for x in [("type", "text"), ("name", "account"), ("placeholder", p.example.clone()), ("autocapitalize", "none"), ("autocomplete", "off"), ("spellcheck", "false"), ("required", "")] { v.attr(x.0, x.1) } }
+                }
+                if p.is_site {
+                    v.div(class: "wb-muted wb-small") { v =>
+                        put(mut v, "p", "", "To show that it is yours, its home page has to have this link:")
+                        put(mut v, "p", "wb-mono", "<a href=\"${p.own_address}\" rel=\"me\">")
+                    }
+                }
+                v.div { v => send(mut v, "wb-btn wb-hot", "Connect") }
+            }
+        }
+    }
+}
+
+// --- Strava ----------------------------------------------------------------------------------
+
+pub struct Strava {
+    pub account: Option<Account>
+    pub posts_itself: bool = false
+    /// Whether Strava says when something happens, and whether it does so at an address that others could guess.
+    pub has_webhook: bool = false
+    pub is_old_webhook: bool = false
+}
+
+pub fn strava_page(f: Frame, p: Strava) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Strava.draw(p: Strava, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Strava", "Your activities as posts, with maps and photos.") { v => if p.account.is_some() { link(mut v, "/admin/connections/strava/import/", "wb-btn", "Bring in older ones") } }
+    v.div(class: "wb-stack wb-narrow") { v =>
+        let .Some(a) = p.account else {
+            v.section(class: "wb-card") { v =>
+                put(mut v, "p", "wb-muted", "Not connected yet.")
+                form(mut v, "/strava/auth/start/", "wb-note") { v => send(mut v, "wb-btn wb-hot", "Connect Strava") }
+            }
+            return
+        }
+        a.head(mut v, "@") { v =>
+            form(mut v, "/admin/connections/strava/disconnect/", "") { v =>
+                confirm(mut v, "Disconnect Strava? What was copied stays.")
+                send(mut v, "wb-btn wb-ghost wb-sm", "Disconnect")
+            }
+        }
+        v.section(class: "wb-card") { v =>
+            form(mut v, "", "wb-row") { v =>
+                mark(mut v, "data-quick")
+                mark(mut v, "data-keep")
+                hidden(mut v, "action", "save_settings")
+                v.div(class: "wb-grow") { v =>
+                    v.h3(id: "auto") { v => v.text("Post new activities by themselves") }
+                    put(mut v, "p", "wb-muted wb-small", "Private ones never do. Bring those in by hand.")
+                }
+                switch_input(mut v, "auto_post_enabled", "", "auto", p.posts_itself)
+            }
+            form(mut v, "", "wb-row") { v =>
+                v.div(class: "wb-grow") { v =>
+                    put(mut v, "h3", "", if p.has_webhook { "Strava tells your site right away" } else { "Your site checks once an hour" })
+                    put(mut v, "p", "wb-muted wb-small", if !p.has_webhook { "Strava can tell it right away instead, if your site is public and on https." }
+                        else if p.is_old_webhook { "New, changed and deleted activities show up in seconds. Turn this off and on once: Strava then gets an address that nobody else knows." }
+                        else { "New, changed and deleted activities show up in seconds." })
+                }
+                send(mut v, "wb-btn wb-ghost wb-sm", if p.has_webhook { "Turn off" } else { "Turn on" }, "action", if p.has_webhook { "disable_webhook" } else { "enable_webhook" })
+            }
+        }
+    }
+}
+
+/// An activity to bring in.
+pub struct Activity {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub day: str
+    pub distance: str
+    pub is_here: bool
+}
+
+pub struct StravaImport {
+    /// Days that they are between, or "".
+    pub after: str
+    pub before: str
+    /// Why Strava couldn't be read, or "".
+    pub trouble: str
+    pub activities: Vec<Activity>
+    pub turn: Turn
+}
+
+pub fn strava_import_page(f: Frame, p: StravaImport) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn day_field(mut v: web.View<web.Empty>, ask: str, name: str, value: str) {
+    v.label(class: "wb-field") { v =>
+        put(mut v, "span", "", ask)
+        v.el("input") { v =>
+            v.attr("type", "date")
+            v.attr("name", name)
+            attr_if(mut v, "value", value)
+        }
+    }
+}
+
+priv fn StravaImport.draw(p: StravaImport, mut v: web.View<web.Empty>) {
+    head_row(mut v, "Bring in activities", "Tick the ones to post. They keep their own dates.") { v =>
+        v.el("form", class: "wb-bar wb-dates") { v =>
+            v.attr("method", "get")
+            day_field(mut v, "After", "after", p.after)
+            day_field(mut v, "Before", "before", p.before)
+            send(mut v, "wb-btn wb-ghost wb-sm", "Show")
+        }
+    }
+    form(mut v, "", "") { v =>
+        v.attr("id", "bulk")
+        mark(mut v, "data-bulk")
+        v.div(class: "wb-savebar") { v =>
+            mark(mut v, "data-bulk-bar")
+            v.span { v =>
+                mark(mut v, "data-bulk-count")
+                v.text("With the ones you pick:")
+            }
+            put(mut v, "span", "wb-space", "")
+            send(mut v, "wb-btn wb-hot wb-sm", "Bring them in")
+        }
+    }
+    if p.trouble.len() > 0 {
+        v.section(class: "wb-card wb-nothing") { v =>
+            put(mut v, "h2", "", "Couldn't read from Strava.")
+            put(mut v, "p", "", p.trouble)
+        }
+    } else if p.activities.len() > 0 {
+        v.section(class: "wb-card wb-scroll") { v => v.el("table", class: "wb-table") { v =>
+            v.el("thead") { v => v.el("tr") { v =>
+                v.el("th") { v => v.el("input", label: "Select all") { v =>
+                    v.attr("type", "checkbox")
+                    mark(mut v, "data-bulk-all")
+                } }
+                for x in [("Activity", ""), ("Kind", "wb-wide-only"), ("Date", ""), ("Distance", "wb-wide-only")] { put(mut v, "th", x.1, x.0) }
+            } }
+            v.el("tbody") { v => for a in p.activities { a.draw(mut v) } }
+        } }
+    } else { v.section(class: "wb-card wb-nothing") { v => put(mut v, "h2", "", "Nothing in that time.") } }
+    p.turn.draw(mut v)
+}
+
+priv fn Activity.draw(a: Activity, mut v: web.View<web.Empty>) {
+    let label = "Select ${a.name}"
+    v.el("tr") { v =>
+        v.el("td") { v => if !a.is_here {
+            v.el("input", label: label) { v => for x in [("type", "checkbox"), ("name", "activity_id"), ("value", a.id.clone()), ("form", "bulk")] { v.attr(x.0, x.1) } }
+        } }
+        v.el("td", class: "wb-main-cell") { v => v.div { v =>
+            v.text(a.name)
+            if a.is_here {
+                v.text(" ")
+                put(mut v, "span", "wb-pill wb-go", "here already")
+            }
+        } }
+        put(mut v, "td", "wb-mono wb-wide-only", a.kind)
+        put(mut v, "td", "wb-mono", a.day)
+        put(mut v, "td", "wb-mono wb-wide-only", a.distance)
+    }
+}
+
+// --- Older posts ----------------------------------------------------------------------------
+
+/// A network, and how far bringing in its older posts is.
+pub struct Older {
+    pub name: str
+    pub label: str
+    /// look, found, take or "".
+    pub stage: str
+    /// Why it stopped, or "".
+    pub problem: str
+    /// How many were found, how many still have to be added, and the day of the oldest.
+    pub count: i64
+    pub waiting: i64
+    pub oldest: str
+}
+
+pub fn older_page(f: Frame, all: Vec<Older>) -> Vec<u8> {
+    f.page { v =>
+        head(mut v, "Older posts", "Only what you post after connecting is copied by itself. Here you can bring in what came before, each dated when you posted it.")
+        v.div(class: "wb-stack wb-narrow") { v =>
+            for x in all {
+                v.section(class: "wb-card") { v =>
+                    put(mut v, "h2", "", x.label)
+                    x.draw(mut v)
+                }
+            }
+            if all.len() == 0 {
+                v.section(class: "wb-card") { v => v.p { v =>
+                    v.text("Nothing is connected yet that has older posts. ")
+                    link(mut v, "/admin/connections/", "wb-link", "Connections →")
+                } }
+            }
+        }
+    }
+}
+
+/// With a comma between thousands.
+priv fn grouped(n: i64) -> str {
+    let s = "$n"
+    let out: str = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+priv fn Older.draw(o: Older, mut v: web.View<web.Empty>) {
+    let hint = "wb-muted wb-small wb-note"
+    if o.stage == "look" {
+        put(mut v, "p", "", "Counting. ${grouped(o.count)} so far.")
+        put(mut v, "p", hint, "Nothing is added yet. Reload this page in a minute.")
+    } else if o.stage == "take" {
+        put(mut v, "p", "", "Reading your older posts.")
+        put(mut v, "p", hint, "They show up on your site once all of them are read, oldest first. You can leave this page.")
+    } else if o.waiting > 0 {
+        put(mut v, "p", "", "${grouped(o.waiting)} ${many(o.waiting, "post")} still to add.")
+        put(mut v, "p", hint, "You can leave this page.")
+    } else if o.stage == "found" && o.count > 0 {
+        v.p { v =>
+            put(mut v, "b", "", "${grouped(o.count)} ${many(o.count, "post")}")
+            v.text(" that ${if o.count == 1 { "isn't" } else { "aren't" }} here yet, since ${o.oldest}.")
+        }
+        put(mut v, "p", hint, "Threads become one post, and one that is on both networks is added once, so you may get fewer. Their pictures come too, and likes and replies follow over the next hours. Nobody is told about them.")
+        v.div(class: "wb-top") { v =>
+            form(mut v, "/admin/connections/older/take/", "") { v =>
+                confirm(mut v, "Add them to your site?")
+                hidden(mut v, "network", o.name)
+                send(mut v, "wb-btn wb-hot", "Bring them in")
+            }
+            form(mut v, "/admin/connections/older/forget/", "") { v =>
+                hidden(mut v, "network", o.name)
+                send(mut v, "wb-btn wb-ghost", "Leave them")
+            }
+        }
+    } else {
+        if o.stage == "found" { put(mut v, "p", "", "Everything is here already.") }
+        if o.problem.len() > 0 {
+            v.p { v =>
+                put(mut v, "span", "wb-pill wb-warn", "Failed")
+                v.text(" ${o.problem}")
+            }
+        }
+        form(mut v, "/admin/connections/older/look/", "wb-stack") { v =>
+            hidden(mut v, "network", o.name)
+            day_field(mut v, "Since", "since", "")
+            put(mut v, "p", "wb-muted wb-small", "Leave it empty for everything.")
+            v.div { v => send(mut v, "wb-btn", "Look for older posts") }
+        }
+    }
+}
+
+// --- Webmentions ----------------------------------------------------------------------------
+
+pub struct Mention {
+    pub id: i64
+    /// The other site's page, and what to call it.
+    pub url: str
+    pub title: str
+    /// What kind it is, this site's page, and when.
+    pub line: str
+    pub error: str
+    /// accepted, pending, rejected, timed_out or queued.
+    pub status: str
+    pub is_incoming: bool
+}
+
+pub struct Mentions {
+    /// Which list this is, and all there are: (key, label).
+    pub show: str
+    pub lists: Vec<(str, str)>
+    pub query: str
+    pub mentions: Vec<Mention>
+    pub turn: Turn
+    /// To send one by hand.
+    pub fields: Vec<Field>
+}
+
+pub fn mentions_page(f: Frame, p: Mentions) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Mentions.draw(p: Mentions, mut v: web.View<web.Empty>) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", "Webmentions")
+            v.p { v =>
+                v.text("How sites tell each other about links.")
+                if p.show == "incoming" {
+                    v.text(" New ones wait in your ")
+                    link(mut v, "/admin/inbox/", "wb-link", "inbox")
+                    v.text(".")
+                }
+            }
+        }
+        head_search(mut v, [("show", p.show.clone())], p.query, "Search webmentions")
+    }
+    v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which webmentions") { v => for x in p.lists { chip(mut v, "?show=${x.0}", x.0 == p.show, x.1) } }
+    v.section(class: "wb-card") { v =>
+        mark(mut v, "data-list")
+        for m in p.mentions { m.draw(mut v) }
+        v.p(class: "wb-muted", hidden: p.mentions.len() > 0) { v =>
+            mark(mut v, "data-empty")
+            v.text(if p.query.len() > 0 { "Nothing matches “${p.query}”." } else { "None." })
+        }
+    }
+    p.turn.draw(mut v)
+    let is_wrong = false
+    for f in p.fields { if f.errors.len() > 0 { is_wrong = true } }
+    v.el("details", class: "wb-card wb-note") { v =>
+        mark(mut v, "open", is_wrong)
+        v.el("summary") { v => put(mut v, "b", "", "Send one by hand") }
+        form(mut v, "", "wb-fields wb-detail-body") { v =>
+            for f in p.fields { f.draw(mut v) }
+            v.div(class: "wb-end") { v => send(mut v, "wb-btn", "Send") }
+        }
+    }
+}
+
+/// What became of it, and how that looks.
+priv fn Mention.fate(m: Mention) -> (str, str) {
+    match m.status {
+        "accepted" => (if m.is_incoming { "on your site" } else { "delivered" }, "wb-pill wb-go"),
+        "pending" => (if m.is_incoming { "waiting" } else { "delivered" }, "wb-pill"),
+        "timed_out" => (if m.is_incoming { "kept off" } else { "no answer" }, "wb-pill wb-warn"),
+        "queued" => (if m.is_incoming { "kept off" } else { "waiting to go" }, "wb-pill"),
+        _ => (if m.is_incoming { "kept off" } else { "not taken" }, "wb-pill"),
+    }
+}
+
+priv fn Mention.draw(m: Mention, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => v.link(m.url) { v =>
+                v.attr("rel", "noreferrer")
+                v.text(m.title)
+            } }
+            put(mut v, "p", "wb-mono", m.line)
+            if m.error.len() > 0 { put(mut v, "p", "wb-muted wb-small", m.error) }
+        }
+        let fate = m.fate()
+        put(mut v, "span", fate.1, fate.0)
+        let at = "/admin/connections/webmentions/${m.id}/"
+        v.div(class: "wb-bar wb-actions") { v =>
+            if !m.is_incoming && m.status == "timed_out" {
+                form(mut v, "${at}resend/", "") { v =>
+                    mark(mut v, "data-quick")
+                    mark(mut v, "data-keep")
+                    send(mut v, "wb-link", "Try again")
+                }
+            }
+            if m.is_incoming && m.status == "pending" {
+                form(mut v, "/admin/inbox/webmention/${m.id}/", "") { v =>
+                    mark(mut v, "data-quick")
+                    mark(mut v, "data-keep")
+                    send(mut v, "wb-link", "Approve", "action", "approve")
+                }
+            }
+            // One that shows on the site has to be kept off it first.
+            if !m.is_incoming || m.status == "rejected" {
+                form(mut v, "${at}delete/", "") { v =>
+                    confirm(mut v, "Delete this record?")
+                    mark(mut v, "data-quick")
+                    send(mut v, "wb-link", "Delete")
+                }
+            }
+        }
+    }
+}

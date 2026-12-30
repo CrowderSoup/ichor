@@ -64,9 +64,9 @@ names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM projects")
 for x in (project, private):
     db.execute(f"INSERT OR IGNORE INTO hidden_repos VALUES (?, {NOW}))", (x,))
 raw = http_(HOME, headers=owner)[1]
-has("the overview", raw, "GitHub isn't working" if "GitHub isn't" in raw else "GitHub isn&#x27;t working", "&lt;b&gt;Down&lt;/b&gt;")
+has("the overview", raw, "&lt;b&gt;Down&lt;/b&gt;")
 body = get(HOME)
-has("the overview", body, f"{names[project]}</a>'s repo went private")
+has("the overview", body, "GitHub isn't working", f"{names[project]}</a>'s repo went private")
 hasnt("the overview", body, f"{names[private]}</a>'s repo went private", "Nothing is broken.")
 db.execute("DELETE FROM collector_states WHERE name = 'github-webhook'")
 db.execute("DELETE FROM hidden_repos")
@@ -80,7 +80,7 @@ check("nothing goes while sending is off", "Sending is off" in act(HOME + "webme
 check("sending needs an address", "address" in act(HOME + "sending/", 400, on="1")["text"])
 db.execute("UPDATE site SET site_url = ?", (BASE,))
 act(HOME + "sending/", on="1")
-check("sending is on", one("SELECT sends_webmentions AS s FROM site")["s"] == 1 and "data-switch checked" in get(HOME))
+check("sending is on", one("SELECT sends_webmentions AS s FROM site")["s"] == 1 and re.search(r"<input[^>]*data-switch[^>]* checked", get(HOME)))
 for _ in range(2):
     check("sending one by hand", act(HOME + "webmentions/", **send)["text"] == "They got it.")
 check("it is kept once", one("SELECT COUNT(*) AS n, MIN(status) AS s FROM webmentions WHERE target = ?", THERE + "/linked") == {"n": 1, "s": "accepted"})
