@@ -1,0 +1,155 @@
+# Connectors
+
+A design, not built yet. A connector brings what you do elsewhere to your site. Today each one is Blood code inside Ichor. This makes
+them small JavaScript files with one job: **say what is there.** Ichor does everything else.
+
+## Who does what
+
+| The connector | Ichor, always |
+|---|---|
+| Knows a service's API | Decides when to ask, and tries again |
+| Turns its answers into one plain shape | Signs in, keeps tokens, adds them to requests |
+| | Makes safe Markdown, titles and addresses |
+| | Never collects something twice, and leaves alone what you edited or deleted |
+| | Joins threads, and spots the same post on two networks |
+| | Copies pictures, checks replies for spam, shows what went wrong |
+
+The left side is `app/collect/networks.blood`. The right side is `social.blood`, `reactions.blood` and `collected.blood`, and stays in
+Blood. That line exists already: the engine asks a `Network` the same few things whichever one it is. This moves the left side out.
+
+## A connector
+
+Two files in `connectors/bluesky/`. What it is, which Ichor can read without running anything:
+
+```json
+{
+  "api": 1,
+  "name": "bluesky",
+  "label": "Bluesky",
+  "hosts": ["public.api.bsky.app"],
+  "connect": { "kind": "name", "ask": "Your handle", "example": "avery.example" },
+  "every": 10,
+  "check": 25
+}
+```
+
+And what it does:
+
+```js
+async function account({ typed }) { }          // whose account this is: { id, name, handle, photo }
+async function posts({ account, page }) { }    // the owner's posts, newest first: { items, next }
+async function gone({ account, ids }) { }      // which of these no longer exist
+async function reactions({ account, id }) { }  // everything on one post: { counts, likes, reposts, replies, all }
+async function news({ account, since }) { }    // which posts something happened to: { ids, next, more }
+```
+
+Only `account` and `posts` are required. Without `gone`, nothing is deleted here because it was deleted there. Without `reactions` there
+are none. Without `news`, reactions are noticed by their counts.
+
+### A post
+
+```js
+{
+  id: "at://did:plc:…/app.bsky.feed.post/…",   // never changes
+  url: "https://bsky.app/profile/…",
+  at: "2026-12-28T18:39:49.142Z",
+  text: "Look at this", marks: [{ from: 8, to: 12, url: "https://…" }],   // or html: "<p>…</p>"
+  parent: "at://…",                            // the owner's post this goes on from
+  warning: "", tags: [], counts: [4, 1, 0],
+  pictures: [{ key, url, alt }],
+  card: { url, title },
+  more: [{ text: "Watch the video on Bluesky", url }, { quoting: "@rob.example", url }, { list: ["Yes", "No"] }]
+}
+```
+
+`skip: true` with an `id` and `at` stands for something that isn't taken in, such as a boost. It has to be in the list, because the
+engine notices what was deleted by what is missing.
+
+**A connector never writes Markdown.** It gives text and says which parts are links (`marks` count bytes, as Bluesky does), or gives the
+service's HTML. Ichor makes Markdown from either with `runs.blood`, as now. So a connector can't put markup on your site, and doesn't need
+an HTML parser.
+
+### Asking the service
+
+```js
+const answer = await get("https://public.api.bsky.app/xrpc/…");   // { data, next }
+```
+
+`get` is the only way out. It can only read, and only from `hosts`. For Mastodon the host is the server you signed in to. Ichor adds the
+token, so the connector never sees it. `data` is the JSON, and `next` is the `Link` header's next page if there is one.
+
+A connector needs no code for things going wrong. A rate limit, a server that is down or a refused token ends the call, and Ichor says so in
+the admin and tries again if that may help. Only "no longer exists" is something to catch, because just the connector knows what
+it means: `catch (e) { if (e.missing) … }`. For services that say it in their own way there is `missing()`.
+
+### Signing in
+
+`connect.kind` picks a way that Ichor knows. The connector gives addresses, never code, for this.
+
+- `name`: a public account, only its name is asked. Bluesky.
+- `oauth`: with `authorize`, `token`, `revoke` and `scopes`, and `register` for a server where Ichor signs itself up first. Mastodon, and
+  later Strava, whose tokens have to be renewed.
+- `key`: a key to paste, stored like a token. For later.
+
+## How it runs
+
+In [Psychoscript](https://github.com/anomalyco/psychoscript), whose interpreter is also written in Blood. It is built into Ichor's module, so that
+`get` is an ordinary function in Blood that uses `cf.Fetch`, with nothing in between.
+
+Each call starts empty and is one step of a job: one page of posts, or one post's reactions. What to go on from is `next`, which Ichor keeps.
+Nothing is remembered in the connector, so any step can be done again. Every call has a limit on steps, memory, requests and what it
+returns. One that goes over it is stopped, and shows up under **Problems** like any other failure.
+
+Tried with a prototype of `posts` for Bluesky, on 50 real posts, in Node:
+
+| | |
+|---|---|
+| Time, with the answer already there | about 19 ms, 45 ms the first time |
+| Memory of the whole instance | 4 MB |
+| An endless loop | stopped by the step limit |
+| Added to the module | at most 3.2 MB, on 6.8 MB. Cloudflare allows 64 MB |
+
+This is slower than Blood, and it runs in the background once every ten minutes. No page waits for it.
+
+## What changes in the database
+
+- `accounts` only allows Mastodon and Strava. It gets any connector's name, and what was typed to connect. Still one account per connector.
+- Bluesky becomes a row there. You connect it in the admin, like Mastodon, and no longer with `BLUESKY_HANDLE` and a deploy. A site that
+  has `BLUESKY_HANDLE` gets its row by itself, once.
+- **Ids stay exactly as they are**, in `social_posts` and `collected_posts`. Otherwise every post would be collected again.
+
+The admin, the "also on" links and the agent's tools take names from the connector's file, instead of asking whether it is Mastodon or Bluesky.
+Eight files ask that now, besides the collectors.
+
+## What a connector could do wrong
+
+It can't read your drafts, tokens, database or other sites, and can't write anywhere. **It can put words in your mouth**: what
+it says you posted is published. So installing one from someone else means trusting them to publish on your site. The first version only has
+those that come with Ichor. Installing others needs its own design: a page that says what it may do, pinned versions, and new posts as
+drafts until you trust it.
+
+## Getting there
+
+Each step can ship by itself.
+
+1. **The engine stops knowing names.** `social.blood` gets the batch size, the notifications and the schedule from the `Network`, and
+   `accounts` changes. Still all Blood.
+2. **Bluesky.** The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
+   write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
+3. **Mastodon**, which adds `oauth`, `html`, `next` and `news`. Then the Blood versions go, about 400 lines.
+4. **A new one**, from the guide alone. If that takes changes to the engine, the design was wrong somewhere.
+
+It worked if a new connector is one folder, `check_social.py` passes without changes to what it expects, and all that is left of `networks.blood` is the shapes.
+
+## Not in this
+
+- **Strava.** An activity has numbers and a track, waits to be picked, and comes by webhook. That is a second kind of item next to
+  `posts`, for after this works. Signing in is made to fit it.
+- **GitHub and Forgejo.** Commits and releases belong to projects, so they come along when projects become a plugin.
+- **Feeds.** You read those. They don't become your posts.
+- **Posting to other networks.** Ichor only reads there, and `get` keeps it so.
+
+## Still to find out
+
+- How to depend on Psychoscript: its Blood version is new, and takes its own `regex` package from a script.
+- Whether its JavaScript has all that connectors need. The prototype used optional chaining, `for…of`, `encodeURIComponent` and `await`, and all of it worked.
