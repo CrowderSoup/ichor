@@ -38,36 +38,35 @@ pub fn waiting_count() -> i64 needs { Db } fails { cf.BindingError } {
 }
 
 /// Messages as the screens show them, newest first.
-pub fn messages_for(mut c: Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
-    let out: Vec<dtl.Value> = []
+pub fn messages_for(c: Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<desk.Message> needs { Db } fails { cf.BindingError, dtl.Error } {
+    let out: Vec<desk.Message> = []
     let rows = Db.query("""
-        SELECT m.*, m.at AS when__at, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
+        SELECT m.*, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
         WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
         ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
         """, [text(status), text(query), int(limit), int(offset)])?
     for row in rows {
-        let d = from_row(mut c.r.heap, row)
         let who: str = if row.text("kind") == "webmention" { host_of(row.text("source")) } else { row.text("who") }
-        let letter: str = "?"
-        for i in 0..who.len() {
-            if letter == "?" { if (who.byte(i) >= 'a' && who.byte(i) <= 'z') || (who.byte(i) >= 'A' && who.byte(i) <= 'Z') || (who.byte(i) >= '0' && who.byte(i) <= '9') { letter = dtl.sub(who, i, i + 1).upper() } }
+        let m = desk.Message {
+            kind: row.text("kind"), id: row.int("pk"), status: row.text("status"), initial: letter_of(who), who, photo: row.text("photo"), label: row.text("label"), text: row.text("text")
+            when: c.when(row.text("at"), "M j, Y, g:i A")?, ago: c.since(row.text("at")), url: row.text("url"), source: row.text("source"), source_label: row.text("source_label"), email: row.text("email")
+            note: row.text("note"), reply_hint: row.text("reply_hint")
         }
-        let first = dtl.from_chars(dtl.chars(who), 0, 1)
-        if first.len() > 1 { letter = first.upper() }
-        set_text(mut c.r.heap, d, "initial", letter)
-        set_text(mut c.r.heap, d, "who", who)
-        set_text(mut c.r.heap, d, "key", "${row.text("kind")}-${row.int("pk")}")
-        c.r.heap.set(d, "can_spam", dtl.Value.Bool(row.text("kind") != "webmention"))
-        c.set_ago(d, "when")
         if !row.is_null("slug") {
-            let post = c.r.heap.dict()
-            set_text(mut c.r.heap, post, "admin_title", admin_title(row.text("title"), row.text("post_kind"), row.text("post_content")))
-            set_text(mut c.r.heap, post, "get_absolute_url", "/blog/post/${row.text("slug")}/")
-            c.r.heap.set(d, "post", post)
+            m.post = admin_title(row.text("title"), row.text("post_kind"), row.text("post_content"))
+            m.post_url = "/blog/post/${row.text("slug")}/"
         }
-        out.push(d)
+        out.push(m)
     }
     out
+}
+
+/// What stands for someone without a picture: the first letter or digit of their name.
+priv fn letter_of(who: str) -> str {
+    let first = dtl.from_chars(dtl.chars(who), 0, 1)
+    if first.len() > 1 { return first.upper() }
+    for i in 0..who.len() { if (who.byte(i) >= 'a' && who.byte(i) <= 'z') || (who.byte(i) >= 'A' && who.byte(i) <= 'Z') || (who.byte(i) >= '0' && who.byte(i) <= '9') { return dtl.sub(who, i, i + 1).upper() } }
+    "?"
 }
 
 const STATUSES: [str; 4] = ["pending", "approved", "rejected", "spam"]
@@ -78,41 +77,34 @@ pub fn inbox(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     let status = c.param("status")
     if !STATUSES.to_vec().contains(status) { status = "pending" }
     let query: str = c.param("q").trim()
-    let counts = c.r.heap.dict()
-    for s in STATUSES { c.r.heap.set(counts, s, dtl.Value.Int(0)) }
-    for row in Db.query("SELECT status, COUNT(*) AS n FROM (${messages_sql()}) GROUP BY status", [])? { c.r.heap.set(counts, row.text("status"), dtl.Value.Int(row.int("n"))) }
-    c.r.set("counts", counts)
+    let counts: Vec<(str, i64)> = []
+    for row in Db.query("SELECT status, COUNT(*) AS n FROM (${messages_sql()}) GROUP BY status", [])? { counts.push((row.text("status"), row.int("n"))) }
     let total = Db.query("SELECT COUNT(*) AS n FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))", [text(status), text(query)])?[0].int("n")
     let last = std.num.max(1i64, (total + 39) / 40)
     let number = page_number(c, last)
-    let found = messages_for(mut c, status, query, 40, (number - 1) * 40)?
-    let page = page_of(mut c, move found, number, last, total, 40)
-    c.r.set("page", page)
-    let reactions: Vec<dtl.Value> = []
+    let messages = messages_for(c, status, query, 40, (number - 1) * 40)?
+    let reactions: Vec<desk.Reaction> = []
     if status == "approved" && query.len() == 0 {
         for row in Db.query("""
-            SELECT p.title, p.kind, substr(p.content, 1, 300) AS content, p.slug, SUM(r.kind = 'like') AS likes, SUM(r.kind = 'repost') AS reposts, MAX(r.created_at) AS when__at,
+            SELECT p.title, p.kind, substr(p.content, 1, 300) AS content, p.slug, SUM(r.kind = 'like') AS likes, SUM(r.kind = 'repost') AS reposts, MAX(r.created_at) AS at,
               group_concat(DISTINCT r.network) AS networks
             FROM social_responses r JOIN posts p ON p.id = r.post_id WHERE r.status = 'approved' AND r.kind <> 'reply' GROUP BY r.post_id ORDER BY MAX(r.created_at) DESC LIMIT 8
             """, [])? {
-            let d = from_row(mut c.r.heap, row)
-            let networks = row.text("networks")
             let names: Vec<str> = []
-            for one in networks.split(",") { names.push(source_label(one)) }
+            for one in row.text("networks").split(",") { names.push(source_label(one)) }
             names.sort()
-            set_text(mut c.r.heap, d, "networks", std.text.join(names, " and "))
-            c.set_ago(d, "when")
-            let post = c.r.heap.dict()
-            set_text(mut c.r.heap, post, "admin_title", admin_title(row.text("title"), row.text("kind"), row.text("content")))
-            set_text(mut c.r.heap, post, "get_absolute_url", "/blog/post/${row.text("slug")}/")
-            c.r.heap.set(d, "post", post)
-            reactions.push(d)
+            reactions.push(desk.Reaction {
+                likes: row.int("likes"), reposts: row.int("reposts"), networks: std.text.join(names, " and "), ago: c.since(row.text("at"))
+                post: admin_title(row.text("title"), row.text("kind"), row.text("content")), post_url: "/blog/post/${row.text("slug")}/"
+            })
         }
     }
-    set_list(mut c, "reactions", move reactions)
-    c.set_text("status", status)
-    c.set_text("query", query)
-    show(req, mut c, "site_admin/inbox/index.html", "/admin/inbox/")?
+    let f = frame(req, c, "Inbox", "/admin/inbox/")?
+    f.files.scripts.push(ichor.builtin.asset("js/inbox.js"))
+    let turn = turn(number, last, "Page $number of $last", "status=$status&q=${dtl.quote(query, "/")}")
+    turn.previous_label = "← Newer"
+    turn.next_label = "Older →"
+    admin_page(req, desk.inbox_page(f, desk.Inbox { status, query, at: address_of(req), counts, reactions, messages, turn }))
 }
 
 /// Approve, reject, mark as spam, delete, or put back with `action=restore`.

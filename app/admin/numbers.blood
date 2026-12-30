@@ -229,9 +229,8 @@ priv fn numbers(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.B
 }
 
 /// People who came today, or None when nobody did.
-pub fn visitors_today(c: Ctx) -> dtl.Value needs { Db } fails { cf.BindingError } {
-    let n = Db.query("SELECT COUNT(DISTINCT visitor) AS n FROM visits WHERE started_at >= ? AND is_bot = 0 AND $UNTRACKED", [c.midnight(c.today())])?[0].int("n")
-    if n > 0 { dtl.Value.Int(n) } else { dtl.Value.None }
+pub fn visitors_today(c: Ctx) -> i64 needs { Db } fails { cf.BindingError } {
+    Db.query("SELECT COUNT(DISTINCT visitor) AS n FROM visits WHERE started_at >= ? AND is_bot = 0 AND $UNTRACKED", [c.midnight(c.today())])?[0].int("n")
 }
 
 /// Addresses that crashed lately.

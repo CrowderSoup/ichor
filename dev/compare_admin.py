@@ -58,11 +58,17 @@ class Lines(HTMLParser):
         if tag == "input" and attrs.get("name") == "csrfmiddlewaretoken" or tag == "path":
             return
         attrs.pop("data-csrf", None)
+        # That is what a button in a form is anyway.
+        if tag == "button" and attrs.get("type") == "submit":
+            attrs.pop("type")
+        # Nothing points at these.
+        if tag == "input" and re.fullmatch(r"id_.*\.(id|remove)", attrs.get("id", "")):
+            attrs.pop("id")
         self.is_json = tag == "script" and attrs.get("type") == "application/json"
         self.links += [attrs[k] for k in ("href",) if k in attrs and tag == "a"]
         if tag == "form":
             self.hidden = [len(self.out) + 1]
-        attrs = {k: re.sub(r"\?v=[0-9a-f]+", "", v).replace(OLD, "").replace(NEW, "") for k, v in attrs.items() if v or k not in ("class", "value", "id")}
+        attrs = {k: re.sub(r"(\?v=|preview=)[0-9a-f:.a-z]+", "", v).replace(OLD, "").replace(NEW, "") for k, v in attrs.items() if v or k not in ("class", "value", "id")}
         line = f"<{tag}" + "".join(f' {k}="{v}"' for k, v in sorted(attrs.items())) + ">"
         # Where a form has its hidden fields is all the same.
         if self.hidden and attrs.get("type") == "hidden" and attrs.get("name", "").startswith("_"):

@@ -1,0 +1,238 @@
+/// The first page: what needs the owner, what came in, and what they were writing.
+namespace desk
+
+/// A post that a collector brought.
+pub struct Came {
+    pub kind: str
+    pub title: str
+    pub to: str
+    pub line: str
+    /// Where it shows, and whether that is the main feed.
+    pub shown: str
+    pub is_main: bool
+    pub removes: str
+}
+
+/// Something that came in, from Ichor or from a plugin.
+pub enum CameIn { Post(Came), Row(Here, Row) }
+
+/// The reader's newest edition.
+pub struct Edition {
+    pub name: str
+    /// (title, who, picture, letter)
+    pub longs: Vec<(str, str, str, str)>
+    pub more: i64
+    pub notes_from: str
+    pub minutes: i64
+}
+
+/// A plugin's own card.
+pub struct Bars {
+    pub title: str
+    pub more: Option<Does>
+    pub bars: Vec<Bar>
+}
+
+pub struct Today {
+    pub greeting: str
+    pub line: str
+    /// What a note can be about: (slug, name)
+    pub subjects: Vec<(str, str)>
+    pub more_waiting: i64
+    /// (what isn't working, why)
+    pub broken: Vec<(str, str)>
+    pub messages: Vec<Message>
+    /// What plugins want to have decided.
+    pub needs: Vec<(Here, Row)>
+    pub came: Vec<CameIn>
+    pub edition: Option<Edition>
+    pub drafts: Vec<Row>
+    pub bars: Vec<Bars>
+    pub sources: i64
+    pub last_check: str
+}
+
+pub fn today_page(f: Frame, p: Today) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+/// What is at the top of a card, with a link to all of it.
+pub fn top(mut v: web.View<web.Empty>, title: str, to: str = "", label: str = "") {
+    v.div(class: "wb-top") { v =>
+        put(mut v, "h2", "", title)
+        if to.len() > 0 { link(mut v, to, "wb-link", label) }
+    }
+}
+
+priv fn Today.draw(p: Today, mut v: web.View<web.Empty>) {
+    head(mut v, p.greeting, p.line)
+    v.div(class: "wb-two") { v =>
+        v.div(class: "wb-stack") { v =>
+            p.quick(mut v)
+            p.needs(mut v)
+            if p.came.len() > 0 {
+                v.section(class: "wb-card") { v =>
+                    top(mut v, "Came in on its own", "/admin/posts/", "All content →")
+                    for x in p.came { match x { .Post(c) => c.draw(mut v), .Row(h, r) => r.draw(mut v, h, "") } }
+                }
+            }
+        }
+        v.div(class: "wb-stack") { v =>
+            if p.edition is .Some(e) { e.draw(mut v) }
+            v.section(class: "wb-card") { v =>
+                top(mut v, "Keep writing", "/admin/posts/?status=draft", "All drafts →")
+                for r in p.drafts { r.draw(mut v, Here { base: "", at: "" }, "") }
+                if p.drafts.len() == 0 {
+                    put(mut v, "p", "wb-muted", "No drafts. A blank page, then.")
+                    v.p { v => link(mut v, "/admin/posts/new/", "wb-btn wb-ghost wb-sm", "Start one") }
+                }
+            }
+            for b in p.bars { b.draw(mut v) }
+            if p.sources > 0 {
+                let bad = p.broken.len().to_i64()
+                v.link("/admin/connections/", class: "wb-card wb-status") { v =>
+                    v.span(class: if bad > 0 { "wb-dot wb-bad" } else { "wb-dot" }) { _v => () }
+                    v.span(class: "wb-grow") { v =>
+                        put(mut v, "b", "", if bad > 0 { "$bad of ${p.sources} sources need a look" } else { "Everything is connected" })
+                        put(mut v, "span", "wb-mono", "${p.sources} ${many(p.sources, "source")}${if p.last_check.len() > 0 { " · last check ${p.last_check}" } else { "" }}")
+                    }
+                    put(mut v, "span", "wb-link", "→")
+                }
+            }
+        }
+    }
+}
+
+/// A note, straight from here.
+priv fn Today.quick(p: Today, mut v: web.View<web.Empty>) {
+    form(mut v, "/admin/quick-post/", "wb-card wb-quick") { v =>
+        v.attr("enctype", "multipart/form-data")
+        mark(mut v, "data-quick")
+        mark(mut v, "data-quick-reset")
+        v.el("textarea", label: "Quick note") { v => for x in [("name", "content"), ("rows", "2"), ("placeholder", "What are you working on?")] { v.attr(x.0, x.1) } }
+        v.div(class: "wb-quick-photos", hidden: true) { v => mark(mut v, "data-photo-list") }
+        v.div(class: "wb-bar") { v =>
+            v.label(class: "wb-btn wb-ghost wb-sm") { v =>
+                v.text("＋ Photo")
+                v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", ""), ("data-photo-input", "")] { v.attr(x.0, x.1) } }
+            }
+            if p.subjects.len() > 0 {
+                v.el("select", label: "Project") { v =>
+                    v.attr("name", "project")
+                    option(mut v, "", "No project", false)
+                    for x in p.subjects { option(mut v, x.0, x.1, false) }
+                }
+            }
+            link(mut v, "/admin/posts/new/", "wb-link", "Open the full editor")
+            put(mut v, "span", "wb-space", "")
+            send(mut v, "wb-quiet", "Save draft", "action", "draft")
+            send(mut v, "wb-btn wb-hot wb-sm", "Post", "action", "publish")
+        }
+    }
+}
+
+priv fn Today.needs(p: Today, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        mark(mut v, "data-list")
+        top(mut v, "Needs you", "/admin/inbox/", if p.more_waiting > 0 { "Inbox (${p.more_waiting} more) →" } else { "Inbox →" })
+        for x in p.broken {
+            v.div(class: "wb-row") { v =>
+                v.span(class: "wb-ico", decorative: true) { v => v.text("!") }
+                v.div(class: "wb-grow") { v =>
+                    put(mut v, "h3", "", "${x.0} isn't working")
+                    put(mut v, "p", "wb-mono", x.1)
+                }
+                link(mut v, "/admin/connections/", "wb-btn wb-sm", "Look")
+            }
+        }
+        for m in p.messages { m.short(mut v) }
+        for x in p.needs { x.1.draw(mut v, x.0, "") }
+        v.p(class: "wb-muted", hidden: p.broken.len() + p.messages.len() + p.needs.len() > 0) { v =>
+            mark(mut v, "data-empty")
+            v.text("Nothing. Go make something.")
+        }
+    }
+}
+
+priv fn Message.short(m: Message, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        m.face(mut v)
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v =>
+                v.text("${m.who} ")
+                put(mut v, "span", "wb-pill", m.label)
+            }
+            put(mut v, "p", "wb-mono", "“${m.text}” · ${m.ago}")
+        }
+        form(mut v, m.does(), "wb-actions") { v =>
+            mark(mut v, "data-quick")
+            send(mut v, "wb-btn wb-sm", "Approve", "action", "approve")
+            v.text(" ")
+            link(mut v, "/admin/inbox/#${m.key()}", "wb-btn wb-ghost wb-sm", "Open")
+        }
+    }
+}
+
+priv fn Came.draw(c: Came, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        kind_icon(mut v, c.kind)
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => link(mut v, c.to, "", c.title) }
+            put(mut v, "p", "wb-mono", c.line)
+        }
+        put(mut v, "span", if c.is_main { "wb-pill wb-go" } else { "wb-pill" }, c.shown)
+        form(mut v, c.removes, "") { v =>
+            mark(mut v, "data-quick")
+            let label = "Remove ${c.title}"
+            v.el("button", class: "wb-link", label: label) { v => v.text("Remove") }
+        }
+    }
+}
+
+priv fn Edition.draw(e: Edition, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        top(mut v, "${e.name}'s edition")
+        for x in e.longs {
+            v.div(class: "wb-row") { v =>
+                reader_face(mut v, x.2, x.3)
+                v.div(class: "wb-grow") { v =>
+                    put(mut v, "h3", "", x.0)
+                    put(mut v, "p", "wb-mono", x.1)
+                }
+            }
+        }
+        if e.more > 0 || e.notes_from.len() > 0 {
+            let said: str = if e.longs.len() > 0 { "And " } else { "" }
+            if e.more > 0 { said.push("${e.more} more long ${many(e.more, "read")}") }
+            if e.more > 0 && e.notes_from.len() > 0 { said.push(", with ") }
+            if e.notes_from.len() > 0 { said.push("short notes from ${e.notes_from}") }
+            v.div(class: "wb-row") { v => put(mut v, "p", "wb-muted wb-grow", "$said.") }
+        }
+        v.div(class: "wb-bar") { v => link(mut v, "/admin/reader/", "wb-btn wb-sm", "Read it, about ${e.minutes} min") }
+    }
+}
+
+/// Someone that the reader follows. A picture that is gone becomes the letter.
+pub fn reader_face(mut v: web.View<web.Empty>, photo: str, initial: str, size: str = "rd-face") {
+    let class = "wb-face $size"
+    if photo.len() == 0 {
+        v.span(class: class, decorative: true) { v => v.text(initial) }
+        return
+    }
+    v.el("img", class: class) { v => for x in [("src", photo.clone()), ("alt", ""), ("loading", "lazy"), ("referrerpolicy", "no-referrer"), ("data-initial", initial.clone())] { v.attr(x.0, x.1) } }
+}
+
+priv fn Bars.draw(b: Bars, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        if b.more is .Some(d) { top(mut v, b.title, d.to, "${d.label} →") } else { top(mut v, b.title) }
+        for x in b.bars {
+            v.link(x.to, class: "wb-goal") { v =>
+                v.span { v =>
+                    put(mut v, "b", "", x.title)
+                    put(mut v, "span", "wb-mono", x.line)
+                }
+                v.span(class: "wb-track") { v => v.el("i") { v => v.attr("style", "width:${x.percent}%") } }
+            }
+        }
+    }
+}

@@ -37,12 +37,14 @@ pub struct Toggle {
 
 pub struct Row {
     pub icon: str = ""
+    pub face: Option<Face> = .None
     /// A post's kind, for its icon.
     pub kind: str = ""
     pub title: str
     pub to: str = ""
     pub line: str = ""
     pub actions: Vec<Does> = []
+    pub tag: str = ""
 }
 
 pub struct Bar {
@@ -419,14 +421,15 @@ priv fn Preview.draw(p: Preview, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Row.draw(r: Row, mut v: web.View<web.Empty>, h: Here, card: str) {
+pub fn Row.draw(r: Row, mut v: web.View<web.Empty>, h: Here, card: str) {
     v.div(class: "wb-row") { v =>
         if r.actions.len() > 0 { mark(mut v, "data-row") }
-        if r.kind.len() > 0 { kind_icon(mut v, r.kind) } else { v.span(class: if r.actions.len() > 0 { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v => v.text(r.icon) } }
+        if r.face is .Some(f) { face(mut v, f) } else if r.kind.len() > 0 { kind_icon(mut v, r.kind) } else { v.span(class: if r.actions.len() > 0 { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v => v.text(r.icon) } }
         v.div(class: "wb-grow") { v =>
             v.h3 { v => if r.to.len() > 0 { link(mut v, r.to, "", r.title) } else { v.text(r.title) } }
             if r.line.len() > 0 { put(mut v, "p", "wb-mono", r.line) }
         }
+        if r.tag.len() > 0 { put(mut v, "span", "wb-pill", r.tag) }
         if r.actions.len() == 0 { return }
         v.div(class: "wb-actions wb-bar") { v =>
             for i in 0..r.actions.len() {

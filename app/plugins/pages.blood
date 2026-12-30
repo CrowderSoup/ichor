@@ -35,7 +35,7 @@ pub fn plugin_section(req: cf.Request, name: str, rest: Vec<str>) -> Option<cf.R
 }
 
 /// A plugin, and where its pages are.
-priv struct Place {
+pub struct Place {
     p: Plugin
     code: str
     base: str
@@ -121,7 +121,7 @@ priv fn pairs_in(v: std.json.Value, key: str) -> Vec<(str, str)> {
 }
 
 /// Where something leads: `to` is in the plugin's own pages, and `url` is anywhere.
-priv fn Place.leads(here: Place, v: std.json.Value) -> str { if member(v, "to") is .Some(.Str { value }) { here.address(value) } else { text_in(v, "url") } }
+pub fn Place.leads(here: Place, v: std.json.Value) -> str { if member(v, "to") is .Some(.Str { value }) { here.address(value) } else { text_in(v, "url") } }
 
 priv fn Place.does_of(here: Place, v: std.json.Value) -> desk.Does {
     let act = text_in(v, "act")
@@ -135,7 +135,7 @@ priv fn Place.all_does(here: Place, v: std.json.Value, key: str) -> Vec<desk.Doe
     out
 }
 
-priv fn Place.does_in(here: Place, v: std.json.Value, key: str) -> Option<desk.Does> { if part_in(v, key) is .Some(x) { .Some(here.does_of(x)) } else { .None } }
+pub fn Place.does_in(here: Place, v: std.json.Value, key: str) -> Option<desk.Does> { if part_in(v, key) is .Some(x) { .Some(here.does_of(x)) } else { .None } }
 
 pub fn face_of(v: std.json.Value) -> desk.Face { desk.Face { url: text_in(v, "url"), color: text_in(v, "color"), name: text_in(v, "name") } }
 
@@ -146,7 +146,7 @@ priv fn toggle_in(v: std.json.Value, key: str, is_named: bool) -> Option<desk.To
     .Some(desk.Toggle { act: text_in(x, "act"), id: plain_in(x, "id"), name: text_in(x, "name"), label: text_in(x, "label"), is_on: yes_in(x, "on"), is_named })
 }
 
-priv fn Place.row_of(here: Place, v: std.json.Value) -> desk.Row { desk.Row { icon: text_in(v, "icon"), title: text_in(v, "title"), to: here.leads(v), line: text_in(v, "line"), actions: here.all_does(v, "actions") } }
+pub fn Place.row_of(here: Place, v: std.json.Value) -> desk.Row { desk.Row { icon: text_in(v, "icon"), face: if part_in(v, "face") is .Some(f) { .Some(face_of(f)) } else { .None }, tag: text_in(v, "tag"), title: text_in(v, "title"), to: here.leads(v), line: text_in(v, "line"), actions: here.all_does(v, "actions") } }
 
 priv fn Place.card_of(here: Place, v: std.json.Value) -> desk.Card needs { Db } fails { cf.BindingError, dtl.Error } {
     let c = desk.Card {

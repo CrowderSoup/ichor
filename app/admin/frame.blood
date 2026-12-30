@@ -156,3 +156,12 @@ const OWN_POST: str = """
 
 /// A post as a row of a list.
 pub fn OwnPost.row(p: OwnPost, line: str) -> desk.Row { desk.Row { kind: p.kind.clone(), title: p.title.clone(), to: p.edit_url(), line: line.clone() } }
+
+/// Where this request went, with its query, for forms that come back.
+pub fn address_of(req: cf.Request) -> str { "${req.path()}${if req.query_string().len() > 0 { "?${req.query_string()}" } else { "" }}" }
+
+/// The pages around page `number` of `last`. `query` is what else their addresses say.
+pub fn turn(number: i64, last: i64, line: str, query: str) -> desk.Turn {
+    let start: str = if query.len() > 0 { "?$query&page=" } else { "?page=" }
+    desk.Turn { line: line.clone(), previous: if number > 1 { "$start${number - 1}" } else { "" }, next: if number < last { "$start${number + 1}" } else { "" } }
+}

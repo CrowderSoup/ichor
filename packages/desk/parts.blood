@@ -115,9 +115,63 @@ pub fn problems(mut v: web.View<web.Empty>, bold: str, text: str) {
     }
 }
 
-/// Links to the pages before and after.
+/// Links to the pages before and after. Each is an address, or "".
 pub struct Turn {
+    /// Where this is: "Page 2 of 7".
+    pub line: str
     pub previous: str = ""
     pub next: str = ""
-    pub line: str = ""
+    pub previous_label: str = "← Back"
+    pub next_label: str = "Next →"
+}
+
+pub fn Turn.draw(t: Turn, mut v: web.View<web.Empty>) {
+    if t.previous.len() == 0 && t.next.len() == 0 { return }
+    v.nav(class: "wb-pages", label: "Pages") { v =>
+        put(mut v, "span", "wb-mono", t.line)
+        put(mut v, "span", "wb-space", "")
+        if t.previous.len() > 0 { link(mut v, t.previous, "wb-btn wb-ghost wb-sm", t.previous_label) }
+        if t.next.len() > 0 { link(mut v, t.next, "wb-btn wb-ghost wb-sm", t.next_label) }
+    }
+}
+
+/// A link to another site, in a tab of its own.
+pub fn outside(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
+    v.link(to, class: class) { v =>
+        v.attr("rel", "noopener nofollow")
+        v.attr("target", "_blank")
+        v.text(text)
+    }
+}
+
+/// One of several lists to look at.
+pub fn chip(mut v: web.View<web.Empty>, to: str, on: bool, text: str) {
+    v.link(to, class: "wb-chip") { v =>
+        if on { v.attr("aria-current", "page") }
+        v.text(text)
+    }
+}
+
+/// Text as someone typed it, with its line breaks.
+pub fn paragraphs(mut v: web.View<web.Empty>, text: str) {
+    for x in text.replace("\r\n", "\n").split("\n\n") {
+        if x.trim().len() == 0 { continue }
+        v.p { v =>
+            let first = true
+            for y in x.trim().split("\n") {
+                if !first { v.leaf("br") }
+                first = false
+                v.text(y)
+            }
+        }
+    }
+}
+
+/// A search within a page. `keeps` is what else its address says.
+pub fn search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, placeholder: str, label: str) {
+    v.el("form") { v =>
+        v.attr("method", "get")
+        for x in keeps { hidden(mut v, x.0, x.1) }
+        v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", placeholder.clone())] { v.attr(x.0, x.1) } }
+    }
 }
