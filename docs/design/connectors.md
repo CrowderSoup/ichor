@@ -227,7 +227,7 @@ It worked if a new connector is one folder, `check_social.py` passes without cha
 ## Not in this
 
 - **Strava.** An activity has numbers and a track, waits to be picked, and comes by webhook. That is a second kind of item next to
-  `posts`, for after this works. Signing in is made to fit it.
+  `posts`, for after this works. Signing in is made to fit it. [Strava as a plugin](strava.md) is the design for it.
 - **GitHub and Forgejo.** Commits and releases belong to projects, so they come along when projects become a plugin.
 - **Feeds of others.** Those are for the reader. They don't become your posts.
 - **Posting to other networks.** Ichor only reads there, and `get` keeps it so.
