@@ -5,7 +5,7 @@ a plugin answers questions, Ichor does everything. Projects need five things tha
 
 ## What projects are today
 
-Around 1,700 lines of Blood, seven tables, and some forty places elsewhere in Ichor that ask about them.
+Around 1,700 lines of Blood, six tables, and some forty places elsewhere in Ichor that ask about them.
 
 | | Where |
 |---|---|
@@ -138,7 +138,7 @@ only in the background.
 | Table | |
 |---|---|
 | `families` | name, slug, place |
-| `projects` | name, slug, public, family, status, description, stack, color, logo, links, dates, repo, place, featured |
+| `projects` | name, slug, public, family, status, description, stack, color, logo, links, dates, repo, place, featured, and two small ones: that its repo turned private, and which busy weeks you skipped |
 | `related` | project, other |
 | `commits` | project, sha, subject, at, url |
 | `releases` | project, tag, sha, dates, prerelease, url, post |
