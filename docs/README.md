@@ -13,7 +13,7 @@ IndieWeb's protocols, so your site can follow, answer and be answered by other s
 
 - [Writing](writing.md): posts, pages, drafts, photos, projects and goals.
 - [Reader and inbox](reader-and-inbox.md): follow other sites, answer people, see who visits.
-- [Connections](connections.md): Mastodon, Bluesky, Strava, GitHub, Forgejo, webmentions and comments.
+- [Connections](connections.md): Mastodon, Bluesky, your other sites, Strava, GitHub, Forgejo, webmentions and comments.
 - [Agents and apps](agents.md): let Claude or another agent work on your site.
 - [Themes](themes.md): change how it looks.
 

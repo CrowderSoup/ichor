@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "rss",
+  "label": "Your other sites",
+  "hosts": [],
+  "connect": { "kind": "site", "ask": "The site's address", "example": "https://avery.example", "many": true },
+  "check": 5,
+  "reactions": false
+}

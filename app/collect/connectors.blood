@@ -3,6 +3,8 @@
 /// the shapes.
 namespace ichor
 
+const MOST_ARTICLE: u64 = 200000
+
 /// What a connector says about itself, in its connector.json.
 pub struct Connector {
     name: str
@@ -13,6 +15,10 @@ pub struct Connector {
     example: str
     /// How many posts `gone` can be asked about at once.
     batch: u64
+    /// Whether it is a site of the owner's, which has to say so itself.
+    is_site: bool
+    is_many: bool
+    has_reactions: bool
 }
 
 pub fn connector(name: str) -> Option<Connector> {
@@ -22,23 +28,46 @@ pub fn connector(name: str) -> Option<Connector> {
     let connect = dict_at(h, d, "connect")
     let hosts: Vec<str> = []
     for x in list_at(h, d, "hosts") { hosts.push(h.str_of(x)) }
-    .Some(Connector { name: name.clone(), label: text_at(h, d, "label"), hosts, asks: text_at(h, connect, "ask"), example: text_at(h, connect, "example"), batch: number_at(h, d, "check").to_u64() })
+    .Some(Connector { name: name.clone(), label: text_at(h, d, "label"), hosts, asks: text_at(h, connect, "ask"), example: text_at(h, connect, "example"), batch: number_at(h, d, "check").to_u64()
+        is_site: text_at(h, connect, "kind") == "site", is_many: true_at(h, connect, "many"), has_reactions: !(h.get(d, "reactions") is .Some(.Bool(false))) })
 }
 
-/// `get`, for one connector: only its own hosts, only to read.
+/// `get` and `getFeed`, for one connector: only its own hosts, only to read.
 priv layer Within(c: Connector): script.Ask needs { cf.Fetch } {
     fn get(url: str) -> script.Answer {
-        let u = site_html.split_url(url)
-        if u.scheme != "https" || !c.hosts.contains(u.netloc) { return script.Answer { status: 0, why: "The ${c.label} connector asked for an address it may not read." } }
-        let req = cf.Request { method: "GET", url: url.clone() }
-        req.headers.set("accept", "application/json")
-        req.headers.set("x-ichor-most", "8000000")
-        let got = ask(req)
-        if got.problem.len() > 0 { return script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true } }
-        let gone = got.status == 404 || got.status == 410
-        let why: str = if got.status == 200 { "" } else if gone { "${c.label} says this no longer exists." } else if got.status == 429 { "${c.label}'s rate limit is reached." } else { "${c.label} answered with status ${got.status}." }
-        script.Answer { status: got.status, body: got.body, next: site_html.link_header(got.link, "next") ?? "", why, again: got.status == 429 || got.status >= 500, missing: gone }
+        let got = c.read(url, "application/json, */*;q=0.5")
+        got.0
     }
+    fn feed(url: str) -> script.Answer {
+        let got = c.read(url, "application/atom+xml, application/rss+xml, application/feed+json, application/xml;q=0.9, */*;q=0.5")
+        let a = got.0
+        if a.why.len() > 0 { return a }
+        let .Some(f) = site_html.read_feed(a.body, got.1) else { return script.Answer { status: a.status, why: "What ${c.label} sent is no feed." } }
+        let posts: Vec<str> = []
+        for p in f.posts {
+            let o = Obj.new()
+            for x in [("url", p.url.clone()), ("at", p.published.clone()), ("title", p.title.clone()), ("html", p.html.clone())] { o.text(x.0, x.1) }
+            o.bool("isPart", p.is_part)
+            o.bool("isCopy", p.is_copy)
+            posts.push(o.done())
+        }
+        a.body = "{\"title\":${quoted(f.title)},\"posts\":${array(posts)}}"
+        a
+    }
+}
+
+/// What is at an address, and where that was in the end.
+priv fn Connector.read(c: Connector, url: str, accept: str) -> (script.Answer, str) needs { cf.Fetch } {
+    let u = site_html.split_url(url)
+    if u.scheme != "https" && !(c.is_site && u.scheme == "http") || !c.hosts.contains(u.netloc) { return (script.Answer { status: 0, why: "The ${c.label} connector asked for an address it may not read." }, "") }
+    let req = cf.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", accept)
+    req.headers.set("x-ichor-most", "8000000")
+    let got = ask(req)
+    if got.problem.len() > 0 { return (script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true }, "") }
+    let gone = got.status == 404 || got.status == 410
+    let why: str = if got.status == 200 { "" } else if gone { "${c.label} says this no longer exists." } else if got.status == 429 { "${c.label}'s rate limit is reached." } else { "${c.label} answered with status ${got.status}." }
+    (script.Answer { status: got.status, body: got.body, next: site_html.link_header(got.link, "next") ?? "", why, again: got.status == 429 || got.status >= 500, missing: gone }, got.url)
 }
 
 /// What a function of a connector returns.
@@ -82,6 +111,16 @@ pub fn remote_of(h: dtl.Heap, d: dtl.Value, now: str) -> Option<Remote> {
     let r = Remote { remote_id: id.clone(), url: social_url(text_at(h, d, "url")), published_on: made_at(h, d, now) }
     if true_at(h, d, "skip") {
         r.skip = true
+        return .Some(r)
+    }
+    if text_at(h, d, "kind") == "article" {
+        let page = site_html.absolute_links(text_at(h, d, "html"), r.url)
+        r.is_article = true
+        r.title = one_line(text_at(h, d, "title"), 500)
+        r.content = safe_markdown(site_html.to_markdown(page), MOST_ARTICLE)
+        r.text = dtl.truncate_with(plain(page), 20000, "")
+        r.uri = id
+        r.counts = counts_of(h, d)
         return .Some(r)
     }
     let runs = words_of_item(h, d)

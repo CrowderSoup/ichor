@@ -14,6 +14,8 @@ pub struct Post {
     photo: str
     /// Whether the feed only has the start of it.
     is_part: bool
+    /// Whether the feed says that it is from another one.
+    is_copy: bool = false
 }
 
 pub struct Feed {
@@ -144,7 +146,7 @@ priv fn atom(d: Doc, root: u64, url: str) -> Feed {
         for k in d.nodes[e].kids { if d.nodes[k].tag == "link" && d.attr(k, "rel") == .Some("enclosure") && (d.attr(k, "type") ?? "").starts_with("image/") { picture = join_url(at, d.attr(k, "href") ?? "") } }
         feed.posts.push(Post {
             uid: if id.len() > 0 { id } else { address.clone() }, url: address, title: plain(d.child_text(e, ["title"])), published: read_time(d.child_text(e, ["published", "updated"])),
-            html: if content is .Some(c) { atom_html(d, c) } else { "" }, photo: picture, is_part: !whole
+            html: if content is .Some(c) { atom_html(d, c) } else { "" }, photo: picture, is_part: !whole, is_copy: d.child(e, ["source"]).is_some()
         })
     }
     feed
@@ -172,7 +174,7 @@ priv fn rss(d: Doc, root: u64, channel: u64, url: str) -> Feed {
             }
             feed.posts.push(Post {
                 uid: if guid.len() > 0 { guid } else if address.len() > 0 { address.clone() } else { "$title $time" }, url: address, title, published: time,
-                html: if whole.len() > 0 { whole.clone() } else { d.child_text(e, ["description"]) }, photo: picture, is_part: whole.len() == 0
+                html: if whole.len() > 0 { whole.clone() } else { d.child_text(e, ["description"]) }, photo: picture, is_part: whole.len() == 0, is_copy: d.child(e, ["source"]).is_some()
             })
         }
     }

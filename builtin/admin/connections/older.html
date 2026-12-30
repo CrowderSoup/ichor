@@ -14,7 +14,7 @@
 {% else %}{% if network.stage == "found" %}<p>Everything is here already.</p>{% endif %}{% if network.problem %}<p><span class="wb-pill wb-warn">Failed</span> {{ network.problem }}</p>{% endif %}
 <form method="post" action="/admin/connections/older/look/" class="wb-stack">{% csrf_token %}<input type="hidden" name="network" value="{{ network.name }}"><label class="wb-field"><span>Since</span><input type="date" name="since"></label><p class="wb-muted wb-small">Leave it empty for everything.</p><div><button class="wb-btn">Look for older posts</button></div></form>
 {% endif %}</section>
-{% empty %}<section class="wb-card"><p>Neither Mastodon nor Bluesky is connected. <a class="wb-link" href="/admin/connections/">Connections →</a></p></section>
+{% empty %}<section class="wb-card"><p>Nothing is connected yet that has older posts. <a class="wb-link" href="/admin/connections/">Connections →</a></p></section>
 {% endfor %}
 </div>
 {% endblock %}

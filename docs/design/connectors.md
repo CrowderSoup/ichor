@@ -126,7 +126,7 @@ This is slower than Blood, and it runs in the background once every ten minutes.
 - `social_posts` says whose post it is there, by the network's own id for the account, which stays the same when it is connected again.
   Before, a post belonged to whichever account was on that server, so with two on one server, each would take the other's posts for
   deleted.
-- Jobs and cursors still go by the network's name. They have to go by the account from the first connector that can have `many`, which is RSS.
+- Jobs and cursors go by the network's name, and for a connector that can have `many` by the account too, as in `rss:3`.
 - Bluesky becomes a row there. You connect it in the admin, like Mastodon, and no longer with `BLUESKY_HANDLE` and a deploy. A site that
   has `BLUESKY_HANDLE` gets its row by itself, once.
 - **Ids stay exactly as they are**, in `social_posts` and `collected_posts`. Otherwise every post would be collected again.
@@ -144,7 +144,7 @@ short, because `getFeed` does the reading:
 ```js
 async function posts({ account }) {
   const feed = await getFeed(account.feed);
-  return { items: feed.posts.map((p) => ({ kind: "article", id: p.id, url: p.url, at: p.at, title: p.title, html: p.html, skip: p.isPart || !!p.source })) };
+  return { items: feed.posts.map((p) => ({ kind: "article", id: p.url, url: p.url, at: p.at, title: p.title, html: p.html, skip: p.isPart || p.isCopy })) };
 }
 ```
 
@@ -160,7 +160,7 @@ says so. That matters most when a domain runs out and someone else buys it. A si
 
 **The original stays the original.**
 
-- The page here has `<link rel="canonical">` to it, so that search engines know which came first, and it isn't in the sitemap.
+- The page here names it as `rel="canonical"`, in the `Link` header, so that it works with every theme. That way search engines know which came first, and it isn't in the sitemap.
 - It sends no webmentions, as nothing does that a connector brought. The original did.
 - In this site's own feed it has RSS's `<source>`. A connector skips what has one, or two sites that read each other would copy the same
   post back and forth.
@@ -174,8 +174,8 @@ says so. That matters most when a domain runs out and someone else buys it. A si
 - Links such as `/page/maintenance/` are taken from the post's own address.
 - Pictures stay on the other site at first. Copying them means changing the text, which is for later.
 
-**Ichor's own feed needs two fixes for this.** It has links without a host, which breaks them in any reader, and ends each post with "View on
-site", which would end up in every copy.
+**Ichor's own feed** had links without a host and ended each post with "View on site", which would end up in every copy. Now its links are
+whole, the text is all there is, and it is in `content:encoded`, which says that it is the whole post.
 
 ## What a connector could do wrong
 
@@ -215,7 +215,7 @@ Each step can ship by itself.
    `accounts` changes. Still all Blood.
 2. **Bluesky.** Done. The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
-3. **RSS**, the first new one. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
+3. **RSS**, the first new one. Done. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
    that was made for short posts. If it takes more than `article`, `getFeed`, `site` and marking the original, the design was wrong somewhere.
 4. **Mastodon**, which adds `oauth`, `next` and `news`. Then the Blood versions go, about 400 lines.
 

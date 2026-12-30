@@ -111,6 +111,31 @@ pub fn join_url(base: str, link: str) -> str {
     u.show()
 }
 
+/// HTML whose links and pictures say which site they are on. `base` is the address of the page they are on.
+pub fn absolute_links(html: str, base: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while (try html.find_from("=\"", at)).ok() is .Some(i) {
+        let from = i + 2
+        let .Some(end) = (try html.find_from("\"", from)).ok() else { break }
+        let is_link = false
+        for name in [" href", " src", " poster"] { if i >= name.len() { if std.text.matches_at(html, i - name.len(), name) { is_link = true } } }
+        out.push(dtl.sub(html, at, from))
+        let given = dtl.sub(html, from, end)
+        out.push(if is_link && given.len() > 0 { join_url(base, given) } else { given })
+        at = end
+    }
+    out.push(dtl.sub(html, at, html.len()))
+    out
+}
+
+test "links say which site they are on" {
+    let base: str = "https://a.example/blog/post/x/"
+    assert absolute_links("<a class=\"b\" href=\"/page/y/?a=1&amp;b=2\">y</a> <img src=\"z.png\" alt=\"/no\">", base) == "<a class=\"b\" href=\"https://a.example/page/y/?a=1&amp;b=2\">y</a> <img src=\"https://a.example/blog/post/x/z.png\" alt=\"/no\">"
+    for same in ["<a href=\"https://b.example/\">b</a>", "<a href=\"mailto:x@a.example\">m</a>", "<code> href=&quot;/x&quot;</code>", "a=\"", ""] { assert absolute_links(same, base) == same }
+    assert absolute_links("<a href=\"#fn\">1</a>", base) == "<a href=\"https://a.example/blog/post/x/#fn\">1</a>"
+}
+
 /// The address with some `rel` in a Link header, which can hold several.
 pub fn link_header(header: str, rel: str) -> Option<str> {
     let i: u64 = 0

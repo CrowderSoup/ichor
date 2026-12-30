@@ -27,7 +27,7 @@ priv fn count_older(job: cf.Row) -> Step needs { Db, cf.Fetch, cf.Vars } fails {
             for r in got.0 {
                 if r.published_on < since { ended = true } else if !r.skip { ids.push(r.remote_id.clone()) }
             }
-            let new = Db.query("SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?1)", [text(name), text(text_array(ids))])?
+            let new = Db.query("SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?3)", [text(n.name), text(text_array(ids)), text(name)])?
             c.h.set(c.d, "count", dtl.Value.Int(number_at(c.h, c.d, "count") + new.len().to_i64()))
             for r in got.0 { for id in new { if id.text("value") == r.remote_id { set_text(mut c.h, c.d, "oldest", earlier(text_at(c.h, c.d, "oldest"), r.published_on)) } } }
             p.pages += 1
@@ -62,7 +62,7 @@ priv fn older_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } 
         let its = cursor_of("$name-older")?
         let d = c.r.heap.dict()
         set_text(mut c.r.heap, d, "name", name.clone())
-        set_text(mut c.r.heap, d, "label", source_label(name))
+        set_text(mut c.r.heap, d, "label", if network(name)? is .Some(n) { n.label.clone() } else { source_label(name) })
         for key in ["stage", "problem"] { set_text(mut c.r.heap, d, key, text_at(its.h, its.d, key)) }
         c.r.heap.set(d, "count", dtl.Value.Int(number_at(its.h, its.d, "count")))
         c.r.heap.set(d, "waiting", dtl.Value.Int(count("FROM social_waiting WHERE network = ?", [text(name)])?))

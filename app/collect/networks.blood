@@ -8,6 +8,8 @@ const MOST_REPLY: i64 = 5000
 /// One that is connected, ready to be asked.
 pub struct Network {
     name: str
+    /// Its job, and where it is: the name, and for one that there can be more of also which one, as in `rss:3`.
+    key: str
     label: str
     /// How the ids of the owner's own posts begin, on Mastodon.
     mine: str = ""
@@ -24,6 +26,7 @@ pub struct Network {
     batch: u64
     /// Whether it says what happened lately, so that reactions to old posts are noticed too.
     has_news: bool = false
+    has_reactions: bool = true
 }
 
 pub struct SocialImage {
@@ -52,6 +55,7 @@ pub struct Remote {
     points_to: str = ""
     /// Likes, reposts and replies, to see when they change.
     counts: str = ""
+    is_article: bool = false
 }
 
 pub struct Person {
@@ -107,30 +111,42 @@ pub fn dict_at(h: dtl.Heap, d: dtl.Value, key: str) -> dtl.Value { h.get(d, key)
 
 pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) is .Some(.Int(n)) { n } else { 0 } }
 
-pub fn network(name: str) -> Option<Network> needs { Db, cf.Vars } fails { cf.BindingError } {
+/// One by its key.
+pub fn network(key: str) -> Option<Network> needs { Db, cf.Vars } fails { cf.BindingError } {
+    let name = key.split(":")[0].clone()
     if name == "mastodon" {
         let .Some(a) = account("mastodon")? else { return .None }
         let host = site_html.split_url(a.server).netloc
-        return .Some(Network { name: name.clone(), label: "Mastodon", mine: "$host/", account: "$host/${a.id}", server: a.server, token: a.token, id: a.id, batch: 5, has_news: true })
+        return .Some(Network { name: name.clone(), key: name.clone(), label: "Mastodon", mine: "$host/", account: "$host/${a.id}", server: a.server, token: a.token, id: a.id, batch: 5, has_news: true })
     }
     let .Some(by) = connector(name) else { return .None }
-    let .Some(a) = account(name)? else { return .None }
-    .Some(Network { name: name.clone(), label: by.label.clone(), account: a.id.clone(), id: a.id, username: a.username, batch: by.batch, by: .Some(by) })
+    let .Some(a) = (if by.is_many { account_with("network = ? AND id = ?", [text(name), int(std.num.parse_i64(dtl.sub(key, std.num.min(name.len() + 1, key.len()), key.len())) ?? 0)])? } else { account(name)? }) else { return .None }
+    .Some(Network { name, key: key.clone(), label: if by.is_many { a.username.clone() } else { by.label.clone() }, account: a.id.clone(), id: a.id, username: a.username, server: a.server, batch: by.batch, has_reactions: by.has_reactions, by: .Some(by) })
 }
 
-/// The networks that posts are read from now, by name.
+/// The networks that posts are read from now, by key.
 pub fn connected_networks() -> Vec<str> needs { Db, cf.Vars } fails { cf.BindingError } {
     let out: Vec<str> = []
-    for row in Db.query("SELECT network FROM accounts WHERE network <> 'strava' ORDER BY id", [])? {
+    for row in Db.query("SELECT id, network FROM accounts WHERE network <> 'strava' ORDER BY id", [])? {
         let name = row.text("network")
-        if name == "mastodon" || connector(name).is_some() { out.push(name) }
+        if name == "mastodon" { out.push(name) } else if connector(name) is .Some(by) { out.push(if by.is_many { "$name:${row.int("id")}" } else { name }) }
     }
     if handle_to_adopt()?.len() > 0 { out.push("bluesky") }
     out
 }
 
+/// The connector, which for a site may also read that site and where its feed is.
+priv fn Network.hosts_of(n: Network, c: Connector) -> Connector {
+    let out = c.clone()
+    if c.is_site {
+        out.label = n.label.clone()
+        for x in [n.id.clone(), n.server.clone()] { out.hosts.push(site_html.split_url(x).netloc.clone()) }
+    }
+    out
+}
+
 /// The account, for a connector.
-priv fn Network.whose(n: Network) -> str { "{\"id\":${quoted(n.id)},\"handle\":${quoted(n.username)}}" }
+priv fn Network.whose(n: Network) -> str { "{\"id\":${quoted(n.id)},\"handle\":${quoted(n.username)},\"feed\":${quoted(n.server)}}" }
 
 /// Asks the owner's Mastodon server for something: a path, or the address of a next page. The answer, and where its next page is.
 pub fn Network.read(n: Network, mut h: dtl.Heap, path: str) -> Result<(dtl.Value, str), Trouble> needs { cf.Fetch } {
@@ -158,7 +174,7 @@ pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, st
     let h = dtl.Heap.new()
     let out: Vec<Remote> = []
     if n.by is .Some(c) {
-        return match c.call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${quoted(page)}}") {
+        return match n.hosts_of(c).call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${quoted(page)}}") {
             .Err(t) => .Err(t),
             .Ok(d) => {
                 for x in list_at(h, d, "items") { if remote_of(h, x, now) is .Some(r) { out.push(r) } }
@@ -180,7 +196,7 @@ pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, Trouble> need
     let out: Vec<str> = []
     if n.by is .Some(c) {
         let h = dtl.Heap.new()
-        return match c.call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${text_array(ids)}}") {
+        return match n.hosts_of(c).call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${text_array(ids)}}") {
             .Err(t) => .Err(t),
             .Ok(d) => {
                 if !(d is .List(_)) { return .Err(Trouble { why: "The ${n.label} connector answered with something else." }) }
@@ -296,7 +312,7 @@ priv fn Network.toot_people(n: Network, kind: str, id: str, count: i64, mut out:
 pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, Trouble> needs { cf.Fetch } {
     let h = dtl.Heap.new()
     if n.by is .Some(c) {
-        return match c.call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${quoted(remote_id)}}") {
+        return match n.hosts_of(c).call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${quoted(remote_id)}}") {
             .Err(t) => .Err(t),
             .Ok(d) => .Ok(reactions_of(h, d, now)),
         }

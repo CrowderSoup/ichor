@@ -1,6 +1,6 @@
 # Connections
 
-Ichor can copy Mastodon and Bluesky posts, bring in Strava activities, collect commits and releases from GitHub or Forgejo, take comments and webmentions, and tell other sites when you link to them. This page sets up each, checks it works, and turns it off.
+Ichor can copy Mastodon and Bluesky posts, show what you write on another site of yours, bring in Strava activities, collect commits and releases from GitHub or Forgejo, take comments and webmentions, and tell other sites when you link to them. This page sets up each, checks it works, and turns it off.
 
 `https://<your-domain>` means your site's address, such as `https://example.com`. Connect accounts after moving to your final domain; callbacks use the address you connect at.
 
@@ -8,7 +8,8 @@ Ichor can copy Mastodon and Bluesky posts, bring in Strava activities, collect c
 | --- | --- | --- | --- |
 | [Webmentions](#webmentions) | none | none | No |
 | [Mastodon](#mastodon) | none | `CONNECTION_KEY` | Yes for the key; admin connects take effect at once |
-| [Bluesky](#bluesky) | nothing | none | Yes |
+| [Bluesky](#bluesky) | none | none | No |
+| [Your other sites](#your-other-sites) | none | none | No |
 | [Strava](#strava) | `STRAVA_CLIENT_ID` | `STRAVA_CLIENT_SECRET`, `CONNECTION_KEY` | Yes for variable and secrets; admin takes effect at once |
 | [GitHub](#github-webhooks-and-projects-from-repos) | none | `GITHUB_WEBHOOK_SECRET`, optional `GITHUB_TOKEN` | Yes for secrets; webhook is on GitHub |
 | [Forgejo](#forgejo-webhooks-and-projects-from-repos) | `FORGEJO_URL` | `FORGEJO_WEBHOOK_SECRET`, optional `FORGEJO_TOKEN` | Yes for variable and secrets; webhook is on Forgejo |
@@ -104,6 +105,41 @@ Open **Connections → Bluesky** and click **Disconnect**. Posts already copied 
 **If you had `BLUESKY_HANDLE` in `deploy.env`**
 
 That was how to connect Bluesky before. Ichor connects that handle by itself, once, and goes on where it was. After that the variable does nothing, so you can take it out.
+
+## Your other sites
+
+**What you get**
+
+What you write on another site of yours shows up here in full, with "Appeared first on" and a link to it. Search engines are told that the other one is the original, it isn't in your sitemap, and it sends no webmentions. An edit there shows up here too, unless you edited it here. A post goes when its own page there is gone.
+
+Pictures become links to the other site.
+
+**What you need**
+
+- A feed on the other site (RSS, Atom or JSON Feed) that has whole posts, not only the start of each. Another Ichor needs the release that has this too.
+- This link on its home page, with your own address, which shows that it is yours:
+
+```html
+<a href="https://<your-domain>/" rel="me">
+```
+
+Everything in the feed counts as yours, so this isn't for a site with several authors.
+
+**Steps**
+
+1. Put the link on the other site's home page.
+2. Open **Connections → Your other sites**, enter its address and click **Connect**. If something is missing, it says what.
+3. Write something there. Only new posts come by themselves; for earlier ones use **Connections → Older posts**, which goes as far back as the feed does.
+
+You can connect several.
+
+**How to tell it worked**
+
+**Connections** lists the site under **Coming in**. Ichor looks for the link again once a day. If it is gone, nothing more comes in and **Connections** says so.
+
+**Disconnect**
+
+Open **Connections → Your other sites** and click **Disconnect** next to it. Posts already copied stay.
 
 ## Strava
 

@@ -1,9 +1,13 @@
-/// Runs one function of a connector's JavaScript. It has the language, `get`, which the caller answers, and `missing`.
+/// Runs one function of a connector's JavaScript. It has the language, `get` and `getFeed`, which the caller answers, and `missing`.
 /// No clock either: it always says 1970.
 namespace script
 
-/// What `get` asks.
-pub service Ask { fn get(url: str) -> Answer; }
+/// What `get` and `getFeed` ask.
+pub service Ask {
+    fn get(url: str) -> Answer;
+    /// A feed of any kind, as JSON: `title`, and `posts` with `url`, `at`, `title`, `html`, `isPart` and `isCopy`.
+    fn feed(url: str) -> Answer;
+}
 
 pub struct Answer {
     /// 0 if there was no answer, or `get` isn't allowed there.
@@ -26,18 +30,19 @@ pub enum Said {
 
 /// Everything that is there before the connector's own code.
 const BEFORE: str = """
-    const get = (() => {
-      const ask = __ask;
+    const { get, getFeed } = (() => {
       const parse = (body) => { try { return JSON.parse(body) } catch { return undefined } };
       let left = 50;
-      return async (url) => {
+      const from = (ask) => async (url) => {
         if (!left--) throw new Error(__label + " took too many requests.");
         const { why, body, ...rest } = await ask(String(url));
         const data = parse(body);
         if (why) throw Object.assign(new Error(why), rest, { data });
-        if (data === undefined) throw new Error(__label + " sent something that isn't JSON, or too much of it.");
+        if (data === undefined) throw Object.assign(new Error(__label + " sent something that isn't JSON, or too much of it."), rest);
         return { data, next: rest.next };
       };
+      const feed = from(__feed);
+      return { get: from(__get), getFeed: async (url) => (await feed(url)).data };
     })();
     const missing = (why) => { throw Object.assign(new Error(why ?? "It no longer exists."), { missing: true }) };
 
@@ -45,8 +50,9 @@ const BEFORE: str = """
 
 priv layer Reach: ps.Host needs { Ask } {
     fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
-        if name != "__ask" || args.len() == 0 { return ps.Return.Fail { failure: ps.failure("NotFound", name) } }
-        let a = Ask.get(ps.Value.text(args[0]) ?? "")
+        if name != "__get" && name != "__feed" || args.len() == 0 { return ps.Return.Fail { failure: ps.failure("NotFound", name) } }
+        let url = ps.Value.text(args[0]) ?? ""
+        let a = if name == "__feed" { Ask.feed(url) } else { Ask.get(url) }
         ps.Return.Value { value: ps.Value.Object {
             keys: ["status", "body", "next", "why", "again", "missing"]
             values: [ps.num(a.status.to_f64()), ps.str(a.body), ps.str(a.next), ps.str(a.why), ps.Value.Bool { value: a.again }, ps.Value.Bool { value: a.missing }]
@@ -62,7 +68,7 @@ priv layer Reach: ps.Host needs { Ask } {
 /// Calls a function with one argument, which is JSON, and gives what it returns as JSON. `label` is the service's name.
 pub fn call(label: str, code: str, function: str, given: str) -> Said needs { Ask } {
     let spec = ps.run_spec_default()
-    spec.globals = [ps.Global.HostFn { name: "__ask" }]
+    spec.globals = [ps.Global.HostFn { name: "__get" }, ps.Global.HostFn { name: "__feed" }]
     // Steps are a limit that comes out the same on any computer.
     spec.limits.max_steps = .Some(20000000)
     spec.limits.max_heap_bytes = .Some(67108864)

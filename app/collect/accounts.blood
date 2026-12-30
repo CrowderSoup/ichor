@@ -57,12 +57,14 @@ pub fn reveal(sealed: str) -> str needs { cf.Vars } {
     lossy_text(out.view_of().to_vec())
 }
 
-pub fn account(network: str) -> Option<Account> needs { Db, cf.Vars } fails { cf.BindingError } {
-    let rows = Db.query("SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE network = ?", [text(network)])?
+pub fn account(network: str) -> Option<Account> needs { Db, cf.Vars } fails { cf.BindingError } { account_with("network = ?", [text(network)])? }
+
+pub fn account_with(rest: str, params: Vec<cf.Value>) -> Option<Account> needs { Db, cf.Vars } fails { cf.BindingError } {
+    let rows = Db.query("SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE $rest", params)?
     if rows.len() == 0 { return .None }
     let r = rows[0]
     .Some(Account {
-        network: network.clone(), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token")), refresh: reveal(r.text("refresh_token"))
+        network: r.text("network"), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token")), refresh: reveal(r.text("refresh_token"))
         expires: r.int("expires"), now: r.int("now"), auto_post: r.int("auto_post") == 1, webhook: r.text("webhook_id"), webhook_token: r.text("webhook_token"), checked_at: if r.is_null("checked_at") { "" } else { r.text("checked_at") }
     })
 }
@@ -95,6 +97,67 @@ pub fn connect_by_name(c: Connector, typed: str) -> Option<Trouble> needs { Db, 
     }
     let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(c.name)])?
     .None
+}
+
+/// Forgets one account of a connector that there can be more of. What was copied stays.
+pub fn forget_one(name: str, id: i64) needs { Db } fails { cf.BindingError } {
+    let _ = Db.run("DELETE FROM accounts WHERE network = ? AND id = ?", [text(name), int(id)])?
+    let key: str = "$name:$id"
+    let _ = Db.run("DELETE FROM jobs WHERE kind IN ('social', 'social-look') AND key = ?", [text(key)])?
+    let _ = Db.run("DELETE FROM social_waiting WHERE network = ?", [text(key)])?
+    // The next account could get this number.
+    let _ = Db.run("DELETE FROM collector_states WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(key)])?
+}
+
+// --- Another site of the owner's ---------------------------------------------------------------------------
+
+/// Why another site can't be told to be the owner's, if so. Its home page has to link here with rel="me", which only
+/// someone who can change that page can do.
+pub fn why_not_mine(home: str) -> Option<Trouble> needs { Db, cf.Fetch } fails { cf.BindingError } {
+    let own = Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
+    if own.len() == 0 { return .Some(Trouble { why: "Set your site's address first, under Site." }) }
+    let page = get_page(home)
+    let where = short_host(home)
+    if page.status != 200 { return .Some(Trouble { why: "Couldn't read the home page of $where: ${no_answer(page)}.", again: true }) }
+    for link in site_html.parse(page.body).links("me") {
+        let to = site_html.join_url(page.url, link)
+        let path = site_html.split_url(to).path
+        if site_html.is_web(to) && short_host(to) == short_host(own) && (path == "" || path == "/") { return .None }
+    }
+    .Some(Trouble { why: "The home page of $where doesn't link to $own with rel=\"me\", so it can't be told that it is yours." })
+}
+
+/// Connects a site: finds its feed, and makes sure that it is the owner's. Its id, or why not.
+pub fn connect_site(c: Connector, typed: str) -> Result<i64, str> needs { Db, cf.Fetch } fails { cf.BindingError } {
+    let address = whole_address(typed)
+    if address.len() == 0 { return .Err("Enter the address of a site.") }
+    if short_host(address) == short_host(Db.query("SELECT site_url FROM site", [])?[0].text("site_url")) { return .Err("That is this site.") }
+    let site = find_site(address)
+    let where = short_host(address)
+    if site.problem.len() > 0 { return .Err("Couldn't connect $where: ${site.problem}.") }
+    if site.kind != "feed" { return .Err("Couldn't connect $where: it has no feed.") }
+    if why_not_mine(site.home)? is .Some(t) { return .Err(t.why) }
+    let got = get_page(site.feed)
+    let .Some(feed) = site_html.read_feed(got.body, got.url) else { return .Err("Couldn't connect $where: its feed can't be read.") }
+    let whole = feed.posts.len() == 0
+    for p in feed.posts { if !p.is_part { whole = true } }
+    if !whole { return .Err("The feed of $where only has the start of each post, so there is nothing to show in full.") }
+    let known = Db.query("SELECT id FROM accounts WHERE network = ? AND account_id = ?", [text(c.name), text(site.home)])?
+    if known.len() > 0 {
+        let _ = Db.run("UPDATE accounts SET server = ?, name = ?, photo_url = ?, checked_at = $NOW WHERE id = ?", [text(site.feed), text(site.name), text(social_url(site.photo)), int(known[0].int("id"))])?
+        return .Ok(known[0].int("id"))
+    }
+    // `server` is where it is read.
+    .Ok(Db.query("INSERT INTO accounts (network, account_id, name, username, photo_url, server, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, $NOW, $NOW) RETURNING id", [text(c.name), text(site.home), text(site.name), text(short_host(site.home)), text(social_url(site.photo)), text(site.feed)])?[0].int("id"))
+}
+
+/// Looks once a day whether a site still says that it is the owner's. A domain can run out, and be someone else's.
+pub fn still_mine(n: Network) -> Option<Trouble> needs { Db, cf.Fetch } fails { cf.BindingError } {
+    let due = "network = ? AND account_id = ? AND (checked_at IS NULL OR checked_at < ${in_minutes(-1440)})"
+    if count("FROM accounts WHERE $due", [text(n.name), text(n.id)])? == 0 { return .None }
+    let trouble = why_not_mine(n.id)?
+    if trouble.is_none() { let _ = Db.run("UPDATE accounts SET checked_at = $NOW WHERE network = ? AND account_id = ?", [text(n.name), text(n.id)])? }
+    trouble
 }
 
 /// Before Bluesky was connected in the admin, it was a variable of the Worker.

@@ -82,6 +82,9 @@ priv fn no_code_url(mut h: dtl.Heap, d: dtl.Value, key: str) {
     if is_code_url(text_at(h, d, key), false) { set_text(mut h, d, key, "") }
 }
 
+/// Where a post from another site of the owner's appeared first, or "".
+pub fn first_seen(h: dtl.Heap, post: dtl.Value) -> str { if text_at(h, post, "source") == "rss" { social_url(text_at(h, post, "source_url")) } else { "" } }
+
 priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
     let id: i64 = if h.get(post, "id") is .Some(.Int(n)) { n } else { 0 }
     let kind = text_at(h, post, "kind")
@@ -104,7 +107,10 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
         let text: str = if is_release { plain(markdown(without_boilerplate(content))) } else { plain(made.html) }
         set_text(mut h, post, "summary", dtl.truncate_with(text, 500, "..."))
     }
-    let html = h.safe(made.html.clone())
+    let first = first_seen(h, post)
+    // Part of the text for every theme, and not of what is written here.
+    let shown: str = if parts.html && first.len() > 0 { "${made.html}<p class=\"appeared-first\">Appeared first on <a href=\"${dtl.escape(first)}\">${dtl.escape(short_host(first))}</a></p>" } else { made.html.clone() }
+    let html = h.safe(move shown)
     h.set(post, "html", html)
     if parts.minutes {
         let minutes = dtl.round_even(dtl.word_count(content).to_f64() / 230.0)
@@ -133,7 +139,7 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
     if source != "manual" && source != "digest" {
         via = h.dict()
         set_text(mut h, via, "source", source.clone())
-        set_text(mut h, via, "label", source_label(source))
+        set_text(mut h, via, "label", if first.len() > 0 { short_host(first) } else { source_label(source) })
         // A release's address would name a private repository.
         set_text(mut h, via, "url", if !(project is .None) && !is_public { "" } else { text_at(h, post, "source_url") })
     }

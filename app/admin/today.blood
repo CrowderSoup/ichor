@@ -1,7 +1,7 @@
 /// The admin's first page: what needs the owner, what came in, and what they were writing.
 namespace ichor
 
-const COLLECTED: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest')"
+const COLLECTED: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest', 'rss')"
 
 /// A week is busy with this many commits that say something, and is let go after so many weeks.
 const BUSY_COMMITS: i64 = 8

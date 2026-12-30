@@ -7,6 +7,7 @@ priv layer Pretend: Ask {
         if url.contains("page") { return Answer { status: 200, body: "<p>" } }
         Answer { status: 200, body: "{\"n\": 41}", next: "https://a.example/2" }
     }
+    fn feed(url: str) -> Answer { Answer { status: 200, body: "{\"title\": \"$url\"}" } }
 }
 
 priv fn said(code: str) -> str needs { Ask } {
@@ -16,6 +17,8 @@ priv fn said(code: str) -> str needs { Ask } {
 test "a script is given something, asks, and answers" {
     provide { Pretend } {
         assert said("const a = await get('https://a.example/'); return [a.data.n + x.n, a.next]") == "[[42,\"https://a.example/2\"]]"
+        assert said("return (await getFeed('https://a.example/feed')).title") == "[\"https://a.example/feed\"]"
+        assert said("try { await get('page') } catch (e) { return e.status }") == "[200]"
         assert said("try { await get('gone') } catch (e) { return [e.message, e.missing, e.status, e.data.error] }") == "[[\"It is gone\",true,404,\"x\"]]"
     }
 }

@@ -55,8 +55,8 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
             if n == 2 && !posted { return .Some(connector_page(req, by)?) }
             if n == 3 && posted && what == "connect" { return .Some(connect(req, by)?) }
             if n == 3 && posted && what == "disconnect" {
-                forget_account(by.name)?
-                return .Some(done(req, form_of(req), connector_home(by), Outcome { text: "Disconnected ${by.label}. What was copied stays." }))
+                if by.is_many { forget_one(by.name, std.num.parse_i64(field(form_of(req), "id")) ?? 0)? } else { forget_account(by.name)? }
+                return .Some(done(req, form_of(req), connector_home(by), Outcome { text: if by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${by.label}. What was copied stays." } }))
             }
         }
     }
@@ -93,8 +93,13 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
     out.push(Feeding { icon: "M", name: "Mastodon", on: toots.len() > 0, what: "Posts, plus likes and replies", who: if toots.len() > 0 { "@${toots[0].text("username")}" } else { "" }, url: MASTODON_PAGE, states: ["mastodon", "mastodon-notifications", "mastodon-reactions"] })
     for name in ichor.builtin.connectors() {
         let .Some(by) = connector(name) else { continue }
-        let its = Db.query("SELECT username FROM accounts WHERE network = ?", [text(name)])?
-        out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: its.len() > 0, what: "Posts, plus likes and replies", who: if its.len() > 0 { "@${its[0].text("username")}" } else { "" }, url: connector_home(by), states: [name.clone(), "$name-reactions"] })
+        let who: Vec<str> = []
+        let states: Vec<str> = [name.clone(), "$name-reactions"]
+        for a in Db.query("SELECT id, username FROM accounts WHERE network = ? ORDER BY id", [text(name)])? {
+            who.push(if by.is_site { a.text("username") } else { "@${a.text("username")}" })
+            states.push("$name:${a.int("id")}")
+        }
+        out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
     let runs = Db.query("SELECT name, (SELECT MAX(started_at) FROM activities) AS last FROM accounts WHERE network = 'strava'", [])?
     out.push(Feeding {
@@ -200,8 +205,13 @@ priv fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
 
 priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    show_account(mut c, by.name)?
+    let all: Vec<dtl.Value> = []
+    for row in Db.query("SELECT id, name AS display_name, username, photo_url AS avatar_url FROM accounts WHERE network = ? ORDER BY id", [text(by.name)])? { all.push(from_row(mut c.r.heap, row)) }
+    set_list(mut c, "accounts", move all)
+    c.set_text("own_address", Db.query("SELECT site_url FROM site", [])?[0].text("site_url"))
     let d = c.r.heap.dict()
+    c.r.heap.set(d, "is_site", dtl.Value.Bool(by.is_site))
+    c.r.heap.set(d, "many", dtl.Value.Bool(by.is_many))
     for x in [("name", by.name.clone()), ("label", by.label.clone()), ("asks", by.asks.clone()), ("example", by.example.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
     c.r.set("connector", d)
     show(req, mut c, "site_admin/connections/connector.html", connector_home(by))?
@@ -211,6 +221,15 @@ priv fn connect(req: cf.Request, by: Connector) -> cf.Response needs { Db, cf.Fe
     let form = form_of(req)
     let typed: str = dtl.truncate_with(field(form, "account").trim(), 300, "")
     if typed.len() == 0 { return cant(req, form, connector_home(by), "Fill in: ${by.asks}.") }
+    if by.is_site {
+        return match connect_site(by, typed)? {
+            .Err(why) => cant(req, form, connector_home(by), why),
+            .Ok(id) => {
+                add_job("social", "${by.name}:$id", "{}")?
+                with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
+            }
+        }
+    }
     if connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
     add_job("social", by.name, "{}")?
     with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))

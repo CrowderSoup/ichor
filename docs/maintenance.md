@@ -150,7 +150,7 @@ A Cron Trigger runs once a minute and asks the app for up to 20 pieces of work. 
 1. Marks one newly public post as live and queues outgoing webmentions if **Tell sites when you link to them** is on.
 2. Sends one outgoing webmention, or checks one incoming one.
 3. Copies one photo from a web address into R2; after four failures it stays a link.
-4. Runs one job step. Due work is queued first: weekly digests daily from 7:00 in the site's time zone, Mastodon and Bluesky every 10 minutes, Strava hourly when automatic posting is on. Jobs cover webhook events, project history, social posts, Strava imports and digests, retrying with longer waits up to six tries.
+4. Runs one job step. Due work is queued first: weekly digests daily from 7:00 in the site's time zone, Mastodon, Bluesky and your other sites every 10 minutes, Strava hourly when automatic posting is on. Jobs cover webhook events, project history, social posts, Strava imports and digests, retrying with longer waits up to six tries.
 5. Asks one followed blog for new posts (about hourly), finishes reading one reader post, or looks up one linked page for a preview.
 6. On this scheduled run only: queues one unknown link target, deletes old visits past **Keep visits for (days)** (default 90, 0 keeps all), and deletes reader posts older than 90 days unless kept.
 

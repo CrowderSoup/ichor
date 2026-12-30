@@ -31,8 +31,9 @@ pub struct Found {
 
 /// Where a post came from, for people.
 pub fn source_label(source: str) -> str {
-    match source {
+    match source.split(":")[0] {
         "manual" => "Manual",
+        "rss" => "Your other site",
         "strava" => "Strava",
         "forgejo" => "Forgejo",
         "github" => "GitHub",

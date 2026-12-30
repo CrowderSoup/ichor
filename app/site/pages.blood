@@ -288,7 +288,12 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs 
     let long = kind == "article" || kind == "release" || kind == "digest"
     c.open_graph(text_at(c.r.heap, it, "title"), summary, image.0, image.1, url, if long { "article" } else { "website" })
     let res = finish(mut c, "blog/post.html", 200)?
-    if live { return res }
+    if live {
+        // Search engines should send people to where it appeared first.
+        let first = first_seen(c.r.heap, it)
+        if first.len() > 0 { res.headers.set("link", "<$first>; rel=\"canonical\"") }
+        return res
+    }
     let hidden = !rows[0].is_null("project_id") && project is .None && (kind == "release" || kind == "digest")
     c.r.heap.set(it, "is_about_private_project", dtl.Value.Bool(hidden))
     let body = res.text_body()
@@ -484,11 +489,15 @@ pub fn feed(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
     let title: str = dtl.escape_xml("${c.setting("title")} posts")
     let self_url: str = dtl.escape_xml("${c.origin}${c.path}${c.query}")
     let newest: str = if found.len() > 0 { rfc_date(c, found[0]) } else { dtl.format_date(dtl.shift(c.r.now, 0), "r") ?? "" }
-    let out: str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\"><channel><title>$title</title><link>${c.absolute(c.posts_index())}</link>${element("description", c.setting("tagline"))}<atom:link href=\"$self_url\" rel=\"self\"/><language>en-us</language><lastBuildDate>$newest</lastBuildDate>"
+    let out: str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel><title>$title</title><link>${c.absolute(c.posts_index())}</link>${element("description", c.setting("tagline"))}<atom:link href=\"$self_url\" rel=\"self\"/><language>en-us</language><lastBuildDate>$newest</lastBuildDate>"
     for p in found {
         let url = c.absolute(text_at(c.r.heap, p, "get_absolute_url"))
         let body = feed_item(mut c, p, url)?
-        out.push("<item>${element("title", text_at(c.r.heap, p, "title"))}<link>$url</link><description>${dtl.escape_xml(body)}</description><pubDate>${rfc_date(c, p)}</pubDate><guid>$url</guid></item>")
+        // Something from another site of the owner's says so, or two sites that read each other would never stop.
+        let first = first_seen(c.r.heap, p)
+        let source: str = if first.len() > 0 { "<source url=\"${dtl.escape_xml(first)}\">${dtl.escape_xml(short_host(first))}</source>" } else { "" }
+        // Only `content:encoded` says that this is all of it. The description is for readers that show the start.
+        out.push("<item>${element("title", text_at(c.r.heap, p, "title"))}<link>$url</link>${element("description", dtl.truncate_with(plain(body), 500, "…"))}<content:encoded>${dtl.escape_xml(body)}</content:encoded><pubDate>${rfc_date(c, p)}</pubDate><guid>$url</guid>$source</item>")
     }
     out.push("</channel></rss>")
     let res = cf.Response.text(200, out)
@@ -535,9 +544,9 @@ priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error }
     c.r.set("interaction", if shown { r } else { dtl.Value.None })
     set_list(mut c, "media_items", move media)
     c.set_text("track_url", track)
-    // Uploads in the text have no host, and a feed reader wouldn't know which.
+    // Links and uploads in the text have no host, and a feed reader wouldn't know which.
     let html = provide { dtl.Site.Ichor } { c.loaded.render(mut c.r, "blog/feed_item.html")? }
-    html.replace("=\"/media/", "=\"${c.origin}/media/")
+    site_html.absolute_links(html, url)
 }
 
 pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError } {
@@ -550,7 +559,7 @@ pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError }
     }
     // A kind that is hidden is only for who has the link.
     let kinds = listing(visible_kinds(c), [])
-    for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${kinds.0}", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
+    for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${kinds.0} AND p.source <> 'rss'", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
     if c.is_on("project") { for row in Db.query("SELECT slug FROM projects WHERE is_public = 1", [])? { urls.push("${c.origin}/projects/${row.text("slug")}/") } }
     urls.sort()
     let out: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
