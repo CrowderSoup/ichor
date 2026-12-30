@@ -48,6 +48,8 @@ pub struct Table {
 /// The table with what posts can be about, and which of its columns say what Ichor has to know of that.
 pub struct Subjects {
     pub table: str
+    /// What one is called, such as "Project".
+    pub label: str
     pub name: str
     pub slug: str
     pub public: str
@@ -148,7 +150,7 @@ pub fn read_plugin(json: str) -> Plugin fails { BadAsk } {
         p.tables.push(t)
     }
     if member(v, "subjects") is .Some(about) {
-        let s = Subjects { table: text_in(about, "table"), name: text_in(about, "name"), slug: text_in(about, "slug"), public: text_in(about, "public"), place: text_in(about, "place"), before: "", after: "" }
+        let s = Subjects { table: text_in(about, "table"), label: text_in(about, "label"), name: text_in(about, "name"), slug: text_in(about, "slug"), public: text_in(about, "public"), place: text_in(about, "place"), before: "", after: "" }
         let .Some(t) = p.table(s.table) else { fail wrong("`subjects` has to name one of its tables.") }
         let is_known = if t.column(s.public) is .Some(c) { c.holds is .YesNo } else { false }
         if !is_known { fail wrong("`subjects.public` has to name a yes/no column of ${s.table}.") }
@@ -172,7 +174,7 @@ priv fn Plugin.table(p: Plugin, name: str) -> Option<Table> {
 }
 
 /// What the database calls it.
-priv fn Plugin.stored(p: Plugin, table: str) -> str { "plugin_${p.name}_$table" }
+pub fn Plugin.stored(p: Plugin, table: str) -> str { "plugin_${p.name}_$table" }
 
 priv fn read_table(p: Plugin, name: str, given: std.json.Value) -> Table fails { BadAsk } {
     let std.json.Value.Object { keys, values } = given else { fail wrong("$name has to be an object, with its columns.") }
@@ -741,7 +743,7 @@ priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>) -> Wrote needs { Db } f
                 if where.ends_with(".id") { return Wrote.Stale }
                 return Wrote.Refused { why: "There is one with the same $where already." }
             }
-            if reason.contains("FOREIGN KEY constraint failed") { return Wrote.Refused { why: "It refers to a row that doesn't exist." } }
+            if reason.contains("FOREIGN KEY constraint failed") { return Wrote.Refused { why: "It refers to something that doesn't exist, such as a file that was deleted." } }
             fail cf.BindingError { binding, reason }
         }
     }

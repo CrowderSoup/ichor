@@ -8,7 +8,7 @@ import html
 import json
 import re
 
-from checks import BASE, THERE, check, db, done, http_, one, pages, png, taken_somewhere
+from checks import BASE, THERE, check, db, done, http_, one, pages, plugins_ready, png, taken_somewhere
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 NEW = "/admin/posts/new/"
@@ -179,9 +179,10 @@ check("which can be undone", http_(f"/admin/posts/hist/history/{entries('hist')[
 check("only its own changes", http_(f"/admin/posts/soup-season/history/{change}/", b"", owner)[0] == 404 and http_("/admin/posts/nope/history/", headers=owner)[0] == 404)
 
 # --- Material
+plugins_ready()
 for n, subject in enumerate(["Add a *wall*", "Merge branch 'x'"]):
-    db.execute("INSERT INTO commits (project_id, sha, subject, authored_at) VALUES (2, ?, ?, '2026-10-07T12:00:00.000+00:00')", (f"wall{n}", subject))
-db.execute("DELETE FROM commits WHERE project_id = 2 AND sha NOT LIKE 'wall%'")
+    db.execute("INSERT INTO plugin_projects_commits (project, sha, subject, at) VALUES (2, ?, ?, '2026-10-07T12:00:00.000+00:00')", (f"wall{n}", subject))
+db.execute("DELETE FROM plugin_projects_commits WHERE project = 2 AND sha NOT LIKE 'wall%'")
 found = json.loads(get("/admin/write/commits/?project=2"))
 check("the latest commits when it was quiet", found == {"label": "Latest commits", "commits": [{"subject": "Add a *wall*", "markdown": "- Add a \\*wall\\*"}]}, found)
 found = json.loads(get("/admin/write/commits/?project=2&week=2026-10-08"))

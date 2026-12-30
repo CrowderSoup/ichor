@@ -168,28 +168,27 @@ def cron():
 
 
 def plugins_ready():
-    """Has the site decide which plugins are on, and make their tables. It does that every minute."""
-    for _ in range(20):
-        cron()
-        if one("SELECT 1 FROM plugins WHERE is_on IS NOT NULL AND (is_on = 0 OR shown_day != '')"):
-            return
-        time.sleep(0.25)
-    sys.exit("The plugins weren't made ready.")
-
-
-def projects_plugin(on=True):
-    """Has the projects plugin, which isn't finished, take over from Ichor's own projects with a copy of them, or give them back."""
-    db.execute("DELETE FROM plugins WHERE name = 'projects'")
-    db.execute("DELETE FROM collector_states WHERE name = 'plugin-projects'")
-    if not on:
-        return
-    db.execute("INSERT INTO plugins (name, version) VALUES ('projects', '')")
+    """Has the site decide which plugins are on, make their tables, and ask them what to show. It does that every minute."""
     for _ in range(80):
         cron()
-        if one("SELECT 1 FROM plugins WHERE name = 'projects' AND shown_day != ''"):
+        if one("SELECT COUNT(*) AS n FROM plugins WHERE is_on = 0 OR (is_on = 1 AND shown_day != '' AND seen = changes)")["n"] == 2:
             return
         time.sleep(0.25)
-    sys.exit(f"The projects plugin isn't ready: {one('SELECT * FROM collector_states WHERE name = ?', 'plugin-projects')}")
+    sys.exit(f"The plugins weren't made ready: {[tuple(r) for r in db.execute('SELECT name, version, is_on, changes, seen, shown_day FROM plugins')]} {[tuple(r) for r in db.execute('SELECT name, last_error FROM collector_states')]}")
+
+
+def plugins_again():
+    """The same, after something was written into their tables from outside, which they can't know of."""
+    db.execute("UPDATE plugins SET seen = -1")
+    plugins_ready()
+
+
+def add_project(name, slug="", id=None, **more):
+    """A project, with the row that Ichor keeps of what posts can be about. Once the plugins are ready."""
+    row = {"id": id, "name": name, "slug": slug or name.lower(), "status": "active", "stack": "[]", "branch": "main", "public": 0, "place": 0, **more}
+    id = db.execute(f"INSERT INTO plugin_projects_projects ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())).lastrowid
+    db.execute("INSERT INTO subjects (id, plugin, row_id, name, slug, path, is_public, place) VALUES (?, 'projects', ?, ?, ?, ?, ?, ?)", (id, id, name, row["slug"], f"/projects/{row['slug']}/", row["public"], row["place"]))
+    return id
 
 
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()

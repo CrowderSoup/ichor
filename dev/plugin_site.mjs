@@ -20,12 +20,15 @@ after(() => {
 
 export const goals = JSON.parse(readFileSync(join(root, "plugins/goals/plugin.json"), "utf8"));
 
+/** As the migration makes it, with what posts need for it. */
+const SUBJECTS = `${/CREATE TABLE subjects[\s\S]*?\n\);/.exec(readFileSync(join(root, "migrations/0023_subjects.sql"), "utf8"))[0]} ALTER TABLE posts ADD COLUMN subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL;`;
+
 /** A site with posts 1 to 3 and nothing of the plugin yet, or with a database of its own. */
 export function site(db) {
 	assert.equal(built.status, 0, built.stderr);
 	if (!db) {
 		db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
-		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3); CREATE TABLE plugin_undo (id TEXT PRIMARY KEY, plugin TEXT, data TEXT, created_at TEXT)");
+		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3); CREATE TABLE plugin_undo (id TEXT PRIMARY KEY, plugin TEXT, data TEXT, created_at TEXT);\n" + SUBJECTS);
 	}
 	const child = spawn(join(temp, "run"), { stdio: ["pipe", "pipe", "inherit"] });
 	running.add(child);

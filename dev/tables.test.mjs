@@ -79,7 +79,7 @@ test("a change keeps what it doesn't name, and all of it happens or none", async
 	// Read before the change above.
 	assert.equal(await at.write({ change: { goals: [{ id: 1, revision: 1, title: "x" }] }, add: { items: [{ goal: 1, title: "y" }] } }), "stale");
 	assert.equal(await at.write({ change: { goals: [{ id: 1, revision: 2, slug: "other" }] }, add: { items: [{ goal: 1, title: "y" }] } }), "refused: There is one with the same goals.slug already.");
-	assert.equal(await at.write({ add: { items: [{ goal: 1, title: "y" }, { goal: 77, title: "z" }] } }), "refused: It refers to a row that doesn't exist.");
+	assert.equal(await at.write({ add: { items: [{ goal: 1, title: "y" }, { goal: 77, title: "z" }] } }), "refused: It refers to something that doesn't exist, such as a file that was deleted.");
 	assert.equal(await at.run("return total('items')"), 0);
 	// Two at once: both would have had id 1.
 	at.before = () => at.db.exec("INSERT INTO plugin_goals_items (goal, title) VALUES (1, 'theirs')");
@@ -242,10 +242,9 @@ test("days are the site's, and counts go by day, week, and two things at once", 
 test("what is private isn't there when it is for everyone, and neither is what belongs to it", async () => {
 	const trips = { ...plain({ trips: { name: "text", open: "yes/no" }, stops: { trip: { to: "trips" }, name: "text" }, photos: { stop: { to: "stops?" }, name: "text" } }), subjects: { table: "trips", name: "name", slug: "name", public: "open" } };
 	const at = site();
-	at.db.exec("CREATE TABLE subjects (plugin TEXT, row_id INTEGER, is_public INTEGER); INSERT INTO subjects VALUES ('plain', 1, 1), ('plain', 2, 0), ('other', 2, 1)");
 	await at.make(trips);
-	// Ichor's own word counts, not the plugin's.
-	assert.equal(await at.write({ add: { trips: [{ name: "Open", open: true }, { name: "Closed", open: true }] } }, trips), "done");
+	assert.equal(await at.write({ add: { trips: [{ name: "Open", open: true }, { name: "Closed", open: false }] } }, trips), "done");
+	assert.deepEqual(at.all("SELECT plugin, row_id, name, is_public FROM subjects ORDER BY row_id"), [{ plugin: "plain", row_id: 1, name: "Open", is_public: 1 }, { plugin: "plain", row_id: 2, name: "Closed", is_public: 0 }]);
 	assert.equal(await at.write({ add: { stops: [{ trip: 1, name: "a" }, { trip: 2, name: "b" }] } }, trips), "done");
 	assert.equal(await at.write({ add: { photos: [{ stop: 1, name: "x" }, { stop: 2, name: "y" }, { stop: null, name: "z" }] } }, trips), "done");
 	const code = "return [await total('trips'), (await rows('stops')).map((x) => x.name), (await rows('photos')).map((x) => x.name), await row('trips', 2) && 'there', (await total('stops', { by: 'trip' })).length]";

@@ -9,7 +9,7 @@ import json
 import re
 import urllib.parse
 
-from checks import BASE, THERE, answers, check, db, done, got, http_, one, pages, png
+from checks import BASE, THERE, answers, check, db, done, got, http_, one, pages, plugins_again, plugins_ready, png
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 AKISMET = "/akismet-key.rest.akismet.com/1.1/"
@@ -70,6 +70,7 @@ check("no such screen", http_("/admin/nope/", headers=owner)[0] == 404)
 for link in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', body)):
     check(f"{link} is there", http_(link)[0] == 200)
 
+plugins_ready()
 # --- The frame
 offers = json.loads(re.search(r'id="admin-destinations"[^>]*>(.*?)</script>', body, re.S)[1])
 check("the palette", {"label": "Numbers", "url": "/admin/numbers/", "hint": "go"} in offers and len(offers) > 25, offers)
@@ -79,20 +80,21 @@ for where in ("find", "posts", "pages", "files", "inbox", "site/redirects", "con
     get(f"/admin/{where}/?q=" + "abcdefghij" * 8)  # more than D1 takes in a LIKE
 check("finding escapes", json.loads(get("/admin/find/?q=%25%25"))["results"] == [])
 where, said = press("/admin/site/sections/", section="projects", on="0")
-check("a section goes", where == "/admin/site/sections/" and "out of the menu" in said["text"] and 'href="/admin/projects/"' not in get("/admin/posts/"), (where, said))
+check("a section goes", where == "/admin/site/sections/" and "Projects is off." in said["text"] and 'href="/admin/projects/"' not in get("/admin/posts/"), (where, said))
 press("/admin/site/sections/", section="projects", on="1")
 check("and comes back", 'href="/admin/projects/"' in get("/admin/posts/"))
 
 # --- Today
-db.execute("INSERT INTO commits (project_id, sha, subject, authored_at) SELECT 1, 'busy' || value, 'Do thing ' || value, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-14 days') FROM json_each('[1,2,3,4,5,6,7,8,9]')")
-db.execute("DELETE FROM skipped_write_ups")
+db.execute("INSERT INTO plugin_projects_commits (project, sha, subject, at) SELECT 1, 'busy' || value, 'Do thing ' || value, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-14 days') FROM json_each('[1,2,3,4,5,6,7,8,9]')")
+db.execute("UPDATE plugin_projects_projects SET skipped = NULL")
 db.execute("UPDATE posts SET subject_id = NULL WHERE kind IN ('article', 'note')")
 db.execute("INSERT OR REPLACE INTO collector_states (name, last_error, last_success_at) VALUES ('strava', 'Status 500', '2026-12-01T00:00:00.000+00:00'), ('mastodon', '', '2026-12-02T00:00:00.000+00:00')")
+plugins_again()
 body = get("/admin/")
 check("a greeting", re.search(r"<h1>(Morning|Afternoon|Evening), Avery\.</h1>", body), body[:3000])
-check("what needs the owner", "Strava isn't working" in body and "You haven't written about Ichor" in body and "1 of 2 sources need a look" in body, body[3000:9000])
+check("what needs the owner", "Strava isn't working" in body and "You haven't written about Ichor" in body and re.search(r"1 of \d sources need a look", body), re.sub(r"<[^>]+>|\s+", " ", body)[-3500:])
 week = re.search(r'name="week" value="([\d-]+)"', body)[1]
-skipped = act("/admin/projects/ichor/skip-write-up/", week=week)
+skipped = act("/admin/projects/do/", _act="skip", _id=1, week=week)
 check("skipping a week", "You haven't written about Ichor" not in get("/admin/"))
 undo(skipped)
 check("and not", "You haven't written about Ichor" in get("/admin/"))

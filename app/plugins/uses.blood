@@ -1,0 +1,52 @@
+/// Where plugins use the site's files, so that none is deleted that something needs. A plugin that is off still has its rows.
+namespace ichor
+
+/// A file in a column of a plugin's row, or text of a row that may show some.
+pub struct PluginUse {
+    /// What it is, such as "Project logo".
+    pub label: str
+    pub title: str
+    pub url: str
+    pub file: i64
+    pub body: str
+}
+
+pub fn plugin_uses() -> Vec<PluginUse> needs { Db } fails { cf.BindingError } {
+    let out: Vec<PluginUse> = []
+    let made: Vec<str> = []
+    for row in Db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin!_%' ESCAPE '!'", [])? { made.push(row.text("name")) }
+    for p in own_plugins() {
+        for t in p.tables {
+            // What was read from elsewhere shows no files from here.
+            if t.collected || !made.contains(p.stored(t.name)) { continue }
+            let texts: Vec<str> = []
+            let files: Vec<str> = []
+            for c in t.columns { match c.holds {
+                .Text => texts.push("COALESCE(\"${c.name}\", '')"),
+                .Row { of } => { if of == "files" { files.push(c.name.clone()) } }
+                _ => {}
+            } }
+            if texts.len() == 0 && files.len() == 0 { continue }
+            let what: Vec<str> = ["'' AS title", "'' AS slug"]
+            let (label, home): (str, str) = (p.label.clone(), plugin_home(p.name))
+            if p.subjects is .Some(s) { if s.table == t.name {
+                what = ["\"${s.name}\" AS title", "\"${s.slug}\" AS slug"]
+                label = s.label.clone()
+            } }
+            let body: str = if texts.len() > 0 { std.text.join(texts, " || ' ' || ") } else { "''" }
+            let where: Vec<str> = ["$body LIKE '%uploads/%'"]
+            what.push("$body AS body")
+            for f in files {
+                what.push("\"$f\" AS \"file_$f\"")
+                where.push("\"$f\" IS NOT NULL")
+            }
+            for row in Db.query("SELECT ${std.text.join(what, ", ")} FROM \"${p.stored(t.name)}\" WHERE ${std.text.join(where, " OR ")}", [])? {
+                let title: str = if row.text("title").len() > 0 { row.text("title") } else { p.label.clone() }
+                let url: str = if row.text("slug").len() > 0 { "$home${row.text("slug")}/" } else { home.clone() }
+                for f in files { if !row.is_null("file_$f") { out.push(PluginUse { label: "$label $f", title: title.clone(), url: url.clone(), file: row.int("file_$f"), body: "" }) } }
+                if row.text("body").contains("uploads/") { out.push(PluginUse { label: label.clone(), title, url, file: 0, body: row.text("body") }) }
+            }
+        }
+    }
+    out
+}

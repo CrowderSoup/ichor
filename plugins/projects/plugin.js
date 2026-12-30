@@ -866,10 +866,14 @@ async function relatedChanges(id, wanted) {
   return { add, remove: [...own.filter((pair) => !wanted.includes(pair.other)), ...back.filter((pair) => !wanted.includes(pair.project))].map((pair) => pair.id) };
 }
 
+/** What a form sends, apart from its lists and its picture. */
+const FIELDS = ["name", "slug", "family", "status", "description", "color", "started", "runs_on", "live_url", "branch", "stack", "repo"];
+
 async function save(site, before, fields) {
   const [all, families] = [await everyProject(), await everyFamily()];
   const id = before?.id ?? null;
-  const f = { ...fields, stack: fields.stack.split(",").map((x) => x.trim()).filter(Boolean) };
+  const given = { ...Object.fromEntries(FIELDS.map((name) => [name, ""])), ...fields };
+  const f = { ...given, stack: given.stack.split(",").map((x) => x.trim()).filter(Boolean) };
   const problems = wrongWith(f, all, families, id);
   // A repo that nobody touched stays as it was, whatever this can read from now.
   const touched = !before || f.repo !== repoOf(before);
@@ -961,7 +965,7 @@ async function material({ site, about, week }) {
     return subjects.map((subject, i) => ({ subject, markdown: `- ${markdown[i]}` }));
   };
   const read = (at, more) => rows("commits", { where: { project: about, at }, limit: 200, ...more });
-  if (week) return { label: `Week of ${short(week)}`, lines: await worth(await read({ from: week, to: plus(week, 6) }, { order: "at" }), 200) };
+  if (week) return { label: `Week of ${short(week)}`, lines: isDay(plus(week, 6)) ? await worth(await read({ from: week, to: plus(week, 6) }, { order: "at" }), 200) : [] };
   const lately = await worth(await read({ from: new Date(Date.parse(site.now) - 7 * 86400000).toISOString(), to: site.now }, { order: "at" }), 200);
   if (lately.length) return { label: "The last 7 days", lines: lately };
   return { label: "Latest commits", lines: await worth(await read({ to: site.now }, { order: "-at", limit: 20 }), 10) };

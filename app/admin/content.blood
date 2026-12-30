@@ -205,14 +205,14 @@ pub fn page_delete(req: cf.Request, slug: str) -> cf.Response needs { Db } fails
 const TEXTS: str = """
     texts AS MATERIALIZED (
       SELECT 'Post' AS label, title, '/admin/posts/' || slug || '/' AS url, content || mf2 AS body FROM posts WHERE content LIKE '%uploads/%' OR mf2 LIKE '%uploads/%'
-      UNION ALL SELECT 'Page', title, '/admin/pages/' || slug || '/', content FROM pages WHERE content LIKE '%uploads/%'
-      UNION ALL SELECT 'Project', name, '/admin/projects/' || slug || '/', description FROM projects WHERE description LIKE '%uploads/%')
+      UNION ALL SELECT 'Page', title, '/admin/pages/' || slug || '/', content FROM pages WHERE content LIKE '%uploads/%')
     """
 
-/// Whether nothing on the site shows file `f`.
+/// Whether nothing on the site shows file `f`. `?1` are the ids that plugins have, and `?2` their texts.
 const UNUSED: str = """
-    f.id NOT IN (SELECT file_id FROM attachments) AND f.id NOT IN (SELECT file_id FROM hcard_photos WHERE file_id IS NOT NULL) AND f.id NOT IN (SELECT logo_id FROM projects WHERE logo_id IS NOT NULL)
+    f.id NOT IN (SELECT file_id FROM attachments) AND f.id NOT IN (SELECT file_id FROM hcard_photos WHERE file_id IS NOT NULL)
       AND f.id NOT IN (SELECT favicon_id FROM site WHERE favicon_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM texts WHERE instr(body, f.key) > 0)
+      AND f.id NOT IN (SELECT value FROM json_each(?1)) AND NOT EXISTS (SELECT 1 FROM json_each(?2) WHERE instr(value, f.key) > 0)
     """
 
 pub fn content_files(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
@@ -240,7 +240,10 @@ priv fn file_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let query: str = c.param("q").trim()
     let unused: Vec<i64> = []
     let unused_ids: Vec<str> = []
-    for row in Db.query("WITH $TEXTS SELECT f.id FROM files f WHERE $UNUSED", [])? {
+    let plugin_ids: Vec<str> = []
+    let plugin_texts: Vec<str> = []
+    for x in plugin_uses()? { if x.file > 0 { plugin_ids.push("${x.file}") } else { plugin_texts.push(x.body.clone()) } }
+    for row in Db.query("WITH $TEXTS SELECT f.id FROM files f WHERE $UNUSED", [text(array(plugin_ids)), text(text_array(plugin_texts))])? {
         unused.push(row.int("id"))
         unused_ids.push("${row.int("id")}")
     }
@@ -280,17 +283,20 @@ priv fn file_create(req: cf.Request) -> cf.Response needs { Db, Files } fails { 
 /// Where a file is used.
 priv fn uses_of(id: i64) -> Vec<desk.Use> needs { Db } fails { cf.BindingError } {
     let out: Vec<desk.Use> = []
-    // Two queries, because D1 takes a UNION of five at most.
     let attached = Db.query("""
         SELECT 'Post' AS label, p.title, '/admin/posts/' || p.slug || '/' AS url FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.file_id = ?1
         UNION ALL SELECT 'Page', p.title, '/admin/pages/' || p.slug || '/' FROM attachments a JOIN pages p ON p.id = a.owner_id WHERE a.owner_type = 'page' AND a.file_id = ?1
         UNION ALL SELECT 'Profile photo', iif(h.name = '', 'Profile', h.name), '/admin/site/#you' FROM hcard_photos x JOIN hcards h ON h.id = x.hcard_id WHERE x.file_id = ?1
-        UNION ALL SELECT 'Project logo', name, '/admin/projects/' || slug || '/' FROM projects WHERE logo_id = ?1
         UNION ALL SELECT 'Site icon', 'Settings', '/admin/site/' FROM site WHERE favicon_id = ?1
         """, [int(id)])?
     let shown = Db.query("WITH $TEXTS SELECT 'In the text of a ' || lower(label) AS label, title, url FROM texts WHERE instr(body, (SELECT key FROM files WHERE id = ?)) > 0", [int(id)])?
     for row in attached { out.push(desk.Use { label: row.text("label"), title: row.text("title"), url: row.text("url") }) }
     for row in shown { out.push(desk.Use { label: row.text("label"), title: row.text("title"), url: row.text("url") }) }
+    let keys = Db.query("SELECT key FROM files WHERE id = ?", [int(id)])?
+    let key: str = if keys.len() > 0 { keys[0].text("key") } else { "" }
+    for x in plugin_uses()? {
+        if x.file == id { out.push(desk.Use { label: x.label.clone(), title: x.title.clone(), url: x.url.clone() }) } else if key.len() > 0 && x.body.contains(key) { out.push(desk.Use { label: "In the text of a ${x.label.lower()}", title: x.title.clone(), url: x.url.clone() }) }
+    }
     out
 }
 

@@ -10,7 +10,7 @@ import html
 import json
 import re
 
-from checks import BASE, check, db, done, http_, one, plugins_ready, projects_plugin, until
+from checks import BASE, add_project, check, db, done, http_, one, plugins_again, plugins_ready
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]["Set-Cookie"].split(";")[0]}
@@ -49,15 +49,17 @@ tool("publish_theme", slug="tell-all")
 tool("activate_theme", slug="tell-all")
 
 now = "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 hour')"
-db.execute("INSERT INTO projects (id, name, slug, family, is_public, description, featured, sort_order) VALUES (?, ?, 'zephyrine', 'indieweb', 0, 'About Zephyrine', 1, -5)", (ID, NAME))
-db.execute("INSERT INTO related_projects (project_id, other_id) VALUES (1, ?), (?, 1)", (ID, ID))
-db.execute(f"INSERT INTO commits (project_id, sha, subject, authored_at) VALUES (?, ?, ?, {now})", (ID, "7" * 40, COMMIT))
+plugins_ready()
+add_project(NAME, id=ID, family=one("SELECT id FROM plugin_projects_families WHERE slug = 'indieweb'")["id"], description=f"About {NAME}", featured=1, place=-5)
+db.execute("INSERT INTO plugin_projects_related (project, other) VALUES (1, ?), (?, 1)", (ID, ID))
+db.execute(f"INSERT INTO plugin_projects_commits (project, sha, subject, at) VALUES (?, ?, ?, {now})", (ID, "7" * 40, COMMIT))
 for slug, kind, title, content, project in (("zephyrine-v7", "release", f"{NAME} {TAG}", f"New in {NAME}", ID), ("zephyrine-week", "digest", f"{NAME}: week", f"- {COMMIT} {WEEK}", ID), ("open-article", "article", OPEN, "Soup.", ID), ("open-note", "note", f"{OPEN} note", "Tea.", ID)):
     db.execute(f"INSERT INTO posts (title, slug, kind, content, published_on, subject_id, source, source_id, source_url) VALUES (?, ?, ?, ?, {now}, ?, ?, ?, ?)", (title, slug, kind, content, project, "forgejo" if kind == "release" else "manual", "zz" if kind == "release" else "", f"https://git.example.com/{NAME}/x" if kind == "release" else ""))
-db.execute(f"INSERT INTO releases (project_id, tag, released_at, post_id) SELECT ?, ?, {now}, id FROM posts WHERE slug = 'zephyrine-v7'", (ID, TAG))
+db.execute(f"INSERT INTO plugin_projects_releases (project, tag, at, post) SELECT ?, ?, {now}, id FROM posts WHERE slug = 'zephyrine-v7'", (ID, TAG))
 db.execute("INSERT INTO tags (tag) VALUES ('umbrellabird')")
 db.execute("INSERT INTO post_tags (post_id, tag_id) SELECT p.id, t.id FROM posts p, tags t WHERE p.slug = 'zephyrine-v7' AND t.tag = 'umbrellabird'")
-plugins_ready()
+db.execute("""INSERT INTO collected_posts (source, source_id, post_id, data) SELECT 'forgejo', 'zz', id, '{"facts": {"tag": "v7.7.7"}}' FROM posts WHERE slug = 'zephyrine-v7'""")
+plugins_again()
 
 START = ["/", "/blog/", "/blog/feed/", "/sitemap.xml", "/robots.txt", "/writing/", "/writing/?q=zeph", "/stream/", "/stream/?all=1", "/now/", "/about/", "/projects/", "/projects/ichor/", "/projects/ichor/?show=releases", "/projects/ichor/?show=digests",
          "/blog/?kind=release", "/blog/?kind=digest", "/blog/?tag=umbrellabird", "/blog/tag/umbrellabird/", "/blog/tags/suggest/?q=umb", "/blog/post/open-article/", "/blog/post/open-note/"]
@@ -87,7 +89,7 @@ def found(pages):
 
 
 def visibility(public):
-    status, body, _ = http_("/admin/projects/zephyrine/visibility/", {"public": public}, {**owner, "Accept": "application/json"})
+    status, body, _ = http_("/admin/projects/do/", {"_act": "visibility", "_id": ID, "public": public}, {**owner, "Accept": "application/json"})
     check(f"public={public}", status == 200, body)
 
 
@@ -103,32 +105,37 @@ def is_hidden(when):
 
 
 is_hidden("private")
-visibility("1")
+visibility("yes")
 pages = crawl()
 paths = {p for p, _ in found(pages)}
 # Or the check above would prove nothing.
 check("public: it is everywhere", {"/", "/blog/feed/", "/sitemap.xml", "/writing/", "/stream/?all=1", "/about/", "/projects/", "/projects/ichor/", "/blog/post/open-article/"} <= paths and {w for _, w in found(pages)} == set(WORDS), (sorted(paths), {w for _, w in found(pages)}))
 for path in HIDDEN:
     check(f"public: {path} is there", http_(path, headers={})[0] == 200)
-visibility("0")
+shown = lambda: one("SELECT COUNT(*) AS n, COALESCE(group_concat(value), '') AS s FROM plugin_shown")
+visibility("")
 is_hidden("private again")
+# A plugin only gets what the public can see, so it has nothing to say of the rest, and neither can a goal count it.
+check("plugins show nothing of it", shown()["n"] > 5 and not any(w.lower() in shown()["s"].lower() for w in WORDS), shown()["n"])
+check("nor does Ichor keep it", COMMIT not in (one("SELECT group_concat(details) AS s FROM subjects WHERE is_public = 1")["s"]))
+# Even when the plugin doesn't get to say it again.
+visibility("yes")
+db.execute("UPDATE plugin_projects_projects SET public = 0 WHERE id = ?", (ID,))
+db.execute("UPDATE subjects SET is_public = 0 WHERE id = ?", (ID,))
+check("what it showed is gone at once", not one("SELECT 1 FROM plugin_shown WHERE plugin = 'projects'"))
+plugins_ready()
+is_hidden("private in the database")
 
-# A plugin only gets what the public can see, so a goal can't count what is hidden.
-kept = one("SELECT group_concat(value) AS s FROM plugin_shown")["s"] or ""
-check("plugins show nothing of it", not any(w.lower() in kept.lower() for w in WORDS), kept[:500])
-# The same with projects as a plugin.
-shown = lambda: one("SELECT COUNT(*) AS n, COALESCE(group_concat(value), '') AS s FROM plugin_shown WHERE plugin = 'projects'")
-projects_plugin()
-check("the plugin has pages", shown()["n"] > 5 and not any(w.lower() in shown()["s"].lower() for w in WORDS), shown()["n"])
-is_hidden("private, with the plugin")
-visibility("1")
-projects_plugin()
+# Off is off. Posts stay, and don't say what they are about.
+visibility("yes")
+db.execute("UPDATE plugins SET is_on = 0 WHERE name = 'projects'")
 pages = crawl()
-check("public, with the plugin", {"/", "/about/", "/projects/", "/projects/ichor/", "/projects/zephyrine/"} <= {p for p, _ in found(pages)} and NAME in shown()["s"] and COMMIT in shown()["s"], sorted(found(pages)))
-visibility("0")
-check("what it showed is gone at once", shown()["n"] == 0)
-is_hidden("private again, with the plugin")
-projects_plugin(False)
+off = {path for path, word in found(pages) if word == NAME}
+check("off: its pages are gone, and nothing links to them", http_("/projects/")[0] == http_("/projects/ichor/")[0] == 404 and not any("/projects/" in body for body in pages.values()), [p for p, body in pages.items() if "/projects/" in body])
+check("off: its posts are there", http_("/blog/post/zephyrine-v7/")[0] == 200 and f"[{NAME}]" not in "".join(pages.values()), sorted(off))
+db.execute("UPDATE plugins SET is_on = 1 WHERE name = 'projects'")
+visibility("")
+is_hidden("private after that")
 
 # The owner sees it, and so do agents, who are told that it is private.
 check("the owner still has it", NAME in http_("/admin/posts/?q=zeph", headers=owner)[1] and NAME in http_("/admin/posts/new/", headers=owner)[1])

@@ -9,7 +9,7 @@ import hmac
 import json
 import time
 
-from checks import check, cron, db, done, http_, one, pages, projects_plugin, until
+from checks import add_project, check, cron, db, done, http_, one, pages, plugins_ready, until
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]["Set-Cookie"].split(";")[0]}
@@ -74,13 +74,7 @@ def push(*commits, **changes):
 
 
 def add(name, forge, repo_name, public=1):
-    """A project, with the row that Ichor keeps of what posts can be about."""
-    id = db.execute(
-        "INSERT INTO plugin_projects_projects (name, slug, status, stack, branch, forge, repo, repo_url, public) VALUES (?, ?, 'active', '[]', 'main', ?, ?, ?, ?)",
-        (name, name.lower(), forge, repo_name, f"https://x.example/{repo_name}", public),
-    ).lastrowid
-    db.execute("INSERT INTO subjects (id, plugin, row_id, name, slug, path, is_public) VALUES (?, 'projects', ?, ?, ?, ?, ?)", (id, id, name, name.lower(), f"/projects/{name.lower()}/", public))
-    return id
+    return add_project(name, forge=forge, repo=repo_name, repo_url=f"https://x.example/{repo_name}", public=public)
 
 
 def shas(project):
@@ -92,7 +86,7 @@ def state(name):
 
 
 db.execute("PRAGMA foreign_keys = ON")
-projects_plugin()
+plugins_ready()
 db.execute("DELETE FROM jobs")
 db.execute("DELETE FROM collector_states")
 # Digests have their turn at the end.
@@ -325,7 +319,8 @@ db.execute("DELETE FROM plugin_projects_commits")
 db.execute("DELETE FROM collected_posts WHERE source = 'digest'")
 db.execute("DELETE FROM posts WHERE kind = 'digest'")
 db.execute("UPDATE plugin_projects_projects SET hidden = 0")
-db.execute("UPDATE plugin_projects_projects SET family = 'vsuite', place = 0 WHERE id IN (?, ?)", (app, tool))
+suite = db.execute("INSERT INTO plugin_projects_families (name, slug, place) VALUES ('vSuite', 'vsuite', 1)").lastrowid
+db.execute("UPDATE plugin_projects_projects SET family = ?, place = 0 WHERE id IN (?, ?)", (suite, app, tool))
 clock = json.loads(one("SELECT clock_changes AS c FROM site")["c"])
 now = time.time()
 offset = [m for at, m in clock if at <= now][-1] * 60 if clock else 0
@@ -391,11 +386,11 @@ check("once a day is enough", not rows("SELECT 1 FROM jobs"))
 digests()
 check("and nothing changes without news", one("SELECT COUNT(*) AS n FROM post_revisions")["n"] == n)
 write(app, 6, "Late")
-db.execute("UPDATE plugin_projects_projects SET family = 'vsuite' WHERE id = ?", (ID,))
+db.execute("UPDATE plugin_projects_projects SET family = ? WHERE id = ?", (suite, ID))
 digests()
 check("late commits are added", "- Late" in digest("vsuite")["content"])
 check("a project that joins a family isn't told twice", "Past" not in digest("vsuite")["content"])
-db.execute("UPDATE plugin_projects_projects SET family = '' WHERE id = ?", (ID,))
+db.execute("UPDATE plugin_projects_projects SET family = NULL WHERE id = ?", (ID,))
 visible(False, "tool")
 check("one that turns private leaves at once", "Tool" not in digest("vsuite")["content"] and "App" in digest("vsuite")["content"] and digest("vsuite")["subject_id"] == app, digest("vsuite"))
 pages[FJ] = as_json(repo(**fj))

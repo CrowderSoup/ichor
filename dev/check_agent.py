@@ -237,7 +237,7 @@ check("private at first", p["visibility"] == "private" and p["stack"] == ["iron"
 p = call("upsert_project", slug="pan", status="paused")["project"]
 check("the rest stays", p["name"] == "Pan" and p["status"] == "paused" and p["stack"] == ["iron", "fire"] and p["started_on"] == "2026-01-02" and p["related"] and p["logo"], p)
 check("the other knows", "pan" in [r["slug"] for r in call("get_project", slug="ichor")["project"]["related"]])
-for words, bad in ((("name is required",), {"slug": "pot"}), (("color",), {"slug": "pan", "color": "red"}), (("both",), {"slug": "pan", "forge": "github"}), (("owner/name",), {"slug": "pan", "forge": "github", "repo_name": "pan"}), (("No image",), {"slug": "pan", "logo": 99999}), (("No project",), {"slug": "pan", "related": ["none"]}), (("started_on",), {"slug": "pan", "started_on": "then"}), (("live_url",), {"slug": "pan", "live_url": "x"}), (("slug",), {"slug": "a b", "name": "x"})):
+for words, bad in ((("name is required",), {"slug": "pot"}), (("color",), {"slug": "pan", "color": "red"}), (("both",), {"slug": "pan", "forge": "github"}), (("owner/name",), {"slug": "pan", "forge": "github", "repo_name": "pan"}), (("doesn't exist",), {"slug": "pan", "logo": 99999}), (("No project",), {"slug": "pan", "related": ["none"]}), (("started_on",), {"slug": "pan", "started_on": "then"}), (("live_url",), {"slug": "pan", "live_url": "x"}), (("slug",), {"slug": "a b", "name": "x"})):
     refused("a bad project", "upsert_project", *words, **bad)
 about = call("create_post", kind="note", content="On the pan.", project="pan")
 check("a post about it", about["project"] == {"slug": "pan", "name": "Pan", "visibility": "private"} and [x["id"] for x in call("search_posts", project="pan")["posts"]] == [about["id"]], about)

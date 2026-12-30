@@ -20,7 +20,7 @@ IMPORT = SETTINGS + "import/"
 db.execute("PRAGMA foreign_keys = ON")
 for table in ("jobs", "activities", "collected_posts", "collector_states", "accounts", "posts", "files"):
     db.execute(f"DELETE FROM {table}")
-db.execute("INSERT INTO collector_states (name, last_success_at) VALUES ('forge-digests', '2999-01-01T00:00:00.000+00:00')")
+db.execute("INSERT INTO collector_states (name, last_success_at) VALUES ('projects-digests', '2999-01-01T00:00:00.000+00:00')")
 db.execute("UPDATE site SET site_url = 'https://blog.example', activity_units = 'imperial', sends_webmentions = 1")
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key"}, SAME)[2]["Set-Cookie"].split(";")[0]}
 

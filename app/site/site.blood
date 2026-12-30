@@ -22,6 +22,8 @@ pub struct Ctx {
     previewing: bool = false
     /// The website that a visitor signed in with, or "".
     visitor: str = ""
+    /// The plugins that are on, as a JSON list.
+    plugins: str
     /// Something to put in the log, though the page works.
     problem: str = ""
     /// Where visitors see the code. Only pages for them have it, and the admin shows the real addresses.
@@ -139,7 +141,7 @@ pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingE
     r.heap.set(settings, "clock_changes", dtl.Value.None)
     r.heap.set(settings, "secret", dtl.Value.None)
     let c = Ctx {
-        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret: secret.clone(), now, settings, previewing, problem, staff: is_owner(req)?,
+        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret: secret.clone(), now, settings, plugins: row.text("plugins"), previewing, problem, staff: is_owner(req)?,
         visitor: opened(secret, at.seconds(), "visitor", get_cookie(req, "ichor_visitor")) ?? ""
     }
     c
@@ -151,8 +153,8 @@ pub const THEME_PAGES: [str; 5] = ["projects", "stream", "writing", "now", "abou
 
 pub fn Ctx.is_on(c: Ctx, page: str) -> bool {
     match page {
-        "projects" => c.theme.has("projects/index.html") && c.setting("plugins").contains("\"projects\""),
-        "project" => c.theme.has("projects/detail.html") && c.setting("plugins").contains("\"projects\""),
+        "projects" => c.theme.has("projects/index.html") && c.plugins.contains("\"projects\""),
+        "project" => c.theme.has("projects/detail.html") && c.plugins.contains("\"projects\""),
         "stream" => c.theme.has("blog/stream.html"),
         "writing" => c.theme.has("blog/archive.html"),
         "now" => c.theme.has("core/now.html"),

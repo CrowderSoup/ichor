@@ -21,7 +21,7 @@ db.execute("PRAGMA foreign_keys = ON")
 # Another check may have written posts already. Here they'd only be in the way.
 for table in ("social_responses", "social_posts", "social_authors", "collected_posts", "collector_states", "jobs", "posts", "accounts", "mastodon_apps"):
     db.execute(f"DELETE FROM {table}")
-db.execute("INSERT OR IGNORE INTO collector_states (name, last_success_at) VALUES ('forge-digests', '2999-01-01T00:00:00.000+00:00')")
+db.execute("INSERT OR IGNORE INTO collector_states (name, last_success_at) VALUES ('projects-digests', '2999-01-01T00:00:00.000+00:00')")
 db.execute("UPDATE site SET site_url = 'https://blog.example', show_social_replies = 1, sends_webmentions = 1")
 db.execute("INSERT OR IGNORE INTO tokens (hash, name, scopes, created_at) VALUES (?, 'check', 'create update delete undelete', '2026-01-01T00:00:00.000+00:00')", (hashlib.sha256(b"social-check").hexdigest(),))
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key"}, SAME)[2]["Set-Cookie"].split(";")[0]}
@@ -210,7 +210,7 @@ def fresh(mastodon=True, bluesky=False, started=True):
     sites[HOST], sites["public.api.bsky.app"] = toots, skeets
     for table in ("jobs", "social_waiting", "social_responses", "social_posts", "social_authors", "collected_posts", "posts", "files"):
         db.execute(f"DELETE FROM {table}")
-    db.execute("DELETE FROM collector_states WHERE name <> 'forge-digests'")
+    db.execute("DELETE FROM collector_states WHERE name <> 'projects-digests'")
     if started:
         for name, account in (("mastodon", f"{HOST}/10"), ("bluesky", DID)):
             db.execute("INSERT INTO collector_states (name, cursor) VALUES (?, ?)", (name, json.dumps({"account": account, "since": when(2880)})))

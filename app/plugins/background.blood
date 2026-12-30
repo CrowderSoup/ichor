@@ -98,7 +98,7 @@ priv fn read_host(p: Plugin, hosts: Vec<Host>, url: str) -> script.Answer needs 
         let there = h.label.clone()
         if got.problem.len() > 0 { return script.Answer { status: 0, why: "Couldn't reach $there.", again: true } }
         if got.status == 200 { return script.Answer { status: 200, body: got.body, next: site_html.link_header(got.link, "next") ?? "" } }
-        if got.status == 429 || got.status == 403 && got.headers.get("x-ratelimit-remaining") == .Some("0") { return script.Answer { status: got.status, why: "The rate limit of $there is used up. Try again later.", again: true } }
+        if got.status == 429 || got.status == 403 && got.headers.get("x-ratelimit-remaining") == .Some("0") { return script.Answer { status: got.status, why: "$there's rate limit is used up. Try again later.", again: true } }
         return script.Answer { status: got.status, why: if got.status == 404 { "$there has no such thing, or it is private." } else { "$there answered with status ${got.status}." }, again: got.status >= 500, missing: got.status == 404 || got.status == 410 }
     }
     script.Answer { status: 0, why: "The ${p.label} plugin asked for an address that it may not read, or that isn't set up yet." }
