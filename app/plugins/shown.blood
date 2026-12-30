@@ -5,17 +5,14 @@ namespace ichor
 /// The names that themes know what plugins show by, on pages that aren't the plugin's own.
 const FROM_PLUGINS: [str; 4] = ["goals", "project_cards", "project_totals", "live_commit"]
 
-/// Sets those of `names` that this theme uses, as plugins last said it, and gives the names that there was something for.
-pub fn plugins_shown(mut c: Ctx, names: Vec<str>) -> Vec<str> needs { Db } fails { cf.BindingError } {
+/// Sets those of `names` that this theme uses, as plugins last said it.
+pub fn plugins_shown(mut c: Ctx, names: Vec<str>) needs { Db } fails { cf.BindingError } {
     let wanted: Vec<str> = []
-    let found: Vec<str> = []
     for name in names { if FROM_PLUGINS.to_vec().contains(name) && c.loaded.uses(name) { wanted.push(name.clone()) } }
-    if wanted.len() == 0 { return found }
+    if wanted.len() == 0 { return }
     for row in Db.query("SELECT s.plugin, s.at, s.value FROM plugin_shown s JOIN plugins p ON p.name = s.plugin WHERE $IS_ON AND s.at IN (SELECT value FROM json_each(?)) ORDER BY s.id", [text(text_array(wanted))])? {
         set_from_plugin(mut c, row.text("plugin"), [(row.text("at"), row.text("value"))])?
-        found.push(row.text("at"))
     }
-    found
 }
 
 /// The page that a plugin has at this address, if it is there and the theme has a template for it.

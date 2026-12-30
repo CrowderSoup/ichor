@@ -41,7 +41,6 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "reader" => reader_section(req, at)?,
-        "projects" => projects_section(req, at)?,
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
@@ -119,18 +118,17 @@ pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { set_c
 
 // --- The frame ------------------------------------------------------------------------------
 
-/// (key, label, whether it is below the line). Plugins come after the projects.
-const PLACES: [(str, str, bool); 8] = [
-    ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false), ("projects", "Projects", false),
+/// (key, label, whether it is below the line). Plugins come after the content.
+const PLACES: [(str, str, bool); 7] = [
+    ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false),
     ("numbers", "Numbers", false), ("connections", "Connections", true), ("site", "Site", true),
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 22] = [
+const TABS: [(str, str, str, bool); 21] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
-    ("projects", "Projects", "/admin/projects/", false),
     ("numbers", "Numbers", "/admin/numbers/", false),
     ("connections", "Connections", "/admin/connections/", false), ("connections", "Webmentions", "/admin/connections/webmentions/", true),
     ("connections", "Apps and agents", "/admin/connections/apps/", true),
@@ -146,19 +144,18 @@ priv struct Section {
     /// What it is for.
     pitch: str
     is_on: bool
-    /// Off is off for a plugin. Projects only leave the menu.
-    is_plugin: bool
+    /// What it has for the palette: a label, and where in its pages that is.
+    offers: Vec<(str, str)>
 }
 
-priv fn sections(c: Ctx) -> Vec<Section> needs { Db } fails { cf.BindingError } {
-    let h = dtl.Heap.new()
-    let chosen = from_json(mut h, c.setting("admin_sections"))
-    // A choice made by hand wins over use.
-    let shows = if h.get(chosen, "projects") is .Some(v) { h.truthy(v) } else { Db.query("SELECT EXISTS (SELECT 1 FROM projects) AS used", [])?[0].int("used") == 1 }
-    let pitch: str = "Give each thing you make its own page, with a logo, a status and the posts you write about it. Code projects can also show their commits and releases."
-    let out: Vec<Section> = [Section { key: "projects", label: "Projects", pitch, is_on: shows, is_plugin: false }]
+priv fn sections() -> Vec<Section> needs { Db } fails { cf.BindingError } {
+    let out: Vec<Section> = []
     let on = plugins_on()?
-    for p in own_plugins() { out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), is_plugin: true }) }
+    for p in own_plugins() {
+        let offers: Vec<(str, str)> = []
+        for x in list_in(p.about(), "offers") { offers.push((text_in(x, "label"), "${plugin_home(p.name)}${text_in(x, "to")}/")) }
+        out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), offers })
+    }
     out
 }
 
@@ -187,7 +184,7 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
 
 /// Shows a screen that is part of a tab, by that tab's address.
 pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let on = sections(c)?
+    let on = sections()?
     let place: str = ""
     let tabs_of = all_tabs()
     for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
@@ -195,13 +192,13 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
     let places: Vec<dtl.Value> = []
     // What the palette offers before anyone types.
     let offers: Vec<str> = [link_to("New post", "/admin/posts/new/", "write")]
-    if on[0].is_on { offers.push(link_to("Add a project", "/admin/projects/from-repo/", "write")) }
+    for s in on { if s.is_on { for x in s.offers { offers.push(link_to(x.0, x.1, "write")) } } }
     offers.push(link_to("New page", "/admin/pages/new/", "write"))
     offers.push(link_to("Upload a file", "/admin/files/", "write"))
     let every: Vec<(str, str, bool)> = []
     for p in PLACES {
         every.push((p.0.clone(), p.1.clone(), p.2))
-        if p.0 == "projects" { for s in on { if s.is_plugin { every.push((s.key.clone(), s.label.clone(), false)) } } }
+        if p.0 == "content" { for s in on { every.push((s.key.clone(), s.label.clone(), false)) } }
     }
     for p in every {
         let hidden = false
@@ -291,7 +288,7 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
     let c = open_admin(req)?
     if req.method == "POST" {
         let form = form_of(req)
-        for s in sections(c)? {
+        for s in sections()? {
             if s.key != field(form, "section") { continue }
             let on = field(form, "on") == "1"
             if s.is_plugin { turn_plugin(s.key, on)? } else { let _ = Db.run("UPDATE site SET admin_sections = json_set(admin_sections, '$$.' || ?, json(?))", [text(s.key), text(if on { "true" } else { "false" })])? }
@@ -300,7 +297,7 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
         }
         return not_found(mut c)?
     }
-    let on = sections(c)?
+    let on = sections()?
     let out: Vec<dtl.Value> = []
     for x in on {
         let s = c.r.heap.dict()

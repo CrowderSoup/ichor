@@ -91,13 +91,7 @@ pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
         set_list(mut c, "release_radar", move found)
     }
     c.set_empty(["goals"])
-    let shown = plugins_shown(mut c, ["goals", "project_cards", "project_totals"])?
-    if !shown.contains("project_cards") && !shown.contains("project_totals") && (c.loaded.uses("project_cards") || c.loaded.uses("project_totals")) {
-        let cards = public_cards(mut c)?
-        let totals = totals_of(mut c.r.heap, cards, c.today())
-        c.r.set("project_totals", totals)
-        set_cards(mut c, "project_cards", cards)
-    }
+    plugins_shown(mut c, ["goals", "project_cards", "project_totals"])?
     if c.loaded.uses("on_foot") && visible.contains("activity") {
         let month = on_foot(mut c)?
         c.r.set("on_foot", month)
@@ -349,11 +343,7 @@ pub fn theme_page(mut c: Ctx, name: str) -> cf.Response needs { Files, Db } fail
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
     page_context(mut c, it, if name == "now" { "Now" } else { "About" }, "/$name/")
     c.set_empty(["start_here", "project_cards", "goals"])
-    let shown = plugins_shown(mut c, if name == "now" { ["goals"] } else { ["project_cards"] })?
-    if name == "about" && shown.len() == 0 && c.loaded.uses("project_cards") {
-        let cards = public_cards(mut c)?
-        set_cards(mut c, "project_cards", cards)
-    }
+    plugins_shown(mut c, if name == "now" { ["goals"] } else { ["project_cards"] })?
     if c.loaded.uses("start_here") { start_here(mut c)? }
     finish(mut c, template, 200)?
 }
@@ -400,7 +390,7 @@ pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Binding
     }
     if project.len() > 0 {
         // The same answer for a private project as for one that doesn't exist.
-        let rows = Db.query("SELECT id, name, name AS __str__, slug, details ->> 'color' AS color FROM subjects WHERE slug = ? AND is_public = 1", [text(project)])?
+        let rows = Db.query("SELECT id, name, name AS __str__, slug, details ->> 'color' AS color FROM subjects su WHERE slug = ? AND $NAMED", [text(project)])?
         if rows.len() == 0 { return not_found(mut c)? }
         let it = from_row(mut c.r.heap, rows[0])
         c.r.set("selected_project", it)
@@ -445,7 +435,7 @@ pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Binding
     }
     set_list(mut c, "tags", move tags)
     let projects: Vec<dtl.Value> = []
-    for row in Db.query("SELECT su.id, su.name, su.slug, COUNT(*) AS n FROM $POSTS WHERE $base AND su.is_public = 1 GROUP BY su.id ORDER BY n DESC, su.name", [])? {
+    for row in Db.query("SELECT su.id, su.name, su.slug, COUNT(*) AS n FROM $POSTS WHERE $base AND $NAMED GROUP BY su.id ORDER BY n DESC, su.name", [])? {
         let d = c.r.heap.dict()
         // Templates compare it with selected_project, and only the same dict is equal.
         let it = if row.int("id") == selected_id { selected } else { from_row(mut c.r.heap, row) }
@@ -561,7 +551,7 @@ pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError }
     // A kind that is hidden is only for who has the link.
     let kinds = listing(visible_kinds(c), [])
     for row in Db.query("SELECT p.slug FROM $POSTS WHERE ${kinds.0} AND p.source <> 'rss'", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
-    if c.is_on("project") { for row in Db.query("SELECT path FROM subjects WHERE is_public = 1 AND path <> '' ORDER BY id", [])? { urls.push("${c.origin}${row.text("path")}") } }
+    if c.is_on("project") { for row in Db.query("SELECT path FROM subjects su WHERE $NAMED AND path <> '' ORDER BY id", [])? { urls.push("${c.origin}${row.text("path")}") } }
     urls.sort()
     let out: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
     let last: str = ""

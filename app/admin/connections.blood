@@ -102,7 +102,7 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
         let on = (cf.Vars.get(x.3) ?? "").len() > 0 && (x.2 == "github" || forgejo_url().len() > 0)
         let needed: str = if x.2 == "forgejo" { "FORGEJO_URL and ${x.3}" } else { x.3.clone() }
         out.push(Feeding {
-            icon: x.0.clone(), name: x.1.clone(), on, what: "Commits, releases, digests", who: "$repos repo${if repos == 1 { "" } else { "s" }}", url: PROJECT_HOME, action: "Projects"
+            icon: x.0.clone(), name: x.1.clone(), on, what: "Commits, releases, digests", who: "$repos repo${if repos == 1 { "" } else { "s" }}", url: "/admin/projects/", action: "Projects"
             setup: "Set $needed on the Worker, then add a webhook for $hook with the same secret.", last_what: "last push", states: ["${x.2}-webhook"]
         })
     }

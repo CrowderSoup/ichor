@@ -1,0 +1,27 @@
+namespace ichor
+
+/// A field with a box or a circle for each choice, to go over: `tag`, `choice_label` and `data.value`.
+pub fn choices_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, kind: str, choices: Vec<(str, str)>) {
+    let picked = all_of(f.values, name)
+    let options: Vec<dtl.Value> = []
+    for i in 0..choices.len() {
+        let x = choices[i].clone()
+        let o = c.r.heap.dict()
+        let tag = c.r.heap.safe("<input type=\"$kind\" name=\"$name\" value=\"${dtl.escape(x.0)}\"${if picked.contains(x.0) { " checked" } else { "" }} id=\"id_${name}_$i\">")
+        c.r.heap.set(o, "tag", tag)
+        set_text(mut c.r.heap, o, "choice_label", x.1.clone())
+        let data = c.r.heap.dict()
+        set_text(mut c.r.heap, data, "value", x.0.clone())
+        c.r.heap.set(o, "data", data)
+        options.push(o)
+    }
+    show_field(mut c, form, f, name, label, "")
+    if c.r.heap.get(form, name) is .Some(d) {
+        let list = c.r.heap.list(move options)
+        c.r.heap.set(d, "__iter__", list)
+    }
+}
+
+pub fn forgejo_url() -> str needs { cf.Vars } { cf.Vars.get("FORGEJO_URL") ?? "" }
+
+pub fn hidden_repos(mut c: Ctx) { set_list(mut c, "hidden_repos", []) }

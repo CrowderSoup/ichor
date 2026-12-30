@@ -4,7 +4,6 @@
   "name": "projects",
   "label": "Projects",
   "about": "What you make, with a page for each project. Commits and releases come from GitHub and Forgejo.",
-  "draft": true,
   "reads": [
     "posts"
   ],
@@ -14,6 +13,12 @@
     "live_commit"
   ],
   "today": true,
+  "offers": [
+    {
+      "label": "Add a project",
+      "to": "from-repo"
+    }
+  ],
   "asks": [
     "find_logo",
     "from_repo"

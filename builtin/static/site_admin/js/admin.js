@@ -89,7 +89,7 @@
   const broken = () => pushToast({ level: "error", text: "That didn't go through. Check your connection and try again." });
   // What can't be taken back asks first. This listens before everything else that sends forms.
   document.addEventListener("submit", (event) => {
-    const { confirm: first } = event.target.dataset;
+    const first = event.submitter?.dataset.confirm ?? event.target.dataset.confirm;
     if (!first || confirm(first)) return;
     event.preventDefault();
     event.stopImmediatePropagation();

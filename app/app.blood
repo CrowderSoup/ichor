@@ -55,7 +55,7 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         "/_ichor/work" => { if posted { return work(req)? } }
         "/_ichor/visit" => { if posted { return note_visit(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
-        "/collect/forge" => { if posted { return if plugins_on()?.contains("projects") { plugin_hook(req, "projects", "")? } else { forge_hook(req)? } } }
+        "/collect/forge" => { if posted { return plugin_hook(req, "projects", "")? } }
         "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
         "/webmention" => { if posted { return receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return submit_webmention(req)? } }
@@ -149,7 +149,7 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
 
     let c = open_site(req)?
-    c.mirror = forge_mirror()
+    c.mirror = forge_mirror(c)
     // Whoever makes one writes the letters, and a browser sends their bytes.
     let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(cf.url_decode(path, false))])?
     let theme_has = false
@@ -172,14 +172,12 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
         "/writing/" => { if c.is_on("writing") { return writing(mut c)? } }
         "/now/" => { if c.is_on("now") { return theme_page(mut c, "now")? } }
         "/about/" => { if c.is_on("about") { return theme_page(mut c, "about")? } }
-        "/projects/" => { if c.is_on("projects") { return projects(mut c)? } }
         "/stream/" => { if c.is_on("stream") { return stream(mut c)? } }
         _ => {}
     }
     if path == "/stream/" || path == "/stream" && !c.is_on("stream") { return c.redirect_keeping(c.posts_index(), ["kind", "tag"]) }
     for name in THEME_PAGES { if path == "/$name" && c.is_on(name) { return moved(302, "$path/${c.query}") } }
     if c.is_on("project") {
-        if one_part(path, "/projects/", "/") is .Some(slug) { return project(mut c, slug)? }
         if one_part(path, "/projects/", "").is_some() { return moved(302, "$path/${c.query}") }
     }
     if one_part(path, "/page/", "/") is .Some(slug) { return page(mut c, slug)? }

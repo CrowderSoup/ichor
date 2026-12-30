@@ -433,6 +433,17 @@ priv fn fields_json(sent: Vec<(str, str)>, mut problems: Vec<(str, str)>) -> str
     o.done()
 }
 
+const MAX_LOGO: u64 = 1048576
+
+/// The kind of logo some bytes are, by what is in them, or "". An SVG is text with its element near the start.
+pub fn logo_extension(b: Vec<u8>) -> str {
+    let kind = image_extension(b)
+    if kind == "png" || kind == "webp" || kind == "jpg" { return kind }
+    if b.len() == 0 || kind.len() > 0 || find_bytes(b, "\0", 0).is_some() { return "" }
+    let start: str = lossy_text(b[0..std.num.min(b.len(), 4096)].to_vec()).trim()
+    if start.starts_with("<") && start.contains("<svg") && !start.lower().contains("<html") { "svg" } else { "" }
+}
+
 /// Pictures that came with a form, checked and kept, by the name of their field.
 priv fn kept_pictures(sent: Form, mut problems: Vec<(str, str)>) -> Vec<(str, i64)> needs { Db, Files } fails { cf.BindingError } {
     let out: Vec<(str, i64)> = []

@@ -5,6 +5,7 @@ INSERT INTO projects (id, name, slug, family, status, is_public, description, st
   (3, 'Kettle', 'kettle', 'hardware', 'maintained', 1, 'A kettle that *knows* things.' || char(10) || char(10) || 'It boils & beeps.', '["c","pcb","solder"]', '', 1, 0, 2, 'github', 'avery/kettle', 'https://github.com/avery/kettle'),
   (4, 'Attic', 'attic', '', 'retired', 1, '', '[]', '#336699', NULL, 0, 1, '', '', ''),
   (5, 'Notebook', 'notebook', 'indieweb', 'paused', 1, 'Notes.', '["go"]', '#aa3355', NULL, 0, 3, '', '', '');
+INSERT INTO subjects (id, plugin, row_id, name, slug, path, is_public, place) SELECT id, 'projects', id, name, slug, '/projects/' || slug || '/', is_public, sort_order FROM projects WHERE id NOT IN (SELECT id FROM subjects);
 INSERT INTO related_projects (project_id, other_id) VALUES (1, 5), (5, 1), (1, 2), (2, 1), (1, 3), (3, 1);
 INSERT INTO commits (id, project_id, sha, subject, authored_at, url) VALUES
   (1, 1, '0000000000000000000000000000000000000001', 'Merge branch ''dev'' 1', '2026-12-22T06:30:00.000+00:00', 'https://git.example.com/c/1'),

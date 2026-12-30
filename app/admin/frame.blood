@@ -5,19 +5,19 @@ priv fn admin_icon(name: str) -> str { ichor.builtin.admin_template("icons/$name
 
 /// What is around a screen that is part of a tab, by that tab's address.
 pub fn frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs { Db } fails { cf.BindingError } {
-    let on = sections(c)?
+    let on = sections()?
     let tabs_of = all_tabs()
     let place: str = ""
     for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
     // What the palette offers before anyone types.
     let offers: Vec<str> = [link_to("New post", "/admin/posts/new/", "write")]
-    if on[0].is_on { offers.push(link_to("Add a project", "/admin/projects/from-repo/", "write")) }
+    for s in on { if s.is_on { for x in s.offers { offers.push(link_to(x.0, x.1, "write")) } } }
     offers.push(link_to("New page", "/admin/pages/new/", "write"))
     offers.push(link_to("Upload a file", "/admin/files/", "write"))
     let every: Vec<(str, str, bool)> = []
     for p in PLACES {
         every.push((p.0.clone(), p.1.clone(), p.2))
-        if p.0 == "projects" { for s in on { if s.is_plugin { every.push((s.key.clone(), s.label.clone(), false)) } } }
+        if p.0 == "content" { for s in on { every.push((s.key.clone(), s.label.clone(), false)) } }
     }
     let places: Vec<desk.Place> = []
     let tabs: Vec<desk.Tab> = []

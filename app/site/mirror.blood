@@ -1,0 +1,34 @@
+/// Where visitors are sent for code that is on a server of the owner's own.
+namespace ichor
+
+/// Two servers that have the same repos: where the work is done, and where everyone else is sent. Both without
+/// the scheme, and both "" when there is no mirror.
+pub struct Mirror {
+    from: str = ""
+    to: str = ""
+}
+
+/// For someone who works on their own Forgejo and shows its mirrors, as on GitHub. The projects plugin asks for both addresses, and the
+/// Worker's variables win from what is set there. Posts have these addresses in them, so this holds when that plugin is off too.
+pub fn forge_mirror(c: Ctx) -> Mirror needs { cf.Vars } {
+    let set = std.json.Value.parse(c.setting("mirrored")) catch { _ => NOTHING }
+    let at = { variable: str, name: str => site_html.split_url(match cf.Vars.get(variable) ?? "" { "" => text_in(set, name), v => v }).netloc.clone() }
+    let (from, to) = (at("FORGEJO_URL", "forgejo"), at("FORGEJO_MIRROR_URL", "mirror"))
+    if from.len() == 0 || to.len() == 0 || from == to { return Mirror {} }
+    Mirror { from, to }
+}
+
+/// A page for visitors, with every address on the Forgejo turned into the mirror's. What is stored keeps the
+/// real one, so nothing looks edited, and leaving the setting out brings it all back.
+pub fn Mirror.shown(m: Mirror, body: str) -> str { if m.from.len() == 0 { body.clone() } else { body.replace("${m.from}/", "${m.to}/") } }
+
+pub fn Mirror.on_github(m: Mirror) -> bool { m.to == "github.com" }
+
+test "visitors are sent to the mirror" {
+    let m = Mirror { from: "git.example.com", to: "github.com" }
+    assert m.shown("<a href=\"https://git.example.com/me/tool/commit/1\">git.example.com/me/tool</a> on git.example.com") == "<a href=\"https://github.com/me/tool/commit/1\">github.com/me/tool</a> on git.example.com"
+    assert m.on_github()
+    let none = Mirror {}
+    assert none.shown("https://git.example.com/me") == "https://git.example.com/me"
+    assert !none.on_github()
+}

@@ -1,5 +1,4 @@
-/// Work that takes many steps, or may have to wait: what a webhook said, a repo's whole history, the
-/// weekly digests. Each step is small, because a Worker may only do so much at once, and safe to
+/// Work that takes many steps, or may have to wait: what a plugin has to do, posts for other networks, activities. Each step is small, because a Worker may only do so much at once, and safe to
 /// do again.
 namespace ichor
 
@@ -10,6 +9,13 @@ pub enum Step {
     Done
     More { progress: str }
     Stuck { trouble: Trouble }
+}
+
+/// Why there is no answer. `again` when asking later may help, `missing` when there is no such thing.
+pub struct Trouble {
+    why: str
+    again: bool = false
+    missing: bool = false
 }
 
 /// Puts a job in line. One with the same key starts over.
@@ -23,7 +29,6 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
         ready_plugins()?
         note_settings()?
         plugins_when_due()?
-        digests_when_due()?
         social_when_due()?
         strava_when_due()?
     }
@@ -32,24 +37,17 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
     let kind = job.text("kind")
     // The social collectors note how each of their parts went by themselves.
     let own = kind == "social" || kind == "social-look"
-    let state: str = if kind == "forge-event" { "${job.text("key").split(":")[0]}-webhook" } else if own { job.text("key") } else if kind == "plugin" { state_of_job(job.text("key")) } else { kind.clone() }
+    let state: str = if own { job.text("key") } else if kind == "plugin" { state_of_job(job.text("key")) } else { kind.clone() }
     if job.int("tries") > MOST_JOB_TRIES {
         went_wrong(state, "It stopped halfway every time, so it was given up.")?
         let _ = Db.run("DELETE FROM jobs WHERE id = ?", [id])?
         return true
     }
     let step = match kind {
-        "forge-event" => forge_event(job.text("data"))?,
-        "forge-history" => history_step(job)?,
         "plugin" => plugin_step(job)?,
         "social" => social_step(job)?,
         "social-look" => count_older(job)?,
         "strava" => strava_step(job)?,
-        "forge-digests" => {
-            let clock = site_clock()?
-            let _ = write_digests(clock.0, last_finished_week(clock.0, clock.1))?
-            Step.Done
-        }
         _ => Step.Done,
     }
     match step {
@@ -62,8 +60,8 @@ priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fail
             if kind != "social-look" { went_wrong(state, trouble.why)? }
             let tries = job.int("tries")
             if trouble.again && tries < MOST_JOB_TRIES {
-                // A minute, then four times as long each time; a history can wait longer.
-                let wait: i64 = if kind == "forge-history" { 10 } else if kind == "plugin" { plugin_job(state).1 } else { 1 }
+                // A minute, then four times as long each time. A plugin can say that it takes longer.
+                let wait: i64 = if kind == "plugin" { plugin_job(state).1 } else { 1 }
                 let times: i64 = if wait > 1 { 2 } else { 4 }
                 for _ in 1..tries { wait *= times }
                 let _ = Db.run("UPDATE jobs SET next_try_at = ${in_minutes(wait)} WHERE id = ?", [id])?

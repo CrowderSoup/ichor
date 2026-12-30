@@ -6,6 +6,13 @@ const CHANGEABLE: [str; 6] = ["content", "name", "category", "location", "photo"
 /// Those that hold several values, which can come and go one by one. A post always has the others.
 const LISTS: [str; 2] = ["category", "photo"]
 
+/// The id of what a post is about, by its slug.
+priv fn project_id(slug: str) -> i64 needs { Db } fails { cf.BindingError, Refused } {
+    let id = subject_id(slug)?
+    if id == 0 { fail Refused { message: "No project with slug ${quoted(slug)}. Use list_projects to find it." } }
+    id
+}
+
 /// A post as other tools' results name it, before `iso` and the links.
 const TOOL_POST: str = """
     SELECT p.id, p.slug, p.title, p.kind, p.source, p.source_id, p.source_url, p.published_on, p.went_live_at, p.content, p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of,

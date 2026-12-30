@@ -25,7 +25,7 @@ async function show({ site }) {
   for (const card of cards) pages[card.url] = { title: card.project.name, text: card.project.summary, has: await pageOf(card, projects, facts, site) };
 
   const newest = [...facts.last.values()].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : b.id - a.id))[0];
-  return { project_cards: cards, project_totals: list.project_totals, live_commit: newest ? { ...commitOf(newest), project: projects.get(newest.project) } : null, pages };
+  return { project_cards: cards, project_totals: list.project_totals, live_commit: newest ? { ...commitOf(newest), project: projects.get(newest.project) } : null, pages, subjects: Object.fromEntries(projects) };
 }
 
 function byPlace(a, b) {

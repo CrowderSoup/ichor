@@ -88,6 +88,8 @@ pub layer Within_plugin(p: Plugin, clock: dtl.Heap): script.Ask needs { Db } {
 }
 
 const MOST_SHOWN: u64 = 500000
+/// What the details of a subject start with, among all that a plugin shows. They are kept with the subject.
+const ABOUT: str = "#"
 
 /// Asks one of a plugin's functions, with JSON. What it returns, or why there is nothing.
 pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, str> needs { Db } {
@@ -112,6 +114,7 @@ pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<V
     try {
         let names = p.shows.clone()
         if p.pages.len() > 0 { names.push("pages") }
+        if p.subjects.is_some() { names.push("subjects") }
         only_these(shown, "What `show` returns", names)?
         if unsafe_part(shown) is .Some(why) { fail wrong(why) }
         let written: Map<str, str> = Map.new()
@@ -130,6 +133,8 @@ pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<V
                 out.push((at, as_shown(page, mut written)?))
             }
         }
+        // What themes get to know of the subject of a post, by its row.
+        if member(shown, "subjects") is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push(("$ABOUT${keys.get(i)}", as_shown(values.get(i), mut written)?)) } }
     } catch { BadAsk { why } => return .Err(why) }
     for x in out { if x.1.len() > MOST_SHOWN { return .Err("`show` returned too much for ${x.0}.") } }
     .Ok(out)
@@ -170,7 +175,7 @@ priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { B
 /// What a plugin shows by a name, as one JSON object. Without its pages.
 pub fn names_shown(all: Vec<(str, str)>) -> str {
     let o = Obj.new()
-    for x in all { if !x.0.starts_with("/") { o.raw(x.0, x.1) } }
+    for x in all { if !x.0.starts_with("/") && !x.0.starts_with(ABOUT) { o.raw(x.0, x.1) } }
     o.done()
 }
 
@@ -255,7 +260,12 @@ priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs
     for row in Db.query("SELECT at, print FROM plugin_shown WHERE plugin = ?", [text(name)])? { old.insert(row.text("at"), row.text("print")) }
     let out: Vec<cf.Statement> = []
     let all: Vec<str> = []
+    let details = Obj.new()
     for x in shown {
+        if x.0.starts_with(ABOUT) {
+            details.raw(dtl.sub(x.0, ABOUT.len(), x.0.len()), x.1)
+            continue
+        }
         all.push(x.0.clone())
         let print = sha256_hex(std.bytes.of_str(x.1))
         if (old.lookup(x.0) ?? "") == print { continue }
@@ -265,6 +275,7 @@ priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs
         })
     }
     for at in old.keys() { if !all.contains(at) { out.push(cf.Statement { sql: "DELETE FROM plugin_shown WHERE plugin = ? AND at = ?", params: [text(name), text(at)] }) } }
-    if out.len() > 0 { Db.batch(out)? }
+    out.push(cf.Statement { sql: "UPDATE subjects SET details = j.value FROM json_each(?) j WHERE plugin = ? AND row_id = CAST(j.key AS INTEGER) AND is_public = 1 AND details <> j.value", params: [text(details.done()), text(name)] })
+    Db.batch(out)?
     Db.query("SELECT 1 FROM plugins p WHERE p.name = ? AND $PUBLIC = ?", [text(name), text(public)])?.len() > 0
 }

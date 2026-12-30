@@ -93,33 +93,6 @@ pub fn elevation_text(meters: f64, units: str) -> str {
     "${grouped(v.0, 0)} ${v.1}"
 }
 
-/// Commit subjects that say nothing to a reader: merges, fixups, dependency updates.
-pub fn is_noise(subject: str) -> bool {
-    let s: str = subject.lower()
-    if s.len() == 0 || s == "\n" { return true }
-    if s.starts_with("merge ") {
-        let rest = dtl.sub(s, 6, s.len())
-        for what in ["pull request", "branches", "branch", "tag", "commit", "remote-tracking branch"] {
-            if rest.starts_with(what) && !word_at(rest, what.len()) { return true }
-        }
-        // merge main into feature
-        let words = rest.split(" ")
-        if words.len() >= 3 && is_word(words[0]) && words[1] == "into" && words[2].len() > 0 { return true }
-    }
-    for what in ["fixup!", "squash!", "amend!"] { if s.starts_with(what) { return true } }
-    if s.starts_with("wip") && s.trim_bytes({ b => b == '.' || b == '!' || b == '\n' }) == "wip" { return true }
-    for kind in ["chore", "build", "fix"] {
-        for what in ["(deps)", "(deps-dev)"] {
-            for end in [":", "!:"] { if s.starts_with("$kind$what$end") { return true } }
-        }
-    }
-    // bump x from 1 to 2, perhaps after "chore(x): "
-    let from: u64 = 0
-    if (try s.find(": bump ")).ok() is .Some(at) { if is_prefix(dtl.sub(s, 0, at)) { from = at + 2 } }
-    let words = dtl.sub(s, from, s.len()).split(" ")
-    words.len() >= 6 && words[0] == "bump" && is_word(words[1]) && words[2] == "from" && is_word(words[3]) && words[4] == "to" && words[5].len() > 0
-}
-
 priv fn is_word(s: str) -> bool { s.len() > 0 && !s.contains("\t") && !s.contains("\n") }
 
 priv fn word_byte(b: u8) -> bool { b == '_' || b >= 128 || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }

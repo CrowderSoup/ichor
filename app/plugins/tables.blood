@@ -722,7 +722,7 @@ pub fn Plugin.keep_subjects(p: Plugin) -> Vec<cf.Statement> {
         cf.Statement {
             sql: """
                 INSERT INTO subjects (plugin, row_id, name, slug, path, is_public, place, details)
-                SELECT ?1, id, "${s.name}", "${s.slug}", ?2 || "${s.slug}" || ?3, "${s.public}", $place, json_object('id', id, 'name', "${s.name}", 'slug', "${s.slug}") FROM $from WHERE true
+                SELECT ?1, id, "${s.name}", "${s.slug}", ?2 || "${s.slug}" || ?3, "${s.public}", $place, json_object('id', id, 'name', "${s.name}", '__str__', "${s.name}", 'slug', "${s.slug}", 'get_absolute_url', ?2 || "${s.slug}" || ?3) FROM $from WHERE true
                 ON CONFLICT (plugin, row_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, path = excluded.path, is_public = excluded.is_public, place = excluded.place
                 WHERE (subjects.name, subjects.slug, subjects.path, subjects.is_public, subjects.place) IS NOT (excluded.name, excluded.slug, excluded.path, excluded.is_public, excluded.place)
                 """

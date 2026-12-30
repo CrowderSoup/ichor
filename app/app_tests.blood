@@ -85,12 +85,6 @@ test "numbers round as Python rounds them" {
     assert elevation_text(500.0, "imperial") == "1,640 ft"
 }
 
-test "noise among commits" {
-    for s in ["", "Merge pull request #1 from x", "Merge branch 'a'", "merge main into feature", "fixup! x", "WIP", "wip...", "Bump a from 1 to 2",
-        "chore(x)!: bump a from 1 to 2 in /b", "chore(deps): x", "build(deps-dev)!: y"] { assert is_noise(s) }
-    for s in ["Merge the two lists", "Merge branching logic", "Wipe the cache", "Bump the version", "feat: bump it", "fix(dep): x", "a b: bump a from 1 to 2"] { assert !is_noise(s) }
-}
-
 test "activity types as words" {
     assert type_label("TrailRun", 1) == "trail run"
     assert type_label("TrailRun", 2) == "trail runs"
