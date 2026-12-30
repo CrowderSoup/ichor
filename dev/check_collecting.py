@@ -40,12 +40,21 @@ def deliver(payload, event="push", forge="github", secret=None, kind="applicatio
     return http_(HOOK, body, {**headers, "Content-Type": kind})[:2]
 
 
+db.execute("CREATE TABLE zz (at TEXT, name TEXT, why TEXT)")
+for w in ("INSERT", "UPDATE"): db.execute(f"CREATE TRIGGER zz_{w} AFTER {w} ON collector_states WHEN NEW.last_error <> '' BEGIN INSERT INTO zz VALUES (strftime('%H:%M:%f','now'), NEW.name, NEW.last_error); END")
+_check = check
+def check(what, ok, *more):
+    if not ok:
+        print("STATE", one("SELECT strftime('%H:%M:%f','now') AS n")["n"], rows("SELECT key,tries,next_try_at FROM jobs"), rows("SELECT * FROM zz")[-6:], flush=True)
+    _check(what, ok, *more)
+
+
 def settle():
     """Wait until every job that is due is done."""
     for _ in range(80):
         # In one question, because a job can go from being worked on to being due in between.
         now, soon = "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'", "tries > 0 AND next_try_at"
-        if not one(f"SELECT 1 FROM jobs WHERE next_try_at <= {now}) OR ({soon} < {now}, '+5 minutes') AND next_try_at > {now}, '+4 minutes', '+30 seconds'))"):
+        if not one(f"SELECT 1 FROM jobs WHERE next_try_at <= {now}) OR ({soon} < {now}, '+6 minutes') AND next_try_at > {now}, '+4 minutes', '+30 seconds'))"):
             return
         time.sleep(0.15)
     check("the jobs get done", False, rows("SELECT kind, key, progress, tries, next_try_at FROM jobs"))

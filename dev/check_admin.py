@@ -195,6 +195,8 @@ check("a film doesn't say where it was made", http_("/media/" + walk["key"])[1].
 press(f"/admin/files/{walk['id']}/delete/")
 lost = http_("/media/" + walk["key"], headers={"Sec-Fetch-Dest": "image"})
 check("a lost picture has something in its place", lost[0] == 404 and "has been lost" in lost[1] and lost[2]["Content-Type"] == "image/svg+xml", lost)
+lost = http_("/media/uploads/image/2025/11/gone.png")
+check("whoever asks for one with the name of a picture", lost[0] == 404 and "has been lost" in lost[1] and lost[2]["Cache-Control"] == "no-store", lost)
 check("and only for pictures", "<svg" not in http_("/media/" + walk["key"])[1])
 check("a file", "A dot</textarea>" in body and "Nothing on the site shows it." in body and 'value="/admin/files/?show=unused"' in body, body[5000:])
 where, said = press(f"/admin/files/{image}/", alt_text="A red dot", caption="It's red", next="/admin/files/?show=unused")

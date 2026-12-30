@@ -138,7 +138,7 @@ export class Visits extends WorkerEntrypoint {
 }
 
 // What a page shows where a picture isn't there anymore. Browsers show a picture that comes with a 404,
-// and everything else that asks still hears that there is none.
+// and everyone else hears from the status that there is none.
 async function lostPicture(request, env, ctx) {
 	const picture = await app.fetch(new Request(new URL("/static/lost-picture.svg", request.url)), env, ctx);
 	return new Response(picture.body, { status: 404, headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } });
@@ -157,7 +157,9 @@ async function answer(request, env, ctx) {
 	const response = await app.fetch(request, db.env, ctx);
 	if (response.status < 400) ctx.waitUntil(db.learn());
 	if (db.changed()) purge(ctx);
-	if (response.status === 404 && path.startsWith("/media/") && request.headers.get("sec-fetch-dest") === "image") return lostPicture(request, env, ctx);
+	// With a picture's name it doesn't matter who asks: Cloudflare would keep what a crawler got, and give it to browsers.
+	const isPicture = /\.(png|jpe?g|gif|webp|avif)$/i.test(path) || request.headers.get("sec-fetch-dest") === "image";
+	if (response.status === 404 && path.startsWith("/media/") && isPicture) return lostPicture(request, env, ctx);
 	const uncounted = response.headers.has("x-ichor-uncounted");
 	if (!front && !uncounted && isCounted(request, path, response.status)) ctx.waitUntil(visited(visitOf(request, path, response.status), env, ctx));
 	// Plugins may show something else after a change.

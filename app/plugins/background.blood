@@ -209,7 +209,7 @@ priv fn Plugin.keeps(p: Plugin, clock: dtl.Heap, v: std.json.Value) -> Option<Tr
     match p.write_found(clock, std.json.Value.parse(changes.done()) catch { _ => std.json.Value.Null })? {
         .Refused { why } => return .Some(Trouble { why }),
         // The next try looks again.
-        .Stale => return .Some(Trouble { why: "Something else changed this at the same time.", again: true }),
+        .Stale => return .Some(Trouble { why: "Something else changed this at the same time.", again: true, collided: true }),
         .Done { .. } => {}
     }
     if member(v, "later") is .Some(jobs) {
