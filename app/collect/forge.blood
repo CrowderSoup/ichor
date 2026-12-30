@@ -43,6 +43,36 @@ pub fn forgejo_url() -> str needs { cf.Vars } {
     if s.ends_with("/") { dtl.sub(s, 0, s.len() - 1) } else { s }
 }
 
+/// Two servers that have the same repos: where the work is done, and where everyone else is sent. Both without
+/// the scheme, and both "" when there is no mirror.
+pub struct Mirror {
+    from: str = ""
+    to: str = ""
+}
+
+/// FORGEJO_MIRROR_URL, for someone who works on their own Forgejo and shows its mirrors, as on GitHub.
+pub fn forge_mirror() -> Mirror needs { cf.Vars } {
+    let from = site_html.split_url(forgejo_url()).netloc.clone()
+    let to = site_html.split_url(cf.Vars.get("FORGEJO_MIRROR_URL") ?? "").netloc.clone()
+    if from.len() == 0 || to.len() == 0 || from == to { return Mirror {} }
+    Mirror { from, to }
+}
+
+/// A page for visitors, with every address on the Forgejo turned into the mirror's. What is stored keeps the
+/// real one, so nothing looks edited, and leaving the setting out brings it all back.
+pub fn Mirror.shown(m: Mirror, body: str) -> str { if m.from.len() == 0 { body.clone() } else { body.replace("${m.from}/", "${m.to}/") } }
+
+pub fn Mirror.on_github(m: Mirror) -> bool { m.to == "github.com" }
+
+test "visitors are sent to the mirror" {
+    let m = Mirror { from: "git.example.com", to: "github.com" }
+    assert m.shown("<a href=\"https://git.example.com/me/tool/commit/1\">git.example.com/me/tool</a> on git.example.com") == "<a href=\"https://github.com/me/tool/commit/1\">github.com/me/tool</a> on git.example.com"
+    assert m.on_github()
+    let none = Mirror {}
+    assert none.shown("https://git.example.com/me") == "https://git.example.com/me"
+    assert !none.on_github()
+}
+
 pub struct Forge {
     label: str
     base: str

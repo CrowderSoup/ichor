@@ -5,7 +5,7 @@ pub fn html(status: u16, body: str) -> cf.Response { cf.Response.html(status, bo
 
 /// Renders a page, and marks it when it is a theme preview.
 pub fn finish(mut c: Ctx, name: str, status: u16) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let body = c.render(name)?
+    let body = c.mirror.shown(c.render(name)?)
     if !c.previewing {
         let plain = html(status, body)
         plain.log = c.problem.clone()
@@ -236,7 +236,7 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs 
         if !c.staff && given != .Some("${rows[0].int("id")}") { return not_found(mut c)? }
     }
     c.prepare("blog/post.html")?
-    let it = post_of(mut c, rows[0], Parts {})
+    let it = post_of(mut c, rows[0], Parts { on_github: c.mirror.on_github() })
     let kind = text_at(c.r.heap, it, "kind")
     let is_one_of = kind == "like" || kind == "reply" || kind == "repost" || kind == "rsvp" || kind == "bookmark"
     if is_one_of {
@@ -500,7 +500,7 @@ pub fn feed(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
         out.push("<item>${element("title", text_at(c.r.heap, p, "title"))}<link>$url</link>${element("description", dtl.truncate_with(plain(body), 500, "…"))}<content:encoded>${dtl.escape_xml(body)}</content:encoded><pubDate>${rfc_date(c, p)}</pubDate><guid>$url</guid>$source</item>")
     }
     out.push("</channel></rss>")
-    let res = cf.Response.text(200, out)
+    let res = cf.Response.text(200, c.mirror.shown(out))
     res.headers.set("content-type", "application/rss+xml; charset=utf-8")
     res
 }

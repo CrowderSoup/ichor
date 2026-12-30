@@ -28,6 +28,7 @@ These are read when the Worker is built and deployed.
 | `ICHOR_PRETEND` | For checks only: a local server that stands in for every other site and dummy values for keys. `npm run dev:pretend` sets it. Deploy stops while it is set. | Optional. Never set on a live site. | empty | `ICHOR_PRETEND=http://127.0.0.1:8799` |
 | `TURNSTILE_SITE_KEY` | Public key for the Cloudflare Turnstile comment challenge. Comments need this, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY`. | Optional. | empty | `TURNSTILE_SITE_KEY=0x4AAAAAAAexample` |
 | `FORGEJO_URL` | Address of a Forgejo server for projects and starting projects from repos. | Optional. | empty | `FORGEJO_URL=https://git.example.com` |
+| `FORGEJO_MIRROR_URL` | Where visitors see your code, when your Forgejo mirrors its repos under the same owner and names. Pages and the feed then link there; the admin and your apps keep the Forgejo's addresses. Mirrors carry commits and tags but not a release's files. Needs `FORGEJO_URL`. | Optional. | empty | `FORGEJO_MIRROR_URL=https://github.com` |
 | `BLUESKY_HANDLE` | How Bluesky was connected before; now it is under **Connections** in the admin. A handle that is set here is connected once, by itself. | No longer needed. | empty | |
 | `MCP_RATE_LIMIT` | MCP tool calls allowed per token per minute. | Optional. | `60` | `MCP_RATE_LIMIT=120` |
 | `STRAVA_CLIENT_ID` | Client ID of your Strava API app. Needs `STRAVA_CLIENT_SECRET`. | Optional. | empty | `STRAVA_CLIENT_ID=123456` |
@@ -88,7 +89,7 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 | --- | --- | --- | --- |
 | `DB` | D1 database, `<ICHOR_NAME>` | `ICHOR_D1_ID` | All data: posts, pages, settings, tokens, visits, logs. Required. |
 | `FILES` | R2 bucket, `<ICHOR_NAME>-files` | `ICHOR_NAME` | Uploads under `media/`; theme files and bundles under `themes/`. Required. |
-| `TURNSTILE_SITE_KEY`, `FORGEJO_URL`, `BLUESKY_HANDLE`, `MCP_RATE_LIMIT`, `STRAVA_CLIENT_ID` | Text | Same names in `deploy.env` | Read by the app for those features. |
+| `TURNSTILE_SITE_KEY`, `FORGEJO_URL`, `FORGEJO_MIRROR_URL`, `BLUESKY_HANDLE`, `MCP_RATE_LIMIT`, `STRAVA_CLIENT_ID` | Text | Same names in `deploy.env` | Read by the app for those features. |
 | `PRETEND` | Text | `ICHOR_PRETEND`, checks only | Sends every outbound request to a local test server. |
 | Names in `ICHOR_SECRETS` | Secret | `secrets.json` at deploy | The eight secrets above. |
 
