@@ -14,7 +14,7 @@ pub fn page_writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db
         was_due = rows[0].text("published_on")
         f.values = [("title", rows[0].text("title")), ("slug", rows[0].text("slug")), ("content", rows[0].text("content")), ("published_on", c.for_input(was_due)), ("is_gallery", if rows[0].int("is_gallery") == 1 { "on" } else { "" })]
     }
-    if req.method != "POST" { return .Some(show_page_writer(req, mut c, id, f)?) }
+    if req.method != "POST" { return .Some(show_page_writer(req, c, id, f)?) }
 
     let sent = read_form(req)
     if id > 0 && wants_json(req) && field(sent.fields, "version").len() > 0 {
@@ -38,7 +38,7 @@ pub fn page_writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db
         if why.len() > 0 { f.bad("slug", why) }
     }
     let more_photos = sent_photos(sent, mut f)
-    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_page_writer(req, mut c, id, f)? }) }
+    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_page_writer(req, c, id, f)? }) }
 
     let is_new = id == 0
     let gallery = int(if f.of("is_gallery").len() > 0 { 1 } else { 0 })
@@ -85,21 +85,7 @@ priv fn free_page_slug(title: str, id: i64) -> str needs { Db } fails { cf.Bindi
     untaken(base, taken)
 }
 
-priv fn show_page_writer(req: cf.Request, mut c: Ctx, id: i64, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let form = c.r.heap.dict()
-    show_problems(mut c, form, f)
-    show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))
-    show_field(mut c, form, f, "content", "Content", text_area("content", f.of("content"), " rows=\"8\""))
-    show_field(mut c, form, f, "slug", "Slug", input("text", "slug", f.of("slug"), " maxlength=\"255\""))
-    show_field(mut c, form, f, "published_on", "Publish time", input("datetime-local", "published_on", f.of("published_on"), " required"))
-    show_field(mut c, form, f, "is_gallery", "Is gallery", checkbox("is_gallery", f.of("is_gallery").len() > 0, ""))
-    c.r.set("form", form)
-    c.set_none(["page"])
-    for row in Db.query("SELECT id, title, slug FROM pages WHERE id = ?", [int(id)])? {
-        let page = from_row(mut c.r.heap, row)
-        c.r.set("page", page)
-    }
-    c.set_text("back_url", back_url(req, c, "/admin/pages/"))
+priv fn show_page_writer(req: cf.Request, c: Ctx, id: i64, f: Filled) -> cf.Response needs { Db } fails { cf.BindingError } {
     let data = Obj.new()
     data.text("version", if id > 0 { page_version(id)? } else { "" })
     data.raw("photos", photos_json("page", id)?)
@@ -109,7 +95,11 @@ priv fn show_page_writer(req: cf.Request, mut c: Ctx, id: i64, f: Filled) -> cf.
     // A page that isn't there yet is "new" to the script too: it starts in the title.
     data.text("status", if id > 0 { "page" } else { "new" })
     data.bool("slugFollows", id == 0)
-    let all = from_json(mut c.r.heap, data.done())
-    c.r.set("data", all)
-    show(req, mut c, "site_admin/write/page.html", "/admin/pages/")?
+    let title: str = "New page"
+    let p = desk.PageWriter { writing: desk.Writing { back: back_url(req, c, "/admin/pages/"), values: f.values.clone(), problems: f.lines(), data: data.done() } }
+    for row in Db.query("SELECT title, slug FROM pages WHERE id = ?", [int(id)])? {
+        title = row.text("title")
+        p.slug = row.text("slug")
+    }
+    admin_page(req, desk.page_writer_page(writer_frame(req, c, title, "/admin/pages/")?, p))
 }

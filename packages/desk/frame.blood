@@ -27,6 +27,8 @@ pub struct Files {
     pub manifest: str
     pub apple: str
     pub scripts: Vec<str>
+    /// Scripts that are in the head, and run once the page is there.
+    pub deferred: Vec<str> = []
 }
 
 pub struct Frame {
@@ -128,6 +130,7 @@ pub fn Frame.head(f: Frame, mut v: web.View<web.Empty>) {
     tag(mut v, "meta", [("name", "apple-mobile-web-app-title"), ("content", "Ichor")])
     tag(mut v, "meta", [("name", "theme-color"), ("content", "#f6f2ea")])
     put(mut v, "title", "", "${f.title} · ${f.site}")
+    for x in its.deferred { tag(mut v, "script", [("src", x.clone()), ("defer", "")]) }
 }
 
 /// The tabs of a place, or the way back to it.

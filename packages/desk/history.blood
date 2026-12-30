@@ -1,0 +1,101 @@
+/// The earlier versions of a post, and what each change did.
+namespace desk
+
+pub struct Change {
+    pub id: i64
+    pub who: str
+    pub what: str
+    pub when: str
+}
+
+/// A field that a change gave another value.
+pub struct FieldChange {
+    pub label: str
+    pub old: str
+    pub new: str
+}
+
+pub struct Difference {
+    pub fields: Vec<FieldChange>
+    /// The text in parts: ("same" | "gone" | "new" | "cut", text)
+    pub text: Vec<(str, str)>
+}
+
+pub struct History {
+    pub post: str
+    /// Where the post is edited.
+    pub edit: str
+    pub changes: Vec<Change>
+    /// Which of them is shown.
+    pub picked: i64
+    /// What that one did, or none for the first.
+    pub did: Option<Difference>
+}
+
+pub fn history_page(f: Frame, p: History) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn History.draw(p: History, mut v: web.View<web.Empty>) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", "History")
+            put(mut v, "p", "", p.post)
+        }
+        link(mut v, p.edit, "wb-btn wb-ghost wb-sm", "Back to writing")
+    }
+    if p.changes.len() == 0 {
+        v.section(class: "wb-card wb-nothing") { v =>
+            put(mut v, "h2", "", "No changes yet.")
+            put(mut v, "p", "wb-muted", "This was written before history was kept.")
+        }
+        return
+    }
+    v.div(class: "wb-two") { v =>
+        v.section(class: "wb-card", label: "What changed") { v =>
+            if p.did is .Some(d) {
+                v.div(class: "wb-top") { v =>
+                    put(mut v, "h2", "", "This change")
+                    form(mut v, "${p.edit}history/${p.picked}/", "") { v => send(mut v, "wb-btn wb-sm", "Go back to before this") }
+                }
+                d.draw(mut v)
+            } else {
+                put(mut v, "h2", "", "Where it started")
+                put(mut v, "p", "wb-muted", "There's nothing before this.")
+            }
+        }
+        v.section(class: "wb-card wb-list-links", label: "Changes") { v =>
+            for c in p.changes {
+                v.link("?change=${c.id}") { v =>
+                    if c.id == p.picked { v.attr("aria-current", "true") }
+                    put(mut v, "b", "", c.who)
+                    v.text(" ${c.what}")
+                    put(mut v, "span", "wb-mono", c.when)
+                }
+            }
+        }
+    }
+}
+
+priv fn Difference.draw(d: Difference, mut v: web.View<web.Empty>) {
+    for x in d.fields {
+        v.p(class: "wb-changed") { v =>
+            put(mut v, "b", "", x.label)
+            v.text(" ")
+            put(mut v, "del", "", x.old)
+            v.text(" ")
+            put(mut v, "ins", "", x.new)
+        }
+    }
+    if d.text.len() > 0 {
+        v.div(class: "wb-diff") { v =>
+            for x in d.text {
+                match x.0 {
+                    "gone" => put(mut v, "del", "", x.1),
+                    "new" => put(mut v, "ins", "", x.1),
+                    "cut" => v.span(class: "wb-cut", title: "Unchanged text left out") { v => v.text("…") },
+                    _ => v.text(x.1),
+                }
+            }
+        }
+    }
+    if d.text.len() == 0 && d.fields.len() == 0 { put(mut v, "p", "wb-muted", "Nothing you'd see on the page.") }
+}

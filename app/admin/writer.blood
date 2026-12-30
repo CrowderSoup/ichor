@@ -294,7 +294,7 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Fil
     if req.method != "POST" {
         let f = filled_from(c, d)
         if is_new { start_with(c, mut f)? }
-        return .Some(show_writer(req, mut c, d, f)?)
+        return .Some(show_writer(req, c, d, f)?)
     }
 
     let sent = read_form(req)
@@ -354,7 +354,7 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Fil
             }
         }
     }
-    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_writer(req, mut c, d, f)? }) }
+    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_writer(req, c, d, f)? }) }
 
     let old_title = d.text("title")
     let kind = f.of("kind")
@@ -476,77 +476,38 @@ priv fn show_problems(mut c: Ctx, form: dtl.Value, f: Filled) {
     c.r.heap.set(form, "errors", errors)
 }
 
-const MORE_KINDS: str = "[\"Respond\",[[\"reply\",\"Reply\"],[\"like\",\"Like\"],[\"repost\",\"Repost\"],[\"rsvp\",\"RSVP\"]]],[\"Places & events\",[[\"checkin\",\"Check-in\"],[\"activity\",\"Activity\"],[\"event\",\"Event\"]]],[\"Save\",[[\"bookmark\",\"Bookmark\"]]]"
+/// Every problem, those of a field together.
+pub fn Filled.lines(f: Filled) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for p in f.problems {
+        if seen.contains(p.0) { continue }
+        seen.push(p.0.clone())
+        for x in f.errors(p.0) { out.push(x.clone()) }
+    }
+    out
+}
 
-priv fn show_writer(req: cf.Request, mut c: Ctx, d: Draft, f: Filled) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let form = c.r.heap.dict()
-    let kind = f.of("kind")
-    show_problems(mut c, form, f)
-    show_field(mut c, form, f, "title", "Title", text_area("title", f.of("title"), " rows=\"1\" maxlength=\"512\""))
-    show_field(mut c, form, f, "content", "Content", text_area("content", f.of("content"), " rows=\"8\""))
-    show_field(mut c, form, f, "slug", "Slug", input("text", "slug", f.of("slug"), " maxlength=\"255\""))
-    show_field(mut c, form, f, "kind", "Kind", "")
-    for x in LINKS { show_field(mut c, form, f, x.1, x.1, input("url", x.1, f.of(x.1), " placeholder=\"https://\"")) }
-    for name in ["published_on", "event_start", "event_end"] { show_field(mut c, form, f, name, name, input("datetime-local", name, f.of(name), "")) }
-    show_field(mut c, form, f, "event_location", "Location", input("text", "event_location", f.of("event_location"), ""))
-    show_field(mut c, form, f, "event_url", "Event URL", input("url", "event_url", f.of("event_url"), ""))
-    show_field(mut c, form, f, "rsvp_value", "RSVP", select("rsvp_value", f.of("rsvp_value"), [("", "---"), ("yes", "Yes"), ("no", "No"), ("maybe", "Maybe"), ("interested", "Interested")]))
-    show_field(mut c, form, f, "checkin_name", "Place name", input("text", "checkin_name", f.of("checkin_name"), ""))
-    for name in ["checkin_latitude", "checkin_longitude"] { show_field(mut c, form, f, name, name, input("number", name, f.of(name), " step=\"any\"")) }
-    show_field(mut c, form, f, "activity_type", "Activity type", input("text", "activity_type", f.of("activity_type"), " list=\"activity-type-list\" placeholder=\"Hike\""))
-    show_field(mut c, form, f, "tags_text", "Tags", input("text", "tags_text", f.of("tags_text"), " class=\"tag-input__field\" placeholder=\"Add tags\" autocomplete=\"off\" spellcheck=\"false\""))
+/// What is around the writer, with the scripts that it needs.
+priv fn writer_frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs { Db } fails { cf.BindingError } {
+    let f = frame(req, c, title, tab)?
+    for x in ["js/text.js", "js/editor.js"] { f.files.scripts.push(ichor.builtin.asset(x)) }
+    f
+}
 
-    let projects = Db.query("SELECT id, name, is_public FROM subjects ORDER BY place, name", [])?
-    let choices: Vec<(str, str)> = [("", "No project")]
+priv fn show_writer(req: cf.Request, c: Ctx, d: Draft, f: Filled) -> cf.Response needs { Db } fails { cf.BindingError, dtl.Error } {
+    let status: str = if d.id == 0 { "new" } else { d.status() }
+    let subjects: Vec<(str, str)> = []
     let known = Obj.new()
-    for p in projects {
+    for p in Db.query("SELECT id, name, is_public FROM subjects ORDER BY place, name", [])? {
+        if subjects.len() == 0 { subjects.push(("", "No project")) }
         let public = p.int("is_public") == 1
-        choices.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))
+        subjects.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))
         let o = Obj.new()
         o.text("name", p.text("name"))
         o.bool("public", public)
         known.raw("${p.int("id")}", o.done())
     }
-    if projects.len() > 0 { show_field(mut c, form, f, "project", "Project", select("project", f.of("project"), choices)) }
-    let primary = from_json(mut c.r.heap, "[[\"note\",\"Note\"],[\"article\",\"Article\"],[\"photo\",\"Photo\"]]")
-    c.r.heap.set(form, "primary_kind_choices", primary)
-    // Sites without projects see nothing about them.
-    let more = from_json(mut c.r.heap, "[$MORE_KINDS${if projects.len() > 0 || kind == "release" || kind == "digest" { ",[\"Projects\",[[\"release\",\"Release\"],[\"digest\",\"Digest\"]]]" } else { "" }}]")
-    c.r.heap.set(form, "more_kind_groups", more)
-    c.r.set("form", form)
-
-    let status: str = if d.id == 0 { "new" } else { d.status() }
-    let went_live = false
-    c.set_none(["post", "gpx", "last_change"])
-    c.r.set("versions", dtl.Value.Int(0))
-    if d.id > 0 {
-        let post = admin_posts(mut c, "WHERE p.id = ?", [int(d.id)])?
-        c.r.set("post", post[0])
-        went_live = !Db.query("SELECT went_live_at FROM posts WHERE id = ?", [int(d.id)])?[0].is_null("went_live_at")
-        for row in Db.query("SELECT '/media/' || f.key AS url, f.key AS name FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx' LIMIT 1", [int(d.id)])? {
-            let gpx = from_row(mut c.r.heap, row)
-            let parts = row.text("name").split("/")
-            set_text(mut c.r.heap, gpx, "name", parts[parts.len() - 1].clone())
-            c.r.set("gpx", gpx)
-        }
-        let changes = Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 1", [int(d.id)])?
-        if changes.len() > 0 {
-            let last = entry_of(mut c, changes[0])
-            c.r.set("last_change", last)
-            c.r.set("versions", dtl.Value.Int(Db.query("SELECT COUNT(*) AS n FROM post_revisions WHERE post_id = ?", [int(d.id)])?[0].int("n")))
-        }
-    }
-    let posted = req.method == "POST"
-    let trim = !posted || f.of("gpx_trim") == "1"
-    c.r.set("gpx_trim_enabled", dtl.Value.Bool(trim))
-    c.set_text("gpx_trim_distance", if posted { f.of("gpx_trim_distance") } else { "500" })
-    c.r.set("gpx_blur_enabled", dtl.Value.Bool(f.of("gpx_blur") == "1"))
-    c.r.set("gpx_remove_timestamps", dtl.Value.Bool(f.of("gpx_remove_timestamps") == "1"))
-    let preview = preview_link(c, d)
-    c.set_text("status", status.clone())
-    c.set_text("back_url", back_url(req, c, "/admin/posts/"))
-    c.set_text("preview_url", preview.clone())
-
     let places = Obj.new()
     for k in KINDS {
         let shown = placement(c, k.0)
@@ -555,6 +516,13 @@ priv fn show_writer(req: cf.Request, mut c: Ctx, d: Draft, f: Filled) -> cf.Resp
         o.text("label", placement_label(shown))
         places.raw(k.0, o.done())
     }
+    let went_live = false
+    let is_collected = false
+    for row in Db.query("SELECT went_live_at IS NOT NULL AS went_live, source_id <> '' AS is_collected FROM posts WHERE id = ?", [int(d.id)])? {
+        went_live = row.int("went_live") == 1
+        is_collected = row.int("is_collected") == 1
+    }
+    let preview = preview_link(c, d)
     let data = Obj.new()
     data.text("version", if d.id > 0 { post_version(d.id)? } else { "" })
     data.raw("photos", photos_json("post", d.id)?)
@@ -570,7 +538,32 @@ priv fn show_writer(req: cf.Request, mut c: Ctx, d: Draft, f: Filled) -> cf.Resp
     data.text("commitsUrl", "/admin/write/commits/")
     data.text("linkUrl", "/admin/write/link/")
     data.text("placesUrl", "/admin/posts/nearby-places/")
-    let all = from_json(mut c.r.heap, data.done())
-    c.r.set("data", all)
-    show(req, mut c, "site_admin/write/post.html", "/admin/posts/")?
+
+    let posted = req.method == "POST"
+    let title: str = "Write"
+    let p = desk.PostWriter {
+        writing: desk.Writing { back: back_url(req, c, "/admin/posts/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, status, subjects, preview
+        trims: !posted || f.of("gpx_trim") == "1", trim_distance: if posted { f.of("gpx_trim_distance") } else { "500" }, blurs: f.of("gpx_blur") == "1", drops_times: f.of("gpx_remove_timestamps") == "1"
+    }
+    for x in own_posts("WHERE p.id = ?", [int(d.id)])? {
+        title = x.title.clone()
+        p.edit = x.edit_url()
+        p.url = x.url()
+        p.goes_out = c.when(x.published, "M j, g:i A")?
+        if is_collected {
+            p.from = x.source_label.clone()
+            p.from_url = x.source_url.clone()
+        }
+    }
+    for row in Db.query("SELECT f.key FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx' LIMIT 1", [int(d.id)])? {
+        let parts = row.text("key").split("/")
+        p.track = .Some(desk.Track { url: "/media/${row.text("key")}", name: parts[parts.len() - 1].clone() })
+    }
+    for row in Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 1", [int(d.id)])? {
+        p.changes = Db.query("SELECT COUNT(*) AS n FROM post_revisions WHERE post_id = ?", [int(d.id)])?[0].int("n")
+        p.last_change = "${changed_by(row)}, ${c.since(row.text("at"))}"
+    }
+    let around = writer_frame(req, c, title, "/admin/posts/")?
+    around.files.deferred.push(ichor.builtin.asset("tag_input.js"))
+    admin_page(req, desk.post_writer_page(around, p))
 }

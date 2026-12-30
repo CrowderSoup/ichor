@@ -111,7 +111,7 @@ export const atSelection = StateField.define({
 const WORDS = /[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu;
 const countWords = (text) => (text.replace(/\]\([^)\s]*(\s"[^"]*")?\)|<[^>\n]+>|^```.*$/gm, " ").match(WORDS) || []).length;
 
-/** The page's own bar (_tools.html), which also says how long the text is and which pictures aren't described */
+/** The page's own bar (packages/desk/writer.blood), which also says how long the text is and which pictures aren't described */
 export const bar = (element, toggleSource) =>
   ViewPlugin.fromClass(
     class {
