@@ -7,3 +7,5 @@ export*/
 __pycache__/
 deploy.env
 secrets.json
+packages/psychoscript/
+packages/.psychoscript-*/

@@ -1,0 +1,5 @@
+/// script: runs a connector, which is JavaScript, with nothing but what it is given.
+Package {
+    name: "script"
+    deps: [Dep { name: "psychoscript" }]
+}

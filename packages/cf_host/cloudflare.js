@@ -174,6 +174,8 @@ function imports(slot) {
 				return typeof v === "string" ? hold(v) : -1;
 			},
 			cf_log: (p, n) => console.error(text(p, n)),
+			// Psychoscript asks for the time, in nanoseconds. On a Worker it only moves on when something is asked or answered.
+			__wasi_clock_time_get: (_id, _precision, at) => (new DataView(slot.exports.memory.buffer).setBigUint64(at >>> 0, BigInt(Date.now()) * 1000000n, true), 0),
 			cf_d1: on("prepare", "D1 database", async (db, sp, sn, pp, pn, rows) => {
 				const statement = db.prepare(text(sp, sn)).bind(...decodeValues(view(pp, pn)));
 				if (rows) {

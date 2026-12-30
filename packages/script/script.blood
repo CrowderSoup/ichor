@@ -1,0 +1,39 @@
+/// Runs a connector's JavaScript. All it can reach is `get`, which the caller answers.
+namespace script
+
+/// What `get` asks. The answer's JSON as text, or what went wrong.
+pub service Ask { fn get(url: str) -> Result<str, Refused>; }
+
+pub struct Refused {
+    pub why: str
+    /// It no longer exists, which a connector may catch.
+    pub missing: bool = false
+}
+
+pub layer Reach: ps.Host needs { Ask } {
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
+        if name != "get" || args.len() == 0 { return ps.Return.Fail { failure: ps.failure("NotFound", name) } }
+        match Ask.get(ps.Value.text(args[0]) ?? "") {
+            .Ok(s) => ps.Return.Value { value: ps.str(s) },
+            .Err(r) => ps.Return.Fail { failure: ps.failure(if r.missing { "Missing" } else { "Refused" }, r.why) },
+        }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { ps.Verdict.Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { ps.Derived.Allow }
+    fn resolve(ns: str, _path: Vec<str>) -> ps.Resolved { ps.Resolved.Missing { failure: ps.failure("NotFound", ns) } }
+    fn module(name: str) -> ps.ModuleSource { ps.ModuleSource.Missing { failure: ps.failure("ModuleNotFound", name) } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { ps.FetchResponse.Unhandled }
+}
+
+/// The text a script returns, or why it didn't.
+pub fn run(name: str, code: str) -> Result<str, str> needs { Ask, std.sys.Clock } {
+    let spec = ps.run_spec_default()
+    spec.globals = [ps.Global.HostFn { name: "get" }]
+    spec.limits.max_steps = .Some(20000000)
+    spec.limits.max_heap_bytes = .Some(33554432)
+    let out = provide { Reach, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs } { ps.run_pure(spec, ps.Script { name: name.clone(), code: code.clone() }) }
+    match out.result {
+        .Done { value } => .Ok(ps.Value.text(value) ?? ""),
+        .Failed { error } => .Err("${error.kind}: ${error.message} (line ${error.line})"),
+    }
+}

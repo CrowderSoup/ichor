@@ -1,0 +1,23 @@
+namespace script
+
+priv layer Pretend: Ask {
+    fn get(url: str) -> Result<str, Refused> { if url.contains("gone") { .Err(Refused { why: "It is gone", missing: true }) } else { .Ok("{\"n\": 41}") } }
+}
+
+priv fn said(code: str) -> str needs { Ask, std.sys.Clock } { match run("t.js", code) { .Ok(s) => s, .Err(e) => "ERR $e" } }
+
+test "a script asks, and answers" {
+    provide { Pretend, std.sys.Clock.Live } { assert said("return JSON.stringify(JSON.parse(await get('https://a.example/')).n + 1)") == "42" }
+}
+
+test "what is gone can be caught" {
+    provide { Pretend, std.sys.Clock.Live } { assert said("try { await get('gone') } catch (e) { return 'caught ' + e.message }") == "caught It is gone" }
+}
+
+test "an endless one is stopped" {
+    provide { Pretend, std.sys.Clock.Live } { assert said("while (true) {}").starts_with("ERR ") }
+}
+
+test "nothing else is there" {
+    provide { Pretend, std.sys.Clock.Live } { assert said("try { require('fs'); return 'in' } catch { return typeof fetch + typeof process }") == "undefinedundefined" }
+}

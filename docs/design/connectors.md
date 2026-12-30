@@ -229,7 +229,14 @@ It worked if a new connector is one folder, `check_social.py` passes without cha
 - **Feeds of others.** Those are for the reader. They don't become your posts.
 - **Posting to other networks.** Ichor only reads there, and `get` keeps it so.
 
+## Found out along the way
+
+- **Psychoscript as a dependency.** Blood only fetches a package from a repository that has its workspace at the root, and Psychoscript's is in
+  `blood/`. So `tools/packages.mjs` gets that folder at one commit, before every build. Its `regex` comes with Blood. If Psychoscript or
+  Blood changes this, it becomes an ordinary dependency.
+- **In Cloudflare's own runtime**, on this machine, the prototype takes about 27 ms for 50 posts. Its 25 kB answer is right, and an endless loop is
+  stopped. It adds 2.9 MB to the module, 1 MB compressed.
+
 ## Still to find out
 
-- How to depend on Psychoscript: its Blood version is new, and takes its own `regex` package from a script.
 - Whether its JavaScript has all that connectors need. The prototype used optional chaining, `for…of`, `encodeURIComponent` and `await`, and all of it worked.
