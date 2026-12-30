@@ -87,6 +87,8 @@
     if (name) fresh.querySelector(`input[name="${name}"]:not([type=hidden])`)?.focus();
   };
   const broken = () => pushToast({ level: "error", text: "That didn't go through. Check your connection and try again." });
+  // An address to copy.
+  document.addEventListener("click", (event) => { if (event.target.matches?.("input[data-select]")) event.target.select(); });
   // What can't be taken back asks first. This listens before everything else that sends forms.
   document.addEventListener("submit", (event) => {
     const first = event.submitter?.dataset.confirm ?? event.target.dataset.confirm;

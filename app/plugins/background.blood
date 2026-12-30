@@ -47,7 +47,7 @@ pub fn Plugin.setting(p: Plugin, s: Setting) -> (str, bool) needs { Db, cf.Vars 
     (if s.secret { reveal(rows[0].text("value")) } else { rows[0].text("value") }, false)
 }
 
-priv fn Plugin.setting_named(p: Plugin, name: str) -> str needs { Db, cf.Vars } fails { cf.BindingError } {
+pub fn Plugin.setting_named(p: Plugin, name: str) -> str needs { Db, cf.Vars } fails { cf.BindingError } {
     for s in p.asks() { if s.name == name { return p.setting(s)?.0 } }
     ""
 }

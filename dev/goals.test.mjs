@@ -40,7 +40,7 @@ function fill(db, d) {
 	// Denver, as the site keeps it, or 5:45 ahead of everyone, or nothing.
 	run("UPDATE site SET activity_units = ?, clock_changes = ?", d.one(["metric", "imperial"]), d.one(["[]", "[[0,345]]", "[[0,-420],[1710061200,-360],[1730620800,-420],[1741510800,-360],[1762070400,-420],[1772960400,-360]]"]));
 	for (const tag of ["hike", "book"]) run("INSERT INTO tags (tag) VALUES (?)", tag);
-	run("INSERT INTO projects (id, name, slug, is_public) VALUES (1, 'Open', 'open', 1), (2, 'Closed', 'closed', 0)");
+	run("INSERT INTO subjects (id, plugin, row_id, name, slug, is_public) VALUES (1, 'projects', 1, 'Open', 'open', 1), (2, 'projects', 2, 'Closed', 'closed', 0)");
 	const count = d.one([0, 5, 60, 700]);
 	for (let id = 1; id <= count; id++) {
 		run("INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, subject_id) VALUES (?, ?, ?, ?, '', ?, ?, ?)", id, d.one(["", `Post ${id} "é" <b>`]), `post-${id}`, d.one(KINDS), d.chance(0.1) ? 1 : 0, d.chance(0.1) ? null : moment(d), d.one([null, null, 1, 2]));
@@ -79,7 +79,7 @@ test("it says what Ichor did of any goals, on any day", async () => {
 
 test("a plugin only sees what everyone does, and only gives what a page can have", async () => {
 	const at = site(empty());
-	at.db.exec(`INSERT INTO projects (id, name, slug, is_public) VALUES (2, 'Closed', 'closed', 0);
+	at.db.exec(`INSERT INTO subjects (id, plugin, row_id, name, slug, is_public) VALUES (2, 'projects', 2, 'Closed', 'closed', 0);
 		INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, subject_id) VALUES (1, 'Seen', 'seen', 'note', 'x', 0, '2026-01-02T03:00:00.000+00:00', NULL), (2, 'Draft', 'draft', 'note', 'x', 0, NULL, NULL),
 			(3, 'Later', 'later', 'note', 'x', 0, '2199-01-01T00:00:00.000+00:00', NULL), (4, 'Gone', 'gone', 'note', 'x', 1, '2026-01-01T00:00:00.000+00:00', NULL), (5, 'Closed 1.0', 'closed-1', 'release', 'x', 0, '2026-01-01T00:00:00.000+00:00', 2)`);
 	assert.deepEqual(await at.run("return posts({ ids: [1, 2, 3, 4, 5] })"), [{ id: 1, title: "Seen", name: "Seen", url: "/blog/post/seen/", kind: "note", at: "2026-01-02T03:00:00.000+00:00", day: "2026-01-02", tags: [] }]);

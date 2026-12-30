@@ -60,11 +60,13 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
 
 pub fn collector_label(name: str) -> str {
     match name {
-        "forge-digests" => "Weekly digests",
-        "forge-history" => "Fetching a repo's history",
         _ => {
             if name.starts_with("plugin-") { return "The ${dtl.sub(name, 7, name.len())} plugin" }
             let parts = name.split("-")
+            if own_plugin(parts[0]) is .Some(p) {
+                let job = member(member(p.about(), "jobs") ?? std.json.Value.Null, dtl.sub(name, parts[0].len() + 1, name.len())) ?? std.json.Value.Null
+                if text_in(job, "label").len() > 0 { return text_in(job, "label") }
+            }
             let source = source_label(parts[0])
             match if parts.len() > 1 { parts[1] } else { "" } {
                 "notifications" => "$source notifications",

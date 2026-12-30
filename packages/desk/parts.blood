@@ -175,3 +175,23 @@ pub fn search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, pl
         v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", placeholder.clone())] { v.attr(x.0, x.1) } }
     }
 }
+
+/// The page's heading, with something at the end of the same line.
+pub fn head_row(mut v: web.View<web.Empty>, title: str, line: str, class: str, aside: (mut web.View<web.Empty>) -> ()) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", title)
+            put(mut v, "p", class, line)
+        }
+        aside(mut v)
+    }
+}
+
+/// The search at the top of a list. `keeps` is what else its address says.
+pub fn head_search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, label: str) {
+    v.el("form", class: "wb-search", role: "search") { v =>
+        v.attr("method", "get")
+        for x in keeps { if x.1.len() > 0 { hidden(mut v, x.0, x.1) } }
+        v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", "Search")] { v.attr(x.0, x.1) } }
+    }
+}

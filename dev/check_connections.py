@@ -9,7 +9,7 @@ import html
 import json
 import re
 
-from checks import BASE, THERE, check, db, done, got, http_, one, pages, until
+from checks import BASE, THERE, check, db, done, got, http_, one, pages, plugins_ready, until
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 HOME = "/admin/connections/"
@@ -48,28 +48,43 @@ def tool(name, token="local-dev-token", **arguments):
 
 
 # --- Who gets in, and a quiet site
+plugins_ready()
 for path in ("", "webmentions/", "apps/", "apps/new/", "agents/", "requests/"):
     check(f"{path} needs the owner", http_(HOME + path)[0] == 302)
 for path in ("nope/", "apps/0/", "apps/999/", "apps/x/", "webmentions/retry/", "agents/1/", "sending/"):
     get(HOME + path, 404)
 body = get(HOME)
-has("the overview", body, "GitHub", "Forgejo", "Webmentions", "Nothing is broken.", "Commits, releases, digests")
+has("the overview", body, "GitHub", "Forgejo", "Webmentions", "Nothing is broken.", "For Projects")
 hasnt("the overview", body, "gh-secret", "fj-secret", "Check now")
 
 # --- Problems
-db.execute(f"INSERT INTO collector_states (name, last_error, last_error_at) VALUES ('github-webhook', '<b>Down</b>', {NOW}))")
-project, private = [r["id"] for r in db.execute("SELECT id FROM projects ORDER BY is_public DESC, id").fetchall()][::len(db.execute("SELECT 1 FROM projects").fetchall()) - 1][:2]
-db.execute("UPDATE projects SET is_public = (id = ?) WHERE id IN (?, ?)", (project, project, private))
-names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM projects")}
-for x in (project, private):
-    db.execute(f"INSERT OR IGNORE INTO hidden_repos VALUES (?, {NOW}))", (x,))
+db.execute(f"INSERT INTO collector_states (name, last_error, last_error_at) VALUES ('projects-github', '<b>Down</b>', {NOW}))")
 raw = http_(HOME, headers=owner)[1]
-has("the overview", raw, "GitHub isn't working" if "GitHub isn't" in raw else "GitHub isn&#x27;t working", "&lt;b&gt;Down&lt;/b&gt;")
+has("the overview", raw, "&lt;b&gt;Down&lt;/b&gt;")
 body = get(HOME)
-has("the overview", body, f"{names[project]}</a>'s repo went private")
-hasnt("the overview", body, f"{names[private]}</a>'s repo went private", "Nothing is broken.")
-db.execute("DELETE FROM collector_states WHERE name = 'github-webhook'")
-db.execute("DELETE FROM hidden_repos")
+has("the overview", body, "GitHub's webhook isn't working")
+hasnt("the overview", body, "Nothing is broken.")
+db.execute("DELETE FROM collector_states WHERE name = 'projects-github'")
+
+# --- What a plugin asks for
+PLUGIN = HOME + "projects/"
+check("its settings need the owner", http_(PLUGIN)[0] == 302)
+get(HOME + "goals/", 404)
+body = get(PLUGIN)
+has("the settings", body, f"{BASE}/hooks/projects/github", "Set on the Worker as GITHUB_WEBHOOK_SECRET.", "Where your Forgejo is mirrored")
+hasnt("the settings", body, "gh-secret", "fj-secret")
+kept = lambda: {r["name"]: r["value"] for r in db.execute("SELECT name, value FROM plugin_settings WHERE plugin = 'projects'")}
+act(PLUGIN, github_token="very secret", github_hook="mine", mirror="https://a.example")
+check("a secret is kept encrypted, and the Worker's own stay", set(kept()) == {"github_token"} and "secret" not in kept()["github_token"], kept())
+settings = one("SELECT settings FROM plugins WHERE name = 'projects'")["settings"]
+check("the plugin gets what isn't secret", "https://github.com" in settings and "secret" not in settings, settings)
+body = get(PLUGIN)
+has("the settings", body, "Kept. Type another to replace it.")
+hasnt("the settings", body, "very secret", kept()["github_token"])
+act(PLUGIN, github_token="")
+check("an empty field keeps it", set(kept()) == {"github_token"}, kept())
+act(PLUGIN, **{"github_token.forget": "yes"})
+check("it can go", not kept(), kept())
 
 # --- Webmentions
 pages["/linked"] = f'<link rel="webmention" href="/hook"><p>x</p>'
@@ -80,7 +95,7 @@ check("nothing goes while sending is off", "Sending is off" in act(HOME + "webme
 check("sending needs an address", "address" in act(HOME + "sending/", 400, on="1")["text"])
 db.execute("UPDATE site SET site_url = ?", (BASE,))
 act(HOME + "sending/", on="1")
-check("sending is on", one("SELECT sends_webmentions AS s FROM site")["s"] == 1 and "data-switch checked" in get(HOME))
+check("sending is on", one("SELECT sends_webmentions AS s FROM site")["s"] == 1 and re.search(r"<input[^>]*data-switch[^>]* checked", get(HOME)))
 for _ in range(2):
     check("sending one by hand", act(HOME + "webmentions/", **send)["text"] == "They got it.")
 check("it is kept once", one("SELECT COUNT(*) AS n, MIN(status) AS s FROM webmentions WHERE target = ?", THERE + "/linked") == {"n": 1, "s": "accepted"})

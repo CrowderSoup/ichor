@@ -1,0 +1,92 @@
+/// A plugin's page under Connections: what it asked to be told, and whether it hears from other servers.
+namespace ichor
+
+pub fn settings_home(p: Plugin) -> str { "$CONNECTIONS${p.name}/" }
+
+/// How a server that a plugin hears from is doing.
+pub struct Heard {
+    pub label: str
+    pub name: str
+    /// Whether there is a secret that it can sign with.
+    pub is_on: bool
+    /// What its state is kept as.
+    pub state: str
+}
+
+pub fn Plugin.heard(p: Plugin) -> Vec<Heard> needs { Db, cf.Vars } fails { cf.BindingError } {
+    let out: Vec<Heard> = []
+    for h in list_in(p.about(), "hooks") {
+        let name = text_in(h, "name")
+        out.push(Heard { label: text_in(h, "label"), is_on: p.setting_named(text_in(h, "secret"))?.len() > 0, state: job_state(p.name, name), name })
+    }
+    out
+}
+
+/// The page of plugin `name`, or its form. None when it asks for nothing.
+pub fn plugin_settings(req: cf.Request, name: str) -> Option<cf.Response> needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let .Some(p) = own_plugin(name) else { return .None }
+    let asks = p.asks()
+    if asks.len() == 0 { return .None }
+    let f = Filled { values: [] }
+    if req.method == "POST" {
+        f.values = form_of(req)
+        let all = p.to_set(asks, mut f)?
+        if f.problems.len() == 0 {
+            if all.len() > 0 { Db.batch(all)? }
+            note_settings()?
+            return .Some(done(req, f.values, settings_home(p), Outcome { text: "Saved." }))
+        }
+        if wants_json(req) { return .Some(cant(req, [], settings_home(p), f.problems[0].1)) }
+    }
+    let c = open_admin(req)?
+    let page = desk.PluginSettings {
+        label: p.label.clone(), about: p.about.clone(), to: settings_home(p), home: if plugins_on()?.contains(p.name) { plugin_home(p.name) } else { "" }, hooks: [], asked: []
+        no_secrets: if can_connect() { "" } else { "Secrets are kept encrypted, and that needs CONNECTION_KEY on the Worker." }
+    }
+    for h in p.heard()? {
+        let rows = Db.query("SELECT last_error, COALESCE(last_success_at, '') AS worked FROM collector_states WHERE name = ?", [text(h.state)])?
+        let line: str = if h.is_on { "Nothing has come in yet." } else { "It has no secret yet, so nothing from it is believed." }
+        let is_broken = false
+        if rows.len() > 0 {
+            is_broken = rows[0].text("last_error").len() > 0
+            if is_broken { line = rows[0].text("last_error") } else if rows[0].text("worked").len() > 0 { line = "Last heard from ${c.since(rows[0].text("worked"))}." }
+        }
+        page.hooks.push(desk.Hook { label: h.label.clone(), url: "${c.origin}/hooks/${p.name}/${h.name}", line, is_on: h.is_on, is_broken })
+    }
+    for s in asks {
+        let (value, is_workers) = p.setting(s)?
+        let shown: str = if s.secret { "" } else if req.method == "POST" && !is_workers { f.of(s.name) } else { value.clone() }
+        let errors: Vec<str> = []
+        for x in f.problems { if x.0 == s.name { errors.push(x.1.clone()) } }
+        page.asked.push(desk.Asked {
+            is_set: value.len() > 0, worker: if is_workers { s.worker.clone() } else { "" }
+            field: desk.Field { name: s.name.clone(), ask: s.ask.clone(), hint: s.hint.clone(), look: if s.secret { .Secret } else if s.kind == "url" { .Url } else { .Text }, value: shown, errors, placeholder: if s.secret && value.len() > 0 { "Kept. Type another to replace it." } else { "" }, most: 2000 }
+        })
+    }
+    .Some(admin_page(req, desk.plugin_settings_page(frame(req, c, p.label, settings_home(p))?, page)))
+}
+
+/// What a form changes. What the Worker says can't be changed here, and a secret that is left empty stays.
+priv fn Plugin.to_set(p: Plugin, asks: Vec<Setting>, mut f: Filled) -> Vec<cf.Statement> needs { Db, cf.Vars } fails { cf.BindingError } {
+    // Both the plugin and its settings are rows, and it has none of its own until it is decided whether it is on.
+    let out: Vec<cf.Statement> = [cf.Statement { sql: "INSERT OR IGNORE INTO plugins (name, version) VALUES (?, '')", params: [text(p.name)] }]
+    for s in asks {
+        if p.setting(s)?.1 { continue }
+        let given: str = f.of(s.name).trim()
+        if given.len() > 2000 { f.bad(s.name, "Use at most 2,000 characters.") }
+        if s.kind == "url" && given.len() > 0 && !site_html.is_web(given) { f.bad(s.name, "Enter an address that starts with https://.") }
+        let forgets = s.secret && f.of("${s.name}.forget").len() > 0
+        if s.secret && given.len() == 0 && !forgets { continue }
+        if given.len() == 0 || forgets {
+            out.push(cf.Statement { sql: "DELETE FROM plugin_settings WHERE plugin = ? AND name = ?", params: [text(p.name), text(s.name)] })
+            continue
+        }
+        let kept: str = if s.secret { conceal(given)? } else { given.clone() }
+        if kept.len() == 0 {
+            f.bad(s.name, "It can't be kept without CONNECTION_KEY on the Worker.")
+            continue
+        }
+        out.push(cf.Statement { sql: "INSERT INTO plugin_settings (plugin, name, value) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value", params: [text(p.name), text(s.name), text(kept)] })
+    }
+    out
+}

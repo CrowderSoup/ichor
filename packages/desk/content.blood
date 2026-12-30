@@ -1,26 +1,6 @@
 /// Lists of posts, pages and files, and the trash.
 namespace desk
 
-/// The page's heading, with something at the end of the same line.
-priv fn head_row(mut v: web.View<web.Empty>, title: str, line: str, class: str, aside: (mut web.View<web.Empty>) -> ()) {
-    v.header(class: "wb-head wb-head-row") { v =>
-        v.div { v =>
-            put(mut v, "h1", "", title)
-            put(mut v, "p", class, line)
-        }
-        aside(mut v)
-    }
-}
-
-/// The search at the top of a list. `keeps` is what else its address says.
-priv fn list_search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, label: str) {
-    v.el("form", class: "wb-search", role: "search") { v =>
-        v.attr("method", "get")
-        for x in keeps { if x.1.len() > 0 { hidden(mut v, x.0, x.1) } }
-        v.el("input", label: label) { v => for x in [("type", "search"), ("name", "q"), ("value", query.clone()), ("placeholder", "Search")] { v.attr(x.0, x.1) } }
-    }
-}
-
 /// What a list says when there is nothing in it.
 priv fn nothing(mut v: web.View<web.Empty>, query: str, otherwise: str) { put(mut v, "h2", "", if query.len() > 0 { "Nothing matches “$query”." } else { otherwise.clone() }) }
 
@@ -69,7 +49,7 @@ pub fn posts_page(f: Frame, p: Posts) -> Vec<u8> { f.page { v => p.draw(mut v) }
 const PICKS: [(str, str); 4] = [("mine", "made by me"), ("collected", "came in on its own"), ("draft", "drafts"), ("scheduled", "scheduled")]
 
 priv fn Posts.draw(p: Posts, mut v: web.View<web.Empty>) {
-    head_row(mut v, "Posts", "Everything on the site, wherever it came from.", "", { v => list_search(mut v, [("status", p.status.clone()), ("kind", p.kind.clone())], p.query, "Search posts") })
+    head_row(mut v, "Posts", "Everything on the site, wherever it came from.", "", { v => head_search(mut v, [("status", p.status.clone()), ("kind", p.kind.clone())], p.query, "Search posts") })
     v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which posts") { v =>
         chip(mut v, "?", p.status.len() == 0 && p.kind.len() == 0, "everything")
         for x in PICKS { chip(mut v, "?status=${x.0}", p.status == x.0, x.1) }
@@ -178,7 +158,7 @@ pub struct Trash {
 pub fn trash_page(f: Frame, p: Trash) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
 priv fn Trash.draw(p: Trash, mut v: web.View<web.Empty>) {
-    head_row(mut v, "Trash", "Off the site, but not gone. Things stay here until you delete them for good.", "", { v => if p.posts.len() > 0 || p.query.len() > 0 { list_search(mut v, [], p.query, "Search the trash") } })
+    head_row(mut v, "Trash", "Off the site, but not gone. Things stay here until you delete them for good.", "", { v => if p.posts.len() > 0 || p.query.len() > 0 { head_search(mut v, [], p.query, "Search the trash") } })
     v.section(class: "wb-card") { v =>
         mark(mut v, "data-list")
         for x in p.posts { x.draw(mut v) }
@@ -237,7 +217,7 @@ pub fn pages_page(f: Frame, p: Pages) -> Vec<u8> { f.page { v => p.draw(mut v) }
 
 priv fn Pages.draw(p: Pages, mut v: web.View<web.Empty>) {
     head_row(mut v, "Pages", "The ones that aren't posts, like About.", "", { v => v.div(class: "wb-bar") { v =>
-        list_search(mut v, [], p.query, "Search pages")
+        head_search(mut v, [], p.query, "Search pages")
         link(mut v, "/admin/pages/new/", "wb-btn", "New page")
     } })
     if p.pages.len() == 0 {
@@ -300,7 +280,7 @@ pub struct Media {
 pub fn media_page(f: Frame, p: Media) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
 priv fn Media.draw(p: Media, mut v: web.View<web.Empty>) {
-    head_row(mut v, "Media", "Every picture and file you've put on the site.", "", { v => list_search(mut v, [("show", p.show.clone()), ("kind", p.kind.clone())], p.query, "Search files") })
+    head_row(mut v, "Media", "Every picture and file you've put on the site.", "", { v => head_search(mut v, [("show", p.show.clone()), ("kind", p.kind.clone())], p.query, "Search files") })
     form(mut v, "/admin/files/upload/", "") { v =>
         v.attr("enctype", "multipart/form-data")
         mark(mut v, "data-upload")

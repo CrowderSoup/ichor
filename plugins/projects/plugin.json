@@ -113,6 +113,7 @@
   "hooks": [
     {
       "name": "forgejo",
+      "label": "Forgejo",
       "event": [
         "x-forgejo-event",
         "x-gitea-event"
@@ -125,6 +126,7 @@
     },
     {
       "name": "github",
+      "label": "GitHub",
       "event": [
         "x-github-event"
       ],

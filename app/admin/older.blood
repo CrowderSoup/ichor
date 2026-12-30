@@ -57,20 +57,15 @@ pub fn forget_older(name: str) needs { Db } fails { cf.BindingError } { let _ = 
 
 priv fn older_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let all: Vec<dtl.Value> = []
+    let all: Vec<desk.Older> = []
     for name in connected_networks()? {
         let its = cursor_of("$name-older")?
-        let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "name", name.clone())
-        set_text(mut c.r.heap, d, "label", if network(name)? is .Some(n) { n.label.clone() } else { source_label(name) })
-        for key in ["stage", "problem"] { set_text(mut c.r.heap, d, key, text_at(its.h, its.d, key)) }
-        c.r.heap.set(d, "count", dtl.Value.Int(number_at(its.h, its.d, "count")))
-        c.r.heap.set(d, "waiting", dtl.Value.Int(count("FROM social_waiting WHERE network = ?", [text(name)])?))
-        if dtl.DateTime.parse(text_at(its.h, its.d, "oldest")) is .Some(at) { c.r.heap.set(d, "oldest", dtl.Value.Date(at)) }
-        all.push(d)
+        all.push(desk.Older {
+            name: name.clone(), label: if network(name)? is .Some(n) { n.label.clone() } else { source_label(name) }, stage: text_at(its.h, its.d, "stage"), problem: text_at(its.h, its.d, "problem"), count: number_at(its.h, its.d, "count")
+            waiting: count("FROM social_waiting WHERE network = ?", [text(name)])?, oldest: if dtl.DateTime.parse(text_at(its.h, its.d, "oldest")) is .Some(at) { dtl.format_date(at, "F j, Y")? } else { "" }
+        })
     }
-    set_list(mut c, "networks", move all)
-    show(req, mut c, "site_admin/connections/older.html", OLDER_PAGE)?
+    admin_page(req, desk.older_page(frame(req, c, "Older posts", OLDER_PAGE)?, all))
 }
 
 priv fn older_act(req: cf.Request, what: str) -> Option<cf.Response> needs { Db, Files, cf.Vars } fails { cf.BindingError } {

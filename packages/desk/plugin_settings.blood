@@ -1,0 +1,97 @@
+/// What a plugin asks its owner for: addresses and secrets of other servers, and what those servers have to be told.
+namespace desk
+
+/// Another server that says when something happens there.
+pub struct Hook {
+    pub label: str
+    /// Where it has to send that.
+    pub url: str
+    pub line: str
+    pub is_on: bool
+    pub is_broken: bool
+}
+
+/// Something it asked for. A secret is never shown, only whether there is one.
+pub struct Asked {
+    pub field: Field
+    pub is_set: bool
+    /// The Worker's own variable that says it, which can't be changed here, or "".
+    pub worker: str
+}
+
+pub struct PluginSettings {
+    pub label: str
+    pub about: str
+    pub to: str
+    /// Its own pages, or "" when it is off.
+    pub home: str
+    pub hooks: Vec<Hook>
+    pub asked: Vec<Asked>
+    /// Why secrets can't be kept here, or "".
+    pub no_secrets: str
+}
+
+pub fn plugin_settings_page(f: Frame, p: PluginSettings) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn PluginSettings.draw(p: PluginSettings, mut v: web.View<web.Empty>) {
+    head_row(mut v, p.label, p.about, "") { v => if p.home.len() > 0 { link(mut v, p.home, "wb-btn", "Open") } }
+    v.div(class: "wb-stack wb-narrow") { v =>
+        if p.home.len() == 0 {
+            v.p(class: "wb-card wb-muted") { v =>
+                v.text("This is off, so nothing comes in. ")
+                link(mut v, "/admin/site/sections/", "wb-link", "Turn it on")
+            }
+        }
+        if p.hooks.len() > 0 {
+            v.section(class: "wb-card") { v =>
+                put(mut v, "h2", "", "Who tells your site")
+                put(mut v, "p", "wb-muted wb-small", "Add a webhook there with this address, the content type application/json, and the same secret as below. Make up a long one.")
+                for x in p.hooks { x.draw(mut v) }
+            }
+        }
+        v.section(class: "wb-card") { v =>
+            put(mut v, "h2", "", "Settings")
+            if p.no_secrets.len() > 0 { put(mut v, "p", "wb-muted wb-small", p.no_secrets) }
+            form(mut v, p.to, "wb-stack") { v =>
+                let can_change = false
+                for x in p.asked {
+                    x.draw(mut v)
+                    if x.worker.len() == 0 { can_change = true }
+                }
+                if can_change { v.div { v => send(mut v, "wb-btn wb-hot", "Save") } }
+            }
+        }
+    }
+}
+
+priv fn Hook.draw(h: Hook, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "h3", "", h.label)
+            let label = "Address for ${h.label}"
+            v.el("input", class: "wb-mono", label: label) { v =>
+                for x in [("type", "text"), ("value", h.url.clone()), ("readonly", ""), ("data-select", "")] { v.attr(x.0, x.1) }
+            }
+            put(mut v, "p", "wb-muted wb-small", h.line)
+        }
+        if h.is_on { v.span(class: if h.is_broken { "wb-dot wb-bad" } else { "wb-dot" }, role: "img", label: if h.is_broken { "Not working" } else { "Working" }) { _v => () } }
+    }
+}
+
+priv fn Asked.draw(a: Asked, mut v: web.View<web.Empty>) {
+    if a.worker.len() > 0 {
+        v.div(class: "wb-field") { v =>
+            put(mut v, "span", "wb-label", a.field.ask)
+            if a.field.value.len() > 0 { put(mut v, "p", "wb-mono", a.field.value) }
+            put(mut v, "small", "wb-muted", "Set on the Worker as ${a.worker}.")
+        }
+        return
+    }
+    a.field.draw(mut v)
+    if a.field.look is .Secret && a.is_set {
+        v.label(class: "wb-check") { v =>
+            v.el("input") { v => for x in [("type", "checkbox"), ("name", "${a.field.name}.forget"), ("value", "yes")] { v.attr(x.0, x.1) } }
+            v.text(" Forget this one")
+        }
+    }
+}

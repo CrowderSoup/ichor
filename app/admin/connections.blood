@@ -44,7 +44,7 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
             if n == 3 && posted { return older_act(req, what)? }
         }
         _ => {
-            let .Some(by) = connector(at[1]) else { return .None }
+            let .Some(by) = connector(at[1]) else { return if n == 2 { plugin_settings(req, at[1])? } else { .None } }
             if n == 2 && !posted { return .Some(connector_page(req, by)?) }
             if n == 3 && posted && what == "connect" && !by.signs_in { return .Some(connect(req, by)?) }
             if n == 3 && posted && what == "disconnect" {
@@ -67,20 +67,13 @@ priv struct Feeding {
     who: str = ""
     url: str = ""
     action: str = ""
-    /// How to turn it on, when that isn't a button.
-    setup: str = ""
     last: str = ""
     last_what: str = ""
     states: Vec<str> = []
 }
 
-priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { cf.BindingError } {
-    let row = Db.query("""
-        SELECT (SELECT COUNT(*) FROM projects WHERE is_public = 1 AND repo_name <> '' AND forge = 'github') AS github,
-          (SELECT COUNT(*) FROM projects WHERE is_public = 1 AND repo_name <> '' AND forge = 'forgejo') AS forgejo,
-          (SELECT MAX(created_at) FROM webmentions WHERE incoming = 1) AS mentioned
-        """, [])?
-    let hook: str = "${origin_of(req.url)}/collect/forge"
+priv fn feeding() -> Vec<Feeding> needs { Db, cf.Vars } fails { cf.BindingError } {
+    let row = Db.query("SELECT MAX(created_at) AS mentioned FROM webmentions WHERE incoming = 1", [])?
     let out: Vec<Feeding> = []
     for name in ichor.builtin.connectors() {
         let .Some(by) = connector(name) else { continue }
@@ -97,14 +90,9 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
         icon: "S", name: "Strava", on: runs.len() > 0, what: "Runs, hikes and rides", who: if runs.len() > 0 { runs[0].text("name") } else { "" }, url: STRAVA_PAGE, last_what: "last activity", states: ["strava"]
         last: if runs.len() == 0 { "" } else if runs[0].is_null("last") { "" } else { runs[0].text("last") }
     })
-    for x in [("GH", "GitHub", "github", "GITHUB_WEBHOOK_SECRET"), ("FJ", "Forgejo", "forgejo", "FORGEJO_WEBHOOK_SECRET")] {
-        let repos = row[0].int(x.2)
-        let on = (cf.Vars.get(x.3) ?? "").len() > 0 && (x.2 == "github" || forgejo_url().len() > 0)
-        let needed: str = if x.2 == "forgejo" { "FORGEJO_URL and ${x.3}" } else { x.3.clone() }
-        out.push(Feeding {
-            icon: x.0.clone(), name: x.1.clone(), on, what: "Commits, releases, digests", who: "$repos repo${if repos == 1 { "" } else { "s" }}", url: "/admin/projects/", action: "Projects"
-            setup: "Set $needed on the Worker, then add a webhook for $hook with the same secret.", last_what: "last push", states: ["${x.2}-webhook"]
-        })
+    for p in own_plugins() {
+        if !plugins_on()?.contains(p.name) { continue }
+        for x in p.heard()? { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${p.label}", url: settings_home(p), last_what: "last push", states: [x.state.clone()] }) }
     }
     out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: if row[0].is_null("mentioned") { "" } else { row[0].text("mentioned") }, last_what: "last one" })
     out
@@ -112,59 +100,39 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
 
 priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let states = Db.query("SELECT name, last_error, last_error_at AS last_error_at__at, last_success_at FROM collector_states ORDER BY name", [])?
-    let on: Vec<dtl.Value> = []
-    let off: Vec<dtl.Value> = []
-    for f in feeding(req)? {
+    let sent = Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?[0]
+    let has_networks = connected_networks()?.len() > 0
+    let p = desk.Connections {
+        can_check: has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0, has_older: has_networks, on: [], off: []
+        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: is_sending()?, apps: [], unused: [], problems: [], crashed: []
+        failed_requests: count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
+    }
+    let states = Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
+    for f in feeding()? {
         let broken = false
         let checked: str = ""
         for s in states {
             if !f.states.contains(s.text("name")) { continue }
             if s.text("last_error").len() > 0 { broken = true }
-            if !s.is_null("last_success_at") && s.text("last_success_at") > checked { checked = s.text("last_success_at") }
+            if s.text("last_success_at") > checked { checked = s.text("last_success_at") }
         }
-        let d = c.r.heap.dict()
-        for x in [("icon", f.icon.clone()), ("name", f.name.clone()), ("what", f.what.clone()), ("who", f.who.clone()), ("url", f.url.clone()), ("action", f.action.clone()), ("setup", f.setup.clone()), ("last_what", f.last_what.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
-        c.r.heap.set(d, "broken", dtl.Value.Bool(broken))
         // The last push is when the webhook last worked.
-        let last: str = if f.last.len() > 0 { f.last.clone() } else if f.last_what == "last push" { checked.clone() } else { "" }
-        for x in [("last", last), ("checked", checked)] {
-            if dtl.DateTime.parse(x.1) is .Some(at) { c.r.heap.set(d, x.0, dtl.Value.Date(at)) }
-            c.set_ago(d, x.0)
-        }
-        if f.on { on.push(d) } else { off.push(d) }
+        let last = c.since(if f.last.len() > 0 { f.last } else if f.last_what == "last push" { checked } else { "" })
+        let line: str = f.who.clone()
+        if f.last_what.len() > 0 {
+            if last.len() > 0 { line.push("${if line.len() > 0 { " · " } else { "" }}${f.last_what} $last") }
+        } else if checked.len() > 0 { line.push(" · checked ${c.since(checked)}") }
+        let source = desk.Source { icon: f.icon.clone(), name: f.name.clone(), what: f.what.clone(), line, url: f.url.clone(), action: if f.action.len() > 0 { f.action.clone() } else { "Settings" }, is_broken: broken }
+        if f.on { p.on.push(source) } else { p.off.push(source) }
     }
-    let has_networks = connected_networks()?.len() > 0
-    c.r.set("has_older", dtl.Value.Bool(has_networks))
-    c.r.set("can_check", dtl.Value.Bool(has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0))
-    set_list(mut c, "sources", move on)
-    set_list(mut c, "more_sources", move off)
-
-    let sent = Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?
-    for x in ["delivered", "refused", "timed_out", "queued"] { c.r.set(x, dtl.Value.Int(sent[0].int(x))) }
-    c.r.set("is_sending", dtl.Value.Bool(is_sending()?))
-    let used: Vec<dtl.Value> = []
-    let unused: Vec<dtl.Value> = []
-    for a in apps_that_can()? { if a.unused { unused.push(app_value(mut c, a)) } else { used.push(app_value(mut c, a)) } }
-    set_list(mut c, "apps", move used)
-    set_list(mut c, "unused_apps", move unused)
-
-    let problems: Vec<dtl.Value> = []
+    for a in apps_that_can()? { if a.unused { p.unused.push(a.name.clone()) } else { p.apps.push(a.shown(c)) } }
     for s in states {
         if s.text("last_error").len() == 0 { continue }
-        let d = from_row(mut c.r.heap, s)
-        set_text(mut c.r.heap, d, "label", collector_label(s.text("name")))
-        c.set_ago(d, "last_error_at")
-        problems.push(d)
+        let ago = c.since(s.text("last_error_at"))
+        p.problems.push((collector_label(s.text("name")), "${s.text("last_error")}${if ago.len() > 0 { " · $ago" } else { "" }}"))
     }
-    set_list(mut c, "problems", move problems)
-    let crashed = broken_pages(mut c)?
-    set_list(mut c, "broken_pages", move crashed)
-    hidden_repos(mut c)
-    c.r.set("failed_requests", dtl.Value.Int(count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?))
-    let changes = agent_changes(mut c, 6)?
-    set_list(mut c, "changes", move changes)
-    show(req, mut c, "site_admin/connections/index.html", CONNECTIONS)?
+    for row in Db.query("SELECT path, COUNT(*) AS n FROM visits WHERE started_at >= ${days_ago(1)} AND status >= 500 GROUP BY path ORDER BY 2 DESC, 1 LIMIT 5", [])? { p.crashed.push((row.text("path"), row.int("n"))) }
+    admin_page(req, desk.connections_page(frame(req, c, "Connections", CONNECTIONS)?, p))
 }
 
 priv fn set_sending(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
@@ -190,17 +158,17 @@ pub fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
 
 priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let all: Vec<dtl.Value> = []
-    for row in Db.query("SELECT id, name AS display_name, username, photo_url AS avatar_url FROM accounts WHERE network = ? ORDER BY id", [text(by.name)])? { all.push(from_row(mut c.r.heap, row)) }
-    set_list(mut c, "accounts", move all)
-    c.set_text("own_address", Db.query("SELECT site_url FROM site", [])?[0].text("site_url"))
-    let d = c.r.heap.dict()
-    c.r.heap.set(d, "is_site", dtl.Value.Bool(by.is_site))
-    c.r.heap.set(d, "signs_in", dtl.Value.Bool(by.signs_in))
-    c.r.heap.set(d, "many", dtl.Value.Bool(by.is_many))
-    for x in [("name", by.name.clone()), ("label", by.label.clone()), ("asks", by.asks.clone()), ("example", by.example.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
-    c.r.set("connector", d)
-    show(req, mut c, "site_admin/connections/connector.html", connector_home(by))?
+    admin_page(req, desk.network_page(frame(req, c, by.label, connector_home(by))?, desk.Network {
+        key: by.name.clone(), label: by.label.clone(), asks: by.asks.clone(), example: by.example.clone(), is_site: by.is_site, signs_in: by.signs_in, is_many: by.is_many
+        accounts: accounts_on(by.name)?, own_address: Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
+    }))
+}
+
+/// The owner's accounts on a network, without their tokens.
+pub fn accounts_on(network: str) -> Vec<desk.Account> needs { Db } fails { cf.BindingError } {
+    let out: Vec<desk.Account> = []
+    for row in Db.query("SELECT id, name, username, photo_url FROM accounts WHERE network = ? ORDER BY id", [text(network)])? { out.push(desk.Account { id: row.int("id"), name: row.text("name"), username: row.text("username"), photo: row.text("photo_url") }) }
+    out
 }
 
 priv fn connect(req: cf.Request, by: Connector) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
@@ -221,26 +189,16 @@ priv fn connect(req: cf.Request, by: Connector) -> cf.Response needs { Db, cf.Fe
     with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
 }
 
-/// Sets `account`, without its tokens.
-pub fn show_account(mut c: Ctx, network: str) needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT name AS display_name, username, photo_url AS avatar_url, photo_url AS profile_photo_url, auto_post AS auto_post_enabled__is, webhook_id AS webhook_subscription_id, (network = 'strava' AND webhook_id <> '' AND webhook_token NOT LIKE '$IN_ADDRESS%') AS webhook_is_old__is FROM accounts WHERE network = ?", [text(network)])?
-    if rows.len() == 0 {
-        c.set_none(["account"])
-        return
-    }
-    let d = from_row(mut c.r.heap, rows[0])
-    c.r.set("account", d)
-}
-
 /// What agents changed lately, newest first, each with a way to look or go back.
-priv fn agent_changes(mut c: Ctx, most: u64) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
-    let rows: Vec<Said> = []
+priv fn agent_changes(c: Ctx, most: u64) -> Vec<desk.AgentChange> needs { Db } fails { cf.BindingError } {
+    // Each with when it was.
+    let all: Vec<(str, desk.AgentChange)> = []
     let posts = Db.query("""
         SELECT r.id AS revision, r.created_at, r.action, r.post_id, COALESCE(NULLIF(t.client_name, ''), t.name, '') AS who, r.id = (SELECT MAX(id) FROM post_revisions WHERE post_id = r.post_id) AS newest
         FROM post_revisions r LEFT JOIN tokens t ON t.id = r.token_id WHERE r.source = 'mcp' ORDER BY r.id DESC LIMIT ?
         """, [int(most.to_i64())])?
     for row in posts {
-        let found = admin_posts(mut c, "WHERE p.id = ?", [int(row.int("post_id"))])?
+        let found = own_posts("WHERE p.id = ?", [int(row.int("post_id"))])?
         if found.len() == 0 { continue }
         let action = row.text("action")
         let verb: str = match action {
@@ -251,21 +209,20 @@ priv fn agent_changes(mut c: Ctx, most: u64) -> Vec<dtl.Value> needs { Db } fail
             "undelete" => "Put back",
             _ => "Went back on",
         }
-        let d = change_row(mut c, verb, row.text("who"), row.text("created_at"))
-        c.r.heap.set(d, "post", found[0])
-        let revision = c.r.heap.dict()
-        c.r.heap.set(revision, "pk", dtl.Value.Int(row.int("revision")))
-        c.r.heap.set(d, "revision", revision)
-        c.r.heap.set(d, "undo", dtl.Value.Bool(row.int("newest") == 1 && action != "create"))
-        rows.push(Said { at: row.text("created_at"), d })
+        let history: str = "${found[0].edit_url()}history/"
+        all.push((row.text("created_at"), desk.AgentChange {
+            text: verb, line: said_by(c, row.text("who"), row.text("created_at")), post: found[0].title.clone(), post_url: "$history?change=${row.int("revision")}"
+            undo: if row.int("newest") == 1 && action != "create" { "$history${row.int("revision")}/" } else { "" }
+        }))
     }
     // Posts have their own history, so of the tools only those that change something else count.
     let changing: Vec<str> = []
-    let tools = from_json(mut c.r.heap, all_tools(ichor.builtin.plugins()))
-    for i in 0..c.r.heap.list_len(tools) {
-        let t = c.r.heap.at(tools, i)
-        let name = text_at(c.r.heap, t, "name")
-        if !true_at(c.r.heap, c.r.heap.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
+    let h = dtl.Heap.new()
+    let tools = from_json(mut h, all_tools(ichor.builtin.plugins()))
+    for i in 0..h.list_len(tools) {
+        let t = h.at(tools, i)
+        let name = text_at(h, t, "name")
+        if !true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
     }
     for row in Db.query("""
         SELECT l.created_at, l.tool, l.message, l.client_name, t.slug, v.id AS published, v.number, abs(julianday(l.created_at) - julianday(v.published_at)) < 1.0 / 1440 AS ours
@@ -274,31 +231,19 @@ priv fn agent_changes(mut c: Ctx, most: u64) -> Vec<dtl.Value> needs { Db } fail
         """, [text(text_array(changing)), int(most.to_i64())])? {
         let said: str = row.text("message").split(". ")[0].clone()
         if said.ends_with(".") { said = dtl.sub(said, 0, said.len() - 1) }
-        let d = change_row(mut c, said, row.text("client_name"), row.text("created_at"))
+        let change = desk.AgentChange { text: said, line: said_by(c, row.text("client_name"), row.text("created_at")) }
         if row.text("tool") == "publish_theme" && !row.is_null("number") && !row.is_null("ours") {
-            if row.int("ours") == 1 && row.int("number") > 1 {
-                let theme = c.r.heap.dict()
-                set_text(mut c.r.heap, theme, "slug", row.text("slug"))
-                c.r.heap.set(theme, "number", dtl.Value.Int(row.int("number") - 1))
-                c.r.heap.set(theme, "published", dtl.Value.Int(row.int("published")))
-                c.r.heap.set(d, "theme", theme)
-            }
+            if row.int("ours") == 1 && row.int("number") > 1 { change.theme = .Some(desk.ThemeBack { slug: row.text("slug"), number: row.int("number") - 1, published: row.int("published") }) }
         }
-        rows.push(Said { at: row.text("created_at"), d })
+        all.push((row.text("created_at"), change))
     }
-    let sorted = in_order(rows, true)
-    sorted.truncate(most)
-    sorted
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<desk.AgentChange> = []
+    for i in 0..std.num.min(most, all.len()) { out.push(all[i].1.clone()) }
+    out
 }
 
-priv fn change_row(mut c: Ctx, said: str, by: str, at: str) -> dtl.Value {
-    let d = c.r.heap.dict()
-    set_text(mut c.r.heap, d, "text", said.clone())
-    set_text(mut c.r.heap, d, "by", by.clone())
-    if dtl.DateTime.parse(at) is .Some(when) { c.r.heap.set(d, "when", dtl.Value.Date(c.r.heap.local(when))) }
-    c.set_ago(d, "when")
-    d
-}
+priv fn said_by(c: Ctx, who: str, at: str) -> str { "${if who.len() > 0 { "$who · " } else { "" }}${c.since(at)}" }
 
 // --- Webmentions ---------------------------------------------------------------------------------------
 
@@ -317,13 +262,12 @@ pub fn said_url(url: str) -> str {
     s
 }
 
-/// The page of a list that was asked for, as `page`, and its rows. `from` is SQL from FROM on.
-priv fn rows_of_page(mut c: Ctx, select: str, from: str, order: str, params: Vec<cf.Value>) -> (Vec<cf.Row>, i64, i64, i64) needs { Db } fails { cf.BindingError } {
+/// The page of a list that was asked for, and the way to those around it. `from` is SQL from FROM on.
+priv fn rows_of_page(c: Ctx, select: str, from: str, order: str, params: Vec<cf.Value>) -> (Vec<cf.Row>, desk.Turn) needs { Db } fails { cf.BindingError } {
     let total = count(from, params)?
     let last = std.num.max(1i64, (total + 29) / 30)
     let number = page_number(c, last)
-    c.set_text("pages_query", other_query(c))
-    (Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, number, last, total)
+    (Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, turn(number, last, "${(number - 1) * 30 + 1}–${std.num.min(number * 30, total)} of $total", other_query(c)))
 }
 
 priv fn mention_list(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
@@ -350,33 +294,27 @@ priv fn mention_list(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch
     let wanted = MENTION_LISTS[0].clone()
     for x in MENTION_LISTS { if x.0 == c.param("show") { wanted = x.clone() } }
     let query: str = c.param("q").trim()
-    let found = rows_of_page(mut c, "id AS pk, source, target, kind, status, incoming AS is_incoming__is, error, created_at AS created_at__at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [text(query)])?
-    let items: Vec<dtl.Value> = []
-    for row in found.0 {
-        let d = from_row(mut c.r.heap, row)
-        set_text(mut c.r.heap, d, "source_display", said_url(row.text("source")))
-        set_text(mut c.r.heap, d, "target_display", said_url(row.text("target")))
-        for k in MENTION_KINDS { if k.0 == row.text("kind") { set_text(mut c.r.heap, d, "get_mention_type_display", k.1.clone()) } }
-        let incoming = row.int("is_incoming__is") == 1
-        c.r.heap.set(d, "can_moderate", dtl.Value.Bool(incoming && row.text("status") == "pending"))
-        c.r.heap.set(d, "can_delete", dtl.Value.Bool(!incoming || row.text("status") == "rejected"))
-        items.push(d)
+    let found = rows_of_page(c, "id, source, target, kind, status, incoming, error, created_at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [text(query)])?
+    let p = desk.Mentions { show: wanted.0.clone(), lists: [], query, mentions: [], turn: found.1.clone(), fields: [f.field("source", "Your page", .Url), f.field("target", "The page it links to", .Url), f.field("mention_type", "Kind", .Select)] }
+    for x in MENTION_LISTS { p.lists.push((x.0.clone(), x.1.clone())) }
+    for i in 0u64..2u64 {
+        p.fields[i].placeholder = "https://"
+        p.fields[i].is_needed = true
     }
-    let page = page_of(mut c, move items, found.1, found.2, found.3, 30)
-    c.r.set("page", page)
-    c.set_text("show", wanted.0)
-    c.set_text("query", query)
-    let choices: Vec<str> = []
-    for x in MENTION_LISTS { choices.push(text_array([x.0.clone(), x.1.clone()])) }
-    let list = from_json(mut c.r.heap, array(choices))
-    c.r.set("choices", list)
-    let form = c.r.heap.dict()
-    if f.problems.len() > 0 { show_problems(mut c, form, f) }
-    show_field(mut c, form, f, "source", "Your page", input("url", "source", f.of("source"), " placeholder=\"https://\" required"))
-    show_field(mut c, form, f, "target", "The page it links to", input("url", "target", f.of("target"), " placeholder=\"https://\" required"))
-    show_field(mut c, form, f, "mention_type", "Kind", select("mention_type", f.of("mention_type"), list_of(MENTION_KINDS)))
-    c.r.set("form", form)
-    show(req, mut c, "site_admin/connections/webmentions.html", MENTIONS)?
+    p.fields[2].choices = choices(list_of(MENTION_KINDS))
+    for row in found.0 {
+        let kind: str = ""
+        for k in MENTION_KINDS { if k.0 == row.text("kind") { kind = k.1.lower() } }
+        let is_incoming = row.int("incoming") == 1
+        let source = row.text("source")
+        let target = row.text("target")
+        let day = c.when(row.text("created_at"), "M j, Y")?
+        p.mentions.push(desk.Mention {
+            id: row.int("id"), title: said_url(if is_incoming { source } else { target }), line: if is_incoming { "$kind · to ${said_url(target)} · $day" } else { "$kind · from ${said_url(source)} · $day" }
+            url: if is_incoming { source } else { target }, error: dtl.truncate_chars(row.text("error"), 160), status: row.text("status"), is_incoming
+        })
+    }
+    admin_page(req, desk.mentions_page(frame(req, c, "Webmentions", MENTIONS)?, p))
 }
 
 const OFF: str = "Sending is off. Turn it on under Connections first."
@@ -478,20 +416,7 @@ priv fn apps_that_can() -> Vec<CanGetIn> needs { Db } fails { cf.BindingError } 
     out
 }
 
-priv fn app_value(mut c: Ctx, a: CanGetIn) -> dtl.Value {
-    let d = c.r.heap.dict()
-    set_text(mut c.r.heap, d, "name", a.name.clone())
-    set_text(mut c.r.heap, d, "can", can(a.scopes))
-    if dtl.DateTime.parse(a.used) is .Some(at) { c.r.heap.set(d, "used", dtl.Value.Date(at)) }
-    c.set_ago(d, "used")
-    for x in [("client", a.client), ("token", a.token)] {
-        if x.1 == 0 { continue }
-        let one = c.r.heap.dict()
-        c.r.heap.set(one, "pk", dtl.Value.Int(x.1))
-        c.r.heap.set(d, x.0, one)
-    }
-    d
-}
+priv fn CanGetIn.shown(a: CanGetIn, c: Ctx) -> desk.App { desk.App { name: a.name.clone(), can: can(a.scopes), used: c.since(a.used), client: a.client, token: a.token } }
 
 const EXPIRIES: [(str, str); 4] = [("", "Never"), ("30", "30 days"), ("90", "90 days"), ("365", "1 year")]
 
@@ -518,35 +443,32 @@ priv fn app_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
             let _ = Db.run("INSERT INTO tokens (hash, name, scopes, created_at, expires_at, me) VALUES (?, ?, ?, $NOW, $until, ?)", [text(sha256_hex(made)), text(name), text(std.text.join(scopes, " ")), text("${c.origin}/")])?
         } else { f = sent }
     }
-    // Shown once, in this answer, and kept nowhere.
-    if made.len() > 0 { c.set_text("new_token", made.clone()) } else { c.set_none(["new_token"]) }
-    c.set_text("mcp_url", "${c.origin}/mcp")
     let called = dtl.slugify(c.setting("title"))
-    c.set_text("mcp_name", if called.len() > 0 { called } else { "ichor" })
-    let apps: Vec<dtl.Value> = []
+    let p = desk.Apps {
+        new_token: made.clone(), mcp_url: "${c.origin}/mcp", mcp_name: if called.len() > 0 { called } else { "ichor" }, apps: [], past: []
+        name: f.field("name", "What will use it", .Text), scopes: f.field("scopes", "What it can do", .Check), expires: f.field("expires_in_days", "Stops working after", .Select)
+    }
+    p.name.placeholder = "Claude Code on my laptop"
+    p.name.most = 255
+    p.name.is_needed = true
+    p.scopes.choices = choices(list_of(SCOPES))
+    p.scopes.on = all_of(f.values, "scopes")
+    p.expires.choices = choices(list_of(EXPIRIES))
     let here: Vec<str> = []
     for a in apps_that_can()? {
         here.push(a.client_id.clone())
-        apps.push(app_value(mut c, a))
+        p.apps.push(a.shown(c))
     }
-    set_list(mut c, "apps", move apps)
-    let past: Vec<dtl.Value> = []
-    for row in Db.query("SELECT id AS pk, client_id, name, COALESCE(NULLIF(name, ''), client_id) AS __str__ FROM auth_clients ORDER BY name COLLATE NOCASE, client_id", [])? { if !here.contains(row.text("client_id")) { past.push(from_row(mut c.r.heap, row)) } }
-    set_list(mut c, "past", move past)
-    let form = c.r.heap.dict()
-    if f.problems.len() > 0 { show_problems(mut c, form, f) }
-    show_field(mut c, form, f, "name", "What will use it", input("text", "name", f.of("name"), " placeholder=\"Claude Code on my laptop\" maxlength=\"255\" required"))
-    choices_field(mut c, form, f, "scopes", "What it can do", "checkbox", list_of(SCOPES))
-    show_field(mut c, form, f, "expires_in_days", "Stops working after", select("expires_in_days", f.of("expires_in_days"), list_of(EXPIRIES)))
-    c.r.set("form", form)
-    let res = show(req, mut c, "site_admin/connections/apps.html", APPS)?
+    for row in Db.query("SELECT id, client_id, name FROM auth_clients ORDER BY name COLLATE NOCASE, client_id", [])? { if !here.contains(row.text("client_id")) { p.past.push(desk.PastApp { id: row.int("id"), name: row.text("name"), address: row.text("client_id") }) } }
+    let res = admin_page(req, desk.apps_page(frame(req, c, "Apps and agents", APPS)?, p))
+    // The token shows once, in this answer, and is kept nowhere.
     if made.len() > 0 { res.headers.set("cache-control", "no-store") }
     res
 }
 
 /// One app: what it can do, and its details. With 0, registers one by hand.
 priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let rows = Db.query("SELECT id AS pk, client_id, name, logo_url, redirect_uris, error AS fetch_error, COALESCE(NULLIF(name, ''), client_id) AS __str__ FROM auth_clients WHERE id = ?", [int(id)])?
+    let rows = Db.query("SELECT client_id, name, logo_url, redirect_uris, error FROM auth_clients WHERE id = ?", [int(id)])?
     if id != 0 && rows.len() == 0 { return .None }
     let c = open_admin(req)?
     let f = Filled { values: [] }
@@ -576,39 +498,33 @@ priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Fi
             return .Some(done(req, [], "$APPS$pk/", Outcome { text: "Saved ${if f.of("name").len() > 0 { f.of("name") } else { address }}." }))
         }
     } else if rows.len() > 0 {
-        let uris = from_json(mut c.r.heap, rows[0].text("redirect_uris"))
+        let h = dtl.Heap.new()
+        let uris = from_json(mut h, rows[0].text("redirect_uris"))
         let lines: Vec<str> = []
-        for i in 0..c.r.heap.list_len(uris) { lines.push(c.r.heap.str_of(c.r.heap.at(uris, i))) }
+        for i in 0..h.list_len(uris) { lines.push(h.str_of(h.at(uris, i))) }
         f.values = [("client_id", rows[0].text("client_id")), ("name", rows[0].text("name")), ("logo_url", rows[0].text("logo_url")), ("redirect_uris_text", std.text.join(lines, "\n"))]
     }
-    c.set_none(["client"])
-    c.set_empty(["tokens", "consents"])
+    let p = desk.AppPage { id, fields: [f.field("client_id", "Its address", .Url), f.field("name", "Name", .Text), f.field("logo_url", "Logo address", .Url), f.field("redirect_uris_text", "Where it sends you back to", .Long)] }
+    p.fields[0].placeholder = "https://"
+    p.fields[0].most = 2000
+    p.fields[0].is_needed = true
+    p.fields[1].most = 255
+    p.fields[2].placeholder = "https://"
+    p.fields[2].most = 2000
+    p.fields[3].lines = 4
+    p.fields[3].placeholder = "https://example.com/callback"
+    p.fields[3].hint = "One address per line."
     if rows.len() > 0 {
-        let client = from_row(mut c.r.heap, rows[0])
-        c.r.set("client", client)
-        let tokens: Vec<dtl.Value> = []
-        for row in Db.query("SELECT t.id AS pk, t.scopes, t.created_at AS created_at__at, t.last_used_at AS last_used_at__at FROM tokens t WHERE t.client_id = ? AND $LIVE_TOKEN ORDER BY t.id DESC", [text(rows[0].text("client_id"))])? {
-            let token = from_row(mut c.r.heap, row)
-            c.set_ago(token, "last_used_at")
-            let d = c.r.heap.dict()
-            c.r.heap.set(d, "token", token)
-            set_text(mut c.r.heap, d, "can", can(dtl.words_of(row.text("scopes"))))
-            tokens.push(d)
+        p.address = rows[0].text("client_id")
+        p.title = if rows[0].text("name").len() > 0 { rows[0].text("name") } else { p.address.clone() }
+        p.fetch_error = rows[0].text("error")
+        for row in Db.query("SELECT t.id, t.scopes, t.created_at, COALESCE(t.last_used_at, '') AS last_used_at FROM tokens t WHERE t.client_id = ? AND $LIVE_TOKEN ORDER BY t.id DESC", [text(p.address)])? {
+            let used = c.since(row.text("last_used_at"))
+            p.tokens.push(desk.AppToken { id: row.int("id"), can: can(dtl.words_of(row.text("scopes"))), line: "since ${c.when(row.text("created_at"), "M j, Y")?} · ${if used.len() > 0 { "used $used" } else { "never used" }}" })
         }
-        set_list(mut c, "tokens", move tokens)
-        let consents: Vec<dtl.Value> = []
-        for row in Db.query("SELECT granted FROM auth_consents WHERE client_id = ?", [text(rows[0].text("client_id"))])? { consents.push(from_row(mut c.r.heap, row)) }
-        set_list(mut c, "consents", move consents)
+        p.is_remembered = count("FROM auth_consents WHERE client_id = ?", [text(p.address)])? > 0
     }
-    let form = c.r.heap.dict()
-    if f.problems.len() > 0 { show_problems(mut c, form, f) }
-    show_field(mut c, form, f, "client_id", "Client id", input("url", "client_id", f.of("client_id"), " placeholder=\"https://\" maxlength=\"2000\" required"))
-    show_field(mut c, form, f, "name", "Name", input("text", "name", f.of("name"), " maxlength=\"255\""))
-    show_field(mut c, form, f, "logo_url", "Logo url", input("url", "logo_url", f.of("logo_url"), " placeholder=\"https://\" maxlength=\"2000\""))
-    show_field(mut c, form, f, "redirect_uris_text", "Where it sends you back to", text_area("redirect_uris_text", f.of("redirect_uris_text"), " rows=\"4\" placeholder=\"https://example.com/callback\""))
-    if c.r.heap.get(form, "redirect_uris_text") is .Some(d) { set_text(mut c.r.heap, d, "help_text", "One address per line.") }
-    c.r.set("form", form)
-    .Some(show(req, mut c, "site_admin/connections/app.html", APPS)?)
+    .Some(admin_page(req, desk.app_page(frame(req, c, p.title, APPS)?, p)))
 }
 
 /// Ends every way in for some apps. They have to ask again.
@@ -648,9 +564,10 @@ priv fn remove_unused(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bi
 // --- Logs ----------------------------------------------------------------------------------------------------
 
 /// JSON from a table, to read, or "" if there is nothing in it.
-priv fn pretty_text(mut c: Ctx, json: str) -> str {
-    let v = from_json(mut c.r.heap, json)
-    if c.r.heap.truthy(v) { pretty(c.r.heap, v, 0) } else { "" }
+priv fn pretty_text(json: str) -> str {
+    let h = dtl.Heap.new()
+    let v = from_json(mut h, json)
+    if h.truthy(v) { pretty(h, v, 0) } else { "" }
 }
 
 priv fn agent_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
@@ -658,23 +575,17 @@ priv fn agent_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let status = c.param("status")
     if status != "ok" && status != "tool_error" && status != "error" { status = "" }
     let tool: str = c.param("tool").trim()
-    let found = rows_of_page(mut c, "tool, arguments, status, message, client_name, created_at AS created_at__at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "id DESC", [text(status), text(tool)])?
-    let rows: Vec<dtl.Value> = []
+    let found = rows_of_page(c, "tool, arguments, status, message, client_name, created_at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "id DESC", [text(status), text(tool)])?
+    let p = desk.AgentLog { days: 90, status, tool, calls: [], turn: found.1.clone() }
     for row in found.0 {
-        let d = c.r.heap.dict()
-        let log = from_row(mut c.r.heap, row)
-        c.r.heap.set(d, "log", log)
-        set_text(mut c.r.heap, d, "arguments", pretty_text(mut c, row.text("arguments")))
-        rows.push(d)
+        let said = row.text("message")
+        let who = row.text("client_name")
+        p.calls.push(desk.Call {
+            tool: row.text("tool"), title: if said.len() > 0 { dtl.truncate_chars(said, 140) } else { row.text("tool") }, message: if dtl.char_count(said) > 140 { said } else { "" }, who: if who.len() > 0 { who } else { "an agent" }
+            when: c.when(row.text("created_at"), "M j, g:i A")?, is_ok: row.text("status") == "ok", arguments: pretty_text(row.text("arguments"))
+        })
     }
-    set_list(mut c, "rows", move rows)
-    let page = page_of(mut c, [], found.1, found.2, found.3, 30)
-    c.r.heap.set(page, "end_index", dtl.Value.Int(std.num.min(found.1 * 30, found.3)))
-    c.r.set("page", page)
-    c.set_text("status", status)
-    c.set_text("tool", tool)
-    c.r.set("retention_days", dtl.Value.Int(90))
-    show(req, mut c, "site_admin/connections/agent_log.html", "/admin/connections/agents/")?
+    admin_page(req, desk.agent_log_page(frame(req, c, "What agents did", "/admin/connections/agents/")?, p))
 }
 
 priv fn request_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
@@ -683,23 +594,17 @@ priv fn request_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { 
     if source != "micropub" && source != "indieauth" { source = "" }
     let query: str = c.param("q").trim()
     let where: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR instr(lower(path), lower(?2)) OR instr(lower(error), lower(?2)) OR instr(lower(user_agent), lower(?2)) OR instr(lower(request_body), lower(?2)) OR instr(lower(response_body), lower(?2)))"
-    let found = rows_of_page(mut c, "*, created_at AS created_at__at", where, "id DESC", [text(source), text(query)])?
-    let rows: Vec<dtl.Value> = []
+    let found = rows_of_page(c, "*", where, "id DESC", [text(source), text(query)])?
+    let p = desk.RequestLog { source, query, refusals: [], turn: found.1.clone() }
     for row in found.0 {
-        let d = c.r.heap.dict()
-        let log = from_row(mut c.r.heap, row)
-        c.r.heap.set(d, "log", log)
-        set_text(mut c.r.heap, d, "headers", pretty_text(mut c, row.text("request_headers")))
-        set_text(mut c.r.heap, d, "sent", pretty_text(mut c, row.text("request_query")))
-        rows.push(d)
+        let why = row.text("error")
+        let agent = row.text("user_agent")
+        let from: str = if row.is_null("remote_addr") { "" } else { row.text("remote_addr") }
+        p.refusals.push(desk.Refusal {
+            title: if why.len() > 0 { dtl.truncate_chars(why, 140) } else { "No reason recorded" }, line: "${row.int("status_code")} · ${row.text("method")} ${row.text("path")} · ${c.when(row.text("created_at"), "M j, g:i A")?}"
+            who: "${if agent.len() > 0 { agent } else { "No user agent" }}${if from.len() > 0 { " · $from" } else { "" }}"
+            parts: [("In the address", pretty_text(row.text("request_query"))), ("Sent", row.text("request_body")), ("Answered", row.text("response_body")), ("Headers", pretty_text(row.text("request_headers")))]
+        })
     }
-    set_list(mut c, "rows", move rows)
-    let page = page_of(mut c, [], found.1, found.2, found.3, 30)
-    c.r.heap.set(page, "end_index", dtl.Value.Int(std.num.min(found.1 * 30, found.3)))
-    c.r.set("page", page)
-    c.set_text("source", source)
-    c.set_text("query", query)
-    let sources = from_json(mut c.r.heap, "[[\"micropub\",\"Micropub\"],[\"indieauth\",\"IndieAuth\"]]")
-    c.r.set("sources", sources)
-    show(req, mut c, "site_admin/connections/request_log.html", "/admin/connections/requests/")?
+    admin_page(req, desk.request_log_page(frame(req, c, "Failed requests", "/admin/connections/requests/")?, p))
 }
