@@ -79,7 +79,7 @@ priv layer NoFiles: ichor.Files {
 /// What the goals plugin shows, and what Ichor's own goals do, as themes get them.
 priv fn both(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
     let c = provide { NoFiles } { ichor.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
-    let new: str = match p.show(code, c.r.heap, ichor.day_text(c.today()), c.setting("activity_units")) {
+    let new: str = match p.show(code, c.r.heap, c.site_json()) {
         .Ok(s) => {
             let v = ichor.from_json(mut c.r.heap, s)
             dtl.json_text(c.r.heap, v)
@@ -106,7 +106,8 @@ priv fn does(line: str) -> str needs { ichor.Db } {
         if (try v.get("code")).ok() is .Some(code) {
             return provide { ichor.Within_plugin(p, dtl.Heap.new()) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
         }
-        match p.write(v.get("write")?)? { .Done => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
+        let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else { p.write(v.get("write")?)? }
+        match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
     } catch {
         ichor.BadAsk { why } => ichor.quoted("refused: $why"),
         cf.BindingError { reason, .. } => ichor.quoted("failed: $reason"),

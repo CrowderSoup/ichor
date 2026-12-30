@@ -35,10 +35,9 @@
   };
   const pushMessages = (payload) => {
     const entries = Array.isArray(payload) ? payload : payload?.value || payload?.messages || [];
-    entries.forEach(pushToast);
+    entries.forEach(({ undo, ...entry }) => pushToast({ ...entry, undo: undo && (() => takeBack(undo, stayOrLeave)) }));
   };
   window.siteAdminToasts = { push: pushMessages };
-  pushMessages(JSON.parse(document.getElementById("site-admin-messages-data").textContent));
 
   // Small actions: a form marked data-quick is sent in the background. Its row goes
   // away, and comes back with Undo. "quick:done" and "quick:undone" let a page do more.
@@ -58,6 +57,21 @@
       if (count.hasAttribute("data-waiting-badge")) count.hidden = !answer.waiting;
     });
   };
+  /** Undoes what an answer says can be undone. `then` gets the answer to that. */
+  const takeBack = async ({ url, fields }, then) => {
+    const data = new FormData();
+    Object.entries(fields).forEach(([name, value]) => data.set(name, value));
+    try {
+      const back = await send(url, data);
+      if (!back.ok) return pushToast(back);
+      then(back, url);
+    } catch {
+      broken();
+    }
+  };
+  // What this page is about may be what was just undone.
+  const stayOrLeave = async (_, url) => ((await fetch(location.href)).ok ? location.reload() : location.assign(url.replace(/undo\/$/, "")));
+  pushMessages(JSON.parse(document.getElementById("site-admin-messages-data").textContent));
   const showEmpty = (list) => {
     const empty = list?.querySelector("[data-empty]");
     if (empty) empty.hidden = [...list.querySelectorAll(".wb-row")].some((row) => !row.hidden);
@@ -98,21 +112,16 @@
       refresh(form.dataset.refresh);
       pushToast({
         ...answer,
-        undo: undo && (async () => {
-          const fields = new FormData();
-          Object.entries(undo.fields).forEach(([name, value]) => fields.set(name, value));
-          try {
-            const back = await send(undo.url, fields);
-            if (!back.ok) return pushToast(back);
-            if (row) row.hidden = false;
-            showEmpty(row?.closest("[data-list]"));
-            countWaiting(back);
-            tell("quick:undone", back);
-            refresh(form.dataset.refresh);
-          } catch {
-            broken();
-          }
-        }),
+        undo:
+          undo &&
+          (() =>
+            takeBack(undo, (back) => {
+              if (row) row.hidden = false;
+              showEmpty(row?.closest("[data-list]"));
+              countWaiting(back);
+              tell("quick:undone", back);
+              refresh(form.dataset.refresh);
+            })),
       });
     } catch {
       tell("quick:failed");
@@ -148,6 +157,18 @@
     form.querySelector("[data-discard]")?.addEventListener("click", () => (dirty = false));
     form.addEventListener("submit", () => (dirty = false));
     window.addEventListener("beforeunload", (event) => dirty && event.preventDefault());
+    show();
+  });
+
+  // Parts of a form that only make sense with some answers: data-when="mode=a,b"
+  document.querySelectorAll("form[data-whens]").forEach((form) => {
+    const fits = (when) =>
+      when.split(";").every((one) => {
+        const [name, values] = one.split("=");
+        return values.split(",").includes(form.elements[name]?.value ?? "");
+      });
+    const show = () => form.querySelectorAll("[data-when]").forEach((part) => (part.hidden = !fits(part.dataset.when)));
+    form.addEventListener("change", show);
     show();
   });
 

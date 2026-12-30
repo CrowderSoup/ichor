@@ -111,7 +111,7 @@ test("a plugin only sees what everyone does, and only gives what a page can have
 	at.db.exec(`INSERT INTO projects (id, name, slug, is_public) VALUES (2, 'Closed', 'closed', 0);
 		INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, project_id) VALUES (1, 'Seen', 'seen', 'note', 'x', 0, '2026-01-02T03:00:00.000+00:00', NULL), (2, 'Draft', 'draft', 'note', 'x', 0, NULL, NULL),
 			(3, 'Later', 'later', 'note', 'x', 0, '2199-01-01T00:00:00.000+00:00', NULL), (4, 'Gone', 'gone', 'note', 'x', 1, '2026-01-01T00:00:00.000+00:00', NULL), (5, 'Closed 1.0', 'closed-1', 'release', 'x', 0, '2026-01-01T00:00:00.000+00:00', 2)`);
-	assert.deepEqual(await at.run("return posts({ ids: [1, 2, 3, 4, 5] })"), [{ id: 1, title: "Seen", url: "/blog/post/seen/", kind: "note", at: "2026-01-02T03:00:00.000+00:00", day: "2026-01-02", tags: [] }]);
+	assert.deepEqual(await at.run("return posts({ ids: [1, 2, 3, 4, 5] })"), [{ id: 1, title: "Seen", name: "Seen", url: "/blog/post/seen/", kind: "note", at: "2026-01-02T03:00:00.000+00:00", day: "2026-01-02", tags: [] }]);
 	assert.deepEqual(await at.run("return posts({ kinds: [] })"), []);
 	for (const [ask, why] of [
 		["posts({ drafts: true })", /posts has no `drafts`/],

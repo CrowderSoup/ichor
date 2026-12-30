@@ -37,25 +37,35 @@ pub layer Within_plugin(p: Plugin, clock: dtl.Heap): script.Ask needs { Db } {
 
 const MOST_SHOWN: u64 = 500000
 
-/// What `show` of a plugin says the site should show, as JSON that themes can have.
-pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, today: str, units: str) -> Result<str, str> needs { Db } {
-    let site = Obj.new()
-    site.text("today", today)
-    site.text("units", units)
-    match provide { Within_plugin(p, clock) } { script.call("The ${p.name} plugin", code, "show", "{\"site\":${site.done()}}") } {
+/// Asks one of a plugin's functions, with JSON. What it returns, or why there is nothing.
+pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, str> needs { Db } {
+    match provide { Within_plugin(p, clock) } { script.call("The ${p.name} plugin", code, function, given) } {
         .Failed { why, .. } => .Err(why),
         .Ok(answer) => {
-            let v = std.json.Value.parse(answer) catch { _ => return .Err("`show` answered with something that isn't JSON.") }
+            let v = std.json.Value.parse(answer) catch { _ => return .Err("`$function` answered with something that isn't JSON.") }
             if v is .Object { .. } { return .Err(text_in(v, "why")) }
-            let std.json.Value.List { items } = v else { return .Err("`show` answered with nothing.") }
-            let shown = if items.len() == 1 { items.get(0).clone() } else { std.json.Value.Null }
-            try { only_these(shown, "What `show` returns", p.shows)? } catch { BadAsk { why } => return .Err(why) }
-            if unsafe_part(shown) is .Some(why) { return .Err(why) }
-            let out: str = "$shown"
-            if out.len() > MOST_SHOWN { return .Err("`show` returned too much.") }
-            .Ok(out)
+            let std.json.Value.List { items } = v else { return .Err("`$function` answered with nothing.") }
+            .Ok(if items.len() == 1 { items.get(0).clone() } else { std.json.Value.Null })
         }
     }
+}
+
+/// What `show` of a plugin says the site should show, as JSON that themes can have.
+pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<str, str> needs { Db } {
+    let shown = match p.ask(code, clock, "show", "{\"site\":$site}") { .Ok(v) => v, .Err(why) => return .Err(why) }
+    try { only_these(shown, "What `show` returns", p.shows)? } catch { BadAsk { why } => return .Err(why) }
+    if unsafe_part(shown) is .Some(why) { return .Err(why) }
+    let out: str = "$shown"
+    if out.len() > MOST_SHOWN { return .Err("`show` returned too much.") }
+    .Ok(out)
+}
+
+/// Its card on Today, made from what it shows.
+priv fn Plugin.card(p: Plugin, code: str, clock: dtl.Heap, site: str, shown: str) -> Result<str, str> needs { Db } {
+    if !p.today { return .Ok("null") }
+    let card = match p.ask(code, clock, "today", "{\"site\":$site,\"shown\":$shown}") { .Ok(v) => v, .Err(why) => return .Err(why) }
+    if unsafe_part(card) is .Some(why) { return .Err(why) }
+    .Ok("$card")
 }
 
 /// What a page can't have from a plugin: HTML, and links that run something.
@@ -80,23 +90,32 @@ priv fn unsafe_part(v: std.json.Value) -> Option<str> {
     }
 }
 
-/// Has plugins say again what the site should show, if something changed since, or a new day began. What is the same isn't
-/// written, because pages are made again after a write.
-priv fn show_plugins() needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT p.name, p.changes, p.seen, p.shown, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s", [])?
+/// Has plugins say again what the site should show, if something changed since, or a new day began. With `now`, that one does in
+/// any case. What is the same isn't written, because pages are made again after a write.
+priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
+    let rows = Db.query("SELECT p.name, p.changes, p.seen, p.shown, p.today, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s", [])?
     for row in rows {
         let clock = dtl.Heap.new()
         clock.clock = clock_of(row.text("clock_changes"))
         let today = local_day(clock, row.text("now"))
-        if row.int("changes") == row.int("seen") && row.text("shown_day") == today { continue }
         let name = row.text("name")
+        if if now.len() > 0 { name != now } else { row.int("changes") == row.int("seen") && row.text("shown_day") == today } { continue }
         let .Some(code) = ichor.builtin.plugin_file("$name/plugin.js") else { continue }
         let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => continue }
+        let site = Obj.new()
+        site.text("today", today)
+        site.text("units", row.text("activity_units"))
+        let about = site.done()
         let state: str = "plugin-$name"
         // A plugin that fails keeps what it showed, and is asked again after the next change.
-        match p.show(code, clock, today, row.text("activity_units")) {
-            .Ok(shown) => {
-                if shown != row.text("shown") { let _ = Db.run("UPDATE plugins SET shown = ? WHERE name = ?", [text(shown), text(name)])? }
+        let made: Result<(str, str), str> = match p.show(code, clock, about) {
+            .Ok(shown) => match p.card(code, clock, about, shown) { .Ok(card) => .Ok((shown, card)), .Err(why) => .Err(why) },
+            .Err(why) => .Err(why),
+        }
+        match made {
+            .Ok(x) => {
+                if x.0 != row.text("shown") { let _ = Db.run("UPDATE plugins SET shown = ? WHERE name = ?", [text(x.0), text(name)])? }
+                if x.1 != row.text("today") { let _ = Db.run("UPDATE plugins SET today = ? WHERE name = ?", [text(x.1), text(name)])? }
                 let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text(state)])?
             }
             .Err(why) => went_wrong(state, why)?,

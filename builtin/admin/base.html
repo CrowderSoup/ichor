@@ -27,7 +27,7 @@
     <script id="site-admin-messages-data" type="application/json">
       [
         {% for message in messages %}
-          {"level":"{{ message.level_tag|default:'info'|escapejs }}","text":"{{ message|escapejs }}"}{% if not forloop.last %},{% endif %}
+          {"level":"{{ message.level_tag|default:'info'|escapejs }}","text":"{{ message|escapejs }}"{% if message.undo_url %},"undo":{"url":"{{ message.undo_url|escapejs }}","fields":{"{{ message.undo_name|escapejs }}":"{{ message.undo_value|escapejs }}"}}{% endif %}}{% if not forloop.last %},{% endif %}
         {% endfor %}
       ]
     </script>

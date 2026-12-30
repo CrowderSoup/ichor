@@ -1,0 +1,1 @@
+{% csrf_token %}<input type="hidden" name="_act" value="{{ does.act }}"><input type="hidden" name="_id" value="{{ does.id|default_if_none:'' }}"><input type="hidden" name="_page" value="{{ here }}">{% for pair in does.sends %}<input type="hidden" name="{{ pair.0 }}" value="{{ pair.1 }}">{% endfor %}

@@ -1,6 +1,7 @@
 /// Runs one function of a plugin's JavaScript, connectors included. It has the language, and what the caller answers: `get` and
 /// `getFeed` for the internet, `rows`, `row` and `total` for its own tables,
-/// `posts` and `activities` for what the site has. `missing` says that something is gone, and `date` makes a day a date for themes.
+/// `posts` and `activities` for what the site has. `missing` says that something is gone, `date` makes a day a date for themes, and `slug`
+/// makes a name for an address.
 /// No clock either: it always says 1970.
 namespace script
 
@@ -9,7 +10,7 @@ pub service Ask {
     fn get(url: str) -> Answer;
     /// A feed of any kind, as JSON: `title`, and `posts` with `url`, `at`, `title`, `html`, `isPart` and `isCopy`.
     fn feed(url: str) -> Answer;
-    /// Its own tables and the site's posts. `what` is `rows`, `total`, `posts` or `activities`, and `given` says which, as JSON.
+    /// Its own tables and the site's posts. `what` is `rows`, `total`, `posts`, `activities` or `slug`, and `given` says which, as JSON.
     fn data(what: str, given: str) -> Answer;
 }
 
@@ -48,7 +49,7 @@ const BEFORE: str = """
       const feed = from(__feed);
       return { get: from(__get), getFeed: async (url) => (await feed(url)).data };
     })();
-    const { rows, row, total, posts, activities } = (() => {
+    const { rows, row, total, posts, activities, slug } = (() => {
       let left = 200;
       const from = (what) => async (given) => {
         if (!left--) throw new Error(__label + " asked the database too many times.");
@@ -58,7 +59,7 @@ const BEFORE: str = """
       };
       const of = (ask) => (table, more) => ask({ table, ...more });
       const rows = of(from("rows"));
-      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: of(from("total")), posts: from("posts"), activities: from("activities") };
+      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: of(from("total")), posts: from("posts"), activities: from("activities"), slug: (text) => from("slug")({ text }) };
     })();
     const date = (day) => (day ? { $$date: day } : null);
     const missing = (why) => { throw Object.assign(new Error(why ?? "It no longer exists."), { missing: true }) };

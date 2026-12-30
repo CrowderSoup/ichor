@@ -93,6 +93,15 @@
       </section>
     {% endif %}
 
+    {% for card in plugin_cards %}
+      <section class="wb-card">
+        <div class="wb-top"><h2>{{ card.title }}</h2>{% if card.more %}<a class="wb-link" href="{{ card.more.href }}">{{ card.more.label }} →</a>{% endif %}</div>
+        {% for bar in card.bars %}
+          <a class="wb-goal" href="{{ bar.href }}"><span><b>{{ bar.title }}</b><span class="wb-mono">{{ bar.line }}</span></span><span class="wb-track"><i style="width:{{ bar.percent }}%"></i></span></a>
+        {% endfor %}
+      </section>
+    {% endfor %}
+
     {% if sources %}
       <a class="wb-card wb-status" href="{% url 'site_admin:connections' %}"><span class="wb-dot{% if broken %} wb-bad{% endif %}"></span><span class="wb-grow"><b>{% if broken %}{{ broken|length }} of {{ sources }} sources need a look{% else %}Everything is connected{% endif %}</b><span class="wb-mono">{{ sources }} source{{ sources|pluralize }}{% if last_check %} · last check {{ last_check_ago }}{% endif %}</span></span><span class="wb-link">→</span></a>
     {% endif %}

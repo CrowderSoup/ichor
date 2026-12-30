@@ -1,0 +1,11 @@
+{% if field.look == "rows" %}
+  {% for row in field.rows %}<div class="wb-item">{{ row.hidden }}{% for field in row.fields %}{% include "site_admin/plugins/_field.html" %}{% endfor %}{% if row.remove %}<label class="wb-check">{{ row.remove }} Remove</label>{% endif %}</div>{% endfor %}
+{% elif field.look == "cards" %}
+  <div class="wb-wide"><div class="wb-choices" role="radiogroup" aria-label="{{ field.ask }}">{% for option in field.options %}<label class="wb-choice">{{ option.tag }}<span><b>{{ option.label }}</b><small class="wb-muted">{{ option.hint }}</small></span></label>{% endfor %}</div>{{ field.errors }}</div>
+{% elif field.look == "chips" %}
+  <fieldset class="wb-wide"{% if field.shown_when %} data-when="{{ field.shown_when }}"{% endif %}><legend class="wb-label">{{ field.ask }}</legend>{{ field.none }}<div class="wb-chips wb-pick">{% for option in field.options %}<label class="wb-chip">{{ option.tag }} {{ option.label }}</label>{% endfor %}</div>{{ field.errors }}</fieldset>
+{% elif field.look == "check" %}
+  <label class="wb-check"{% if field.shown_when %} data-when="{{ field.shown_when }}"{% endif %}>{{ field.widget }} <span>{{ field.ask }}</span></label>{{ field.errors }}
+{% else %}
+  <div class="wb-field{% if field.wide %} wb-wide{% endif %}"{% if field.shown_when %} data-when="{{ field.shown_when }}"{% endif %}><label class="wb-label" for="{{ field.at }}">{{ field.ask }}</label>{{ field.widget }}{{ field.errors }}{% if field.hint %}<small class="wb-muted">{{ field.hint }}</small>{% endif %}</div>
+{% endif %}

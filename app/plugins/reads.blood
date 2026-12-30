@@ -25,9 +25,9 @@ priv fn list_of_json(given: std.json.Value, name: str) -> Option<cf.Value> fails
 
 priv fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { day_text(day_of(clock.local(t))) } else { "" } }
 
-/// `posts({ kinds, tag, ids, from, to, limit, after })`, newest first.
+/// `posts({ kinds, tag, ids, like, from, to, limit, after })`, newest first. `like` is a word in the title or a tag, or a sport.
 priv fn read_posts(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
-    only_these(given, "posts", ["kinds", "tag", "ids", "from", "to", "limit", "after"])?
+    only_these(given, "posts", ["kinds", "tag", "ids", "like", "from", "to", "limit", "after"])?
     let where: Vec<str> = [LIVE.clone()]
     let params: Vec<cf.Value> = []
     for x in [("kinds", "p.kind IN (SELECT value FROM json_each(?))"), ("ids", "p.id IN (SELECT value FROM json_each(?))")] {
@@ -39,6 +39,11 @@ priv fn read_posts(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } f
     if member(given, "tag").is_some() {
         where.push("p.id IN (SELECT post_id FROM post_tags WHERE tag_id = (SELECT id FROM tags WHERE tag = ?))")
         params.push(text(text_in(given, "tag")))
+    }
+    if member(given, "like").is_some() {
+        // instr and not LIKE: D1 takes at most 50 bytes in a pattern.
+        where.push("EXISTS (SELECT 1 FROM (SELECT lower(?) AS word) w WHERE instr(lower(p.title), w.word) OR p.id IN (SELECT x.post_id FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE instr(lower(t.tag), w.word)) OR p.id IN (SELECT post_id FROM activities WHERE lower(activity_type) = w.word))")
+        params.push(text(text_in(given, "like")))
     }
     for x in [("from", ">=", 0i64), ("to", "<", 1i64)] {
         if begins(clock, given, x.0, x.2)? is .Some(v) {
@@ -55,12 +60,14 @@ priv fn read_posts(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } f
     params.push(int(limit_of(given)?))
     let out: Vec<str> = []
     for row in Db.query("""
-        SELECT p.id, p.title, p.slug, p.kind, p.published_on, (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags
+        SELECT p.id, p.title, p.slug, p.kind, p.published_on, substr(p.content, 1, 400) AS start, (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags
         FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
         """, params)? {
         let o = Obj.new()
         o.int("id", row.int("id"))
         o.text("title", row.text("title"))
+        // What to call it, also when it has no title.
+        o.text("name", admin_title(row.text("title"), row.text("kind"), row.text("start")))
         o.text("url", "/blog/post/${row.text("slug")}/")
         o.text("kind", row.text("kind"))
         o.text("at", row.text("published_on"))

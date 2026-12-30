@@ -95,14 +95,16 @@ await rows("items", { where: { goal: 3 }, order: "-day", limit: 50 })
 await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last })          // the next page
 await row("goals", 3)                                                                              // or null
 await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // [{ by: "2026-12-01", total: 120 }, ...]
-await posts({ kinds, tag, ids, from, to, limit, after })                                            // public posts, newest first
+await posts({ kinds, tag, ids, like, from, to, limit, after })                                      // public posts, newest first
 await activities({ sports, from, to, order: "-distance", limit: 1 })                               // the longest one
 ```
 
 `where` takes a value, null, a list, or `from`, `to` and `before`. `rows` gives 500 at most, and `after` takes the last one of them to go on from. The database
 does the work, so this holds for a hundred thousand rows as well as for four. A name that doesn't exist is an error that says which do.
 
-A post comes as `{ id, title, url, kind, at, day, tags }`, and a Strava activity as `{ post, title, url, sport, at, day, distance, time, climb }`, in meters
+A post comes as `{ id, title, name, url, kind, at, day, tags }`, where `name` is what to call it when it has no title. `like` is a word in the title or a tag.
+There is also `slug(text)`, which makes a name for an address.
+ and a Strava activity as `{ post, title, url, sport, at, day, distance, time, climb }`, in meters
 and seconds. Drafts, private projects' posts and scheduled posts are never in them. `day` is in the site's time zone, and so are `from` and `to`, which are
 both included. Every call is told what day it is today, because a plugin has no clock.
 
@@ -180,13 +182,15 @@ async function page({ site, path }) {
 
 Ichor draws that with the cards, rows and buttons the admin has already. A page is made of a few parts: cards, rows, a form, and chips
 to switch between, such as years. `today` returns a card for the Today page in the same way.
-A form's fields have a type (text, number, date, choice, tags, posts, a list of rows), and can depend on another field: `when: { mode: "items" }`.
+A form has sections with fields. A field has a type (`text`, `long`, `number`, `day`, `url`, `yes/no`, `choice`, `choices`, `posts`, or `rows` with fields of
+their own), and a field or section can depend on another field: `when: { mode: "items" }`. Posts are typed by address, and the plugin gets their ids.
+`to` is always an address inside of the plugin's own pages. Links elsewhere are `url`.
 
 Why not let it send HTML? Because a script on an admin page can do **anything you can**: publish, delete, or make itself a token. No list of
 permissions helps against that. It also means that every plugin looks like the rest of the admin, works on a phone, and follows a new design by itself.
 The price is that a plugin can't have a screen nobody thought of. If one needs that later, it goes in a sealed frame.
 
-The Goals list will look as it does now. The form to edit one keeps every field, but may be laid out a little differently.
+The Goals list looks as it did. The form to edit one has every field, and only those for Strava are laid out a little differently.
 
 ## Doing something
 
@@ -209,8 +213,9 @@ async function act({ site, name, id, fields }) {
 4. It runs `show`, sees that `goals` is different, and saves that too. The cached pages go.
 5. You see "Logged. That's 7 of 12." with **Undo**, which takes the row out again. The plugin has no code for undoing.
 
-Because `act` returns changes and doesn't make them, undo works for everything a person does: Ichor keeps the rows as they were. Today only
-logging and counting have it, and deleting a goal is for good.
+Because `act` returns changes and doesn't make them, undo works for everything a person does: Ichor keeps the rows as they were, for a day. With a goal
+that was deleted, all that was logged for it comes back too. If something was changed again since, undoing says so and does nothing. In Ichor's own
+goals only logging and counting can be undone, and deleting a goal is for good.
 
 ## Agents
 
@@ -249,7 +254,9 @@ Each step can ship by itself.
 2. **Counting.** Done. `posts`, `activities` and `show`. `dev/goals.test.mjs` runs both versions on goals of every kind, in several time zones and on many days,
    and what themes get is the same. It left out three things of a goal that no theme was told of: `tag_id`, `kinds` and `activity_types`. What the plugin shows is kept
    up to date on the site, but nothing uses it yet.
-3. **The admin.** `page`, `act` and `today`, the parts that Ichor draws, and undo.
+3. **The admin.** Done. `page`, `act` and `today`, the parts that Ichor draws (`app/plugins/pages.blood`), and undo. The pages are at `/admin/plugins/goals/` and
+   the card is on `/admin/?try=goals`, both without a link to them. They work on the copy, so what is changed there doesn't show on the site, and
+   is gone when the goals are copied again. `dev/check_goals.py` compares them with Ichor's own.
 4. **Agents.** `tool`, with the confirming step.
 5. **The switch.** The goals are copied again, as they are by then, and the plugin takes over. Off is off, the Blood code goes, and `connectors/`
    becomes `plugins/`. The old tables stay for one release, so that going back is possible.

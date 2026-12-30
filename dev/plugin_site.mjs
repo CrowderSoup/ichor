@@ -25,7 +25,7 @@ export function site(db) {
 	assert.equal(built.status, 0, built.stderr);
 	if (!db) {
 		db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
-		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3)");
+		db.exec("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts VALUES (1), (2), (3); CREATE TABLE plugin_undo (id TEXT PRIMARY KEY, plugin TEXT, data TEXT, created_at TEXT)");
 	}
 	const child = spawn(join(temp, "run"), { stdio: ["pipe", "pipe", "inherit"] });
 	running.add(child);
@@ -66,6 +66,8 @@ export function site(db) {
 	};
 	at.make = (plugin = goals) => at.does({ plugin, make: true });
 	at.write = (write, plugin = goals) => at.does({ plugin, write });
+	/** Takes back the last write that can be. */
+	at.undo = (plugin = goals) => at.does({ plugin, undo: db.prepare("SELECT id FROM plugin_undo ORDER BY rowid DESC LIMIT 1").get()?.id ?? "" });
 	/** What the plugin's code returns, or why it stopped. */
 	at.run = async (code, plugin = goals) => {
 		const said = await at.does({ plugin, code });

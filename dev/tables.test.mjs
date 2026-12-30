@@ -42,7 +42,7 @@ test("what plugin.json can't say", async () => {
 	])
 		assert.match(await at.make(plain(tables)), why);
 	assert.match(await at.make({ name: "a_b", tables: {} }), /name is lowercase/);
-	assert.equal(at.all("SELECT 1 FROM sqlite_master WHERE name LIKE 'plugin%'").length, 0);
+	assert.equal(at.all("SELECT 1 FROM sqlite_master WHERE name LIKE 'plugin_plain%'").length, 0);
 });
 
 test("a goal and its first items go in together, and come back as they were", async () => {
@@ -87,6 +87,62 @@ test("a change keeps what it doesn't name, and all of it happens or none", async
 	assert.equal(await at.write({ add: { items: [{ goal: 1, title: "mine" }] } }), "done");
 	assert.deepEqual(await at.run("return (await rows('items')).map((x) => x.title)"), ["theirs", "mine"]);
 	assert.equal(await at.write({}), "done");
+});
+
+test("everything can be undone", async () => {
+	const at = site();
+	await at.make();
+	const all = () => at.all("SELECT * FROM plugin_goals_goals").concat(at.all("SELECT * FROM plugin_goals_items"), at.all("SELECT * FROM plugin_goals_picks"));
+	const same = (a, b) => assert.deepEqual(a.map(({ revision, ...x }) => x), b.map(({ revision, ...x }) => x));
+	await at.write({ add: { goals: [goal({ as: "a", options: { kinds: ["note"] }, target: 0.1 }), goal({ slug: "b" })], items: [{ goal: "a", title: "It's" }, { goal: "a", title: "two", day: "2026-01-02" }], picks: [{ goal: "a", post: 1, counts: true }] } });
+	const start = all();
+	// Something new, a change, and both with something that goes.
+	for (const write of [
+		{ add: { items: [{ goal: 1, title: "three" }] } },
+		{ change: { goals: [{ id: 1, revision: 1, title: "x", options: null, year: 2026 }] } },
+		{ remove: { goals: [1] } },
+		{ remove: { goals: [1, 2], items: [1] } },
+		{ add: { goals: [goal({ as: "c", slug: "c" })], items: [{ goal: "c", title: "x" }] }, remove: { items: [2] } },
+	]) {
+		for (const x of write.change?.goals ?? []) x.revision = at.all("SELECT revision FROM plugin_goals_goals WHERE id = 1")[0].revision;
+		assert.equal(await at.write(write), "done");
+		assert.notDeepEqual(all(), start);
+		assert.equal(await at.undo(), "done", JSON.stringify(write));
+		same(all(), start);
+	}
+	await at.write({ add: { goals: [goal({ as: "d", slug: "d" })], items: [{ goal: "d", title: "x" }] } });
+	assert.equal(await at.undo(), "done");
+	same(all(), start);
+	assert.match(await at.does({ plugin: goals, undo: "nothing" }), /can't be undone anymore/);
+});
+
+test("what was changed again stays", async () => {
+	const at = site();
+	await at.make();
+	await at.write({ add: { goals: [goal()] } });
+	at.db.exec("UPDATE plugin_goals_goals SET title = 'mine', revision = 2");
+	assert.match(await at.undo(), /changed since/);
+	at.db.exec("DELETE FROM plugin_undo");
+	await at.write({ add: { picks: [{ goal: 1, post: 3 }] } });
+	at.db.exec("DELETE FROM plugin_undo");
+	await at.write({ remove: { picks: [1] } });
+	// Its post is gone for good, so it has nothing to come back to.
+	at.db.exec("DELETE FROM posts WHERE id = 3");
+	assert.match(await at.undo(), /can't be undone/);
+	assert.equal(at.all("SELECT title FROM plugin_goals_goals")[0].title, "mine");
+});
+
+test("undoing brings back what let go, and rows of one table that refer to each other", async () => {
+	const tree = plain({ a: { x: "text", up: { to: "a?" }, of: { to: "a?" } }, b: { a: { to: "a?" }, n: "integer" } });
+	const at = site();
+	await at.make(tree);
+	await at.write({ add: { a: [{ as: "one", x: "1" }, { as: "two", x: "2", up: "one" }], b: [{ a: "one", n: 5 }, { a: "two" }] } }, tree);
+	const all = () => at.all("SELECT id, x, up FROM plugin_plain_a").concat(at.all("SELECT id, a, n FROM plugin_plain_b"));
+	const start = all();
+	assert.equal(await at.write({ remove: { a: [1] } }, tree), "done");
+	assert.deepEqual(all(), [{ id: 2, x: "2", up: null }, { id: 1, a: null, n: 5 }, { id: 2, a: 2, n: 0 }]);
+	assert.equal(await at.undo(tree), "done");
+	assert.deepEqual(all(), start);
 });
 
 test("what doesn't fit is refused, and says why", async () => {

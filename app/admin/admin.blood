@@ -43,6 +43,8 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "reader" => reader_section(req, at)?,
         "projects" => projects_section(req, at)?,
         "goals" => goals_section(req, at)?,
+        // Until a plugin has taken over, its pages are here, for its own copy of the data.
+        "plugins" => if n > 1 { plugin_section(req, one, "/admin/plugins/$one/", first_tab(one), at[2..at.len()].to_vec())? } else { .None },
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
@@ -102,7 +104,8 @@ pub fn done(req: cf.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> cf.R
     let next = field(form, "next")
     let safe = safe_next(req, next)
     let res = moved(302, if next.len() > 0 && safe == next { safe } else { to.clone() })
-    say(req, mut res, o.level, o.text)
+    if o.text.len() > 0 { say(req, mut res, o.level, o.text) }
+    if o.undo_fields.len() == 1 { set_cookie(req, mut res, "ichor_undo", dtl.quote("${o.undo}|${o.undo_fields[0].0}|${o.undo_fields[0].1}", ""), 60) }
     res
 }
 
@@ -232,13 +235,15 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
         let m = c.r.heap.dict()
         set_text(mut c.r.heap, m, "level_tag", dtl.sub(note, 0, bar))
         set_text(mut c.r.heap, m, "__str__", dtl.sub(note, bar + 1, note.len()))
+        let undo = cf.url_decode(get_cookie(req, "ichor_undo"), false).split("|")
+        if undo.len() == 3 { for i in 0u64..3u64 { set_text(mut c.r.heap, m, ["undo_url", "undo_name", "undo_value"][i], undo[i].clone()) } }
         messages.push(m)
     }
     let said = messages.len() > 0
     set_list(mut c, "messages", move messages)
     c.prepare(name)?
     let res = unframed(html(200, c.render(name)?))
-    if said { set_cookie(req, mut res, "ichor_note", "", 0) }
+    if said { for x in ["ichor_note", "ichor_undo"] { set_cookie(req, mut res, x, "", 0) } }
     res
 }
 

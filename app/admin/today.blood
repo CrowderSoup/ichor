@@ -49,6 +49,8 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     let scheduled = admin_posts(mut c, "WHERE p.deleted = 0 AND p.published_on > $NOW ORDER BY p.published_on LIMIT 5", [])?
     set_list(mut c, "scheduled_posts", move scheduled)
     goals(mut c)?
+    let cards = plugin_cards(mut c, c.param("try"))?
+    set_list(mut c, "plugin_cards", move cards)
     edition_card(mut c)?
     let projects: Vec<dtl.Value> = []
     for row in Db.query("SELECT slug, name, is_public AS is_public__is FROM projects ORDER BY name", [])? { projects.push(from_row(mut c.r.heap, row)) }
