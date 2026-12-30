@@ -331,6 +331,18 @@ if here.tm_hour < 7:
     raise SystemExit
 
 
+# --- A Forgejo that is mirrored at GitHub: visitors see the mirror, and what is stored stays as the Forgejo said it.
+its = "https://git.example.com/me/tool/releases/tag/v3.0.0"
+pages[f"{FJ}/releases/90"] = (500, b"", {})
+sent({"action": "published", "release": release("v3.0.0", id=90, html_url=its, body=f"See [the tag]({its})"), "repository": repo(**fj)}, "release", forge="forgejo")
+post = one("SELECT slug, source_url, content FROM posts WHERE title = 'Tool v3.0.0'")
+check("a Forgejo's release is stored with its own address", post["source_url"] == its and its in post["content"], post)
+shown = http_(f"/blog/post/{post['slug']}/")[1]
+check("its page sends visitors to the mirror", its.replace("git.example.com", "github.com") in shown and "git.example.com" not in shown and "Forgejo" not in shown, shown[-3000:])
+feed = http_("/blog/feed/?kind=release")
+check("and so does the feed", feed[0] == 200 and "https://github.com/me/tool/releases/tag/v3.0.0" in feed[1] and "git.example.com" not in feed[1], feed[1][-3000:])
+
+
 def write(project, n, subject="Work", at=3):
     db.execute("INSERT INTO commits (project_id, sha, subject, authored_at, url) VALUES (?, ?, ?, ?, ?)", (project, sha(n), subject, f"{day(week + at)}T12:00:00.000+00:00", f"https://git.example.com/c/{n}"))
 

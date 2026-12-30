@@ -63,12 +63,14 @@ pub struct Parts {
     toc: bool = true
     summary: bool = true
     minutes: bool = true
+    /// What comes from the Forgejo is shown as GitHub's, where it is mirrored.
+    on_github: bool = false
 }
 
 /// What the page's templates mention of that. All of it, when they aren't known.
 pub fn Ctx.parts(c: Ctx) -> Parts {
-    if c.loaded.program.is_none() || c.loaded.is_admin() { return Parts {} }
-    Parts { html: c.loaded.uses("html"), toc: c.loaded.uses("toc"), summary: c.loaded.uses("summary"), minutes: c.loaded.uses("reading_minutes") }
+    if c.loaded.program.is_none() || c.loaded.is_admin() { return Parts { on_github: c.mirror.on_github() } }
+    Parts { html: c.loaded.uses("html"), toc: c.loaded.uses("toc"), summary: c.loaded.uses("summary"), minutes: c.loaded.uses("reading_minutes"), on_github: c.mirror.on_github() }
 }
 
 /// A post's row as templates see it.
@@ -138,8 +140,10 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
     let via = dtl.Value.None
     if source != "manual" && source != "digest" {
         via = h.dict()
-        set_text(mut h, via, "source", source.clone())
-        set_text(mut h, via, "label", if first.len() > 0 { short_host(first) } else { source_label(source) })
+        let from: str = if source == "forgejo" && parts.on_github { "github" } else { source.clone() }
+        set_text(mut h, post, "source", from.clone())
+        set_text(mut h, via, "source", from.clone())
+        set_text(mut h, via, "label", if first.len() > 0 { short_host(first) } else { source_label(from) })
         // A release's address would name a private repository.
         set_text(mut h, via, "url", if !(project is .None) && !is_public { "" } else { text_at(h, post, "source_url") })
     }
@@ -177,6 +181,7 @@ pub fn project_details(mut h: dtl.Heap, project: dtl.Value, parts: Parts) {
     set_text(mut h, project, "get_status_display", dtl.title(text_at(h, project, "status")))
     let family = text_at(h, project, "family")
     set_text(mut h, project, "get_family_display", if family_label(family).len() > 0 { family_label(family) } else { family })
+    if parts.on_github && text_at(h, project, "forge") == "forgejo" { set_text(mut h, project, "forge", "github") }
     let forge: str = match text_at(h, project, "forge") {
         "github" => "GitHub",
         "forgejo" => "Forgejo",

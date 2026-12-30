@@ -87,8 +87,10 @@ priv fn ask_one(spare: bool) -> bool needs { Db, cf.Fetch } fails { cf.BindingEr
     if spare {
         let _ = Db.run("""
             INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT url, $NOW FROM (
-              SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url
-              FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp') ORDER BY p.published_on DESC)
+              SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url, p.published_on AS at
+              FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp')
+              -- Replies that came with an old site: nobody asked yet who wrote them.
+              UNION ALL SELECT w.source, w.created_at FROM webmentions w WHERE w.incoming = 1 AND w.status = 'accepted' AND w.kind = 'reply' ORDER BY at DESC)
             WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1
             """, [])?
     }

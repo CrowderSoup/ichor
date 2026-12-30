@@ -145,6 +145,7 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
 
     let c = open_site(req)?
+    c.mirror = forge_mirror()
     // Whoever makes one writes the letters, and a browser sends their bytes.
     let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(cf.url_decode(path, false))])?
     let theme_has = false

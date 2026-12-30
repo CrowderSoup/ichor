@@ -36,6 +36,8 @@ export default defineConfig({
 			// Where your Forgejo is, for projects. Secrets: FORGEJO_TOKEN and GITHUB_TOKEN
 			// for private repos and higher limits, FORGEJO_WEBHOOK_SECRET and GITHUB_WEBHOOK_SECRET for /collect/forge.
 			...(process.env.FORGEJO_URL ? { FORGEJO_URL: bindings.text(process.env.FORGEJO_URL) } : {}),
+			// Where visitors see that code instead, when the Forgejo mirrors its repos there.
+			...(process.env.FORGEJO_MIRROR_URL ? { FORGEJO_MIRROR_URL: bindings.text(process.env.FORGEJO_MIRROR_URL) } : {}),
 			// How Bluesky was connected before. Accounts are connected in the admin now, and Mastodon and Strava need the
 			// secret CONNECTION_KEY (32 characters or more) to encrypt their tokens with.
 			...(process.env.BLUESKY_HANDLE ? { BLUESKY_HANDLE: bindings.text(process.env.BLUESKY_HANDLE) } : {}),
@@ -52,6 +54,7 @@ export default defineConfig({
 						TURNSTILE_SECRET_KEY: bindings.text("turnstile-secret"),
 						AKISMET_API_KEY: bindings.text("akismet-key"),
 						FORGEJO_URL: bindings.text("https://git.example.com"),
+						FORGEJO_MIRROR_URL: bindings.text("https://github.com"),
 						FORGEJO_TOKEN: bindings.text("forgejo-token"),
 						FORGEJO_WEBHOOK_SECRET: bindings.text("fj-secret"),
 						GITHUB_WEBHOOK_SECRET: bindings.text("gh-secret"),

@@ -102,6 +102,12 @@ time.sleep(1)
 check("each is sent once", len(got) == n, got)
 until("a liked page is asked about itself", "SELECT data ->> 'title' AS title FROM link_targets WHERE url = ?", THERE + "/liked", want={"title": "Liked page"})
 
+# A reply that came with an old site was accepted there, so it never went through the work above.
+pages["/old-reply"] = f'<div class="h-entry">{card}<div class="e-content">From before {link}</div></div>'
+db.execute("INSERT INTO webmentions (source, target, kind, status, incoming, post_id, created_at, updated_at) VALUES (?, ?, 'reply', 'accepted', 1, 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')", (THERE + "/old-reply", POST))
+cron()
+until("a reply from the old site is asked who wrote it", "SELECT data ->> 'author_name' AS name FROM link_targets WHERE url = ?", THERE + "/old-reply", want={"name": "Ann"})
+
 # --- Photos
 pages["/cat.png"] = png()
 db.execute("INSERT INTO photo_downloads (post_id, url, alt_text, next_try_at) SELECT id, ?, 'A cat', '2020' FROM posts WHERE slug = 'loud'", (THERE + "/cat.png",))

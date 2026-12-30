@@ -24,6 +24,8 @@ pub struct Ctx {
     visitor: str = ""
     /// Something to put in the log, though the page works.
     problem: str = ""
+    /// Where visitors see the code. Only pages for them have it, and the admin shows the real addresses.
+    mirror: Mirror = Mirror {}
 }
 
 /// The site's row, and with it everything that nearly every page needs.
