@@ -1,6 +1,6 @@
 # Projects as a plugin
 
-A design. Nothing of it is built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
+A design. Of the steps [below](#getting-there), the first is built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
 a plugin answers questions, Ichor does everything. Projects need five things that goals didn't. This is about those.
 
 ## What projects are today
@@ -183,8 +183,10 @@ disconnecting Mastodon. Those of private projects stay hidden. A site that has p
 
 Each step can ship by itself, and until the last one your site uses what it does now.
 
-1. **Subjects.** The table, `posts` pointing to it, and Ichor asking it instead of `projects`. It is the biggest change to Ichor, and the one that has to be exactly
-   right, so it goes first, while everything else is as it was. All public pages are compared before and after, and private projects have checks of their own.
+1. **Subjects.** Done. The table, `posts` pointing to it, and Ichor asking it instead of `projects` (`app/site/subjects.blood`). Until the switch, triggers in the
+   database keep it the same as `projects`, with the same ids. On a copy of a real site, 1,383 pages were the same as before, also with a project turned
+   private. `dev/check_private.py` goes over every public page to look for a private project. Whether a post names several subjects comes with step 3, because
+   only digests do. Until then those are written again right after a project turns private, as before.
 2. **The site.** The plugin's tables with a copy of the data, what `total` needs to learn, `show` with pages, and `$posts`. Compared with every page there is now, and timed.
 3. **Collecting.** Settings, hooks, `work`, and posts. The checks have a made-up GitHub and Forgejo, and both versions have to end up with the same commits, releases and posts.
 4. **The admin.** You look at it before it goes further, as with goals.

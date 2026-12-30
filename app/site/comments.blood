@@ -103,7 +103,7 @@ pub fn comment(req: cf.Request, slug: str) -> cf.Response needs { Db, Files, cf.
     if !is_own_form(req) { return forbidden() }
     let c = open_site(req)?
     c.mirror = forge_mirror()
-    let live = Db.query("SELECT p.id FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.slug = ? AND $LIVE", [text(slug)])?
+    let live = Db.query("SELECT p.id FROM $POSTS WHERE p.slug = ? AND $LIVE", [text(slug)])?
     if live.len() == 0 || !true_at(c.r.heap, c.settings, "comments_enabled") { return not_found(mut c)? }
     let sent = form_of(req)
     let f = read_comment(sent)

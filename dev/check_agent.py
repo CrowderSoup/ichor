@@ -330,7 +330,7 @@ ask = lambda name, scopes=ALL, /, **a: rpc("prompts/get", {"name": name, "argume
 text = ask("new-post-from-notes", notes="Bones, water.")["result"]["messages"][0]["content"]["text"]
 check("notes, after recent articles", text.endswith("Bones, water.") and "recent published article(s)" in text and "Title: " in text and "\n    " not in text, text)
 db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES ('A recent thing', 'recent-thing', 'note', 'Words.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'))")
-db.execute("INSERT INTO posts (title, slug, kind, content, published_on, project_id) VALUES ('Hidden thing', 'hidden-thing', 'release', 'Shh.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'), 2)")
+db.execute("INSERT INTO posts (title, slug, kind, content, published_on, subject_id) VALUES ('Hidden thing', 'hidden-thing', 'release', 'Shh.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'), 2)")
 text = ask("weekly-recap")["result"]["messages"][0]["content"]["text"]
 check("a recap", "A recent thing (note, published)" in text and "Hidden thing" not in text and "Strava" in text, text)
 text = ask("design-a-theme", vibe="dark\n marrow")["result"]["messages"][0]["content"]["text"]

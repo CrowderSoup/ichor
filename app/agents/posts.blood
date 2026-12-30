@@ -11,9 +11,9 @@ const TOOL_POST: str = """
     SELECT p.id, p.slug, p.title, p.kind, p.source, p.source_id, p.source_url, p.published_on, p.went_live_at, p.content, p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of,
       CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > $NOW THEN 'scheduled' ELSE 'published' END AS status,
       (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags,
-      iif(pr.id IS NULL, 'null', json_object('slug', pr.slug, 'name', pr.name, 'visibility', iif(pr.is_public, 'public', 'private'))) AS project,
+      iif(su.id IS NULL, 'null', json_object('slug', su.slug, 'name', su.name, 'visibility', iif(su.is_public, 'public', 'private'))) AS project,
       (SELECT username FROM users WHERE id = p.author_id) AS author, (SELECT MAX(id) FROM post_revisions WHERE post_id = p.id) AS revision_id
-    FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id
+    FROM $POSTS
     """
 
 /// A time as the tools give it, or null. The database keeps thousandths, which are nearly always none.

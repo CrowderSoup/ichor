@@ -270,7 +270,7 @@ priv fn admin_bar(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     unframed(html(200, c.render("site_admin/_admin_bar.html")?))
 }
 
-/// Posts, pages and projects by name, for the palette.
+/// Posts, pages and what posts are about by name, for the palette.
 priv fn find_anything(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
     if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
@@ -278,7 +278,7 @@ priv fn find_anything(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bi
     let like = text(query)
     let out: Vec<str> = []
     for row in Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in Db.query("SELECT name, slug FROM projects WHERE instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "/admin/projects/${row.text("slug")}/", "project")) }
+    for row in Db.query("SELECT plugin, name, slug FROM subjects WHERE instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
     // Titles first: a word in the text of a post is a weaker match.
     for row in Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
         out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", kind_label(row.text("kind")).lower()))
@@ -324,12 +324,12 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
 
 /// A post for the owner's eyes, whatever its status.
 pub const ADMIN_POST: str = """
-    SELECT p.id AS pk, p.slug, p.title, p.kind, p.content, p.source, p.source_id, p.source_url, p.project_id, p.published_on AS published_on__at, p.deleted AS deleted__is,
+    SELECT p.id AS pk, p.slug, p.title, p.kind, p.content, p.source, p.source_id, p.source_url, p.subject_id, p.published_on AS published_on__at, p.deleted AS deleted__is,
       '/blog/post/' || p.slug || '/' AS get_absolute_url,
-      CASE WHEN pr.id IS NOT NULL THEN json_set($PROJECT, '$$.is_public', json(iif(pr.is_public, 'true', 'false'))) END AS project__json,
+      json_set(su.details, '$$.is_public', json(iif(su.is_public, 'true', 'false'))) AS project__json,
       (SELECT MAX(created_at) FROM post_revisions WHERE post_id = p.id) AS edited__at,
       CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > $NOW THEN 'scheduled' ELSE 'published' END AS state
-    FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id
+    FROM $POSTS
     """
 
 pub fn admin_posts(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {

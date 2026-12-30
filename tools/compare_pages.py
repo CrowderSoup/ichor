@@ -112,7 +112,7 @@ def without_places(text):
     return mf2
 
 
-load("Post", "posts", published_on=moment, mf2=without_places)
+load("Post", "posts", {"subject_id": "project_id"}, published_on=moment, mf2=without_places)
 load("Tag", "tags")
 for r in rows("redirects"):
     models["Redirect"].objects.create(from_path=r["from_path"], to_path=r["to_path"], redirect_type="permanently" if r["permanent"] else "temporary")

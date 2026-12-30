@@ -52,7 +52,7 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     set_list(mut c, "plugin_cards", move cards)
     edition_card(mut c)?
     let projects: Vec<dtl.Value> = []
-    for row in Db.query("SELECT slug, name, is_public AS is_public__is FROM projects ORDER BY name", [])? { projects.push(from_row(mut c.r.heap, row)) }
+    for row in Db.query("SELECT slug, name, is_public AS is_public__is FROM subjects ORDER BY name", [])? { projects.push(from_row(mut c.r.heap, row)) }
     set_list(mut c, "projects", move projects)
     let visits = visitors_today(c)?
     c.r.set("visits", visits)
@@ -130,7 +130,7 @@ priv fn unwritten_weeks(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.Bi
     let best: Vec<(i64, i64, i64)> = []
     if weeks.len() == 0 { return [] }
     let about = Db.query("""
-        SELECT pr.id, (SELECT MAX(published_on) FROM posts WHERE project_id = pr.id AND kind IN ('article', 'note') AND deleted = 0) AS written, k.through, $PROJECT AS project__json
+        SELECT pr.id, (SELECT MAX(published_on) FROM posts WHERE subject_id = pr.id AND kind IN ('article', 'note') AND deleted = 0) AS written, k.through, $PROJECT AS project__json
         FROM projects pr LEFT JOIN skipped_write_ups k ON k.project_id = pr.id WHERE pr.is_public = 1
         """, [])?
     let out: Vec<dtl.Value> = []
@@ -192,9 +192,9 @@ pub fn quick_post(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     let d = new_post(if photos.len() > 0 { "photo" } else { "note" })?
     let project = field(form, "project")
     if project.len() > 0 {
-        let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(project)])?
-        if rows.len() == 0 { return cant(req, form, "/admin/", "That project doesn't exist any more.") }
-        d.h.set(d.state, "project", dtl.Value.Int(rows[0].int("id")))
+        let id = subject_id(project)?
+        if id == 0 { return cant(req, form, "/admin/", "That project doesn't exist any more.") }
+        d.h.set(d.state, "project", dtl.Value.Int(id))
     }
     let alts = all_of(form, "alts")
     for i in 0..photos.len() { d.attach(store_image(photos[i].0, photos[i].1, if i < alts.len() { alts[i].trim() } else { "" })?, "photo") }

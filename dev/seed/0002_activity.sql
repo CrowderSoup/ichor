@@ -47,7 +47,7 @@ INSERT INTO releases (id, project_id, tag, prerelease, url, released_at, tagged_
   (2, 2, 'v1', 0, 'https://example.com/r/2', '2026-12-16T08:00:00.000+00:00', NULL, '2', 8),
   (3, 1, 'v0.2-rc1', 1, 'https://example.com/r/3', '2026-12-20T07:00:00.000+00:00', '2026-12-20T07:00:00.000+00:00', '', NULL),
   (4, 3, '2024.1', 0, '', '2025-02-03T07:00:00.000+00:00', NULL, '', NULL);
-INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on, project_id, source, source_id, source_url) VALUES
+INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on, subject_id, source, source_id, source_url) VALUES
   (20, 'Week 50 in IndieWeb', 'week-50', 'digest', 1, '### Ichor
 
 3 commits

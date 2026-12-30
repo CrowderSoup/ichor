@@ -506,7 +506,7 @@ priv fn import_activity(a: Account, id: str, by_hand: bool, again: bool) -> Step
 
 /// Has the post of an activity follow it.
 priv fn update_activity(a: Account, id: str) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let rows = Db.query("SELECT p.slug, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, COALESCE(c.fingerprint, '') AS fingerprint, COALESCE(c.withdrawn, 0) AS withdrawn FROM activities x JOIN posts p ON p.id = x.post_id LEFT JOIN collected_posts c ON c.source = 'strava' AND c.source_id = x.strava_id WHERE x.strava_id = ?", [text(id)])?
+    let rows = Db.query("SELECT p.slug, p.title, p.content, COALESCE(p.subject_id, 0) AS project, p.deleted, COALESCE(c.fingerprint, '') AS fingerprint, COALESCE(c.withdrawn, 0) AS withdrawn FROM activities x JOIN posts p ON p.id = x.post_id LEFT JOIN collected_posts c ON c.source = 'strava' AND c.source_id = x.strava_id WHERE x.strava_id = ?", [text(id)])?
     if rows.len() == 0 { return .Done }
     let row = rows[0]
     let h = dtl.Heap.new()

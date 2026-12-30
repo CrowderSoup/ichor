@@ -39,7 +39,7 @@ priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     if status == "deleted" { return moved(302, "/admin/trash/") }
     let kind = c.param("kind")
     let query: str = c.param("q").trim()
-    let where_: str = "FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE p.deleted = 0"
+    let where_: str = "FROM $POSTS WHERE p.deleted = 0"
     where_.push(match status {
         "draft" => " AND p.published_on IS NULL",
         "scheduled" => " AND p.published_on > $NOW",
@@ -96,7 +96,7 @@ priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     for k in KINDS { if used.contains(k.0) { kinds.push(text_array([k.0.clone(), k.1.clone()])) } }
     let list = from_json(mut c.r.heap, array(kinds))
     c.r.set("kinds", list)
-    c.r.set("has_projects", dtl.Value.Bool(count("FROM projects", [])? > 0))
+    c.r.set("has_projects", dtl.Value.Bool(has_subjects()?))
     c.set_text("status", status)
     c.set_text("kind", kind)
     c.set_text("query", query)

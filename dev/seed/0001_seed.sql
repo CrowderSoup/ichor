@@ -10,7 +10,7 @@ INSERT INTO pages (title, slug, author_id, content, published_on) VALUES
   ('Now', 'now', 1, 'Writing a site in **Blood**.', '2026-12-01T00:00:00.000+00:00');
 INSERT INTO projects (id, name, slug, is_public, description, stack, color) VALUES
   (1, 'Ichor', 'ichor', 1, 'A site in Blood.', '["blood","sql"]', '#b8860b'), (2, 'Secret', 'secret', 0, 'Hidden.', '[]', '');
-INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on, like_of, in_reply_to, project_id, source, source_id, source_url) VALUES
+INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on, like_of, in_reply_to, subject_id, source, source_id, source_url) VALUES
   (1, 'Hello from Blood', 'hello-from-blood', 'article', 1, 'First words, with `code` & <em>HTML</em>.' || char(10) || char(10) || '## Why' || char(10) || char(10) || 'Because.' || char(10) || char(10) || '## Why' || char(10) || char(10) || '```python' || char(10) || 'print("$5 {{ not a tag }}")' || char(10) || '```', '{}', '2026-12-20T15:04:05.000+00:00', '', '', 1, 'manual', '', ''),
   (2, 'An older one', 'an-older-one', 'article', 1, 'Older — but café ☕.' || char(10) || char(10) || '![Broth](https://cdn.example/broth.jpg)' || char(10) || char(10) || '| a | b |' || char(10) || '|---|---|' || char(10) || '| 1 | 2 |', '{}', '2025-06-01T08:00:00.000+00:00', '', '', NULL, 'manual', '', ''),
   (3, '', 'a-note', 'note', 1, 'Just a note.', '{}', '2026-12-21T09:30:00.000+00:00', '', '', NULL, 'mastodon', '77', 'https://example.social/77'),

@@ -51,7 +51,7 @@ priv fn posts_where(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Val
 }
 
 priv fn count_where(rest: str, params: Vec<cf.Value>) -> i64 needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $rest", params)?
+    let rows = Db.query("SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params)?
     if rows.len() > 0 { rows[0].int("n") } else { 0 }
 }
 
@@ -116,7 +116,7 @@ priv fn listing_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     let tags = c.filter_values("tag")
     // Kinds that collectors write are only offered once the site has some.
     let used: Vec<str> = []
-    for row in Db.query("SELECT DISTINCT p.kind FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE AND p.kind IN ('release', 'digest')", [])? { used.push(row.text("kind")) }
+    for row in Db.query("SELECT DISTINCT p.kind FROM $POSTS WHERE $LIVE AND p.kind IN ('release', 'digest')", [])? { used.push(row.text("kind")) }
     let offered: Vec<(str, str)> = []
     let defaults: Vec<str> = []
     for k in KINDS {
@@ -269,10 +269,10 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs 
         if newer.len() > 0 { c.r.set("next_post", newer[0]) }
     }
     if !(project is .None) && visible_kinds(c).contains("article") && c.loaded.uses("project_write_up") {
-        let about = rows[0].int("project_id")
-        let more = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.project_id = ? AND p.id <> ? ORDER BY p.published_on DESC, p.id DESC LIMIT 3", [int(about), int(id)])?
+        let about = rows[0].int("subject_id")
+        let more = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.subject_id = ? AND p.id <> ? ORDER BY p.published_on DESC, p.id DESC LIMIT 3", [int(about), int(id)])?
         set_list(mut c, "project_write_ups", move more)
-        let n = count_where("$LIVE AND p.kind = 'article' AND p.project_id = ?", [int(about)])?
+        let n = count_where("$LIVE AND p.kind = 'article' AND p.subject_id = ?", [int(about)])?
         c.r.set("project_write_up_count", dtl.Value.Int(n))
     }
 
@@ -294,7 +294,7 @@ pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs 
         if first.len() > 0 { res.headers.set("link", "<$first>; rel=\"canonical\"") }
         return res
     }
-    let hidden = !rows[0].is_null("project_id") && project is .None && (kind == "release" || kind == "digest")
+    let hidden = !rows[0].is_null("subject_id") && project is .None && (kind == "release" || kind == "digest")
     c.r.heap.set(it, "is_about_private_project", dtl.Value.Bool(hidden))
     let body = res.text_body()
     c.loaded = Loaded.new()
@@ -399,13 +399,13 @@ pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Binding
     }
     if project.len() > 0 {
         // The same answer for a private project as for one that doesn't exist.
-        let rows = Db.query("SELECT id, name, name AS __str__, slug, color FROM projects WHERE slug = ? AND is_public = 1", [text(project)])?
+        let rows = Db.query("SELECT id, name, name AS __str__, slug, details ->> 'color' AS color FROM subjects WHERE slug = ? AND is_public = 1", [text(project)])?
         if rows.len() == 0 { return not_found(mut c)? }
         let it = from_row(mut c.r.heap, rows[0])
         c.r.set("selected_project", it)
         selected = it
         selected_id = rows[0].int("id")
-        rest.push(" AND p.project_id = ?")
+        rest.push(" AND p.subject_id = ?")
         params.push(int(rows[0].int("id")))
         chosen.push("project=$project")
     }
@@ -433,7 +433,7 @@ pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Binding
 
     let tags: Vec<dtl.Value> = []
     let most: i64 = 0
-    for row in Db.query("SELECT t.tag, COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id JOIN post_tags pt ON pt.post_id = p.id JOIN tags t ON t.id = pt.tag_id WHERE $base AND t.tag <> 'start-here' GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC", [])? {
+    for row in Db.query("SELECT t.tag, COUNT(*) AS n FROM $POSTS JOIN post_tags pt ON pt.post_id = p.id JOIN tags t ON t.id = pt.tag_id WHERE $base AND t.tag <> 'start-here' GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC", [])? {
         let n = row.int("n")
         if most == 0 { most = n }
         let d = c.r.heap.dict()
@@ -444,7 +444,7 @@ pub fn writing(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Binding
     }
     set_list(mut c, "tags", move tags)
     let projects: Vec<dtl.Value> = []
-    for row in Db.query("SELECT pr.id, pr.name, pr.slug, COUNT(*) AS n FROM posts p JOIN projects pr ON pr.id = p.project_id WHERE $base AND pr.is_public = 1 GROUP BY pr.id ORDER BY n DESC, pr.name", [])? {
+    for row in Db.query("SELECT su.id, su.name, su.slug, COUNT(*) AS n FROM $POSTS WHERE $base AND su.is_public = 1 GROUP BY su.id ORDER BY n DESC, su.name", [])? {
         let d = c.r.heap.dict()
         // Templates compare it with selected_project, and only the same dict is equal.
         let it = if row.int("id") == selected_id { selected } else { from_row(mut c.r.heap, row) }
@@ -559,8 +559,8 @@ pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError }
     }
     // A kind that is hidden is only for who has the link.
     let kinds = listing(visible_kinds(c), [])
-    for row in Db.query("SELECT p.slug FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${kinds.0} AND p.source <> 'rss'", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
-    if c.is_on("project") { for row in Db.query("SELECT slug FROM projects WHERE is_public = 1", [])? { urls.push("${c.origin}/projects/${row.text("slug")}/") } }
+    for row in Db.query("SELECT p.slug FROM $POSTS WHERE ${kinds.0} AND p.source <> 'rss'", kinds.1)? { urls.push("${c.origin}/blog/post/${row.text("slug")}/") }
+    if c.is_on("project") { for row in Db.query("SELECT path FROM subjects WHERE is_public = 1 AND path <> '' ORDER BY id", [])? { urls.push("${c.origin}${row.text("path")}") } }
     urls.sort()
     let out: Vec<str> = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>", "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">"]
     let last: str = ""
@@ -579,7 +579,7 @@ pub fn sitemap(mut c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError }
 
 /// /blog/tags/suggest/?q=: tags that contain some text, most used first.
 /// A tag that only drafts have would tell what they are about.
-pub const TAG_IS_OUT: str = "EXISTS (SELECT 1 FROM post_tags x JOIN posts p ON p.id = x.post_id LEFT JOIN projects pr ON pr.id = p.project_id WHERE x.tag_id = t.id AND $LIVE)"
+pub const TAG_IS_OUT: str = "EXISTS (SELECT 1 FROM post_tags x JOIN posts p ON p.id = x.post_id LEFT JOIN subjects su ON su.id = p.subject_id WHERE x.tag_id = t.id AND $LIVE)"
 
 pub fn suggest_tags(c: Ctx) -> cf.Response needs { Db } fails { cf.BindingError } {
     let q: str = c.param("q").trim()

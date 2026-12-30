@@ -102,7 +102,7 @@ priv fn seconds_of(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { at.s
 
 /// Whether the owner changed a post since a collector last wrote it. One that no collector wrote is the owner's.
 priv fn is_changed_here(post: i64) -> bool needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT c.fingerprint, p.title, p.content, COALESCE(p.project_id, 0) AS project FROM posts p JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id WHERE p.id = ?", [int(post)])?
+    let rows = Db.query("SELECT c.fingerprint, p.title, p.content, COALESCE(p.subject_id, 0) AS project FROM posts p JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id WHERE p.id = ?", [int(post)])?
     rows.len() == 0 || is_edited(rows[0])
 }
 
@@ -517,7 +517,7 @@ priv fn sort_page(n: Network, mut p: Progress, page: Vec<Remote>) needs { Db } f
         if r.published_on < oldest { oldest = r.published_on.clone() }
     }
     let known = Db.query("""
-        SELECT s.id, s.remote_id, s.role, s.title AS title_there, s.content AS content_there, s.tags, s.images, s.counts, s.synced_at, p.id AS post, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, c.fingerprint
+        SELECT s.id, s.remote_id, s.role, s.title AS title_there, s.content AS content_there, s.tags, s.images, s.counts, s.synced_at, p.id AS post, p.title, p.content, COALESCE(p.subject_id, 0) AS project, p.deleted, c.fingerprint
         FROM social_posts s LEFT JOIN posts p ON p.id = s.post_id LEFT JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id
         WHERE s.network = ? AND s.remote_id IN (SELECT value FROM json_each(?))
         """, [text(n.name), text(text_array(ids))])?

@@ -52,7 +52,7 @@ priv fn cards_where(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Card> n
           (SELECT MAX(authored_at) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW) AS last_push__at,
           (SELECT COUNT(*) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW) AS commit_count,
           (SELECT COUNT(*) FROM commits k WHERE k.project_id = pr.id AND k.authored_at <= $NOW AND k.authored_at >= ?) AS recent_commits,
-          (SELECT COUNT(*) FROM posts p WHERE p.project_id = pr.id AND p.kind = 'article' AND p.deleted = 0 AND p.published_on <= $NOW) AS write_ups
+          (SELECT COUNT(*) FROM posts p WHERE p.subject_id = pr.id AND p.kind = 'article' AND p.deleted = 0 AND p.published_on <= $NOW) AS write_ups
         FROM projects pr WHERE pr.is_public = 1 AND $rest ORDER BY pr.sort_order, pr.name COLLATE NOCASE
         """, given)?
     let cards: Vec<Card> = []
@@ -174,7 +174,7 @@ pub fn project(mut c: Ctx, slug: str) -> cf.Response needs { Files, Db } fails {
 
     c.set_empty(["write_ups"])
     if visible_kinds(c).contains("article") {
-        let found = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.project_id = ? ORDER BY p.published_on DESC, p.id DESC LIMIT 5", [int(id)])?
+        let found = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.subject_id = ? ORDER BY p.published_on DESC, p.id DESC LIMIT 5", [int(id)])?
         set_list(mut c, "write_ups", move found)
     }
     let related: Vec<dtl.Value> = []
@@ -248,7 +248,7 @@ priv fn timeline(mut c: Ctx, id: i64) needs { Db } fails { cf.BindingError } {
         if fits { kinds.push(k.clone()) }
     }
     let l = listing(kinds, [])
-    let rest: str = "${l.0} AND (p.project_id = ? OR p.id IN ($DIGESTS))"
+    let rest: str = "${l.0} AND (p.subject_id = ? OR p.id IN ($DIGESTS))"
     let params: Vec<cf.Value> = l.1.clone()
     params.push(int(id))
     params.push(int(id))

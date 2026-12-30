@@ -5,8 +5,8 @@ const PROJECT_HOME: str = "/admin/projects/"
 const PROJECT_STATUSES: [(str, str); 4] = [("active", "Active"), ("maintained", "Maintained"), ("paused", "Paused"), ("retired", "Retired")]
 /// Addresses of screens, which no project can have.
 const NOT_SLUGS: [str; 3] = ["new", "from-repo", "order"]
-/// An article or note about project `pr`.
-const ABOUT_IT: str = "p.project_id = pr.id AND p.kind IN ('article', 'note') AND p.deleted = 0"
+/// What counts as having written about a project.
+const WRITTEN: str = "p.kind IN ('article', 'note') AND p.deleted = 0"
 
 /// Everything under /admin/projects/.
 pub fn projects_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
@@ -89,7 +89,7 @@ priv fn project_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
     let used: Vec<str> = []
     for row in Db.query("""
         SELECT $PROJECT AS project__json, pr.id AS pk, pr.is_public AS is_public__is, pr.logo_id, pr.repo_name, pr.family, (SELECT COUNT(*) FROM commits WHERE project_id = pr.id) AS commits,
-          (SELECT COUNT(*) FROM posts p WHERE $ABOUT_IT AND p.published_on IS NOT NULL) AS written
+          (SELECT COUNT(*) FROM posts p WHERE p.subject_id = pr.id AND $WRITTEN AND p.published_on IS NOT NULL) AS written
         FROM projects pr ORDER BY pr.sort_order, pr.name COLLATE NOCASE
         """, [])? {
         let project = owned_project(mut c, row)
@@ -305,7 +305,7 @@ priv fn show_project(req: cf.Request, mut c: Ctx, slug: str, id: i64, f: Filled)
         c.r.set("project", project)
         let d = from_row(mut c.r.heap, row)
         for x in [("last_push", "last_push"), ("version", "version"), ("hidden", "repo_is_private")] { if c.r.heap.get(d, x.0) is .Some(v) { c.r.set(x.1, v) } }
-        let written = admin_posts(mut c, "WHERE $ABOUT_IT AND pr.id = ? ORDER BY p.published_on DESC NULLS FIRST LIMIT 6", [int(id)])?
+        let written = admin_posts(mut c, "WHERE p.subject_id = ? AND $WRITTEN ORDER BY p.published_on DESC NULLS FIRST LIMIT 6", [int(id)])?
         set_list(mut c, "written", move written)
     }
     show(req, mut c, "site_admin/projects/edit.html", PROJECT_HOME)?

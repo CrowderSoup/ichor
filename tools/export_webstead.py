@@ -144,7 +144,7 @@ class Export:
         self.table("posts", (
             {"id": p.pk, "title": p.title, "slug": p.slug, "kind": p.kind, "author_id": p.author_id, "content": text(p.content),
              "mf2": text(dump(p.mf2 or {})), "deleted": int(p.deleted), "published_on": moment(p.published_on), "like_of": p.like_of, "repost_of": p.repost_of,
-             "in_reply_to": p.in_reply_to, "bookmark_of": p.bookmark_of, "project_id": p.project_id, "source": p.source, "source_id": p.source_id,
+             "in_reply_to": p.in_reply_to, "bookmark_of": p.bookmark_of, "subject_id": p.project_id, "source": p.source, "source_id": p.source_id,
              "source_url": p.source_url, "went_live_at": moment(p.went_live_at)} for p in every("Post")))
         self.table("tags", ({"id": t.pk, "tag": t.tag} for t in every("Tag")))
         self.table("post_tags", ({"post_id": r.post_id, "tag_id": r.tag_id} for r in M["Post"].tags.through.objects.all()))

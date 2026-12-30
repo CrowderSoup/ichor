@@ -83,7 +83,7 @@ pub fn titles(c: Ctx, paths: Vec<str>) -> Vec<(str, str)> needs { Db } fails { c
         WITH wanted AS (SELECT value AS path FROM json_each(?))
         SELECT w.path, p.title AS name FROM wanted w JOIN posts p ON w.path = '/blog/post/' || p.slug || '/'
         UNION ALL SELECT w.path, g.title FROM wanted w JOIN pages g ON w.path = '/page/' || g.slug || '/'
-        UNION ALL SELECT w.path, r.name FROM wanted w JOIN projects r ON w.path = '/projects/' || r.slug || '/'
+        UNION ALL SELECT w.path, su.name FROM wanted w JOIN subjects su ON w.path = su.path
         """, [text(array(wanted))])? { if row.text("name").len() > 0 { out.push((row.text("path"), row.text("name"))) } }
     out
 }

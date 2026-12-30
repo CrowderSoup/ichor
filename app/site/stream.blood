@@ -77,7 +77,7 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingE
     c.r.set("entries", page)
 
     let counts: Map<str, i64> = Map.new()
-    for row in Db.query("SELECT p.kind, COUNT(*) AS n FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
+    for row in Db.query("SELECT p.kind, COUNT(*) AS n FROM $POSTS WHERE $LIVE GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
     let filters: Vec<dtl.Value> = []
     for k in visible {
         let .Some(n) = counts.lookup(k) else { continue }
@@ -117,7 +117,7 @@ priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs 
     let weeks: Map<i64, u64> = Map.new()
     let rows = Db.query("""
         SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
-        FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
+        FROM $POSTS WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
         """, l.1)?
     for row in rows {
         let kind = row.text("kind")

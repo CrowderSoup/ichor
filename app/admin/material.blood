@@ -10,7 +10,7 @@ test "commit subjects in Markdown" {
 pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
     let c = open_admin(req)?
     let project = std.num.parse_i64(c.param("project")) ?? 0
-    if Db.query("SELECT 1 AS n FROM projects WHERE id = ?", [int(project)])?.len() == 0 { return .None }
+    if Db.query("SELECT 1 AS n FROM subjects WHERE id = ?", [int(project)])?.len() == 0 { return .None }
     let label: str = "The last 7 days"
     let rows: Vec<cf.Row> = []
     let week = week_asked(c)

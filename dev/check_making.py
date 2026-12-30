@@ -116,10 +116,10 @@ send(PROJECTS + "soup/", 200, {"name": "soup", "slug": "soup", "status": "active
 check("the logo can be fetched again", send(PROJECTS + "soup/logo/", 200, {})["text"] == "Got the logo from the repo." and project("soup")["logo_id"])
 send(PROJECTS + "vtodo/logo/", 400, {})
 send(PROJECTS + "attic/logo/", 404, {})
-db.execute("UPDATE posts SET project_id = ? WHERE slug = 'a-draft'", (pk,))
+db.execute("UPDATE posts SET subject_id = ? WHERE slug = 'a-draft'", (pk,))
 check("a draft about it is there", "wb-mono\">draft" in get(PROJECTS + "vtodo/"))
 send(PROJECTS + "vtodo/delete/", 200, {})
-check("deleting keeps the posts", not project("vtodo") and one("SELECT project_id FROM posts WHERE slug = 'a-draft'")["project_id"] is None)
+check("deleting keeps the posts", not project("vtodo") and one("SELECT subject_id FROM posts WHERE slug = 'a-draft'")["subject_id"] is None)
 get(PROJECTS + "vtodo/", 404)
 
 

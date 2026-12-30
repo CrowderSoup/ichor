@@ -21,7 +21,7 @@ for table in ("jobs", "visits", "redirects"):
     db.execute(f"DELETE FROM {table}")
 db.execute("UPDATE site SET site_url = 'https://blog.example'")
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key"}, SAME)[2]["Set-Cookie"].split(";")[0]}
-LIVE = [dict(r) for r in db.execute("SELECT slug, title FROM posts WHERE deleted = 0 AND published_on < '2026-12-23' AND title <> '' AND project_id IS NULL ORDER BY id LIMIT 2")]
+LIVE = [dict(r) for r in db.execute("SELECT slug, title FROM posts WHERE deleted = 0 AND published_on < '2026-12-23' AND title <> '' AND subject_id IS NULL ORDER BY id LIMIT 2")]
 SOUP, SOUP_TITLE = f"/blog/post/{LIVE[0]['slug']}/", LIVE[0]["title"]
 
 

@@ -6,15 +6,15 @@ namespace ichor
 const PRIVATE_NOTE: str = "Private projects must not be named or linked in anything public."
 
 pub fn project_id(slug: str) -> i64 needs { Db } fails { cf.BindingError, Refused } {
-    let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(slug)])?
-    if rows.len() == 0 { fail Refused { message: "No project with slug ${quoted(slug)}. Use list_projects to find it." } }
-    rows[0].int("id")
+    let id = subject_id(slug)?
+    if id == 0 { fail Refused { message: "No project with slug ${quoted(slug)}. Use list_projects to find it." } }
+    id
 }
 
 priv fn tool_list_projects(who: Caller) -> str needs { Db } fails { cf.BindingError } {
     let rows: Vec<str> = []
     for r in Db.query("""
-        SELECT id, slug, name, iif(is_public, 'public', 'private') AS visibility, status, family, forge, repo_name, (SELECT COUNT(*) FROM posts WHERE project_id = projects.id) AS posts FROM projects
+        SELECT id, slug, name, iif(is_public, 'public', 'private') AS visibility, status, family, forge, repo_name, (SELECT COUNT(*) FROM posts WHERE subject_id = projects.id) AS posts FROM projects
         WHERE (?1 = '' OR is_public = (?1 = 'public')) AND (?2 = '' OR status = ?2) ORDER BY sort_order, name COLLATE NOCASE
         """, [text(who.arg("visibility")), text(who.arg("status"))])? {
         let o = Obj.new()

@@ -43,7 +43,7 @@ function fill(db, d) {
 	run("INSERT INTO projects (id, name, slug, is_public) VALUES (1, 'Open', 'open', 1), (2, 'Closed', 'closed', 0)");
 	const count = d.one([0, 5, 60, 700]);
 	for (let id = 1; id <= count; id++) {
-		run("INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, project_id) VALUES (?, ?, ?, ?, '', ?, ?, ?)", id, d.one(["", `Post ${id} "é" <b>`]), `post-${id}`, d.one(KINDS), d.chance(0.1) ? 1 : 0, d.chance(0.1) ? null : moment(d), d.one([null, null, 1, 2]));
+		run("INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, subject_id) VALUES (?, ?, ?, ?, '', ?, ?, ?)", id, d.one(["", `Post ${id} "é" <b>`]), `post-${id}`, d.one(KINDS), d.chance(0.1) ? 1 : 0, d.chance(0.1) ? null : moment(d), d.one([null, null, 1, 2]));
 		for (const tag of d.some([1, 2])) run("INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)", id, tag);
 		if (d.chance(0.5))
 			run("INSERT INTO activities (post_id, strava_id, activity_type, started_at, distance_m, moving_time_s, elevation_m, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')", id, `s${id}`, d.one(SPORTS), d.chance(0.1) ? null : moment(d), d.one([null, 0, 10250, 5000, 21097.5, d.upto(5e6) / 100]), d.one([null, 0, 3599, 3600, d.upto(40000)]), d.one([null, 0, 0.5, 2.5, d.upto(300000) / 100]));
@@ -80,7 +80,7 @@ test("it says what Ichor did of any goals, on any day", async () => {
 test("a plugin only sees what everyone does, and only gives what a page can have", async () => {
 	const at = site(empty());
 	at.db.exec(`INSERT INTO projects (id, name, slug, is_public) VALUES (2, 'Closed', 'closed', 0);
-		INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, project_id) VALUES (1, 'Seen', 'seen', 'note', 'x', 0, '2026-01-02T03:00:00.000+00:00', NULL), (2, 'Draft', 'draft', 'note', 'x', 0, NULL, NULL),
+		INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, subject_id) VALUES (1, 'Seen', 'seen', 'note', 'x', 0, '2026-01-02T03:00:00.000+00:00', NULL), (2, 'Draft', 'draft', 'note', 'x', 0, NULL, NULL),
 			(3, 'Later', 'later', 'note', 'x', 0, '2199-01-01T00:00:00.000+00:00', NULL), (4, 'Gone', 'gone', 'note', 'x', 1, '2026-01-01T00:00:00.000+00:00', NULL), (5, 'Closed 1.0', 'closed-1', 'release', 'x', 0, '2026-01-01T00:00:00.000+00:00', 2)`);
 	assert.deepEqual(await at.run("return posts({ ids: [1, 2, 3, 4, 5] })"), [{ id: 1, title: "Seen", name: "Seen", url: "/blog/post/seen/", kind: "note", at: "2026-01-02T03:00:00.000+00:00", day: "2026-01-02", tags: [] }]);
 	assert.deepEqual(await at.run("return posts({ kinds: [] })"), []);

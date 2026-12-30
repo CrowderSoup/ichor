@@ -180,7 +180,7 @@ pub fn on_foot(mut c: Ctx) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let end = day_in(next) - 1
     let rows = Db.query("""
         SELECT p.title, '/blog/post/' || p.slug || '/' AS get_absolute_url, $STORED
-        FROM activities w JOIN posts p ON p.id = w.post_id LEFT JOIN projects pr ON pr.id = p.project_id
+        FROM activities w JOIN posts p ON p.id = w.post_id LEFT JOIN subjects su ON su.id = p.subject_id
         WHERE $LIVE AND w.started_at >= ? AND w.started_at < ? AND w.activity_type IN ('Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike', 'Snowshoe')
         ORDER BY w.started_at DESC, w.id DESC
         """, [c.midnight(start), c.midnight(end + 1)])?

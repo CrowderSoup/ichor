@@ -61,7 +61,7 @@ priv fn read_posts(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } f
     let out: Vec<str> = []
     for row in Db.query("""
         SELECT p.id, p.title, p.slug, p.kind, p.published_on, substr(p.content, 1, 400) AS start, (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags
-        FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
+        FROM $POSTS WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
         """, params)? {
         let o = Obj.new()
         o.int("id", row.int("id"))
@@ -105,7 +105,7 @@ priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { D
     let out: Vec<str> = []
     for row in Db.query("""
         SELECT p.id, p.title, p.slug, a.activity_type, a.started_at, a.distance_m, a.moving_time_s, a.elevation_m
-        FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN projects pr ON pr.id = p.project_id
+        FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN subjects su ON su.id = p.subject_id
         WHERE ${std.text.join(where, " AND ")} ORDER BY ${if by.len() > 0 { "$by DESC, " } else { "" }}a.started_at DESC, a.id DESC LIMIT ?
         """, params)? {
         let o = Obj.new()

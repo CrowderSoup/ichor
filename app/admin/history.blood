@@ -32,7 +32,7 @@ const FIELD_LABELS: [(str, str); 11] = [
 ]
 
 /// A field of a kept post, in words.
-priv fn field_words(c: Ctx, name: str, v: dtl.Value, projects: Vec<cf.Row>) -> str {
+priv fn field_words(c: Ctx, name: str, v: dtl.Value, subjects: Vec<cf.Row>) -> str {
     let h = c.r.heap
     match name {
         "tags" => {
@@ -41,7 +41,7 @@ priv fn field_words(c: Ctx, name: str, v: dtl.Value, projects: Vec<cf.Row>) -> s
             if all.len() > 0 { std.text.join(all, ", ") } else { "none" }
         }
         "project" => {
-            for p in projects { if v is .Int(id) { if p.int("id") == id { return p.text("name") } } }
+            for p in subjects { if v is .Int(id) { if p.int("id") == id { return p.text("name") } } }
             "none"
         }
         "deleted" => if h.truthy(v) { "yes" } else { "no" },
@@ -84,7 +84,7 @@ pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Fi
 priv fn changes_between(mut c: Ctx, old: str, new: str) -> dtl.Value needs { Db } fails { cf.BindingError } {
     let before = from_json(mut c.r.heap, old)
     let after = from_json(mut c.r.heap, new)
-    let projects = Db.query("SELECT id, name FROM projects", [])?
+    let subjects = Db.query("SELECT id, name FROM subjects", [])?
     let fields: Vec<dtl.Value> = []
     for x in FIELD_LABELS {
         let .Some(was) = c.r.heap.get(before, x.0) else { continue }
@@ -92,8 +92,8 @@ priv fn changes_between(mut c: Ctx, old: str, new: str) -> dtl.Value needs { Db 
         if dtl.json_text(c.r.heap, was) == dtl.json_text(c.r.heap, is_) { continue }
         let d = c.r.heap.dict()
         set_text(mut c.r.heap, d, "label", x.1.clone())
-        set_text(mut c.r.heap, d, "old", field_words(c, x.0, was, projects))
-        set_text(mut c.r.heap, d, "new", field_words(c, x.0, is_, projects))
+        set_text(mut c.r.heap, d, "old", field_words(c, x.0, was, subjects))
+        set_text(mut c.r.heap, d, "new", field_words(c, x.0, is_, subjects))
         fields.push(d)
     }
     let photos: [str; 2] = [photo_list(c.r.heap, before), photo_list(c.r.heap, after)]

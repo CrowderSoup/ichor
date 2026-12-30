@@ -97,7 +97,7 @@ pub fn write_digests(h: dtl.Heap, week: i64) -> Vec<str> needs { Db } fails { cf
     out
 }
 
-const NAMED_IN: str = "SELECT c.id, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE c.source = 'digest' AND p.project_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)"
+const NAMED_IN: str = "SELECT c.id, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE c.source = 'digest' AND p.subject_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)"
 
 /// Takes a project that isn't public any more out of the digests that name it. Each is written again
 /// without it, or withdrawn if nothing is left. One that was edited here can't be, so it becomes a

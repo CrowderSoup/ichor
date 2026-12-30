@@ -66,7 +66,7 @@ priv fn kept_json(f: Found, print: str, withdrawn: bool) -> str {
     o.done()
 }
 
-const COLLECTED_POST: str = "SELECT c.id, c.post_id, c.fingerprint, c.withdrawn, c.data, p.slug, p.kind, p.title, p.content, COALESCE(p.project_id, 0) AS project, p.deleted, p.source_url FROM collected_posts c LEFT JOIN posts p ON p.id = c.post_id WHERE c.source = ? AND c.source_id = ?"
+const COLLECTED_POST: str = "SELECT c.id, c.post_id, c.fingerprint, c.withdrawn, c.data, p.slug, p.kind, p.title, p.content, COALESCE(p.subject_id, 0) AS project, p.deleted, p.source_url FROM collected_posts c LEFT JOIN posts p ON p.id = c.post_id WHERE c.source = ? AND c.source_id = ?"
 
 priv fn is_edited(row: cf.Row) -> bool { fingerprint(row.text("title"), row.text("content"), row.int("project")) != row.text("fingerprint") }
 

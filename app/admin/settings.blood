@@ -358,7 +358,7 @@ pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { cf.BindingEr
     for name in THEME_PAGES { if c.is_on(name) { known.push(("/$name/", dtl.title(name))) } }
     for row in Db.query("SELECT slug, title FROM pages ORDER BY title", [])? { known.push((c.page_url(row.text("slug")), row.text("title"))) }
     for row in Db.query("SELECT DISTINCT url FROM menu_items WHERE url LIKE '/%'", [])? { known.push((row.text("url"), "")) }
-    for row in Db.query("SELECT p.slug, p.title FROM posts p LEFT JOIN projects pr ON pr.id = p.project_id WHERE $LIVE ORDER BY p.published_on DESC", [])? { known.push(("/blog/post/${row.text("slug")}/", row.text("title"))) }
+    for row in Db.query("SELECT p.slug, p.title FROM $POSTS WHERE $LIVE ORDER BY p.published_on DESC", [])? { known.push(("/blog/post/${row.text("slug")}/", row.text("title"))) }
     known
 }
 

@@ -170,7 +170,7 @@ priv fn check_fields(c: Ctx, mut f: Filled) needs { Db } fails { cf.BindingError
     }
     if !["", "yes", "no", "maybe", "interested"].to_vec().contains(f.of("rsvp_value")) { f.bad("rsvp_value", "Select an RSVP response.") }
     let project = f.of("project")
-    if project.len() > 0 && Db.query("SELECT 1 AS n FROM projects WHERE id = ?", [text(project)])?.len() == 0 { f.bad("project", "That project doesn't exist any more.") }
+    if project.len() > 0 && Db.query("SELECT 1 AS n FROM subjects WHERE id = ?", [text(project)])?.len() == 0 { f.bad("project", "That project doesn't exist any more.") }
 }
 
 /// What this kind of post still needs before anyone can see it.
@@ -421,8 +421,8 @@ priv fn start_with(c: Ctx, mut f: Filled) needs { Db } fails { cf.BindingError }
     let values: Vec<(str, str)> = []
     for k in KINDS { if k.0 == c.param("kind") { values.push(("kind", k.0.clone())) } }
     if c.param("project").len() > 0 {
-        let rows = Db.query("SELECT id FROM projects WHERE slug = ?", [text(c.param("project"))])?
-        if rows.len() > 0 { values = [("kind", "article"), ("project", "${rows[0].int("id")}")] }
+        let id = subject_id(c.param("project"))?
+        if id > 0 { values = [("kind", "article"), ("project", "$id")] }
     }
     for x in LINKS { if x.0 == c.param("kind") && site_html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
     if c.param("text").len() > 0 { values.push(("content", c.param("text"))) }
@@ -496,7 +496,7 @@ priv fn show_writer(req: cf.Request, mut c: Ctx, d: Draft, f: Filled) -> cf.Resp
     show_field(mut c, form, f, "activity_type", "Activity type", input("text", "activity_type", f.of("activity_type"), " list=\"activity-type-list\" placeholder=\"Hike\""))
     show_field(mut c, form, f, "tags_text", "Tags", input("text", "tags_text", f.of("tags_text"), " class=\"tag-input__field\" placeholder=\"Add tags\" autocomplete=\"off\" spellcheck=\"false\""))
 
-    let projects = Db.query("SELECT id, name, is_public FROM projects ORDER BY sort_order, name", [])?
+    let projects = Db.query("SELECT id, name, is_public FROM subjects ORDER BY place, name", [])?
     let choices: Vec<(str, str)> = [("", "No project")]
     let known = Obj.new()
     for p in projects {

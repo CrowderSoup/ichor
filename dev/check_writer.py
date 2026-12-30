@@ -115,7 +115,7 @@ check("without scripts", row and row["published_on"] and headers["Location"] == 
 # --- Publishing
 now = save(content="x", title="Out", publishing_action="publish", tags_text="Red Soup, soup,, red-soup", project="1")
 check("it says where it went", now["text"] == "Published to the main feed." and http_("/blog/post/" + now["slug"] + "/")[0] == 200, now)
-check("tags and project", [r[0] for r in db.execute("SELECT t.tag FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = ? ORDER BY 1", (post(now["slug"])["id"],))] == ["red-soup", "soup"] and post(now["slug"])["project_id"] == 1)
+check("tags and project", [r[0] for r in db.execute("SELECT t.tag FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = ? ORDER BY 1", (post(now["slug"])["id"],))] == ["red-soup", "soup"] and post(now["slug"])["subject_id"] == 1)
 exact = "2026-12-01T10:11:12.345+00:00"
 db.execute("UPDATE posts SET published_on = ? WHERE slug = ?", (exact, now["slug"]))
 shown = re.search(r'name="published_on" value="([^"]+)"', get(now["go"]))[1]
