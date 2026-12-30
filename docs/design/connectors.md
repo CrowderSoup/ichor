@@ -43,7 +43,7 @@ async function reactions({ account, id }) { }  // everything on one post: { coun
 async function news({ account, since }) { }    // which posts something happened to: { ids, next, more }
 ```
 
-Only `account` and `posts` are required. Without `gone`, nothing is deleted here because it was deleted there. Without `reactions` there
+Only `posts` is required, and `account` unless Ichor finds that out itself (see [Signing in](#signing-in)). Without `gone`, nothing is deleted here because it was deleted there. Without `reactions` there
 are none. Without `news`, reactions are noticed by their counts.
 
 ### A post
@@ -65,6 +65,9 @@ are none. Without `news`, reactions are noticed by their counts.
 `skip: true` with an `id` and `at` stands for something that isn't taken in, such as a boost. It has to be in the list, because the
 engine notices what was deleted by what is missing.
 
+An article is the same with `kind: "article"`, a `title` and its `html`. It keeps its headings, lists, code and pictures, by way of
+`to_markdown` and `safe_markdown`, which are here already. Anything else is a short post, whose HTML comes down to text and links.
+
 **A connector never writes Markdown.** It gives text and says which parts are links (`marks` count bytes, as Bluesky does), or gives the
 service's HTML. Ichor makes Markdown from either with `runs.blood`, as now. So a connector can't put markup on your site, and doesn't need
 an HTML parser.
@@ -82,6 +85,8 @@ A connector needs no code for things going wrong. A rate limit, a server that is
 the admin and tries again if that may help. Only "no longer exists" is something to catch, because just the connector knows what
 it means: `catch (e) { if (e.missing) … }`. For services that say it in their own way there is `missing()`.
 
+`getFeed(url)` reads RSS, Atom and JSON feeds with the reader's own code, so no connector has to read XML.
+
 ### Signing in
 
 `connect.kind` picks a way that Ichor knows. The connector gives addresses, never code, for this.
@@ -89,6 +94,7 @@ it means: `catch (e) { if (e.missing) … }`. For services that say it in their 
 - `name`: a public account, only its name is asked. Bluesky.
 - `oauth`: with `authorize`, `token`, `revoke` and `scopes`, and `register` for a server where Ichor signs itself up first. Mastodon, and
   later Strava, whose tokens have to be renewed.
+- `site`: an address. Ichor finds its feed, and makes sure that the site is yours (see [RSS](#rss-your-own-other-sites)).
 - `key`: a key to paste, stored like a token. For later.
 
 ## How it runs
@@ -113,13 +119,60 @@ This is slower than Blood, and it runs in the background once every ten minutes.
 
 ## What changes in the database
 
-- `accounts` only allows Mastodon and Strava. It gets any connector's name, and what was typed to connect. Still one account per connector.
+- `accounts` only allows Mastodon and Strava, one of each. It gets any connector's name, what was typed to connect, and **an id of its own**.
+  A connector says whether there can be `many`. Feeds can from the start. Mastodon and Bluesky can't yet, and that is then only
+  a line in a file and a list in the admin.
+- `social_posts` gets the id of its account, and jobs and cursors go by it as well. Now a post belongs to whichever account is on
+  that server, so with two on one server, each would take the other's posts for deleted.
 - Bluesky becomes a row there. You connect it in the admin, like Mastodon, and no longer with `BLUESKY_HANDLE` and a deploy. A site that
   has `BLUESKY_HANDLE` gets its row by itself, once.
 - **Ids stay exactly as they are**, in `social_posts` and `collected_posts`. Otherwise every post would be collected again.
 
+- `posts` whose original is elsewhere are marked so (see RSS).
+
 The admin, the "also on" links and the agent's tools take names from the connector's file, instead of asking whether it is Mastodon or Bluesky.
 Eight files ask that now, besides the collectors.
+
+## RSS: your own other sites
+
+What you write on another site of yours shows up here in full, with "Appeared first on ichorproject.com" and a link. The connector is
+short, because `getFeed` does the reading:
+
+```js
+async function posts({ account }) {
+  const feed = await getFeed(account.feed);
+  return { items: feed.posts.map((p) => ({ kind: "article", id: p.id, url: p.url, at: p.at, title: p.title, html: p.html, skip: p.isPart || !!p.source })) };
+}
+```
+
+**It has to be yours.** The other site's home page has to link to this one with `rel="me"`, as is usual on the IndieWeb:
+
+```html
+<a href="https://crowdersoup.com/" rel="me">
+```
+
+Only someone who can change that site can do that, and nobody links to a stranger that way. On a site with Ichor it is one of the links under
+**Site**. Ichor looks for it when you connect and once a day after that. If it is gone, nothing more is brought in and **Problems**
+says so. That matters most when a domain runs out and someone else buys it. A site with several authors isn't for this: everything in the feed counts as yours.
+
+**The original stays the original.**
+
+- The page here has `<link rel="canonical">` to it, so that search engines know which came first, and it isn't in the sitemap.
+- It sends no webmentions, as nothing does that a connector brought. The original did.
+- In this site's own feed it has RSS's `<source>`. A connector skips what has one, or two sites that read each other would copy the same
+  post back and forth.
+
+**What feeds are like**
+
+- Only new posts are brought in. Older ones come with **Older posts**, as far back as the feed goes.
+- A feed only has the last few posts, so one that isn't in it may be fine. `gone` asks for the page itself, and only 404 or 410 count.
+- An edit there shows up here, unless you edited it here.
+- A feed with only the start of each post isn't brought in, and connecting says so.
+- Links such as `/page/maintenance/` are taken from the post's own address.
+- Pictures stay on the other site at first. Copying them means changing the text, which is for later.
+
+**Ichor's own feed needs two fixes for this.** It has links without a host, which breaks them in any reader, and ends each post with "View on
+site", which would end up in every copy.
 
 ## What a connector could do wrong
 
@@ -136,8 +189,9 @@ Each step can ship by itself.
    `accounts` changes. Still all Blood.
 2. **Bluesky.** The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
-3. **Mastodon**, which adds `oauth`, `html`, `next` and `news`. Then the Blood versions go, about 400 lines.
-4. **A new one**, from the guide alone. If that takes changes to the engine, the design was wrong somewhere.
+3. **RSS**, the first new one. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
+   that was made for short posts. If it takes more than `article`, `getFeed`, `site` and marking the original, the design was wrong somewhere.
+4. **Mastodon**, which adds `oauth`, `next` and `news`. Then the Blood versions go, about 400 lines.
 
 It worked if a new connector is one folder, `check_social.py` passes without changes to what it expects, and all that is left of `networks.blood` is the shapes.
 
@@ -146,7 +200,7 @@ It worked if a new connector is one folder, `check_social.py` passes without cha
 - **Strava.** An activity has numbers and a track, waits to be picked, and comes by webhook. That is a second kind of item next to
   `posts`, for after this works. Signing in is made to fit it.
 - **GitHub and Forgejo.** Commits and releases belong to projects, so they come along when projects become a plugin.
-- **Feeds.** You read those. They don't become your posts.
+- **Feeds of others.** Those are for the reader. They don't become your posts.
 - **Posting to other networks.** Ichor only reads there, and `get` keeps it so.
 
 ## Still to find out
