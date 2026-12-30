@@ -88,6 +88,36 @@ priv fn walk_runs(d: site_html.Doc, id: u64, href: str, mention: bool, mut out: 
     if block { out.push(Run { text: "\n\n" }) }
 }
 
+/// A link in a text, whose places count bytes.
+pub struct Span {
+    from: i64
+    to: i64
+    url: str
+    mention: bool
+}
+
+/// Text split at what is marked in it.
+pub fn marked_runs(s: str, given: Vec<Span>) -> Vec<Run> {
+    let spans = given.clone()
+    spans.sort_by({ a, b => a.from.cmp(b.from) })
+    let runs: Vec<Run> = []
+    let at: u64 = 0
+    for x in spans {
+        if x.from < 0 || x.from >= x.to || x.to > s.len().to_i64() { continue }
+        let from = x.from.to_u64()
+        let to = x.to.to_u64()
+        // It may overlap the one before, or point into the middle of a letter.
+        if from < at || !starts_letter(s, from) || !starts_letter(s, to) { continue }
+        runs.push(Run { text: social_clean(dtl.sub(s, at, from), 100000) })
+        runs.push(Run { text: social_clean(dtl.sub(s, from, to), 100000), url: x.url.clone(), mention: x.mention })
+        at = to
+    }
+    runs.push(Run { text: social_clean(dtl.sub(s, at, s.len()), 100000) })
+    tidy_runs(runs)
+}
+
+priv fn starts_letter(s: str, at: u64) -> bool { at >= s.len() || s.byte(at) < 128 || s.byte(at) >= 192 }
+
 /// Joins neighbours that share a link, and makes links of bare addresses.
 pub fn tidy_runs(runs: Vec<Run>) -> Vec<Run> {
     let joined: Vec<Run> = []
@@ -423,6 +453,19 @@ test "addresses, tags, names and titles" {
     assert dtl.char_count(title_from("word ".repeat(50))) == 80
     assert title_from("🎉") == ""
     assert tag_slugs(["Big Cats", "a", "a", "日本"]) == ["a", "big-cats"]
+}
+
+priv fn a_mark(words: str, part: str, url: str, mention: bool) -> Span {
+    let at = ((try words.find(part)).ok() ?? 0).to_i64()
+    Span { from: at, to: at + part.len().to_i64(), url: url.clone(), mention }
+}
+
+test "marks count bytes" {
+    let words: str = "🎉 café example.com/lo... by @bob.example #Fun"
+    let marks: Vec<Span> = [a_mark(words, "@bob.example", "https://b.example/bob", true), a_mark(words, "example.com/lo...", "https://example.com/long", false)]
+    assert runs_markdown(marked_runs(words, marks)) == "🎉 café [example.com/lo...](https://example.com/long) by [@bob.example](https://b.example/bob) #Fun"
+    let wrong: Vec<(i64, i64)> = [(1, 3), (0, 99), (5, 5), (-1, 4)]
+    for bad in wrong { assert runs_markdown(marked_runs("🎉 hello", [Span { from: bad.0, to: bad.1, url: "https://a.example", mention: false }])) == "🎉 hello" }
 }
 
 test "the same post in two places" {

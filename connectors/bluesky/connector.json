@@ -1,0 +1,9 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "bluesky",
+  "label": "Bluesky",
+  "hosts": ["public.api.bsky.app"],
+  "connect": { "kind": "name", "ask": "Your handle", "example": "avery.example" },
+  "check": 25
+}

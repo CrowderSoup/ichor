@@ -1,4 +1,4 @@
-/// Posts from before Mastodon or Bluesky was connected. The collector leaves those alone, because
+/// Posts from before a network was connected. The collector leaves those alone, because
 /// there can be thousands: the owner has them counted first, and then says whether to bring them in.
 ///
 /// Counting is a job of its own that only reads. Bringing them in is an ordinary run of the collector that
@@ -16,29 +16,26 @@ priv fn count_older(job: cf.Row) -> Step needs { Db, cf.Fetch, cf.Vars } fails {
     let c = cursor_of("$name-older")?
     let .Some(n) = network(name)? else { return .Done }
     if text_at(c.h, c.d, "stage") != "look" { return .Done }
-    let known = cursor_of(name)?
-    let trouble = n.find(text_at(known.h, known.d, "handle"), text_at(known.h, known.d, "did"))
+    let trouble: Option<Trouble> = .None
     let p = progress_of(job.text("progress"))
-    if trouble.is_none() {
-        match n.posts(p.page, Db.query("SELECT $NOW AS now", [])?[0].text("now")) {
-            .Err(t) => { trouble = .Some(t) }
-            .Ok(got) => {
-                let since = text_at(c.h, c.d, "since")
-                let ids: Vec<str> = []
-                let ended = got.0.len() == 0
-                for r in got.0 {
-                    if r.published_on < since { ended = true } else if !r.skip { ids.push(r.remote_id.clone()) }
-                }
-                let new = Db.query("SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?1)", [text(name), text(text_array(ids))])?
-                c.h.set(c.d, "count", dtl.Value.Int(number_at(c.h, c.d, "count") + new.len().to_i64()))
-                for r in got.0 { for id in new { if id.text("value") == r.remote_id { set_text(mut c.h, c.d, "oldest", earlier(text_at(c.h, c.d, "oldest"), r.published_on)) } } }
-                p.pages += 1
-                if ended || got.1.len() == 0 || p.pages >= MOST_OLD_PAGES { set_text(mut c.h, c.d, "stage", "found") }
-                c.keep()?
-                if text_at(c.h, c.d, "stage") == "found" { return .Done }
-                p.page = got.1
-                return p.more()
+    match n.posts(p.page, Db.query("SELECT $NOW AS now", [])?[0].text("now")) {
+        .Err(t) => { trouble = .Some(t) }
+        .Ok(got) => {
+            let since = text_at(c.h, c.d, "since")
+            let ids: Vec<str> = []
+            let ended = got.0.len() == 0
+            for r in got.0 {
+                if r.published_on < since { ended = true } else if !r.skip { ids.push(r.remote_id.clone()) }
             }
+            let new = Db.query("SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?1)", [text(name), text(text_array(ids))])?
+            c.h.set(c.d, "count", dtl.Value.Int(number_at(c.h, c.d, "count") + new.len().to_i64()))
+            for r in got.0 { for id in new { if id.text("value") == r.remote_id { set_text(mut c.h, c.d, "oldest", earlier(text_at(c.h, c.d, "oldest"), r.published_on)) } } }
+            p.pages += 1
+            if ended || got.1.len() == 0 || p.pages >= MOST_OLD_PAGES { set_text(mut c.h, c.d, "stage", "found") }
+            c.keep()?
+            if text_at(c.h, c.d, "stage") == "found" { return .Done }
+            p.page = got.1
+            return p.more()
         }
     }
     if trouble is .Some(t) {

@@ -75,6 +75,43 @@ pub fn forget_account(network: str) needs { Db } fails { cf.BindingError } {
     let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(network)])?
 }
 
+/// Connects a public account, which only takes its name. Says why not, if it can't.
+pub fn connect_by_name(c: Connector, typed: str) -> Option<Trouble> needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let h = dtl.Heap.new()
+    match c.call(mut h, "account", "{\"typed\":${quoted(typed)}}") {
+        .Err(t) => return .Some(t),
+        .Ok(d) => {
+            let who = person_of(h, d)
+            let username = clean_name(text_at(h, d, "handle"))
+            if who.id.len() == 0 || username.len() == 0 { return .Some(Trouble { why: "${c.label} didn't say whose account it is." }) }
+            let _ = Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, created_at) VALUES (?, ?, ?, ?, ?, $NOW)", [text(c.name), text(who.id), text(who.name), text(username), text(who.photo)])?
+        }
+    }
+    if c.name == "bluesky" {
+        // From here on the admin decides, also when it is disconnected again.
+        let its = cursor_of(c.name)?
+        set_text(mut its.h, its.d, "adopted", bluesky_handle())
+        its.keep()?
+    }
+    let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [text(c.name)])?
+    .None
+}
+
+/// Before Bluesky was connected in the admin, it was a variable of the Worker.
+priv fn bluesky_handle() -> str needs { cf.Vars } {
+    let given: str = (cf.Vars.get("BLUESKY_HANDLE") ?? "").trim()
+    while given.starts_with("@") { given = dtl.sub(given, 1, given.len()) }
+    given.lower()
+}
+
+/// What that variable says, if no account was made of it yet, or "".
+pub fn handle_to_adopt() -> str needs { Db, cf.Vars } fails { cf.BindingError } {
+    let handle = bluesky_handle()
+    if handle.len() == 0 || count("FROM accounts WHERE network = 'bluesky'", [])? > 0 { return "" }
+    let its = cursor_of("bluesky")?
+    if text_at(its.h, its.d, "adopted") == handle { "" } else { handle }
+}
+
 // --- Signing in there ---------------------------------------------------------------------------------
 
 /// A text for another site to hand back, so that nobody can finish a sign-in that wasn't begun here.

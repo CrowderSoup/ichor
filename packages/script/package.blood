@@ -1,4 +1,4 @@
-/// script: runs a connector, which is JavaScript, with nothing but what it is given.
+/// script: runs a connector, which is JavaScript, with nothing but `get`.
 Package {
     name: "script"
     deps: [Dep { name: "psychoscript" }]

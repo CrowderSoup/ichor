@@ -1,0 +1,9 @@
+{% extends "site_admin/base.html" %}
+{% block title %}{{ connector.label }}{% endblock %}
+{% block content %}
+<header class="wb-head"><h1>{{ connector.label }}</h1><p>Your new posts are copied here, with their likes and replies. It only reads what is public, and never posts.</p></header>
+<section class="wb-card wb-narrow">
+{% if account %}<div class="wb-from">{% if account.avatar_url %}<img class="wb-face" src="{{ account.avatar_url }}" alt="">{% endif %}<div class="wb-grow"><b>{{ account.display_name|default:account.username }}</b><p class="wb-mono">@{{ account.username }}</p></div><form method="post" action="/admin/connections/{{ connector.name }}/disconnect/" onsubmit="return confirm('Disconnect {{ connector.label }}? What was copied stays.')">{% csrf_token %}<button class="wb-btn wb-ghost wb-sm">Disconnect</button></form></div>
+{% else %}<form method="post" action="/admin/connections/{{ connector.name }}/connect/" class="wb-stack">{% csrf_token %}<label class="wb-field"><span>{{ connector.asks }}</span><input type="text" name="account" placeholder="{{ connector.example }}" autocapitalize="none" autocomplete="off" spellcheck="false" required></label><div><button class="wb-btn wb-hot">Connect</button></div></form>{% endif %}
+</section>
+{% endblock %}

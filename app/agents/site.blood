@@ -80,7 +80,7 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { Db, Files, cf
         }
     }
     let now = settings_now(c)?
-    let linked = Db.query("SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT auto_post FROM accounts WHERE network = 'strava') AS strava, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site", [])?
+    let linked = Db.query("SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT username FROM accounts WHERE network = 'bluesky') AS bluesky, (SELECT auto_post FROM accounts WHERE network = 'strava') AS strava, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site", [])?
     let l = linked[0]
     let toots = Obj.new()
     toots.bool("connected", !l.is_null("mastodon"))
@@ -88,10 +88,9 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { Db, Files, cf
     let runs = Obj.new()
     runs.bool("connected", !l.is_null("strava"))
     runs.bool("auto_post", !l.is_null("strava") && l.int("strava") == 1)
-    let bluesky = cf.Vars.get("BLUESKY_HANDLE") ?? ""
     let its = Obj.new()
     its.raw("mastodon", toots.done())
-    its.raw("bluesky", "{\"handle\":${nullable(bluesky)}}")
+    its.raw("bluesky", "{\"handle\":${nullable(l.text("bluesky"))}}")
     its.raw("strava", runs.done())
     its.raw("akismet", yes((cf.Vars.get("AKISMET_API_KEY") ?? "").len() > 0))
     its.raw("comments_enabled", yes(l.int("comments_enabled") == 1))

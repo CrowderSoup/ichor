@@ -158,8 +158,8 @@ class Bluesky:
         if self.fail:
             return self.fail, {"error": "secret"}
         q = {k: v[0] for k, v in query.items()}
-        if name == "resolveHandle":
-            return (200, {"did": DID}) if q["handle"] == "alice.example" else (400, {"error": "InvalidRequest"})
+        if name == "getProfile":
+            return (200, {"did": DID, "handle": "alice.example", "displayName": "Alice", "avatar": "https://cdn.example/img/avatar/plain/a"}) if q["actor"] == "alice.example" else (400, {"error": "InvalidRequest"})
         if name == "getAuthorFeed":
             mine = [{"post": p} for p in self.posts.values() if p["author"]["did"] == q["actor"]]
             return 200, {"feed": sorted(self.reposts + mine, key=lambda i: (i.get("reason") or i["post"])["indexedAt"], reverse=True)}
@@ -215,7 +215,7 @@ def fresh(mastodon=True, bluesky=False, started=True):
         for name, account in (("mastodon", f"{HOST}/10"), ("bluesky", DID)):
             db.execute("INSERT INTO collector_states (name, cursor) VALUES (?, ?)", (name, json.dumps({"account": account, "since": when(2880)})))
     if not mastodon:
-        db.execute("UPDATE accounts SET network = 'strava'")
+        db.execute("UPDATE accounts SET network = 'strava' WHERE network = 'mastodon'")
     pictures.clear()
     verdicts.clear()
 
@@ -568,7 +568,34 @@ run("bluesky")
 p = only()
 fine("bluesky")
 same("a post on Bluesky becomes a note", (p["title"], p["content"], p["source"], p["source_id"], p["source_url"]), ("Hello", "Hello  \nthere", "bluesky", at_uri("2"), f"https://bsky.app/profile/{DID}/post/2"))
-same("its account is looked up once", skeets.requests.count("resolveHandle"), 1)
+same("its account is looked up once", skeets.requests.count("getProfile"), 1)
+# BLUESKY_HANDLE is how it was connected before. It becomes an account by itself, once.
+alice = one("SELECT account_id, name, username, photo_url FROM accounts WHERE network = 'bluesky'")
+same("the handle that was set became an account", tuple((alice or {}).values()), (DID, "Alice", "alice.example", "https://cdn.example/img/avatar_thumbnail/plain/a"))
+BSKY = "/admin/connections/bluesky/"
+json_owner = {**owner, "Accept": "application/json"}
+page = html.unescape(http_(BSKY, headers=owner)[1])
+check("its page shows it", "@alice.example" in page and "Disconnect" in page, page[-2000:])
+check("its page needs the owner", "/admin/login/" in http_(BSKY)[2].get("Location", ""))
+check("another site can't disconnect it", http_(BSKY + "disconnect/", b"", {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
+s, body, _ = http_(BSKY + "disconnect/", b"", json_owner)
+same("it can be disconnected", (s, one("SELECT COUNT(*) AS n FROM accounts WHERE network = 'bluesky'")["n"], len(posts())), (200, 0, 1))
+run("bluesky")
+same("and stays that way", one("SELECT COUNT(*) AS n FROM accounts WHERE network = 'bluesky'")["n"], 0)
+for typed, why in (("", "Your handle"), ("nobody.example", "doesn't know @nobody.example")):
+    s, body, _ = http_(BSKY + "connect/", {"account": typed}, json_owner)
+    check(f"{typed!r} doesn't connect", s == 400 and why in json.loads(body).get("error", body) and not one("SELECT 1 FROM accounts WHERE network = 'bluesky'"), (s, body))
+check("another site can't connect one", http_(BSKY + "connect/", {"account": "alice.example"}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
+check("the page offers to connect", 'name="account"' in http_(BSKY, headers=owner)[1])
+s, body, _ = http_(BSKY + "connect/", {"account": " @Alice.example "}, json_owner)
+same("it is connected again", (s, one("SELECT account_id FROM accounts WHERE network = 'bluesky'")["account_id"]), (200, DID))
+skeets.add("3", "Back", minutes_ago=-0.05)
+run("bluesky")
+same("nothing comes twice", sorted(contents()), ["Back", "Hello  \nthere"])
+skeets.fail = 500
+run("bluesky")
+check("what went wrong is said", "status 500" in problem("bluesky") and "secret" not in problem("bluesky"), problem("bluesky"))
+skeets.fail = None
 fresh()
 post = skeets.add("1", createdAt="2099-01-01T00:00:00Z")
 skeets.add("2", createdAt="nonsense")
@@ -933,7 +960,7 @@ same("which finds the new one", len(posts()), 2)
 check("another site can't ask", http_("/admin/connections/check/", b"", {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
 got.clear()
 s, body, _ = http_(SETTINGS + "disconnect/", b"", {**owner, "Accept": "application/json"})
-same("disconnecting", (s, one("SELECT COUNT(*) AS n FROM accounts")["n"], len(posts())), (200, 0, 2))
+same("disconnecting", (s, one("SELECT COUNT(*) AS n FROM accounts WHERE network = 'mastodon'")["n"], len(posts())), (200, 0, 2))
 same("the server is told", [(p, f["token"]) for p, f in got if p.endswith("/oauth/revoke")], [(f"/{HOST}/oauth/revoke", "the-token")])
 toots.requests.clear()
 db.execute("UPDATE collector_states SET last_success_at = NULL, last_error_at = NULL WHERE name = 'mastodon'")

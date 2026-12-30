@@ -1,22 +1,56 @@
-/// Runs a connector's JavaScript. All it can reach is `get`, which the caller answers.
+/// Runs one function of a connector's JavaScript. It has the language, `get`, which the caller answers, and `missing`.
+/// No clock either: it always says 1970.
 namespace script
 
-/// What `get` asks. The answer's JSON as text, or what went wrong.
-pub service Ask { fn get(url: str) -> Result<str, Refused>; }
+/// What `get` asks.
+pub service Ask { fn get(url: str) -> Answer; }
 
-pub struct Refused {
-    pub why: str
-    /// It no longer exists, which a connector may catch.
-    pub missing: bool = false
+pub struct Answer {
+    /// 0 if there was no answer, or `get` isn't allowed there.
+    status: i64
+    body: str = ""
+    /// Where the next page is, from the `Link` header.
+    next: str = ""
+    /// What went wrong, for a person to read, or "".
+    why: str = ""
+    /// Whether it may go well later.
+    again: bool = false
+    missing: bool = false
 }
 
-pub layer Reach: ps.Host needs { Ask } {
+pub enum Said {
+    /// JSON.
+    Ok(str)
+    Failed { why: str, again: bool, missing: bool }
+}
+
+/// Everything that is there before the connector's own code.
+const BEFORE: str = """
+    const get = (() => {
+      const ask = __ask;
+      const parse = (body) => { try { return JSON.parse(body) } catch { return undefined } };
+      let left = 50;
+      return async (url) => {
+        if (!left--) throw new Error(__label + " took too many requests.");
+        const { why, body, ...rest } = await ask(String(url));
+        const data = parse(body);
+        if (why) throw Object.assign(new Error(why), rest, { data });
+        if (data === undefined) throw new Error(__label + " sent something that isn't JSON, or too much of it.");
+        return { data, next: rest.next };
+      };
+    })();
+    const missing = (why) => { throw Object.assign(new Error(why ?? "It no longer exists."), { missing: true }) };
+
+    """
+
+priv layer Reach: ps.Host needs { Ask } {
     fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
-        if name != "get" || args.len() == 0 { return ps.Return.Fail { failure: ps.failure("NotFound", name) } }
-        match Ask.get(ps.Value.text(args[0]) ?? "") {
-            .Ok(s) => ps.Return.Value { value: ps.str(s) },
-            .Err(r) => ps.Return.Fail { failure: ps.failure(if r.missing { "Missing" } else { "Refused" }, r.why) },
-        }
+        if name != "__ask" || args.len() == 0 { return ps.Return.Fail { failure: ps.failure("NotFound", name) } }
+        let a = Ask.get(ps.Value.text(args[0]) ?? "")
+        ps.Return.Value { value: ps.Value.Object {
+            keys: ["status", "body", "next", "why", "again", "missing"]
+            values: [ps.num(a.status.to_f64()), ps.str(a.body), ps.str(a.next), ps.str(a.why), ps.Value.Bool { value: a.again }, ps.Value.Bool { value: a.missing }]
+        } }
     }
     fn decide(_d: ps.Decision) -> ps.Verdict { ps.Verdict.Allow }
     fn derive(_d: ps.Derivation) -> ps.Derived { ps.Derived.Allow }
@@ -25,15 +59,18 @@ pub layer Reach: ps.Host needs { Ask } {
     fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { ps.FetchResponse.Unhandled }
 }
 
-/// The text a script returns, or why it didn't.
-pub fn run(name: str, code: str) -> Result<str, str> needs { Ask, std.sys.Clock } {
+/// Calls a function with one argument, which is JSON, and gives what it returns as JSON. `label` is the service's name.
+pub fn call(label: str, code: str, function: str, given: str) -> Said needs { Ask } {
     let spec = ps.run_spec_default()
-    spec.globals = [ps.Global.HostFn { name: "get" }]
+    spec.globals = [ps.Global.HostFn { name: "__ask" }]
+    // Steps are a limit that comes out the same on any computer.
     spec.limits.max_steps = .Some(20000000)
-    spec.limits.max_heap_bytes = .Some(33554432)
-    let out = provide { Reach, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs } { ps.run_pure(spec, ps.Script { name: name.clone(), code: code.clone() }) }
+    spec.limits.max_heap_bytes = .Some(67108864)
+    spec.limits.max_result_bytes = .Some(8000000)
+    let whole: str = "const __label = \"$label\";\n$BEFORE$code\ntry { return JSON.stringify([await $function($given)]) } catch (e) { return JSON.stringify({ why: String(e?.message ?? e), again: !!e?.again, missing: !!e?.missing }) }"
+    let out = provide { Reach, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs, std.sys.Clock.Fixed } { ps.run_pure(spec, ps.Script { name: "connector.js", code: whole }) }
     match out.result {
         .Done { value } => .Ok(ps.Value.text(value) ?? ""),
-        .Failed { error } => .Err("${error.kind}: ${error.message} (line ${error.line})"),
+        .Failed { error } => .Failed { why: "${error.message}", again: false, missing: false },
     }
 }

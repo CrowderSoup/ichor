@@ -1,23 +1,44 @@
 namespace script
 
 priv layer Pretend: Ask {
-    fn get(url: str) -> Result<str, Refused> { if url.contains("gone") { .Err(Refused { why: "It is gone", missing: true }) } else { .Ok("{\"n\": 41}") } }
+    fn get(url: str) -> Answer {
+        if url.contains("gone") { return Answer { status: 404, body: "{\"error\":\"x\"}", why: "It is gone", missing: true } }
+        if url.contains("down") { return Answer { status: 0, why: "It is down", again: true } }
+        if url.contains("page") { return Answer { status: 200, body: "<p>" } }
+        Answer { status: 200, body: "{\"n\": 41}", next: "https://a.example/2" }
+    }
 }
 
-priv fn said(code: str) -> str needs { Ask, std.sys.Clock } { match run("t.js", code) { .Ok(s) => s, .Err(e) => "ERR $e" } }
-
-test "a script asks, and answers" {
-    provide { Pretend, std.sys.Clock.Live } { assert said("return JSON.stringify(JSON.parse(await get('https://a.example/')).n + 1)") == "42" }
+priv fn said(code: str) -> str needs { Ask } {
+    match call("Example", "async function f(x) { $code }", "f", "{\"n\":1}") { .Ok(s) => s, .Failed { why, again, missing } => "$why $again $missing" }
 }
 
-test "what is gone can be caught" {
-    provide { Pretend, std.sys.Clock.Live } { assert said("try { await get('gone') } catch (e) { return 'caught ' + e.message }") == "caught It is gone" }
+test "a script is given something, asks, and answers" {
+    provide { Pretend } {
+        assert said("const a = await get('https://a.example/'); return [a.data.n + x.n, a.next]") == "[[42,\"https://a.example/2\"]]"
+        assert said("try { await get('gone') } catch (e) { return [e.message, e.missing, e.status, e.data.error] }") == "[[\"It is gone\",true,404,\"x\"]]"
+    }
 }
 
-test "an endless one is stopped" {
-    provide { Pretend, std.sys.Clock.Live } { assert said("while (true) {}").starts_with("ERR ") }
+test "what isn't caught says why" {
+    provide { Pretend } {
+        assert said("await get('gone')") == "{\"why\":\"It is gone\",\"again\":false,\"missing\":true}"
+        assert said("await get('down')") == "{\"why\":\"It is down\",\"again\":true,\"missing\":false}"
+        assert said("missing('Nobody')") == "{\"why\":\"Nobody\",\"again\":false,\"missing\":true}"
+        assert said("await get('page')").contains("Example sent something that isn't JSON")
+        assert said("return nothing.at.all").starts_with("{\"why\":")
+    }
+}
+
+test "one that takes too much is stopped" {
+    provide { Pretend } {
+        assert said("while (true) await get('https://a.example/')") == "{\"why\":\"Example took too many requests.\",\"again\":false,\"missing\":false}"
+        assert said("return 'x'.repeat(9000000)").ends_with(" false false")
+        assert said("while (true) {}").ends_with(" false false")
+        assert said("const a = []; while (true) a.push('x'.repeat(100000) + a.length)").ends_with(" false false")
+    }
 }
 
 test "nothing else is there" {
-    provide { Pretend, std.sys.Clock.Live } { assert said("try { require('fs'); return 'in' } catch { return typeof fetch + typeof process }") == "undefinedundefined" }
+    provide { Pretend } { assert said("try { require('fs'); return 'in' } catch { return typeof fetch + typeof process }") == "[\"undefinedundefined\"]" }
 }

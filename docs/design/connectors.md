@@ -29,18 +29,17 @@ Two files in `connectors/bluesky/`. What it is, which Ichor can read without run
   "label": "Bluesky",
   "hosts": ["public.api.bsky.app"],
   "connect": { "kind": "name", "ask": "Your handle", "example": "avery.example" },
-  "every": 10,
-  "check": 25
+    "check": 25
 }
 ```
 
 And what it does:
 
 ```js
-async function account({ typed }) { }          // whose account this is: { id, name, handle, photo }
+async function account({ typed }) { }          // whose account this is: { id, name, handle, url, photo }
 async function posts({ account, page }) { }    // the owner's posts, newest first: { items, next }
 async function gone({ account, ids }) { }      // which of these no longer exist
-async function reactions({ account, id }) { }  // everything on one post: { counts, likes, reposts, replies, all }
+async function reactions({ account, id }) { }  // everything on one post: { counts, likes, reposts, replies, allLikes, allReposts }
 async function news({ account, since }) { }    // which posts something happened to: { ids, next, more }
 ```
 
@@ -54,6 +53,7 @@ are none. Without `news`, reactions are noticed by their counts.
   id: "at://did:plc:…/app.bsky.feed.post/…",   // never changes
   url: "https://bsky.app/profile/…",
   at: "2026-12-28T18:39:49.142Z",
+  seen: "2026-12-28T18:39:50.001Z",            // when the service first saw it; the earlier of the two counts
   text: "Look at this", marks: [{ from: 8, to: 12, url: "https://…" }],   // or html: "<p>…</p>"
   parent: "at://…",                            // the owner's post this goes on from
   warning: "", tags: [], counts: [4, 1, 0],
@@ -213,7 +213,7 @@ Each step can ship by itself.
 
 1. **The engine stops knowing names.** Done. `social.blood` gets the batch size, the notifications and the schedule from the `Network`, and
    `accounts` changes. Still all Blood.
-2. **Bluesky.** The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
+2. **Bluesky.** Done. The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.
 3. **RSS**, the first new one. It comes before Mastodon because it is new for your site, and because an article is the best test of a design
    that was made for short posts. If it takes more than `article`, `getFeed`, `site` and marking the original, the design was wrong somewhere.

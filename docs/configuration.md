@@ -28,7 +28,7 @@ These are read when the Worker is built and deployed.
 | `ICHOR_PRETEND` | For checks only: a local server that stands in for every other site and dummy values for keys. `npm run dev:pretend` sets it. Deploy stops while it is set. | Optional. Never set on a live site. | empty | `ICHOR_PRETEND=http://127.0.0.1:8799` |
 | `TURNSTILE_SITE_KEY` | Public key for the Cloudflare Turnstile comment challenge. Comments need this, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY`. | Optional. | empty | `TURNSTILE_SITE_KEY=0x4AAAAAAAexample` |
 | `FORGEJO_URL` | Address of a Forgejo server for projects and starting projects from repos. | Optional. | empty | `FORGEJO_URL=https://git.example.com` |
-| `BLUESKY_HANDLE` | Handle whose Bluesky posts and replies are copied here. `@` and capitals do not matter. | Optional. | empty | `BLUESKY_HANDLE=@avery.example` |
+| `BLUESKY_HANDLE` | How Bluesky was connected before; now it is under **Connections** in the admin. A handle that is set here is connected once, by itself. | No longer needed. | empty | |
 | `MCP_RATE_LIMIT` | MCP tool calls allowed per token per minute. | Optional. | `60` | `MCP_RATE_LIMIT=120` |
 | `STRAVA_CLIENT_ID` | Client ID of your Strava API app. Needs `STRAVA_CLIENT_SECRET`. | Optional. | empty | `STRAVA_CLIENT_ID=123456` |
 

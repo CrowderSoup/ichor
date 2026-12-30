@@ -43,7 +43,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Posts from Mastodon and Bluesky, with their pictures, likes and replies, every ten minutes. Threads become one
   post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
   Posts from before that are counted first, and brought in if you say so.
-  Connect Mastodon in the admin; for Bluesky, set `BLUESKY_HANDLE`.
+  Connect them in the admin.
 - The admin is an app you can install. The newest editions, what you kept and an empty page to write on open without a
   connection; likes, replies and drafts go out later (`sw.js`, `js/outbox.js`). `node dev/check_offline.mjs` tries it in Chrome.
 - Pictures and films lose the place they were taken before they are stored (`packages/photo`). Everything else in

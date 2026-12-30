@@ -50,7 +50,15 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
                 return .Some(done(req, form_of(req), MASTODON_PAGE, Outcome { text: "Disconnected Mastodon. What was copied stays." }))
             }
         }
-        _ => {}
+        _ => {
+            let .Some(by) = connector(at[1]) else { return .None }
+            if n == 2 && !posted { return .Some(connector_page(req, by)?) }
+            if n == 3 && posted && what == "connect" { return .Some(connect(req, by)?) }
+            if n == 3 && posted && what == "disconnect" {
+                forget_account(by.name)?
+                return .Some(done(req, form_of(req), connector_home(by), Outcome { text: "Disconnected ${by.label}. What was copied stays." }))
+            }
+        }
     }
     .None
 }
@@ -83,7 +91,11 @@ priv fn feeding(req: cf.Request) -> Vec<Feeding> needs { Db, cf.Vars } fails { c
     let out: Vec<Feeding> = []
     let toots = Db.query("SELECT username FROM accounts WHERE network = 'mastodon'", [])?
     out.push(Feeding { icon: "M", name: "Mastodon", on: toots.len() > 0, what: "Posts, plus likes and replies", who: if toots.len() > 0 { "@${toots[0].text("username")}" } else { "" }, url: MASTODON_PAGE, states: ["mastodon", "mastodon-notifications", "mastodon-reactions"] })
-    out.push(Feeding { icon: "B", name: "Bluesky", on: bluesky_handle().len() > 0, what: "Posts, plus likes and replies", who: bluesky_handle(), setup: "Set BLUESKY_HANDLE on the Worker.", states: ["bluesky", "bluesky-reactions"] })
+    for name in ichor.builtin.connectors() {
+        let .Some(by) = connector(name) else { continue }
+        let its = Db.query("SELECT username FROM accounts WHERE network = ?", [text(name)])?
+        out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: its.len() > 0, what: "Posts, plus likes and replies", who: if its.len() > 0 { "@${its[0].text("username")}" } else { "" }, url: connector_home(by), states: [name.clone(), "$name-reactions"] })
+    }
     let runs = Db.query("SELECT name, (SELECT MAX(started_at) FROM activities) AS last FROM accounts WHERE network = 'strava'", [])?
     out.push(Feeding {
         icon: "S", name: "Strava", on: runs.len() > 0, what: "Runs, hikes and goals", who: if runs.len() > 0 { runs[0].text("name") } else { "" }, url: STRAVA_PAGE, last_what: "last activity", states: ["strava"]
@@ -182,6 +194,26 @@ priv fn mastodon_page(req: cf.Request) -> cf.Response needs { Db, Files } fails 
     let c = open_admin(req)?
     show_account(mut c, "mastodon")?
     show(req, mut c, "site_admin/connections/mastodon.html", MASTODON_PAGE)?
+}
+
+priv fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
+
+priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+    let c = open_admin(req)?
+    show_account(mut c, by.name)?
+    let d = c.r.heap.dict()
+    for x in [("name", by.name.clone()), ("label", by.label.clone()), ("asks", by.asks.clone()), ("example", by.example.clone())] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
+    c.r.set("connector", d)
+    show(req, mut c, "site_admin/connections/connector.html", connector_home(by))?
+}
+
+priv fn connect(req: cf.Request, by: Connector) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let form = form_of(req)
+    let typed: str = dtl.truncate_with(field(form, "account").trim(), 300, "")
+    if typed.len() == 0 { return cant(req, form, connector_home(by), "Fill in: ${by.asks}.") }
+    if connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
+    add_job("social", by.name, "{}")?
+    with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
 }
 
 /// Sets `account`, without its tokens.

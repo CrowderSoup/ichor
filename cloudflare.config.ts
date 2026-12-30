@@ -36,8 +36,8 @@ export default defineConfig({
 			// Where your Forgejo is, for projects. Secrets: FORGEJO_TOKEN and GITHUB_TOKEN
 			// for private repos and higher limits, FORGEJO_WEBHOOK_SECRET and GITHUB_WEBHOOK_SECRET for /collect/forge.
 			...(process.env.FORGEJO_URL ? { FORGEJO_URL: bindings.text(process.env.FORGEJO_URL) } : {}),
-			// Your handle on Bluesky, to copy your posts from there. Mastodon and Strava are connected in the admin,
-			// which needs the secret CONNECTION_KEY (32 characters or more) to encrypt their tokens with.
+			// How Bluesky was connected before. Accounts are connected in the admin now, and Mastodon and Strava need the
+			// secret CONNECTION_KEY (32 characters or more) to encrypt their tokens with.
 			...(process.env.BLUESKY_HANDLE ? { BLUESKY_HANDLE: bindings.text(process.env.BLUESKY_HANDLE) } : {}),
 			// How many tools a token can use in a minute over MCP, instead of 60.
 			...(process.env.MCP_RATE_LIMIT ? { MCP_RATE_LIMIT: bindings.text(process.env.MCP_RATE_LIMIT) } : {}),

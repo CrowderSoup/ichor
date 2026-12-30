@@ -8,7 +8,7 @@ Ichor can copy Mastodon and Bluesky posts, bring in Strava activities, collect c
 | --- | --- | --- | --- |
 | [Webmentions](#webmentions) | none | none | No |
 | [Mastodon](#mastodon) | none | `CONNECTION_KEY` | Yes for the key; admin connects take effect at once |
-| [Bluesky](#bluesky) | `BLUESKY_HANDLE` | none | Yes |
+| [Bluesky](#bluesky) | nothing | none | Yes |
 | [Strava](#strava) | `STRAVA_CLIENT_ID` | `STRAVA_CLIENT_SECRET`, `CONNECTION_KEY` | Yes for variable and secrets; admin takes effect at once |
 | [GitHub](#github-webhooks-and-projects-from-repos) | none | `GITHUB_WEBHOOK_SECRET`, optional `GITHUB_TOKEN` | Yes for secrets; webhook is on GitHub |
 | [Forgejo](#forgejo-webhooks-and-projects-from-repos) | `FORGEJO_URL` | `FORGEJO_WEBHOOK_SECRET`, optional `FORGEJO_TOKEN` | Yes for variable and secrets; webhook is on Forgejo |
@@ -83,24 +83,27 @@ New posts from one Bluesky handle, with their likes and replies. Ichor reads the
 
 **What you need**
 
-Your full handle, such as `avery.example`, in `BLUESKY_HANDLE` in `deploy.env`. A leading `@` and capitals are ignored. There is no admin Connect screen.
+Your full handle, such as `avery.example`. A leading `@` and capitals are ignored.
 
 **Steps**
 
 1. **You, not your agent:** Make a Bluesky account if needed and note your full handle.
-2. Set `BLUESKY_HANDLE=avery.example` in `deploy.env` and run `npm run deploy`.
-3. Open **Connections**. Bluesky should be under **Coming in** with your handle. If it is under **More you can connect**, check `deploy.env` and deploy again.
-4. Click **Check now** under **Coming in**, or wait up to ten minutes.
+2. Open **Connections → Bluesky**, enter your handle and click **Connect**. If nobody has that handle, it says "Bluesky doesn't know @handle."
+3. Click **Check now** under **Coming in**, or wait up to ten minutes.
 
 Optional older posts: use **Connections → Older posts** and the Bluesky section as for Mastodon.
 
 **How to tell it worked**
 
-**Connections** lists Bluesky under **Coming in** with your handle. New posts appear with likes and replies; the built-in theme shows replies only when Akismet says they look clean, and the rest wait in your Inbox. If the handle cannot be found, **Problems** says "Bluesky doesn't know @handle."
+**Connections** lists Bluesky under **Coming in** with your handle. New posts appear with likes and replies; the built-in theme shows replies only when Akismet says they look clean, and the rest wait in your Inbox.
 
 **Disconnect**
 
-Remove `BLUESKY_HANDLE` from `deploy.env` or leave it empty (`BLUESKY_HANDLE=`), then run `npm run deploy`. There is no Disconnect button. Posts already copied stay.
+Open **Connections → Bluesky** and click **Disconnect**. Posts already copied stay.
+
+**If you had `BLUESKY_HANDLE` in `deploy.env`**
+
+That was how to connect Bluesky before. Ichor connects that handle by itself, once, and goes on where it was. After that the variable does nothing, so you can take it out.
 
 ## Strava
 

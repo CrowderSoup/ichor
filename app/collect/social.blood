@@ -378,26 +378,27 @@ priv fn say_how(name: str, problem: str) needs { Db } fails { cf.BindingError } 
 /// Does the next piece of a run: one that asks the network, or writes one post.
 priv fn social_step(job: cf.Row) -> Step needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let name = job.text("key")
+    if name == "bluesky" {
+        let handle = handle_to_adopt()?
+        if handle.len() > 0 && connector(name) is .Some(by) {
+            if connect_by_name(by, handle)? is .Some(t) {
+                went_wrong(name, t.why)?
+                return .Done
+            }
+        }
+    }
     let .Some(n) = network(name)? else { return .Done }
     let p = progress_of(job.text("progress"))
     let c = cursor_of(name)?
-    if n.find(text_at(c.h, c.d, "handle"), text_at(c.h, c.d, "did")) is .Some(t) {
-        went_wrong(name, t.why)?
-        return .Done
-    }
     let now = Db.query("SELECT $NOW AS now, ${in_minutes(-60)} AS overlap", [])?
     if p.stage == "" {
         if text_at(c.h, c.d, "account") != n.account || text_at(c.h, c.d, "since").len() == 0 {
             set_text(mut c.h, c.d, "account", n.account.clone())
             set_text(mut c.h, c.d, "since", now[0].text("now"))
         }
-        if n.handle.len() > 0 {
-            set_text(mut c.h, c.d, "handle", n.handle.clone())
-            set_text(mut c.h, c.d, "did", n.id.clone())
-        }
         c.keep()?
         // Posts from before this was written down, or that were loaded from elsewhere.
-        let _ = Db.run("UPDATE social_posts SET account = ?1 WHERE network = ?2 AND account = '' AND substr(remote_id, 1, length(?3)) = ?3", [text(n.account), text(name), text(n.mine)])?
+        if n.mine.len() > 0 { let _ = Db.run("UPDATE social_posts SET account = ?1 WHERE network = ?2 AND account = '' AND substr(remote_id, 1, length(?3)) = ?3", [text(n.account), text(name), text(n.mine)])? }
         p.stage = "pages"
         p.since = moment_text(text_at(c.h, c.d, "since"))
         p.overlap = now[0].text("overlap")
