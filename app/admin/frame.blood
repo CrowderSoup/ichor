@@ -1,7 +1,7 @@
 /// The frame around every screen, filled in for packages/desk to draw.
 namespace ichor
 
-priv fn admin_icon(name: str) -> str { ichor.builtin.admin_template("icons/$name.svg") ?? "" }
+priv fn admin_icon(name: str) -> str { ichor.builtin.admin_icon("$name.svg") ?? "" }
 
 /// The scripts and styles of every screen.
 pub fn admin_files() -> desk.Files {

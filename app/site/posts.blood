@@ -50,7 +50,7 @@ pub struct Parts {
 
 /// What the page's templates mention of that. All of it, when they aren't known.
 pub fn Ctx.parts(c: Ctx) -> Parts {
-    if c.loaded.program.is_none() || c.loaded.is_admin() { return Parts { on_github: c.mirror.on_github() } }
+    if c.loaded.program.is_none() { return Parts { on_github: c.mirror.on_github() } }
     Parts { html: c.loaded.uses("html"), toc: c.loaded.uses("toc"), summary: c.loaded.uses("summary"), minutes: c.loaded.uses("reading_minutes"), on_github: c.mirror.on_github() }
 }
 

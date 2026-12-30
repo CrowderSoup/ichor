@@ -458,24 +458,6 @@ priv fn number_off(slug: str, digits: u64) -> str {
     dtl.sub(slug, 0, from - 1)
 }
 
-/// A field with its value, which some templates look at.
-pub fn show_field(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, widget: str) {
-    form_field(mut c, form, name, label, widget, f.problems)
-    if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "value", f.of(name)) }
-}
-
-/// `form.errors`, to go over.
-priv fn show_problems(mut c: Ctx, form: dtl.Value, f: Filled) {
-    let errors = c.r.heap.dict()
-    for p in f.problems {
-        let all: Vec<dtl.Value> = []
-        for x in f.problems { if x.0 == p.0 { all.push(c.r.heap.text(x.1.clone())) } }
-        let list = c.r.heap.list(move all)
-        c.r.heap.set(errors, p.0, list)
-    }
-    c.r.heap.set(form, "errors", errors)
-}
-
 /// Every problem, those of a field together.
 pub fn Filled.lines(f: Filled) -> Vec<str> {
     let out: Vec<str> = []
@@ -499,7 +481,7 @@ priv fn show_writer(req: cf.Request, c: Ctx, d: Draft, f: Filled) -> cf.Response
     let status: str = if d.id == 0 { "new" } else { d.status() }
     let subjects: Vec<(str, str)> = []
     let known = Obj.new()
-    for p in Db.query("SELECT id, name, is_public FROM subjects ORDER BY place, name", [])? {
+    for p in Db.query("SELECT id, name, is_public FROM subjects su WHERE $IS_ON_SUBJECT OR id = ? ORDER BY place, name", [int(std.num.parse_i64(f.of("project")) ?? 0)])? {
         if subjects.len() == 0 { subjects.push(("", "No project")) }
         let public = p.int("is_public") == 1
         subjects.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))

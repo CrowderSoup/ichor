@@ -93,22 +93,4 @@ pub fn elevation_text(meters: f64, units: str) -> str {
     "${grouped(v.0, 0)} ${v.1}"
 }
 
-priv fn is_word(s: str) -> bool { s.len() > 0 && !s.contains("\t") && !s.contains("\n") }
-
 priv fn word_byte(b: u8) -> bool { b == '_' || b >= 128 || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
-
-priv fn word_at(s: str, at: u64) -> bool { at < s.len() && word_byte(s.byte(at)) }
-
-/// `feat`, `feat(api)` or `feat(api)!`.
-priv fn is_prefix(s: str) -> bool {
-    let end = s.len()
-    if s.ends_with("!") { end -= 1 }
-    let name = end
-    if end > 0 && s.byte(end - 1) == ')' {
-        name = (try s.find("(")).ok() ?? 0
-        if (try s.find(")")).ok() != .Some(end - 1) { return false }
-    }
-    if name == 0 { return false }
-    for i in 0..name { if !word_byte(s.byte(i)) { return false } }
-    true
-}

@@ -35,17 +35,17 @@ out = "/// Written by tools/embed.py from builtin/. Don't edit.\nnamespace ichor
 out += lookup("theme_file", "A file of the built-in theme.", theme)
 out += lookup("site_template", "One of the site's own templates, which every theme can include or replace.", files(SOURCE / "site"))
 version = lambda m: f"/static/{m[1]}?v={hashlib.sha256((SOURCE / 'static' / m[1]).read_bytes()).hexdigest()[:10]}"
-admin = {p: re.sub(r"\{% admin_static '([^']+)' %\}", version, t) for p, t in files(SOURCE / "admin").items()}
+icons = files(SOURCE / "admin/icons")
 # A plugin has its own icon for the menu.
-admin |= {f"icons/{p.parent.name}.svg": p.read_text() for p in sorted((ROOT / "plugins").glob("*/icon.svg"))}
-out += lookup("admin_template", "A template under site_admin/, which no theme can replace.", admin)
+icons |= {f"{p.parent.name}.svg": p.read_text() for p in sorted((ROOT / "plugins").glob("*/icon.svg"))}
+out += lookup("admin_icon", "An icon of the admin's menu.", icons)
 out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
 assets = "".join(f"        {literal(p.relative_to(SOURCE / 'static' / 'site_admin').as_posix())} => {literal(version({1: p.relative_to(SOURCE / 'static').as_posix()}))},\n" for p in sorted((SOURCE / "static/site_admin").rglob("*")) if p.is_file())
 # The writer has this one from the site's own.
 assets += f"        \"tag_input.js\" => {literal(version({1: 'js/tag_input.js'}))},\n"
 out += f"/// The address of a file of the admin, which changes when the file does.\npub fn asset(name: str) -> str {{\n    match name {{\n{assets}        _ => \"\",\n    }}\n}}\n\n"
-icons = {p.relative_to(SOURCE / "static").as_posix(): base64.b64encode(p.read_bytes()).decode() for p in sorted((SOURCE / "static").rglob("*.png"))}
-out += lookup("site_picture", "A PNG under /static/, in base64.", icons)
+pictures = {p.relative_to(SOURCE / "static").as_posix(): base64.b64encode(p.read_bytes()).decode() for p in sorted((SOURCE / "static").rglob("*.png"))}
+out += lookup("site_picture", "A PNG under /static/, in base64.", pictures)
 out += lookup("guide", "A text that the MCP server gives agents to read.", files(SOURCE / "docs"))
 out += f"/// The built-in theme's files, as a revision's `files`.\npub fn manifest() -> str {{ {literal(json.dumps(manifest))} }}\n\n"
 for name, doc in (("contract", "What get_theme_contract answers."), ("tools", "The MCP tools and the scopes each needs."), ("prompts", "The MCP prompts and the scopes each needs.")):

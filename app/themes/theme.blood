@@ -87,7 +87,6 @@ priv fn keep_compiled(key: str, bytes: Vec<u8>) needs { Files } { let _ = Files.
 /// Where the site's own templates are among the layers: before the built-in theme's when another
 /// theme is active, and after them when it is the active one.
 priv fn source(t: Theme, templates: Map<str, str>, layer: u64, name: str) -> Option<str> {
-    if name.starts_with("site_admin/") { return if layer == 0 { ichor.builtin.admin_template(dtl.sub(name, 11, name.len())) } else { .None } }
     if t.is_builtin() {
         return match layer {
             0 => ichor.builtin.theme_file("templates/$name"),
@@ -107,8 +106,6 @@ priv fn source(t: Theme, templates: Map<str, str>, layer: u64, name: str) -> Opt
 pub struct Loaded {
     /// The template it was first asked for, which the program is kept under.
     first: str
-    /// Templates that only the page's data names, and that it is known to need.
-    also: Vec<str> = []
     program: Option<dtl.Program>
 }
 
@@ -118,8 +115,7 @@ pub fn Loaded.new() -> Loaded { Loaded { first: "", program: .None } }
 pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } fails { dtl.Error } {
     if l.first.len() == 0 { l.first = name.clone() }
     let wanted: Vec<str> = [name.clone()]
-    for x in l.also { wanted.push(x.clone()) }
-    let key: str = "${if t.is_builtin() || l.is_admin() { "built-in" } else { t.bundle.clone() }}/${l.first}"
+    let key: str = "${if t.is_builtin() { "built-in" } else { t.bundle.clone() }}/${l.first}"
     if l.program.is_none() { if compiled_before(key) is .Some(bytes) { l.program = dtl.Program.from_bytes(bytes) } }
     let queue: Vec<str> = wanted.clone()
     if l.program is .Some(p) {
@@ -129,7 +125,7 @@ pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } f
     }
     let templates: Map<str, str> = Map.new()
     let whole = true
-    if t.bundle.len() > 0 && !l.is_admin() { if read_bundle(t.bundle) is .Some(found) { templates = found } else { whole = false } }
+    if t.bundle.len() > 0 { if read_bundle(t.bundle) is .Some(found) { templates = found } else { whole = false } }
     let made = compiled(t, templates, move queue)?
     let found = has_all(made, wanted)
     if whole && found { keep_compiled(key, made.to_bytes()) }
@@ -164,10 +160,7 @@ priv fn compiled(t: Theme, templates: Map<str, str>, move queue: Vec<str>) -> dt
 }
 
 /// Whether any template of the page mentions a variable. What none mentions isn't looked up.
-pub fn Loaded.uses(l: Loaded, name: str) -> bool { if l.program is .Some(p) { if l.is_admin() { p.mentions(name) } else { p.uses(name) } } else { false } }
-
-/// Whether the site's own screens are shown, and not a theme's pages.
-pub fn Loaded.is_admin(l: Loaded) -> bool { l.first.starts_with("site_admin/") }
+pub fn Loaded.uses(l: Loaded, name: str) -> bool { if l.program is .Some(p) { p.uses(name) } else { false } }
 
 /// Renders one of them.
 pub fn Loaded.render(l: Loaded, mut r: dtl.Render, name: str) -> str needs { dtl.Site } fails { dtl.Error } {

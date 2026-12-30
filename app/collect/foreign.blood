@@ -22,9 +22,6 @@ pub fn safe_url(s: str) -> str {
     s.clone()
 }
 
-/// A moment with a time zone that can be true, or "".
-pub fn safe_date(s: str) -> str { if dtl.DateTime.parse(s) is .Some(at) { if at.aware && at.year > 1970 && at.year < 2200 { return s.clone() } }; "" }
-
 // --- Plain text inside Markdown --------------------------------------------------------------
 
 /// One line of plain text, so that it reads the same inside Markdown.

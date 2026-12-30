@@ -213,13 +213,6 @@ pub fn visitors_today(c: Ctx) -> i64 needs { Db } fails { cf.BindingError } {
     Db.query("SELECT COUNT(DISTINCT visitor) AS n FROM visits WHERE started_at >= ? AND is_bot = 0 AND $UNTRACKED", [c.midnight(c.today())])?[0].int("n")
 }
 
-/// Addresses that crashed lately.
-pub fn broken_pages(mut c: Ctx) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
-    let out: Vec<dtl.Value> = []
-    for row in Db.query("SELECT path, COUNT(*) AS count FROM visits WHERE started_at >= ${days_ago(1)} AND status >= 500 GROUP BY path ORDER BY 2 DESC, 1 LIMIT 5", [])? { out.push(from_row(mut c.r.heap, row)) }
-    out
-}
-
 // --- Pages people asked for that aren't there -----------------------------------------------
 
 /// Where pages have lived, here or on the kind of blog a site moves from. Scanners try every other

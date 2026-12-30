@@ -132,10 +132,6 @@ pub fn withdraw_post(source: str, source_id: str) -> bool needs { Db } fails { c
     true
 }
 
-pub fn is_withdrawn(source: str, source_id: str) -> bool needs { Db } fails { cf.BindingError } {
-    Db.query("SELECT 1 AS n FROM collected_posts WHERE source = ? AND source_id = ? AND withdrawn = 1", [text(source), text(source_id)])?.len() > 0
-}
-
 test "a fingerprint is the one webstead makes" {
     // hashlib.sha256(json.dumps(["Caf\u00e9", "a\n\nb", 5]).encode()).hexdigest()
     assert fingerprint(" Café", "a  \r\n\r\nb\n", 5) == "91c154415f0a1a16b3cc72b4f6d62145fa08ee86edb6fff20ddea0888c5ced84"

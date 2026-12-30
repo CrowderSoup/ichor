@@ -182,83 +182,6 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
     o.done()
 }
 
-/// Shows a screen that is part of a tab, by that tab's address.
-pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let on = sections()?
-    let place: str = ""
-    let tabs_of = all_tabs()
-    for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
-    let nav = c.r.heap.dict()
-    let places: Vec<dtl.Value> = []
-    // What the palette offers before anyone types.
-    let offers: Vec<str> = [link_to("New post", "/admin/posts/new/", "write")]
-    for s in on { if s.is_on { for x in s.offers { offers.push(link_to(x.0, x.1, "write")) } } }
-    offers.push(link_to("New page", "/admin/pages/new/", "write"))
-    offers.push(link_to("Upload a file", "/admin/files/", "write"))
-    let every: Vec<(str, str, bool)> = []
-    for p in PLACES {
-        every.push((p.0.clone(), p.1.clone(), p.2))
-        if p.0 == "content" { for s in on { every.push((s.key.clone(), s.label.clone(), false)) } }
-    }
-    for p in every {
-        let hidden = false
-        for s in on { if s.key == p.0 && !s.is_on { hidden = true } }
-        // A hidden section still shows while someone is in it, so they aren't lost.
-        if hidden && p.0 != place { continue }
-        let d = c.r.heap.dict()
-        let icon: str = "site_admin/icons/${p.0}.svg"
-        c.loaded.also.push(icon.clone())
-        for x in [("key", p.0.clone()), ("label", p.1.clone()), ("url", first_tab(p.0)), ("icon", icon)] { set_text(mut c.r.heap, d, x.0, x.1.clone()) }
-        c.r.heap.set(d, "below_line", dtl.Value.Bool(p.2))
-        let shown: Vec<dtl.Value> = []
-        for t in tabs_of {
-            if t.0 != p.0 { continue }
-            offers.push(link_to(t.1, t.2, if t.2 == first_tab(p.0) { "go" } else { p.1.clone() }))
-            let tab_of = c.r.heap.dict()
-            set_text(mut c.r.heap, tab_of, "label", t.1.clone())
-            set_text(mut c.r.heap, tab_of, "url", t.2.clone())
-            c.r.heap.set(tab_of, "inner", dtl.Value.Bool(t.3))
-            if t.2 == tab { c.r.heap.set(nav, "tab", tab_of) }
-            if !t.3 { shown.push(tab_of) }
-        }
-        let tabs = c.r.heap.list(move shown)
-        c.r.heap.set(d, "shown_tabs", tabs)
-        if p.0 == place { c.r.heap.set(nav, "current", d) }
-        places.push(d)
-    }
-    for x in [("Your profile", "you"), ("Menus", "menus"), ("What shows where", "feeds"), ("Comment settings", "comments"), ("robots.txt", "advanced")] { offers.push(link_to(x.0, "/admin/site/#${x.1}", "Site")) }
-    let hides = false
-    for s in on { if !s.is_on {
-        hides = true
-        offers.push(link_to(s.label, "/admin/site/sections/", "turn on"))
-    } }
-    offers.push(link_to("View site", "/", "go"))
-    let all = c.r.heap.list(move places)
-    c.r.heap.set(nav, "places", all)
-    c.r.heap.set(nav, "hidden", dtl.Value.Bool(hides))
-    let destinations = from_json(mut c.r.heap, array(offers))
-    c.r.heap.set(nav, "destinations", destinations)
-    c.r.set("nav", nav)
-    c.r.set("interactions_pending_count", dtl.Value.Int(waiting_count()?))
-
-    let note = cf.url_decode(get_cookie(req, "ichor_note"), false)
-    let messages: Vec<dtl.Value> = []
-    if (try note.find("|")).ok() is .Some(bar) {
-        let m = c.r.heap.dict()
-        set_text(mut c.r.heap, m, "level_tag", dtl.sub(note, 0, bar))
-        set_text(mut c.r.heap, m, "__str__", dtl.sub(note, bar + 1, note.len()))
-        let undo = cf.url_decode(get_cookie(req, "ichor_undo"), false).split("|")
-        if undo.len() == 3 { for i in 0u64..3u64 { set_text(mut c.r.heap, m, ["undo_url", "undo_name", "undo_value"][i], undo[i].clone()) } }
-        messages.push(m)
-    }
-    let said = messages.len() > 0
-    set_list(mut c, "messages", move messages)
-    c.prepare(name)?
-    let res = unframed(html(200, c.render(name)?))
-    if said { for x in ["ichor_note", "ichor_undo"] { set_cookie(req, mut res, x, "", 0) } }
-    res
-}
-
 /// The bar at the top of the public site, which a script there asks for.
 priv fn admin_bar(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
@@ -274,7 +197,7 @@ priv fn find_anything(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bi
     let like = text(query)
     let out: Vec<str> = []
     for row in Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in Db.query("SELECT plugin, name, slug FROM subjects WHERE instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
+    for row in Db.query("SELECT plugin, name, slug FROM subjects su WHERE $IS_ON_SUBJECT AND (instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1))) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
     // Titles first: a word in the text of a post is a weaker match.
     for row in Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
         out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", kind_label(row.text("kind")).lower()))
@@ -303,29 +226,6 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
 
 // --- What screens share ---------------------------------------------------------------------
 
-/// A post for the owner's eyes, whatever its status.
-pub const ADMIN_POST: str = """
-    SELECT p.id AS pk, p.slug, p.title, p.kind, p.content, p.source, p.source_id, p.source_url, p.subject_id, p.published_on AS published_on__at, p.deleted AS deleted__is,
-      '/blog/post/' || p.slug || '/' AS get_absolute_url,
-      json_set(su.details, '$$.is_public', json(iif(su.is_public, 'true', 'false'))) AS project__json,
-      (SELECT MAX(created_at) FROM post_revisions WHERE post_id = p.id) AS edited__at,
-      CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > $NOW THEN 'scheduled' ELSE 'published' END AS state
-    FROM $POSTS
-    """
-
-pub fn admin_posts(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
-    let out: Vec<dtl.Value> = []
-    for row in Db.query("$ADMIN_POST $rest", params)? {
-        let d = from_row(mut c.r.heap, row)
-        set_text(mut c.r.heap, d, "admin_title", admin_title(row.text("title"), row.text("kind"), row.text("content")))
-        set_text(mut c.r.heap, d, "get_kind_display", kind_label(row.text("kind")))
-        set_text(mut c.r.heap, d, "get_source_display", source_label(row.text("source")))
-        c.set_ago(d, "edited")
-        out.push(d)
-    }
-    out
-}
-
 /// Whether nobody chose this title: "Note: 1766400000".
 pub fn is_made_up(title: str, kind: str) -> bool {
     let start: str = "${kind_label(kind)}: "
@@ -350,34 +250,3 @@ pub fn Ctx.ago(c: Ctx, at: dtl.DateTime) -> str {
     "${dtl.sub(s, 0, (try s.find(",")).ok() ?? s.len())} ago"
 }
 
-/// Adds `x_ago` to something with a time `x`.
-pub fn Ctx.set_ago(mut c: Ctx, d: dtl.Value, key: str) { if c.r.heap.get(d, key) is .Some(.Date(at)) { set_text(mut c.r.heap, d, "${key}_ago", c.ago(at)) } }
-
-/// A field of a form as Django's would be: shown as `widget`, with its problems.
-pub fn form_field(mut c: Ctx, form: dtl.Value, name: str, label: str, widget: str, problems: Vec<(str, str)>) {
-    let d = c.r.heap.dict()
-    let shown = c.r.heap.safe(widget.clone())
-    c.r.heap.set(d, "__str__", shown)
-    let wrong: str = ""
-    for p in problems { if p.0 == name { wrong.push("<li>${dtl.escape(p.1)}</li>") } }
-    let list = c.r.heap.safe(if wrong.len() > 0 { "<ul class=\"errorlist\" id=\"id_${name}_error\">$wrong</ul>" } else { "" })
-    c.r.heap.set(d, "errors", list)
-    set_text(mut c.r.heap, d, "id_for_label", "id_$name")
-    set_text(mut c.r.heap, d, "label", label.clone())
-    set_text(mut c.r.heap, d, "name", name.clone())
-    c.r.heap.set(form, name, d)
-}
-
-/// `more` is attributes as they are, such as ` rows="2"`.
-pub fn text_area(name: str, value: str, more: str) -> str { "<textarea name=\"$name\" cols=\"40\"$more id=\"id_$name\">\n${dtl.escape(value)}</textarea>" }
-
-pub fn input(kind: str, name: str, value: str, more: str) -> str { "<input type=\"$kind\" name=\"$name\"${if value.len() > 0 { " value=\"${dtl.escape(value)}\"" } else { "" }}$more id=\"id_$name\">" }
-
-pub fn checkbox(name: str, on: bool, more: str) -> str { "<input type=\"checkbox\" name=\"$name\"${if on { " checked" } else { "" }}$more id=\"id_$name\">" }
-
-pub fn select(name: str, value: str, choices: Vec<(str, str)>) -> str {
-    let out: str = "<select name=\"$name\" id=\"id_$name\">"
-    for x in choices { out.push("<option value=\"${dtl.escape(x.0)}\"${if x.0 == value { " selected" } else { "" }}>${dtl.escape(x.1)}</option>") }
-    out.push("</select>")
-    out
-}

@@ -32,7 +32,7 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
         r.icon = "◷"
         p.drafts.push(r)
     }
-    for row in Db.query("SELECT slug, name, is_public FROM subjects ORDER BY name", [])? { p.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
+    for row in Db.query("SELECT slug, name, is_public FROM subjects su WHERE $IS_ON_SUBJECT ORDER BY name", [])? { p.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
 
     // What came in, with when it did.
     let came: Vec<(str, desk.CameIn)> = []
