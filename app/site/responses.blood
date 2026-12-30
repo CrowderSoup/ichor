@@ -82,7 +82,7 @@ pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.Bind
         for x in copies { if text_at(c.r.heap, x, "network") == network { have = true } }
         if have { continue }
         let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "label", if network == "mastodon" { "Mastodon" } else { "Bluesky" })
+        set_text(mut c.r.heap, d, "label", source_label(network))
         set_text(mut c.r.heap, d, "network", network)
         set_text(mut c.r.heap, d, "url", row.text("url"))
         copies.push(d)

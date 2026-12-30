@@ -67,17 +67,17 @@ pub fn hidden_repos(mut c: Ctx) needs { Db } fails { cf.BindingError } {
 
 pub fn collector_label(name: str) -> str {
     match name {
-        "mastodon" => "Mastodon",
-        "mastodon-notifications" => "Mastodon notifications",
-        "mastodon-reactions" => "Likes and replies from Mastodon",
-        "bluesky" => "Bluesky",
-        "bluesky-reactions" => "Likes and replies from Bluesky",
-        "strava" => "Strava",
-        "github-webhook" => "GitHub",
-        "forgejo-webhook" => "Forgejo",
         "forge-digests" => "Weekly digests",
         "forge-history" => "Fetching a repo's history",
-        _ => name.clone(),
+        _ => {
+            let parts = name.split("-")
+            let source = source_label(parts[0])
+            match if parts.len() > 1 { parts[1] } else { "" } {
+                "notifications" => "$source notifications",
+                "reactions" => "Likes and replies from $source",
+                _ => source,
+            }
+        }
     }
 }
 

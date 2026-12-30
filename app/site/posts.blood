@@ -132,16 +132,8 @@ priv fn decorate(mut h: dtl.Heap, post: dtl.Value, parts: Parts) {
     let via = dtl.Value.None
     if source != "manual" && source != "digest" {
         via = h.dict()
-        let label: str = match source {
-            "strava" => "Strava",
-            "forgejo" => "Forgejo",
-            "github" => "GitHub",
-            "mastodon" => "Mastodon",
-            "bluesky" => "Bluesky",
-            _ => source.clone(),
-        }
-        set_text(mut h, via, "source", source)
-        set_text(mut h, via, "label", label)
+        set_text(mut h, via, "source", source.clone())
+        set_text(mut h, via, "label", source_label(source))
         // A release's address would name a private repository.
         set_text(mut h, via, "url", if !(project is .None) && !is_public { "" } else { text_at(h, post, "source_url") })
     }

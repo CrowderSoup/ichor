@@ -104,7 +104,7 @@ pub fn strava_auth(req: cf.Request) -> cf.Response needs { Db, cf.Fetch, cf.Vars
     // The same account keeps its settings.
     let _ = Db.run("""
         INSERT INTO accounts (network, account_id, name, username, photo_url, token, refresh_token, expires_at, created_at) VALUES ('strava', ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%f+00:00', ?, 'unixepoch'), $NOW)
-        ON CONFLICT (network) DO UPDATE SET auto_post = iif(account_id = excluded.account_id, auto_post, 0), checked_at = iif(account_id = excluded.account_id, checked_at, NULL), account_id = excluded.account_id,
+        ON CONFLICT DO UPDATE SET auto_post = iif(account_id = excluded.account_id, auto_post, 0), checked_at = iif(account_id = excluded.account_id, checked_at, NULL), account_id = excluded.account_id,
           name = excluded.name, username = excluded.username, photo_url = excluded.photo_url, token = excluded.token, refresh_token = excluded.refresh_token, expires_at = excluded.expires_at
         """, [text(id), text(name), text(username), text(social_url(text_at(h, me, "profile"))), text(conceal(new.0)?), text(conceal(new.1)?), int(new.2)])?
     let _ = Db.run("UPDATE collector_states SET last_error = '' WHERE name = 'strava'", [])?

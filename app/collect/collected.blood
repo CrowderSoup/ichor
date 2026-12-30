@@ -29,6 +29,20 @@ pub struct Found {
     follow_kind: bool = false
 }
 
+/// Where a post came from, for people.
+pub fn source_label(source: str) -> str {
+    match source {
+        "manual" => "Manual",
+        "strava" => "Strava",
+        "forgejo" => "Forgejo",
+        "github" => "GitHub",
+        "mastodon" => "Mastodon",
+        "bluesky" => "Bluesky",
+        "digest" => "Weekly digest",
+        _ => source.clone(),
+    }
+}
+
 /// What a collector wrote, as a hash. Webstead makes the same one, so its posts are known here.
 /// How lines end isn't an edit.
 pub fn fingerprint(title: str, content: str, project: i64) -> str {

@@ -126,9 +126,9 @@ priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fa
         }
         if f.on { on.push(d) } else { off.push(d) }
     }
-    let social = Db.query("SELECT 1 AS x FROM accounts WHERE network = 'mastodon' OR auto_post = 1 LIMIT 1", [])?
-    c.r.set("has_older", dtl.Value.Bool(count("FROM accounts WHERE network = 'mastodon'", [])? > 0 || bluesky_handle().len() > 0))
-    c.r.set("can_check", dtl.Value.Bool(social.len() > 0 || bluesky_handle().len() > 0))
+    let has_networks = connected_networks()?.len() > 0
+    c.r.set("has_older", dtl.Value.Bool(has_networks))
+    c.r.set("can_check", dtl.Value.Bool(has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0))
     set_list(mut c, "sources", move on)
     set_list(mut c, "more_sources", move off)
 
@@ -173,7 +173,7 @@ priv fn set_sending(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bind
 /// Has everything that this site asks by itself asked now.
 priv fn check_now(req: cf.Request) -> cf.Response needs { Db, cf.Vars } fails { cf.BindingError } {
     // One that is already at it just goes on.
-    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', 'mastodon', $NOW FROM accounts WHERE network = 'mastodon' UNION ALL SELECT 'social', 'bluesky', $NOW WHERE ?", [int(if bluesky_handle().len() > 0 { 1 } else { 0 })])?
+    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', value, $NOW FROM json_each(?)", [text(text_array(connected_networks()?))])?
     let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', $NOW FROM accounts WHERE network = 'strava' AND auto_post = 1", [])?
     with_work(done(req, form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
 }

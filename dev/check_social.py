@@ -470,6 +470,21 @@ for n in range(6):
 run()
 check("many at once change nothing", "nothing was deleted" in problem() and not posts("deleted = 1"), problem())
 
+# --- More than one account
+fresh()
+toots.add(1, minutes_ago=60)
+toots.add(2, minutes_ago=50)
+toots.add(3, minutes_ago=90)
+run()
+same("a post knows whose it is there", sorted({r[0] for r in db.execute("SELECT account FROM social_posts")}), [f"{HOST}/10"])
+# As it was before posts knew that, and one that belongs to someone else on the same server.
+db.execute("UPDATE social_posts SET account = ''")
+db.execute("UPDATE social_posts SET account = ? WHERE remote_id = ?", (f"{HOST}/11", f"{HOST}/1"))
+del toots.statuses["1"], toots.statuses["2"]
+run()
+same("one from before is still followed", (link(f"{HOST}/2")["account"], posts(f"source_id = '{HOST}/2'")[0]["deleted"]), (f"{HOST}/10", 1))
+same("another account's is left alone", (link(f"{HOST}/1")["account"], posts(f"source_id = '{HOST}/1'")[0]["deleted"]), (f"{HOST}/11", 0))
+
 # --- What is in a toot
 fresh()
 long_alt = "word " * 100

@@ -122,8 +122,10 @@ This is slower than Blood, and it runs in the background once every ten minutes.
 - `accounts` only allows Mastodon and Strava, one of each. It gets any connector's name, what was typed to connect, and **an id of its own**.
   A connector says whether there can be `many`. Feeds can from the start. Mastodon and Bluesky can't yet, and that is then only
   a line in a file and a list in the admin.
-- `social_posts` gets the id of its account, and jobs and cursors go by it as well. Now a post belongs to whichever account is on
-  that server, so with two on one server, each would take the other's posts for deleted.
+- `social_posts` says whose post it is there, by the network's own id for the account, which stays the same when it is connected again.
+  Before, a post belonged to whichever account was on that server, so with two on one server, each would take the other's posts for
+  deleted.
+- Jobs and cursors still go by the network's name. They have to go by the account from the first connector that can have `many`, which is RSS.
 - Bluesky becomes a row there. You connect it in the admin, like Mastodon, and no longer with `BLUESKY_HANDLE` and a deploy. A site that
   has `BLUESKY_HANDLE` gets its row by itself, once.
 - **Ids stay exactly as they are**, in `social_posts` and `collected_posts`. Otherwise every post would be collected again.
@@ -185,7 +187,7 @@ drafts until you trust it.
 
 Each step can ship by itself.
 
-1. **The engine stops knowing names.** `social.blood` gets the batch size, the notifications and the schedule from the `Network`, and
+1. **The engine stops knowing names.** Done. `social.blood` gets the batch size, the notifications and the schedule from the `Network`, and
    `accounts` changes. Still all Blood.
 2. **Bluesky.** The interpreter, `get`, and `connectors/bluesky`. Both versions read the same recorded answers, and what they
    write has to be the same **byte for byte**: a post whose text comes out differently looks edited there, and would be written again.

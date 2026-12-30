@@ -61,15 +61,14 @@ pub fn forget_older(name: str) needs { Db } fails { cf.BindingError } { let _ = 
 priv fn older_page(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let all: Vec<dtl.Value> = []
-    for x in [("mastodon", "Mastodon"), ("bluesky", "Bluesky")] {
-        if network(x.0)?.is_none() { continue }
-        let its = cursor_of("${x.0}-older")?
+    for name in connected_networks()? {
+        let its = cursor_of("$name-older")?
         let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "name", x.0.clone())
-        set_text(mut c.r.heap, d, "label", x.1.clone())
+        set_text(mut c.r.heap, d, "name", name.clone())
+        set_text(mut c.r.heap, d, "label", source_label(name))
         for key in ["stage", "problem"] { set_text(mut c.r.heap, d, key, text_at(its.h, its.d, key)) }
         c.r.heap.set(d, "count", dtl.Value.Int(number_at(its.h, its.d, "count")))
-        c.r.heap.set(d, "waiting", dtl.Value.Int(count("FROM social_waiting WHERE network = ?", [text(x.0)])?))
+        c.r.heap.set(d, "waiting", dtl.Value.Int(count("FROM social_waiting WHERE network = ?", [text(name)])?))
         if dtl.DateTime.parse(text_at(its.h, its.d, "oldest")) is .Some(at) { c.r.heap.set(d, "oldest", dtl.Value.Date(at)) }
         all.push(d)
     }
