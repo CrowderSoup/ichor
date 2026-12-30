@@ -1,0 +1,529 @@
+/// The reader: an edition, what one person wrote, what was kept, and the page after some days away.
+namespace desk
+
+/// Something that someone wrote, and what the owner did with it.
+pub struct ReaderPost {
+    pub id: i64
+    /// The site that it is from.
+    pub feed: i64
+    /// long, note or passing.
+    pub shape: str = ""
+    pub url: str
+    pub title: str
+    /// Made safe when it was fetched.
+    pub html: str
+    pub lead: str = ""
+    pub who: str
+    /// What to call them in a sentence.
+    pub first: str = ""
+    pub host: str = ""
+    pub site_url: str = ""
+    pub face: str
+    pub initial: str
+    pub photo: str = ""
+    pub words: i64 = 0
+    pub minutes: i64
+    /// When it is from, for people and for browsers. "" when it doesn't say.
+    pub day: str = ""
+    pub time: str = ""
+    pub stamp: str = ""
+    /// For a post in passing: what it says, after their name.
+    pub line: str = ""
+    /// What the owner answered.
+    pub replied: str = ""
+    pub is_kept: bool = false
+    pub is_liked: bool = false
+    pub is_reposted: bool = false
+    pub is_bookmarked: bool = false
+    pub is_lead: bool = false
+    /// Whether its picture shows big, or whole.
+    pub is_wide: bool = false
+    pub is_tall: bool = false
+    /// Whether it waits behind "more".
+    pub is_folded: bool = false
+}
+
+/// Someone's short notes.
+pub struct ReaderPerson {
+    pub feed: i64
+    pub who: str
+    pub first: str
+    pub host: str
+    pub face: str
+    pub initial: str
+    pub notes: Vec<ReaderPost>
+    /// How many of them are folded.
+    pub more: i64 = 0
+}
+
+/// Posts in their parts.
+pub struct ReaderPosts {
+    pub longs: Vec<ReaderPost>
+    pub people: Vec<ReaderPerson>
+    pub passing: Vec<ReaderPost>
+    /// Who is in passing, by name.
+    pub bypassers: str
+    /// "12 posts" from "4 people".
+    pub post_count: str
+    pub person_count: str
+    pub minutes: i64
+}
+
+/// Which edition it is, and those beside it.
+pub struct ReaderDay {
+    pub name: str
+    pub url: str
+    pub date: str
+    /// "" when it is too long ago.
+    pub before: str
+    pub before_url: str
+    pub after: str
+    /// "" when that one isn't out yet.
+    pub after_url: str
+    /// What to call the one that comes next, and when it is out.
+    pub next: str
+    pub out_time: str
+}
+
+pub struct ReaderEdition {
+    pub day: ReaderDay
+    pub posts: ReaderPosts
+    pub has_posts: bool
+    /// How many sites are still being asked for the first time.
+    pub coming: i64
+    pub kept: i64
+    /// Whether a reply is told to who it is to.
+    pub tells: bool
+}
+
+pub struct ReaderSince {
+    pub who: str
+    pub site_url: str
+    pub since: str
+    pub posts: ReaderPosts
+    pub tells: bool
+}
+
+pub struct ReaderKept { pub posts: Vec<ReaderPost> }
+
+/// What someone was up to while the owner was away.
+pub struct ReaderCatchUp {
+    pub feed: i64
+    pub who: str
+    pub face: str
+    pub initial: str
+    pub said: str
+}
+
+pub struct ReaderBack {
+    pub read_on: str
+    /// The same day, for addresses.
+    pub since: str
+    pub newest_url: str
+    pub post_count: str
+    pub person_count: str
+    pub picks: Vec<ReaderPost>
+    pub people: Vec<ReaderCatchUp>
+}
+
+pub fn reader_edition_page(f: Frame, p: ReaderEdition) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
+pub fn reader_since_page(f: Frame, p: ReaderSince) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
+pub fn reader_kept_page(f: Frame, p: ReaderKept) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
+pub fn reader_back_page(f: Frame, p: ReaderBack) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
+
+/// A page that has its tabs in a place of its own, or none.
+pub fn Frame.reader(f: Frame, content: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
+    let bare = f.clone()
+    bare.tabs = []
+    bare.page(content)
+}
+
+/// The tabs, with the editions before and after next to them.
+pub fn reader_tabs(mut v: web.View<web.Empty>, tabs: Vec<Tab>, day: Option<ReaderDay> = .None) {
+    v.div(class: "rd-top") { v =>
+        v.nav(class: "wb-tabs", label: "Reader") { v =>
+            for t in tabs {
+                v.link(t.url) { v =>
+                    if t.is_current { v.attr("aria-current", "page") }
+                    v.text(t.label)
+                }
+            }
+        }
+        if day is .Some(d) {
+            v.span(class: "rd-turn") { v =>
+                if d.before.len() > 0 { link(mut v, d.before_url, "wb-link", "← ${d.before}") }
+                if d.after_url.len() > 0 { link(mut v, d.after_url, "wb-link", "${d.after} →") } else { put(mut v, "span", "wb-mono wb-next", "${d.next} at ${d.out_time}") }
+            }
+        }
+    }
+}
+
+/// A link to what someone else wrote. Their site isn't told where the reader came from.
+pub fn away(mut v: web.View<web.Empty>, to: str, class: str, text: str, title: str = "") {
+    v.link(to, class: class) { v =>
+        attr_if(mut v, "title", title)
+        v.attr("target", "_blank")
+        v.attr("rel", "noopener noreferrer")
+        v.text(text)
+    }
+}
+
+// --- Pages ----------------------------------------------------------------------------------
+
+priv fn ReaderEdition.draw(p: ReaderEdition, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+    let day = p.day
+    v.div(class: "rd") { v =>
+        mark(mut v, "data-reader")
+        v.attr("data-day-url", day.url)
+        v.attr("data-write", "/admin/posts/new/")
+        mark(mut v, "data-tells", p.tells)
+        mark(mut v, "data-coming", p.coming > 0)
+        v.div { v =>
+            reader_tabs(mut v, tabs, .Some(day.clone()))
+            v.header(class: "rd-day") { v =>
+                put(mut v, "h1", "", day.name)
+                let said: str = if p.has_posts { "${p.posts.post_count} from ${p.posts.person_count}, about ${p.posts.minutes} ${many(p.posts.minutes, "minute")}." } else if p.coming > 0 { "Getting everyone's posts." } else { "Nobody you follow posted." }
+                put(mut v, "p", "", "${day.date}. $said")
+                if p.coming > 0 { v.p(class: "wb-mono", role: "status") { v => v.text("${p.coming} ${many(p.coming, "site")} still to come. This page fills itself in.") } }
+            }
+            p.posts.draw(mut v)
+            if p.has_posts || p.coming == 0 { p.end(mut v) }
+        }
+        if p.has_posts { p.posts.rail(mut v) }
+    }
+}
+
+priv fn ReaderEdition.end(p: ReaderEdition, mut v: web.View<web.Empty>) {
+    let day = p.day
+    v.footer(class: "rd-end") { v =>
+        put(mut v, "h2", "", if p.has_posts { "That's ${day.name}." } else { "A day off." })
+        v.p(hidden: true) { v => mark(mut v, "data-tally") }
+        let said: str = if !p.has_posts { "Your turn, then.${if p.kept > 0 { " Or read something you kept." } else { "" }}" } else if day.after_url.len() == 0 { "${day.next}'s edition is out at ${day.out_time}. Anything posted since waits for it." } else { "${day.after}'s edition is already out." }
+        put(mut v, "p", "", said)
+        v.div(class: "wb-bar") { v =>
+            link(mut v, "/admin/posts/new/", "wb-btn wb-hot", "Write something")
+            v.link("/admin/reader/kept/", class: "wb-btn wb-ghost", hidden: p.kept == 0) { v =>
+                mark(mut v, "data-kept-link")
+                v.text("Read what you kept (")
+                put(mut v, "span", "", "${p.kept}")
+                v.text(")")
+            }
+        }
+    }
+}
+
+priv fn ReaderSince.draw(p: ReaderSince, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+    v.div(class: "rd") { v =>
+        mark(mut v, "data-reader")
+        v.attr("data-write", "/admin/posts/new/")
+        mark(mut v, "data-tells", p.tells)
+        v.div { v =>
+            reader_tabs(mut v, tabs)
+            v.header(class: "wb-head") { v =>
+                put(mut v, "h1", "", p.who)
+                v.p { v =>
+                    v.text("${p.posts.post_count} since ${p.since}. ")
+                    away(mut v, p.site_url, "", "Open the site ↗")
+                }
+            }
+            p.posts.draw(mut v)
+        }
+    }
+}
+
+priv fn ReaderKept.draw(p: ReaderKept, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+    v.div(class: "rd") { v =>
+        mark(mut v, "data-reader")
+        v.div { v =>
+            reader_tabs(mut v, tabs)
+            head(mut v, "Kept", "Only you can see these. They stay until you take them out.")
+            v.section(class: "rd-list wb-card") { v =>
+                mark(mut v, "data-list")
+                for x in p.posts { x.kept(mut v) }
+                v.p(class: "wb-muted", hidden: p.posts.len() > 0) { v =>
+                    mark(mut v, "data-empty")
+                    v.text("Nothing kept. Press S on a post, or use its ⋯ menu.")
+                }
+            }
+        }
+    }
+}
+
+priv fn ReaderBack.draw(p: ReaderBack, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+    v.div(class: "rd") { v =>
+        mark(mut v, "data-reader")
+        v.div { v =>
+            reader_tabs(mut v, tabs)
+            v.header(class: "rd-day") { v =>
+                put(mut v, "h1", "", "Welcome back")
+                put(mut v, "p", "", "You last read on ${p.read_on}. ${p.post_count} from ${p.person_count} came out since. You don't have to read them.")
+                v.div(class: "wb-bar") { v => link(mut v, p.newest_url, "wb-btn wb-hot", "Start with the newest edition") }
+            }
+            if p.picks.len() > 0 {
+                v.section(class: "rd-part rd-list") { v =>
+                    put(mut v, "h2", "", "If you read a few things")
+                    for x in p.picks { x.pick(mut v) }
+                }
+            }
+            v.section(class: "rd-part rd-list") { v =>
+                put(mut v, "h2", "", "What everyone's been up to")
+                for x in p.people {
+                    v.div(class: "wb-row") { v =>
+                        reader_face(mut v, x.face, x.initial, "")
+                        v.div(class: "wb-grow") { v =>
+                            put(mut v, "h3", "", x.who)
+                            put(mut v, "p", "wb-mono", x.said)
+                        }
+                        let label = "Catch up with ${x.who}"
+                        v.link("/admin/reader/from/${x.feed}/?since=${p.since}", class: "wb-link", label: label) { v => v.text("Catch up") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- Posts ----------------------------------------------------------------------------------
+
+priv fn ReaderPosts.draw(p: ReaderPosts, mut v: web.View<web.Empty>) {
+    if p.longs.len() > 0 {
+        v.section(class: "rd-part", id: "long") { v =>
+            put(mut v, "h2", "", "Long reads")
+            for x in p.longs { x.long(mut v) }
+        }
+    }
+    if p.people.len() > 0 {
+        v.section(class: "rd-part", id: "notes") { v =>
+            put(mut v, "h2", "", "Short notes")
+            for x in p.people { x.draw(mut v) }
+        }
+    }
+    if p.passing.len() > 0 {
+        v.section(class: "rd-part", id: "passing") { v =>
+            put(mut v, "h2", "", "In passing")
+            for x in p.passing { x.passing(mut v) }
+        }
+    }
+}
+
+/// What is in it, beside it.
+priv fn ReaderPosts.rail(p: ReaderPosts, mut v: web.View<web.Empty>) {
+    v.aside(class: "rd-rail", label: "In this edition") { v =>
+        if p.longs.len() > 0 {
+            put(mut v, "h2", "", "Long reads")
+            for x in p.longs { link(mut v, "#post-${x.id}", "", x.title) }
+        }
+        if p.people.len() > 0 {
+            put(mut v, "h2", "", "Short notes")
+            for x in p.people { link(mut v, "#person-${x.feed}", "", x.who) }
+        }
+        if p.passing.len() > 0 {
+            put(mut v, "h2", "", "In passing")
+            link(mut v, "#passing", "", p.bypassers)
+        }
+        v.p(class: "wb-mono") { v =>
+            put(mut v, "kbd", "", "J")
+            v.text(" ")
+            put(mut v, "kbd", "", "K")
+            v.text(" move")
+            for x in [("O", " open"), ("L", " like"), ("R", " reply"), ("S", " keep")] {
+                v.leaf("br")
+                put(mut v, "kbd", "", x.0)
+                v.text(x.1)
+            }
+        }
+    }
+}
+
+priv fn ReaderPerson.draw(p: ReaderPerson, mut v: web.View<web.Empty>) {
+    let id = "person-${p.feed}"
+    v.section(class: "rd-person", id: id, label: p.who) { v =>
+        reader_face(mut v, p.face, p.initial)
+        v.div { v =>
+            v.p(class: "rd-who") { v =>
+                put(mut v, "b", "", p.who)
+                put(mut v, "span", "", p.host)
+            }
+            for x in p.notes { x.note(mut v) }
+            if p.more > 0 { does(mut v, "wb-link rd-more", "more", "${p.more} more from ${p.first}") }
+        }
+    }
+}
+
+/// A button that the reader's script knows.
+priv fn does(mut v: web.View<web.Empty>, class: str, what: str, text: str) {
+    v.el("button", class: class) { v =>
+        v.attr("type", "button")
+        v.attr("data-do", what)
+        v.text(text)
+    }
+}
+
+/// What the script has to know about it.
+priv fn ReaderPost.data(p: ReaderPost, mut v: web.View<web.Empty>) {
+    for x in [("data-id", "${p.id}"), ("data-url", p.url.clone()), ("data-title", p.title.clone()), ("data-first", p.first.clone()), ("data-host", p.host.clone()), ("data-site", "${p.feed}")] { v.attr(x.0, x.1) }
+    mark(mut v, "data-kept", p.is_kept)
+    mark(mut v, "data-reposted", p.is_reposted)
+    mark(mut v, "data-bookmarked", p.is_bookmarked)
+}
+
+priv fn ReaderPost.body(p: ReaderPost, mut v: web.View<web.Empty>, class: str = "rd-body") { v.div(class: class) { v => v.html(web.Html.trusted(p.html)) } }
+
+/// "Someone · Dec 3 · 4 min"
+priv fn ReaderPost.about(p: ReaderPost) -> str { "${p.who}${if p.day.len() > 0 { " · ${p.day}" } else { "" }} · ${p.minutes} min" }
+
+priv fn ReaderPost.long(p: ReaderPost, mut v: web.View<web.Empty>) {
+    let id = "post-${p.id}"
+    let class = "rd-item rd-long${if p.is_lead { " rd-first" } else { "" }}${if p.is_wide { " rd-wide" } else { "" }}"
+    v.el("article", class: class, id: id) { v =>
+        p.data(mut v)
+        v.div(class: "rd-who") { v =>
+            reader_face(mut v, p.face, p.initial)
+            put(mut v, "b", "", p.who)
+            away(mut v, p.site_url, "", p.host)
+        }
+        v.div(class: if p.photo.len() > 0 { "rd-closed" } else { "rd-closed rd-bare" }) { v =>
+            mark(mut v, "data-closed")
+            v.div { v =>
+                v.h3 { v => does(mut v, "", "open", p.title) }
+                put(mut v, "p", "rd-lead", p.lead)
+            }
+            if p.photo.len() > 0 {
+                v.el("img", class: if p.is_tall { "rd-thumb rd-whole" } else { "rd-thumb" }) { v => for x in [("src", p.photo.clone()), ("alt", ""), ("data-do", "open"), ("loading", "lazy"), ("referrerpolicy", "no-referrer")] { v.attr(x.0, x.1) } }
+            }
+        }
+        v.div(hidden: true) { v =>
+            mark(mut v, "data-opened")
+            v.h3 { v =>
+                v.attr("tabindex", "-1")
+                v.text(p.title)
+            }
+            p.body(mut v)
+        }
+        p.acts(mut v)
+        p.answer(mut v)
+    }
+}
+
+/// A note with more words than this is cut off, until someone asks for the rest.
+const CUT_ABOVE: i64 = 260
+
+priv fn ReaderPost.note(p: ReaderPost, mut v: web.View<web.Empty>) {
+    let is_cut = p.words > CUT_ABOVE
+    v.el("article", class: "rd-item rd-note", hidden: p.is_folded) { v =>
+        p.data(mut v)
+        if p.title.len() > 0 { put(mut v, "h3", "", p.title) }
+        p.body(mut v, if is_cut { "rd-body rd-cut" } else { "rd-body" })
+        if is_cut { does(mut v, "wb-link", "rest", "Read the rest, ${p.minutes} min") }
+        p.acts(mut v)
+        p.answer(mut v)
+    }
+}
+
+priv fn ReaderPost.passing(p: ReaderPost, mut v: web.View<web.Empty>) {
+    v.div(class: "rd-item") { v =>
+        p.data(mut v)
+        v.div(class: "rd-line") { v =>
+            reader_face(mut v, p.face, p.initial)
+            v.p { v =>
+                put(mut v, "b", "", p.first)
+                v.text(" ")
+                away(mut v, p.url, "", p.line)
+            }
+            p.acts(mut v)
+        }
+    }
+}
+
+/// One to start with, after some days away.
+priv fn ReaderPost.pick(p: ReaderPost, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row rd-item") { v =>
+        p.data(mut v)
+        reader_face(mut v, p.face, p.initial, "")
+        v.div(class: "wb-grow") { v =>
+            away(mut v, p.url, "rd-t", p.title)
+            put(mut v, "p", "wb-mono", p.about())
+        }
+        does(mut v, "wb-btn wb-ghost wb-sm", "keep", "Keep")
+    }
+}
+
+priv fn ReaderPost.kept(p: ReaderPost, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        reader_face(mut v, p.face, p.initial, "")
+        v.div(class: "wb-grow") { v =>
+            v.el("details", class: "rd-kept") { v =>
+                put(mut v, "summary", "rd-t", p.title)
+                p.body(mut v)
+            }
+            v.p(class: "wb-mono") { v =>
+                v.text("${p.about()} · ")
+                away(mut v, p.url, "", "original ↗")
+            }
+        }
+        form(mut v, "/admin/reader/posts/${p.id}/keep/", "") { v =>
+            mark(mut v, "data-quick")
+            hidden(mut v, "on", "0")
+            let label = "Take out ${p.title}"
+            v.el("button", class: "wb-link", label: label) { v => v.text("Take out") }
+        }
+    }
+}
+
+// --- What can be done with a post -----------------------------------------------------------
+
+const HEART: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.800 5.600a5.500 5.500 0 0 0-7.800 0l-1 1-1-1a5.500 5.500 0 0 0-7.800 7.800l1 1 7.800 7.600 7.800-7.600 1-1a5.500 5.500 0 0 0 0-7.800z"/></svg>
+    """
+const ANSWER: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v5"/></svg>
+    """
+const DOTS: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+    """
+
+/// A button with only an icon.
+priv fn icon_button(mut v: web.View<web.Empty>, what: str, label: str, icon: str, more: Vec<(str, str)>) {
+    v.el("button", class: "rd-act", label: label, title: label) { v =>
+        v.attr("type", "button")
+        v.attr("data-do", what)
+        for x in more { v.attr(x.0, x.1) }
+        svg(mut v, icon)
+    }
+}
+
+priv fn ReaderPost.acts(p: ReaderPost, mut v: web.View<web.Empty>) {
+    let is_passing = p.shape == "passing"
+    v.div(class: "rd-acts") { v =>
+        if p.shape == "long" {
+            let label = "Read, ${p.minutes} min"
+            v.el("button", class: "wb-btn wb-ghost wb-sm rd-open") { v =>
+                for x in [("type", "button"), ("data-do", "open"), ("aria-expanded", "false"), ("data-closed-label", label.clone())] { v.attr(x.0, x.1) }
+                v.text(label)
+            }
+        }
+        if !is_passing && p.stamp.len() > 0 {
+            v.el("time") { v =>
+                v.attr("datetime", p.stamp)
+                away(mut v, p.url, "", p.time, "Open on ${p.host}")
+            }
+        }
+        icon_button(mut v, "like", "Like", HEART, [("aria-pressed", if p.is_liked { "true" } else { "false" })])
+        if !is_passing { icon_button(mut v, "reply", "Reply to ${p.first}", ANSWER, []) }
+        icon_button(mut v, "menu", "More", DOTS, [("aria-expanded", "false"), ("aria-haspopup", "true")])
+    }
+}
+
+/// Where a reply is written, and then shown.
+priv fn ReaderPost.answer(p: ReaderPost, mut v: web.View<web.Empty>) {
+    v.div { v =>
+        mark(mut v, "data-reply")
+        if p.replied.len() > 0 {
+            v.div(class: "rd-sent") { v =>
+                put(mut v, "p", "wb-mono", "You replied")
+                put(mut v, "p", "", p.replied)
+            }
+        }
+    }
+}

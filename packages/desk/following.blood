@@ -1,0 +1,214 @@
+/// Who the reader follows, and whom to start with.
+namespace desk
+
+pub struct FollowedSite {
+    pub id: i64
+    pub name: str
+    pub host: str
+    pub url: str
+    pub photo: str
+    pub initial: str
+    /// How often they post, or when they last did.
+    pub often: str
+    /// Why it doesn't answer, or "".
+    pub problem: str
+    /// The feed that is read, and all that the site has if there are several.
+    pub feed: str
+    pub feeds: Vec<Choice>
+}
+
+/// Where in an edition someone's posts go.
+pub struct FollowedLevel {
+    pub key: str
+    pub label: str
+    pub about: str
+    /// What to say when nobody is there.
+    pub none: str
+    pub sites: Vec<FollowedSite>
+}
+
+pub struct Following {
+    pub levels: Vec<FollowedLevel>
+    pub count: i64
+    /// Whether some sites are still being looked at.
+    pub is_coming: bool
+    /// When editions come out: daily, weekdays or sundays, and the minute of the day.
+    pub days: str
+    pub minute: str
+    pub times: Vec<Choice>
+}
+
+/// A site that the owner answered before.
+pub struct KnownSite {
+    pub host: str
+    pub name: str
+    pub photo: str
+    pub initial: str
+    /// "3 likes, 1 reply"
+    pub past: str
+    pub is_ticked: bool
+}
+
+pub struct ReaderStart { pub sites: Vec<KnownSite> }
+
+pub fn following_page(f: Frame, p: Following) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
+pub fn reader_start_page(f: Frame, p: ReaderStart) -> Vec<u8> { f.reader { v => p.draw(mut v) } }
+
+/// Follows one more site, or everyone on a list. `has_list` is whether there is one to take along.
+priv fn add_sites(mut v: web.View<web.Empty>, has_list: bool) {
+    form(mut v, "/admin/reader/follow/", "rd-add") { v =>
+        v.el("input", label: "Follow a site") { v =>
+            for x in [("type", "text"), ("name", "address"), ("inputmode", "url"), ("autocapitalize", "none"), ("autocomplete", "off"), ("spellcheck", "false"), ("placeholder", "Paste a site's address"), ("required", "")] { v.attr(x.0, x.1) }
+        }
+        send(mut v, "wb-btn", "Follow")
+    }
+    v.div(class: "wb-bar") { v =>
+        form(mut v, "/admin/reader/import/", "") { v =>
+            v.attr("enctype", "multipart/form-data")
+            mark(mut v, "data-import")
+            v.label(class: "wb-link") { v =>
+                v.text("Import a list from another reader")
+                v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "list"), ("accept", ".opml,.xml,text/xml,text/x-opml")] { v.attr(x.0, x.1) } }
+            }
+        }
+        if has_list {
+            v.link("/admin/reader/following.opml", class: "wb-link") { v =>
+                mark(mut v, "download")
+                v.text("Export yours")
+            }
+        }
+    }
+}
+
+/// Choices that save themselves. Without scripts there is a button for that.
+priv fn switch_to(mut v: web.View<web.Empty>, name: str, label: str, all: Vec<Choice>, value: str) {
+    v.el("select", label: label) { v =>
+        v.attr("name", name)
+        mark(mut v, "data-switch")
+        for x in all { option(mut v, x.value, x.label, x.value == value) }
+    }
+}
+
+priv fn without_scripts(mut v: web.View<web.Empty>, button: str) { v.el("noscript") { v => send(mut v, "wb-btn wb-sm", button) } }
+
+priv fn ReaderStart.draw(p: ReaderStart, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-narrow rd-mid") { v =>
+        mark(mut v, "data-reader")
+        let knows_some = p.sites.len() > 0
+        v.header(class: "rd-day") { v =>
+            put(mut v, "h1", "", if knows_some { "Start with people you know" } else { "Read people's sites here" })
+            put(mut v, "p", "", if knows_some { "You've liked, reposted or replied to these sites. Untick anyone you don't want." } else { "Follow the blogs you like, and get one edition a day of what they wrote. It ends." })
+        }
+        if knows_some {
+            form(mut v, "/admin/reader/start/", "") { v =>
+                mark(mut v, "data-first-time")
+                v.div(class: "rd-pick") { v => for x in p.sites { x.draw(mut v) } }
+                v.div(class: "wb-bar rd-go") { v =>
+                    v.el("button", class: "wb-btn wb-hot") { v =>
+                        v.text("Follow ")
+                        let ticked: i64 = 0
+                        for x in p.sites { if x.is_ticked { ticked += 1 } }
+                        v.span { v =>
+                            mark(mut v, "data-ticked")
+                            v.text("$ticked")
+                        }
+                    }
+                    put(mut v, "span", "wb-mono", "Nobody is told. The first edition is ready in a minute or two.")
+                }
+            }
+            put(mut v, "h2", "rd-or", "Or bring your own")
+        }
+        add_sites(mut v, false)
+    }
+}
+
+priv fn KnownSite.draw(s: KnownSite, mut v: web.View<web.Empty>) {
+    v.label { v =>
+        v.el("input") { v =>
+            for x in [("type", "checkbox"), ("name", "site"), ("value", s.host.clone())] { v.attr(x.0, x.1) }
+            mark(mut v, "checked", s.is_ticked)
+        }
+        hidden(mut v, "name:${s.host}", s.name)
+        reader_face(mut v, s.photo, s.initial, "")
+        v.span(class: "wb-grow") { v =>
+            put(mut v, "b", "", s.name)
+            put(mut v, "span", "wb-mono", if s.name != s.host { "${s.host} · ${s.past}" } else { s.past.clone() })
+        }
+    }
+}
+
+priv fn Following.draw(p: Following, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+    v.div(class: "wb-narrow rd-mid") { v =>
+        mark(mut v, "data-reader")
+        mark(mut v, "data-coming", p.is_coming)
+        reader_tabs(mut v, tabs)
+        head(mut v, "Following ${p.count}", "Nobody is told, and nobody can see this list.")
+        add_sites(mut v, p.count > 0)
+        form(mut v, "/admin/reader/timetable/", "rd-when") { v =>
+            mark(mut v, "data-quick")
+            put(mut v, "span", "", "A new edition")
+            switch_to(mut v, "days", "Which days", [Choice { value: "daily", label: "every day" }, Choice { value: "weekdays", label: "on weekdays" }, Choice { value: "sundays", label: "on Sundays" }], p.days)
+            put(mut v, "span", "", "at")
+            switch_to(mut v, "minute", "What time", p.times, p.minute)
+            without_scripts(mut v, "Save")
+        }
+        let places: Vec<Choice> = []
+        for l in p.levels { places.push(Choice { value: l.key.clone(), label: l.label.clone() }) }
+        v.div(id: "following") { v =>
+            for l in p.levels {
+                v.section(class: "rd-level") { v =>
+                    put(mut v, "h2", "", l.label)
+                    put(mut v, "p", "", l.about)
+                    for s in l.sites { s.draw(mut v, l.key, places) }
+                    if l.sites.len() == 0 { put(mut v, "p", "rd-none", l.none) }
+                }
+            }
+        }
+    }
+}
+
+/// A form that changes the site, after which the list is drawn again.
+priv fn FollowedSite.form(s: FollowedSite, mut v: web.View<web.Empty>, body: (mut web.View<web.Empty>) -> ()) {
+    form(mut v, "/admin/reader/sites/${s.id}/", "") { v =>
+        mark(mut v, "data-quick")
+        v.attr("data-refresh", "#following")
+        body(mut v)
+    }
+}
+
+priv fn FollowedSite.draw(s: FollowedSite, mut v: web.View<web.Empty>, level: str, places: Vec<Choice>) {
+    v.div(class: "rd-f") { v =>
+        reader_face(mut v, s.photo, s.initial, "")
+        v.el("details", class: "wb-grow") { v =>
+            v.el("summary") { v =>
+                put(mut v, "b", "", s.name)
+                put(mut v, "span", "wb-mono", "${s.host} · ${s.often}")
+                if s.problem.len() > 0 { put(mut v, "span", "wb-mono rd-bad", "Not answering: ${s.problem}") }
+            }
+            v.div(class: "rd-edit") { v => s.edit(mut v) }
+        }
+        s.form(mut v) { v =>
+            switch_to(mut v, "level", "Where ${s.name} goes", places, level)
+            without_scripts(mut v, "Move")
+        }
+    }
+}
+
+priv fn FollowedSite.edit(s: FollowedSite, mut v: web.View<web.Empty>) {
+    s.form(mut v) { v =>
+        v.el("input", label: "What to call them") { v => for x in [("name", "name"), ("value", s.name.clone()), ("maxlength", "60"), ("required", "")] { v.attr(x.0, x.1) } }
+        send(mut v, "wb-btn wb-ghost wb-sm", "Rename")
+    }
+    if s.feeds.len() > 0 {
+        form(mut v, "/admin/reader/sites/${s.id}/", "") { v =>
+            mark(mut v, "data-quick")
+            switch_to(mut v, "feed", "Which of ${s.name}'s feeds", s.feeds, s.feed)
+            without_scripts(mut v, "Save")
+        }
+    }
+    v.div(class: "wb-bar") { v =>
+        link(mut v, "/admin/reader/from/${s.id}/", "wb-link", "Recent posts")
+        away(mut v, s.url, "wb-link", "Open the site ↗")
+        s.form(mut v) { v => send(mut v, "wb-link wb-hot-text", "Stop following", "level", "gone") }
+    }
+}

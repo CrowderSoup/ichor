@@ -13,7 +13,7 @@ const NOT_BLOGS: [str; 20] = [
 ]
 
 /// The sites the owner has answered most, to start from.
-priv fn first_page(req: cf.Request, mut c: Ctx) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn first_page(req: cf.Request, c: Ctx) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let own: Vec<str> = [short_host(c.origin), short_host(c.setting("site_url"))]
     // Addresses like /@someone/123 are a network's, whatever its name is.
     let networks: Set<str> = Set.new()
@@ -33,11 +33,10 @@ priv fn first_page(req: cf.Request, mut c: Ctx) -> cf.Response needs { Db, Files
     let found: Vec<(i64, str, Warmth)> = []
     warmths()?.for_each { host, w => found.push((w.score(), host.clone(), w)) }
     found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
-    let out: Vec<dtl.Value> = []
-    let ticked: i64 = 0
+    let sites: Vec<desk.KnownSite> = []
     for x in found {
         let host = x.1.clone()
-        if x.0 < 3 || out.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
+        if x.0 < 3 || sites.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
         let known = false
         for n in NOT_BLOGS { if n == host { known = true } }
         if known { continue }
@@ -48,16 +47,9 @@ priv fn first_page(req: cf.Request, mut c: Ctx) -> cf.Response needs { Db, Files
         if w.reposts > 0 { past.push(counted(w.reposts, "repost", "reposts")) }
         let called = names.lookup(host) ?? ("", "")
         let name: str = if called.0.len() > 0 { dtl.truncate_chars(called.0, 60) } else { host.clone() }
-        let on = w.likes + w.replies + w.reposts >= 3
-        if on { ticked += 1 }
-        let d = c.r.heap.dict()
-        for kv in [("host", host), ("name", name.clone()), ("photo", called.1.clone()), ("initial", initial_of(name)), ("past", std.text.join(past, ", "))] { set_text(mut c.r.heap, d, kv.0, kv.1.clone()) }
-        c.r.heap.set(d, "ticked", dtl.Value.Bool(on))
-        out.push(d)
+        sites.push(desk.KnownSite { host, initial: initial_of(name), name, photo: called.1.clone(), past: std.text.join(past, ", "), is_ticked: w.likes + w.replies + w.reposts >= 3 })
     }
-    c.r.set("ticked", dtl.Value.Int(ticked))
-    set_list(mut c, "sites", move out)
-    show(req, mut c, "site_admin/reader/first.html", READER)?
+    admin_page(req, desk.reader_start_page(reader_frame(req, c, "Reader", READER)?, desk.ReaderStart { sites }))
 }
 
 /// Follows an address. Returns whether it is new here.
@@ -154,20 +146,18 @@ priv fn following_page(req: cf.Request) -> cf.Response needs { Db, Files } fails
         FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
         """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), r.clone())) }
     rows.sort_by { a, b => b.0.cmp(a.0) }
-    let levels: Vec<dtl.Value> = []
+    let levels: Vec<desk.FollowedLevel> = []
     let waiting = false
     for l in LEVELS {
-        let sites: Vec<dtl.Value> = []
+        let sites: Vec<desk.FollowedSite> = []
         for x in rows {
             let r = x.1.clone()
             if r.text("level") != l.0 { continue }
-            let d = c.r.heap.dict()
-            c.r.heap.set(d, "id", dtl.Value.Int(r.int("id")))
-            for key in ["name", "site_url", "feed_url", "photo", "level"] { set_text(mut c.r.heap, d, key, r.text(key)) }
-            set_text(mut c.r.heap, d, "host", short_host(r.text("site_url")))
-            set_text(mut c.r.heap, d, "initial", initial_of(r.text("name")))
             let often: str = if r.is_null("newest") { "" } else { pace_of(r, c.now) }
-            if often.len() == 0 && !r.is_null("newest") { if dtl.DateTime.parse(r.text("newest")) is .Some(at) { often = "last posted ${dtl.format_date(c.r.heap.local(at), "M j")?}" } }
+            if often.len() == 0 && !r.is_null("newest") {
+                let last = c.when(r.text("newest"), "M j")?
+                if last.len() > 0 { often = "last posted $last" }
+            }
             if r.is_null("fetched_at") && r.text("last_error").len() == 0 {
                 often = "looking…"
                 if l.0 != "paused" { waiting = true }
@@ -175,48 +165,34 @@ priv fn following_page(req: cf.Request) -> cf.Response needs { Db, Files } fails
             else if r.is_null("fetched_at") { often = "nothing yet" }
             else if often.len() == 0 { often = if r.int("kept") > 0 { "doesn't say when it posts" } else { "nothing new in ${KEEP_DAYS} days" } }
             if r.text("kind") == "page" { often.push(", read from the page itself") }
-            set_text(mut c.r.heap, d, "often", often)
-            // One bad hour isn't worth mentioning.
-            set_text(mut c.r.heap, d, "problem", if r.is_null("fetched_at") || r.int("tries") >= 3 { r.text("last_error") } else { "" })
-            let choices = from_json(mut c.r.heap, r.text("choices"))
-            let shown: Vec<dtl.Value> = []
-            for i in 0..c.r.heap.list_len(choices) {
-                let o = c.r.heap.dict()
-                let url = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 0))
-                let label = c.r.heap.str_of(c.r.heap.at(c.r.heap.at(choices, i), 1))
-                set_text(mut c.r.heap, o, "url", url.clone())
-                if label.len() == 0 { label = site_html.split_url(url).path.clone() }
-                set_text(mut c.r.heap, o, "label", label.clone())
-                shown.push(o)
-            }
-            if shown.len() > 1 {
-                let list = c.r.heap.list(move shown)
-                c.r.heap.set(d, "choices", list)
-            }
-            sites.push(d)
+            sites.push(desk.FollowedSite {
+                id: r.int("id"), name: r.text("name"), host: short_host(r.text("site_url")), url: r.text("site_url"), photo: r.text("photo"), initial: initial_of(r.text("name")), often
+                // One bad hour isn't worth mentioning.
+                problem: if r.is_null("fetched_at") || r.int("tries") >= 3 { r.text("last_error") } else { "" }, feed: r.text("feed_url"), feeds: feeds_in(r.text("choices"))
+            })
         }
-        let d = c.r.heap.dict()
-        for kv in [("key", l.0.clone()), ("label", l.1.clone()), ("about", l.2.clone()), ("none", l.3.clone())] { set_text(mut c.r.heap, d, kv.0, kv.1.clone()) }
-        let list = c.r.heap.list(move sites)
-        c.r.heap.set(d, "sites", list)
-        levels.push(d)
+        levels.push(desk.FollowedLevel { key: l.0.clone(), label: l.1.clone(), about: l.2.clone(), none: l.3.clone(), sites })
     }
-    set_list(mut c, "levels", move levels)
-    c.r.set("site_count", dtl.Value.Int(rows.len().to_i64()))
-    c.r.set("waiting_for_sites", dtl.Value.Bool(waiting))
     let t = timetable()?
-    c.set_text("days", t.days)
-    c.r.set("minute", dtl.Value.Int(t.minute))
-    let times: Vec<dtl.Value> = []
-    for i in 0i64..24 {
-        let d = c.r.heap.dict()
-        c.r.heap.set(d, "minute", dtl.Value.Int(i * 60))
-        set_text(mut c.r.heap, d, "label", clock_text(i * 60))
-        times.push(d)
-    }
-    set_list(mut c, "times", move times)
-    let res = show(req, mut c, "site_admin/reader/following.html", FOLLOWING)?
+    let times: Vec<desk.Choice> = []
+    for i in 0i64..24 { times.push(desk.Choice { value: "${i * 60}", label: clock_text(i * 60) }) }
+    let p = desk.Following { levels, count: rows.len().to_i64(), is_coming: waiting, days: t.days.clone(), minute: "${t.minute}", times }
+    let res = admin_page(req, desk.following_page(reader_frame(req, c, "Following", FOLLOWING)?, p))
     if waiting { with_work(move res) } else { res }
+}
+
+/// The feeds to choose from, when a site has several.
+priv fn feeds_in(stored: str) -> Vec<desk.Choice> {
+    let h = dtl.Heap.new()
+    let all = from_json(mut h, stored)
+    let out: Vec<desk.Choice> = []
+    if h.list_len(all) < 2 { return out }
+    for i in 0..h.list_len(all) {
+        let url = h.str_of(h.at(h.at(all, i), 0))
+        let label = h.str_of(h.at(h.at(all, i), 1))
+        out.push(desk.Choice { label: if label.len() > 0 { label } else { site_html.split_url(url).path.clone() }, value: url })
+    }
+    out
 }
 
 priv fn set_timetable(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
