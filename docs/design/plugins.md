@@ -280,8 +280,7 @@ more than was saved. For goals alone this wouldn't be worth it. It is for the pl
 
 ## Not in this
 
-- **Projects.** Their thousands of commits fit in tables like these. But they also have public pages, webhooks, private ones that must never show, and
-  posts that point to them, and this design has no answer for those yet. Goals first, and then we know which parts hold.
+- **Projects.** They have public pages, webhooks, private ones that must never show, and posts that point to them. [Projects as a plugin](projects.md) is the design for that.
 - **A look of its own on the site.** Themes decide how goals look, as now. A plugin that nobody's theme knows needs a way to be placed on a page, which
   is for the first one that has this problem.
 - **Installing plugins from others.** Everything here is made for it, but the page, the catalog and the updates are a step of their own.
