@@ -10,7 +10,7 @@ const MOST_VALUE: u64 = 200000
 const MOST_WRITTEN: u64 = 1500000
 const MOST_AT_ONCE: u64 = 1000
 const MOST_ROWS: i64 = 500
-const MOST_GROUPS: i64 = 1000
+const MOST_GROUPS: u64 = 5000
 /// JavaScript's whole numbers are exact up to here.
 const MOST_WHOLE: i64 = 9007199254740991
 
@@ -57,6 +57,21 @@ pub struct Plugin {
     /// Whether it has a card on Today.
     pub today: bool
     pub tables: Vec<Table>
+    /// The table with what posts can be about, and its column that says whether the public can see it.
+    pub subjects: Option<(str, str)> = .None
+    /// The pages it has on the site.
+    pub pages: Vec<PluginPage> = []
+    /// What the owner can set, and the Worker's variable that can say it instead.
+    pub settings: Vec<(str, str)> = []
+    /// What it is asked is for the public, so it gets none of the rows that are private, nor any that belong to those.
+    pub for_all: bool = false
+}
+
+pub struct PluginPage {
+    /// Such as /projects/{slug}/.
+    pub at: str
+    /// The names that its template knows what it shows by.
+    pub shows: Vec<str>
 }
 
 /// What a plugin asked for can't be. `why` is for whoever writes it.
@@ -98,6 +113,14 @@ pub fn read_plugin(json: str) -> Plugin fails { BadAsk } {
     let p = Plugin { name: name.clone(), version: text_in(v, "version"), label: text_in(v, "label"), about: text_in(v, "about"), reads: names_in(v, "reads"), shows: names_in(v, "shows"), today: member(v, "today") is .Some(.Bool { value: true }), tables: [] }
     // Without a _ , so that plugin_a_b_c can only be table b_c of plugin a.
     if !is_name(name) || name.contains("_") { fail wrong("A plugin's name is lowercase letters and digits.") }
+    if member(v, "settings") is .Some(.Object { keys, values }) { for i in 0..keys.len() { p.settings.push((keys.get(i).clone(), text_in(values.get(i), "worker"))) } }
+    if member(v, "pages") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let at = text_in(items.get(i), "at")
+            if !at.starts_with("/") || !at.ends_with("/") { fail wrong("The address of a page has a / before and after it, like /projects/{slug}/.") }
+            p.pages.push(PluginPage { at, shows: names_in(items.get(i), "shows") })
+        }
+    }
     let .Some(given) = member(v, "tables") else { return p }
     let std.json.Value.Object { keys, values } = given else { fail wrong("`tables` has to be an object.") }
     if keys.len() > MOST_TABLES { fail wrong("A plugin can have $MOST_TABLES tables.") }
@@ -105,6 +128,13 @@ pub fn read_plugin(json: str) -> Plugin fails { BadAsk } {
         let t = read_table(p, keys.get(i), values.get(i))?
         if p.table(t.name).is_some() { fail wrong("${t.name} is there twice.") }
         p.tables.push(t)
+    }
+    if member(v, "subjects") is .Some(about) {
+        let (table, public) = (text_in(about, "table"), text_in(about, "public"))
+        let .Some(t) = p.table(table) else { fail wrong("`subjects` has to name one of its tables.") }
+        let is_known = if t.column(public) is .Some(c) { c.holds is .YesNo } else { false }
+        if !is_known { fail wrong("`subjects.public` has to name a yes/no column of $table.") }
+        p.subjects = .Some((table, public))
     }
     p
 }
@@ -141,7 +171,7 @@ priv fn read_table(p: Plugin, name: str, given: std.json.Value) -> Table fails {
         let to = text_in(v, "to")
         let maybe = "$kind$to".ends_with("?")
         if maybe { if to.len() > 0 { to = dtl.sub(to, 0, to.len() - 1) } else { kind = dtl.sub(kind, 0, kind.len() - 1) } }
-        let holds = if to == "site.posts" { Holds.Row { of: "posts" } } else if to.len() > 0 {
+        let holds = if to == "site.posts" { Holds.Row { of: "posts" } } else if to == "site.files" { Holds.Row { of: "files" } } else if to.len() > 0 {
             // Those above it, so that rows can always be added in this order. Or itself.
             if p.table(to).is_none() && to != name { fail wrong("$name.$key goes to $to, which isn't a table above it.") }
             Holds.Row { of: p.stored(to) }
@@ -250,6 +280,8 @@ priv fn Column.kept(c: Column, table: str, v: std.json.Value) -> cf.Value fails 
         if !c.maybe { fail wrong("$which can't be empty.") }
         return cf.Value.Null
     }
+    // As `rows` gave it.
+    if c.is_file() && v is .Object { .. } { return c.kept(table, member(v, "id") ?? std.json.Value.Null)? }
     match c.holds {
         .Text => {
             if v is .Str { value } {
@@ -288,13 +320,15 @@ priv fn Column.kept(c: Column, table: str, v: std.json.Value) -> cf.Value fails 
     fail wrong("$which has to be $wants, not ${dtl.truncate_with("$v", 40, "…")}.")
 }
 
+priv fn Column.is_file(c: Column) -> bool { if c.holds is .Row { of } { of == "files" } else { false } }
+
 /// A value from the database, as JSON.
 priv fn Column.json(c: Column, v: cf.Value) -> str {
     match v {
         .Null | .Blob { .. } => "null",
         .Int { value } => if c.holds is .YesNo { if value != 0 { "true" } else { "false" } } else { "$value" },
         .Real { value } => "$value",
-        .Text { value } => if c.holds is .Json { value.clone() } else { quoted(value) },
+        .Text { value } => if c.holds is .Json || c.is_file() { value.clone() } else { quoted(value) },
     }
 }
 
@@ -325,8 +359,27 @@ priv fn only_these(v: std.json.Value, what: str, known: Vec<str>) fails { BadAsk
     for i in 0..keys.len() { if !known.contains(keys.get(i)) { fail wrong("$what has no `${keys.get(i)}`. There are ${std.text.join(known, ", ")}.") } }
 }
 
-/// ` WHERE ...` for `where`, or "".
-priv fn Table.conditions(t: Table, given: std.json.Value, mut params: Vec<cf.Value>) -> Vec<str> fails { BadAsk } {
+/// What has to be true of a row for the public to know of it: a private subject is left out, and all that refers to one. Ichor's own
+/// `subjects` says which those are. Nothing, when the owner is the one who is asking.
+priv fn Plugin.seen_by_all(p: Plugin, t: Table) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(about) = p.subjects else { return out }
+    if !p.for_all { return out }
+    if t.name == about.0 { out.push("id IN (SELECT row_id FROM subjects WHERE plugin = '${p.name}' AND is_public = 1)") }
+    for c in t.columns {
+        let .Row { of } = c.holds else { continue }
+        if of == p.stored(t.name) { continue }
+        for other in p.tables {
+            if p.stored(other.name) != of { continue }
+            let so = p.seen_by_all(other)
+            if so.len() > 0 { out.push("(${if c.maybe { "\"${c.name}\" IS NULL OR " } else { "" }}\"${c.name}\" IN (SELECT id FROM \"$of\"${where_of(so)}))") }
+        }
+    }
+    out
+}
+
+/// What `where` asks for. A day, where the column has a moment, is all of that day on the site's clock.
+priv fn Table.conditions(t: Table, clock: dtl.Heap, given: std.json.Value, mut params: Vec<cf.Value>) -> Vec<str> fails { BadAsk } {
     let out: Vec<str> = []
     let .Some(where) = member(given, "where") else { return out }
     let std.json.Value.Object { keys, values } = where else { fail wrong("`where` has to be an object.") }
@@ -341,9 +394,14 @@ priv fn Table.conditions(t: Table, given: std.json.Value, mut params: Vec<cf.Val
                 out.push("\"${c.name}\" IN (SELECT value FROM json_each(?))")
             }
             .Object { .. } => {
-                only_these(values.get(i), "${t.name}.${c.name}", ["from", "to", "before"])?
-                for x in [("from", ">="), ("to", "<="), ("before", "<")] {
+                only_these(values.get(i), "${t.name}.${c.name}", ["from", "to", "before", "after"])?
+                for x in [("from", ">=", 0i64, ">="), ("to", "<=", 1i64, "<"), ("before", "<", 0i64, "<"), ("after", ">", 1i64, ">=")] {
                     let .Some(v) = member(values.get(i), x.0) else { continue }
+                    if c.holds is .Time { if v is .Str { value } { if is_day(value) {
+                        params.push(text(moment(clock, day_in(value) + x.2, 0)))
+                        out.push("\"${c.name}\" ${x.3} ?")
+                        continue
+                    } } }
                     params.push(c.kept(t.name, v)?)
                     out.push("\"${c.name}\" ${x.1} ?")
                 }
@@ -407,10 +465,11 @@ priv fn Table.after(t: Table, order: Vec<(Column, bool)>, last: std.json.Value, 
 }
 
 /// `rows`: those of one table that `given` asks for, as a JSON list.
-priv fn Plugin.rows(p: Plugin, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn Plugin.rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "rows", ["table", "where", "order", "limit", "after"])?
     let params: Vec<cf.Value> = []
-    let all = t.conditions(given, mut params)?
+    let all = t.conditions(clock, given, mut params)?
+    for x in p.seen_by_all(t) { all.push(x.clone()) }
     let order = t.order(given)?
     match member(given, "after") ?? std.json.Value.Null {
         .Null => {}
@@ -428,7 +487,8 @@ priv fn Plugin.rows(p: Plugin, t: Table, given: std.json.Value) -> str needs { D
     let columns: Vec<Column> = [ID, Column { name: "revision", holds: .Whole, maybe: false }]
     for c in t.columns { columns.push(c.clone()) }
     let names: Vec<str> = []
-    for c in columns { names.push("\"${c.name}\"") }
+    // A file comes with its address, because the id alone is no use to it.
+    for c in columns { names.push(if c.is_file() { "(SELECT json_object('id', f.id, 'url', '/media/' || f.key) FROM files f WHERE f.id = \"${c.name}\")" } else { "\"${c.name}\"" }) }
     let out: Vec<str> = []
     for row in Db.query("SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\"${where_of(all)} ORDER BY ${std.text.join(by, ", ")} LIMIT ?", params)? {
         let o = Obj.new()
@@ -438,30 +498,83 @@ priv fn Plugin.rows(p: Plugin, t: Table, given: std.json.Value) -> str needs { D
     array(out)
 }
 
-/// `total`: how many rows there are, or the sum of a column. With `by`, for each value of another one.
-priv fn Plugin.total(p: Plugin, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+/// What `total` groups by: a column, or the day or week that a moment or a day is in. A week is named by its Monday.
+priv struct By {
+    column: Column
+    /// "", day or week.
+    part: str
+}
+
+priv fn Table.by(t: Table, v: std.json.Value) -> By fails { BadAsk } {
+    if v is .Object { keys, values } {
+        if keys.len() != 1 { fail wrong("`by` names one column at a time, like { at: \"week\" }.") }
+        let column = t.sorted(keys.get(0))?
+        let part = values.get(0).as_str() ?? ""
+        if !(column.holds is .Time || column.holds is .Day) || part != "day" && part != "week" { fail wrong("${t.name}.${column.name} can't be grouped by \"$part\". A moment or a day can, by day or week.") }
+        return By { column, part }
+    }
+    By { column: t.sorted(v.as_str() ?? "")?, part: "" }
+}
+
+/// What a group is called, from a value in it.
+priv fn By.name(by: By, clock: dtl.Heap, v: cf.Value) -> str {
+    let .Text { value } = v else { return by.column.json(v) }
+    if by.part == "" { return by.column.json(v) }
+    let day = if by.column.holds is .Day { value.clone() } else { local_day(clock, value) }
+    quoted(if by.part == "week" { day_text(monday(day_in(day))) } else { day })
+}
+
+/// `total`: how many rows there are, or the sum of a column. With `by`, for each value of another one, or of two.
+priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "total", ["table", "where", "sum", "by"])?
     let params: Vec<cf.Value> = []
-    let where = where_of(t.conditions(given, mut params)?)
+    let all = t.conditions(clock, given, mut params)?
+    for x in p.seen_by_all(t) { all.push(x.clone()) }
     let what: str = "COUNT(*)"
     if member(given, "sum") is .Some(v) {
         let c = t.sorted(v.as_str() ?? "")?
         if !(c.holds is .Whole || c.holds is .Number) { fail wrong("${t.name}.${c.name} isn't a number, so it has no sum.") }
         what = "COALESCE(SUM(\"${c.name}\"), 0)"
     }
-    let .Some(v) = member(given, "by") else {
-        return as_json(Db.query("SELECT $what AS n FROM \"${p.stored(t.name)}\"$where", params)?[0].values[0])
+    let from: str = "FROM \"${p.stored(t.name)}\"${where_of(all)}"
+    let by: Vec<By> = []
+    match member(given, "by") ?? std.json.Value.Null {
+        .Null => return as_json(Db.query("SELECT $what AS n $from", params)?[0].values[0]),
+        .List { items } => { for i in 0..items.len() { by.push(t.by(items.get(i))?) } }
+        v => by.push(t.by(v)?),
     }
-    let c = t.sorted(v.as_str() ?? "")?
+    if by.len() == 0 || by.len() > 2 { fail wrong("`by` can have one or two columns.") }
+    let columns: Vec<str> = []
+    let places: Vec<str> = []
+    for x in by {
+        // To the minute, because only here it is known when a day begins on the site's clock.
+        columns.push(if x.part.len() > 0 && x.column.holds is .Time { "substr(\"${x.column.name}\", 1, 16) || ':00+00:00'" } else { "\"${x.column.name}\"" })
+        places.push("${columns.len()}")
+    }
+    let groups: Vec<(str, cf.Value)> = []
+    let known: Map<str, u64> = Map.new()
+    for row in Db.query("SELECT ${std.text.join(columns, ", ")}, $what AS n $from GROUP BY ${std.text.join(places, ", ")} ORDER BY ${std.text.join(places, ", ")}", params)? {
+        let names: Vec<str> = []
+        for i in 0..by.len() { names.push(by[i].name(clock, row.values[i])) }
+        let name = if names.len() == 1 { names[0].clone() } else { array(names) }
+        let n = row.values[by.len()].clone()
+        if known.lookup(name) is .Some(i) { groups[i] = (name, added_up(groups[i].1, n)) } else {
+            known.insert(name.clone(), groups.len())
+            groups.push((name, n))
+        }
+    }
+    if groups.len() > MOST_GROUPS { fail wrong("That is ${groups.len()} groups. $MOST_GROUPS is the most: ask for some of them with `where`.") }
     let out: Vec<str> = []
-    for row in Db.query("SELECT \"${c.name}\", $what AS n FROM \"${p.stored(t.name)}\"$where GROUP BY 1 ORDER BY 1 LIMIT $MOST_GROUPS", params)? {
-        let o = Obj.new()
-        o.raw("by", c.json(row.values[0]))
-        o.raw("total", as_json(row.values[1]))
-        out.push(o.done())
-    }
+    for g in groups { out.push("{\"by\":${g.0},\"total\":${as_json(g.1)}}") }
     array(out)
 }
+
+priv fn added_up(a: cf.Value, b: cf.Value) -> cf.Value {
+    if a is .Int { value: x } { if b is .Int { value: y } { return int(x + y) } }
+    cf.Value.Real { value: as_real(a) + as_real(b) }
+}
+
+priv fn as_real(v: cf.Value) -> f64 { match v { .Int { value } => value.to_f64(), .Real { value } => value, _ => 0.0 } }
 
 /// Answers what a plugin asks of its tables and, with the site's clock, of its posts.
 pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> script.Answer needs { Db } {
@@ -469,12 +582,17 @@ pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> scrip
         let v = std.json.Value.parse(given) catch { _ => fail wrong("That isn't JSON.") }
         if what == "posts" || what == "activities" {
             if !p.reads.contains("posts") { fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it reads posts.") }
-            return script.Answer { status: 200, body: if what == "posts" { read_posts(clock, v)? } else { read_activities(clock, v)? } }
+            return script.Answer { status: 200, body: if what == "posts" { p.posts(clock, v)? } else { read_activities(clock, v)? } }
+        }
+        if what == "days" {
+            let out: Vec<str> = []
+            if member(v, "moments") is .Some(.List { items }) { for i in 0..items.len() { out.push(quoted(local_day(clock, items.get(i).as_str() ?? ""))) } }
+            return script.Answer { status: 200, body: array(out) }
         }
         if what == "slug" { return script.Answer { status: 200, body: quoted(dtl.slugify(text_in(v, "text"))) } }
         let name = text_in(v, "table")
         let .Some(t) = p.table(name) else { fail wrong("The ${p.name} plugin has no table \"$name\".") }
-        script.Answer { status: 200, body: if what == "total" { p.total(t, v)? } else { p.rows(t, v)? } }
+        script.Answer { status: 200, body: if what == "total" { p.total(clock, t, v)? } else { p.rows(clock, t, v)? } }
     } catch {
         BadAsk { why } => script.Answer { status: 0, why },
         cf.BindingError { binding, reason } => script.Answer { status: 0, why: "$binding: $reason", again: true },

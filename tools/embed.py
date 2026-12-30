@@ -56,6 +56,10 @@ connectors = [n for n in names if "connect" in json.loads(plugins[f"{n}/plugin.j
 listed = lambda some: ", ".join(literal(n) for n in some)
 out += f"/// The plugins that bring in what is on other sites.\npub fn connectors() -> Vec<str> {{ [{listed(connectors)}] }}\n\n"
 out += f"/// The other plugins, which can be turned on and off.\npub fn plugins() -> Vec<str> {{ [{listed(n for n in names if n not in connectors)}] }}\n\n"
+about = {n: json.loads(plugins[f"{n}/plugin.json"]) for n in names}
+out += f"/// Those that aren't finished. They only run where someone turned them on in the database, such as in a check.\npub fn draft_plugins() -> Vec<str> {{ [{listed(n for n in names if about[n].get('draft'))}] }}\n\n"
+at = [f"({literal(n)}, {literal(page['at'])}, {literal(page['template'])})" for n in names for page in about[n].get("pages", [])]
+out += f"/// The pages that plugins have on the site: whose it is, its address and its template.\npub fn plugin_pages() -> Vec<(str, str, str)> {{ [{', '.join(at)}] }}\n\n"
 out += f"/// The version of Ichor, from package.json.\npub fn version() -> str {{ {literal(json.loads((ROOT / 'package.json').read_text())['version'])} }}\n"
 (ROOT / "app/builtin.blood").write_text(out)
 print(f"app/builtin.blood: {len(out)} bytes, {len(theme)} theme files")

@@ -152,6 +152,7 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     for name in THEME_PAGES { if path == "/$name/" && c.is_on(name) { theme_has = true } }
     if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }
 
+    if plugin_page(mut c)? is .Some(page) { return page }
     match path {
         "/" => return home(mut c)?,
         "/blog/" => return posts(mut c)?,

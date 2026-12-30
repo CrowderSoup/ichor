@@ -177,6 +177,21 @@ def plugins_ready():
     sys.exit("The plugins weren't made ready.")
 
 
+def projects_plugin(on=True):
+    """Has the projects plugin, which isn't finished, take over from Ichor's own projects with a copy of them, or give them back."""
+    db.execute("DELETE FROM plugins WHERE name = 'projects'")
+    db.execute("DELETE FROM collector_states WHERE name = 'plugin-projects'")
+    if not on:
+        return
+    db.execute("INSERT INTO plugins (name, version) VALUES ('projects', '')")
+    for _ in range(80):
+        cron()
+        if one("SELECT 1 FROM plugins WHERE name = 'projects' AND shown_day != ''"):
+            return
+        time.sleep(0.25)
+    sys.exit(f"The projects plugin isn't ready: {one('SELECT * FROM collector_states WHERE name = ?', 'plugin-projects')}")
+
+
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Other).serve_forever, daemon=True).start()
 db = database()
 db.execute("UPDATE posts SET went_live_at = published_on WHERE went_live_at IS NULL")

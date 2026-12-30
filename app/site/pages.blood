@@ -90,7 +90,9 @@ pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
         let found = posts_where(mut c, "$LIVE AND p.kind = 'release' ORDER BY p.published_on DESC, p.id DESC LIMIT 5", [])?
         set_list(mut c, "release_radar", move found)
     }
-    if c.loaded.uses("project_cards") || c.loaded.uses("project_totals") {
+    c.set_empty(["goals"])
+    let shown = plugins_shown(mut c, ["goals", "project_cards", "project_totals"])?
+    if !shown.contains("project_cards") && !shown.contains("project_totals") && (c.loaded.uses("project_cards") || c.loaded.uses("project_totals")) {
         let cards = public_cards(mut c)?
         let totals = totals_of(mut c.r.heap, cards, c.today())
         c.r.set("project_totals", totals)
@@ -100,7 +102,6 @@ pub fn home(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingErr
         let month = on_foot(mut c)?
         c.r.set("on_foot", month)
     }
-    plugins_shown(mut c, true)?
     if true_at(c.r.heap, c.settings, "home_page_id") && c.loaded.uses("home_page") {
         let found = page_where(mut c, "g.id = (SELECT home_page_id FROM site)", [])?
         c.r.set("home_page", found)
@@ -347,9 +348,9 @@ pub fn theme_page(mut c: Ctx, name: str) -> cf.Response needs { Files, Db } fail
     c.prepare(template)?
     let it = page_where(mut c, "g.slug = ?", [text(name)])?
     page_context(mut c, it, if name == "now" { "Now" } else { "About" }, "/$name/")
-    c.set_empty(["start_here", "project_cards"])
-    plugins_shown(mut c, name == "now")?
-    if name == "about" && c.loaded.uses("project_cards") {
+    c.set_empty(["start_here", "project_cards", "goals"])
+    let shown = plugins_shown(mut c, if name == "now" { ["goals"] } else { ["project_cards"] })?
+    if name == "about" && shown.len() == 0 && c.loaded.uses("project_cards") {
         let cards = public_cards(mut c)?
         set_cards(mut c, "project_cards", cards)
     }

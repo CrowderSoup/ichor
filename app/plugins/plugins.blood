@@ -5,10 +5,10 @@ namespace ichor
 
 pub fn plugin_home(name: str) -> str { "/admin/$name/" }
 
-/// All of them, on or not. One that can't be read isn't there, and `ready_plugins` says why.
+/// All of them, on or not, except those that aren't finished. One that can't be read isn't there, and `ready_plugins` says why.
 pub fn own_plugins() -> Vec<Plugin> {
     let out: Vec<Plugin> = []
-    for name in ichor.builtin.plugins() { if own_plugin(name) is .Some(p) { out.push(p) } }
+    for name in ichor.builtin.plugins() { if ichor.builtin.draft_plugins().contains(name) { continue } else if own_plugin(name) is .Some(p) { out.push(p) } }
     out
 }
 
@@ -52,15 +52,17 @@ priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
             }
         }
         let version: str = ""
+        let is_known = false
         let is_decided = false
         let is_on = false
         for row in known {
             if row.text("name") != name { continue }
             version = row.text("version")
+            is_known = true
             is_decided = !row.is_null("is_on")
             is_on = is_decided && row.int("is_on") == 1
         }
-        if is_decided && (!is_on || version == p.version) { continue }
+        if is_decided && (!is_on || version == p.version) || !is_known && ichor.builtin.draft_plugins().contains(name) { continue }
         if !is_decided && !was_used(name)? {
             turn_plugin(name, false)?
             continue
@@ -75,21 +77,6 @@ priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
             BadAsk { why } => went_wrong("plugin-$name", why)?,
             cf.BindingError { reason, .. } => went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
         }
-    }
-}
-
-/// The names that themes know what plugins show by.
-const FROM_PLUGINS: [str; 1] = ["goals"]
-
-/// Sets what plugins show, as they last said it, if this page has a place for it and its theme uses it. Else there is none of it.
-pub fn plugins_shown(mut c: Ctx, here: bool) needs { Db } fails { cf.BindingError } {
-    c.set_empty(FROM_PLUGINS.to_vec())
-    let any = false
-    for name in FROM_PLUGINS { if c.loaded.uses(name) { any = true } }
-    if !here || !any { return }
-    for row in Db.query("SELECT shown FROM plugins WHERE $IS_ON ORDER BY name", [])? {
-        let shown = from_json(mut c.r.heap, row.text("shown"))
-        for name in FROM_PLUGINS { if c.r.heap.get(shown, name) is .Some(v) { c.r.set(name, v) } }
     }
 }
 
@@ -115,14 +102,76 @@ pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: s
     }
 }
 
-/// What `show` of a plugin says the site should show, as JSON that themes can have.
-pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<str, str> needs { Db } {
-    let shown = match p.ask(code, clock, "show", "{\"site\":$site}") { .Ok(v) => v, .Err(why) => return .Err(why) }
-    try { only_these(shown, "What `show` returns", p.shows)? } catch { BadAsk { why } => return .Err(why) }
-    if unsafe_part(shown) is .Some(why) { return .Err(why) }
-    let out: str = "$shown"
-    if out.len() > MOST_SHOWN { return .Err("`show` returned too much.") }
+/// What `show` of a plugin says the site should show: for each name that themes know, and for each of its pages by address, what to
+/// keep as JSON.
+pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<Vec<(str, str)>, str> needs { Db } {
+    let public = p.clone()
+    public.for_all = true
+    let shown = match public.ask(code, clock, "show", "{\"site\":$site}") { .Ok(v) => v, .Err(why) => return .Err(why) }
+    let out: Vec<(str, str)> = []
+    try {
+        let names = p.shows.clone()
+        if p.pages.len() > 0 { names.push("pages") }
+        only_these(shown, "What `show` returns", names)?
+        if unsafe_part(shown) is .Some(why) { fail wrong(why) }
+        let written: Map<str, str> = Map.new()
+        for name in p.shows { if member(shown, name) is .Some(v) { out.push((name.clone(), as_shown(v, mut written)?)) } }
+        if member(shown, "pages") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() {
+                let at: str = keys.get(i).clone()
+                let page = values.get(i).clone()
+                let known = false
+                for x in p.pages { if fits_address(at, x.at) {
+                    known = true
+                    only_these(page, at, ["title", "text", "has"])?
+                    only_these(member(page, "has") ?? std.json.Value.Null, "`has` of $at", x.shows)?
+                } }
+                if !known { fail wrong("$at isn't one of the `pages` in plugin.json.") }
+                out.push((at, as_shown(page, mut written)?))
+            }
+        }
+    } catch { BadAsk { why } => return .Err(why) }
+    for x in out { if x.1.len() > MOST_SHOWN { return .Err("`show` returned too much for ${x.0}.") } }
     .Ok(out)
+}
+
+/// The same JSON, with the owner's text turned into what a page can have: `{ $markdown: text }` into HTML, and `{ $plain: text, most: 200 }`
+/// into the start of it without any. A plugin can't be trusted with HTML, so what isn't Markdown in it is left out.
+priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { BadAsk } {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(as_shown(items.get(i), mut written)?) }
+            array(out)
+        }
+        .Object { keys, values } => {
+            for name in ["$$markdown", "$$plain"] {
+                if member(v, name) is .Some(.Str { value }) {
+                    let html: str = written.lookup(value) ?? markdown(safe_markdown(value, MOST_VALUE))
+                    written.insert(value.clone(), html.clone())
+                    if name == "$$markdown" { return "{\"$$safe\":${quoted(html)}}" }
+                    let most = (member(v, "most") ?? std.json.Value.Null).as_i64() ?? 200
+                    return quoted(dtl.truncate_with(plain(html), std.num.max(most, 1), "…"))
+                }
+            }
+            // What `posts_shown` looks up when the page is made.
+            if member(v, "$$posts") is .Some(which) {
+                only_these(v, "A list with $$posts", ["$$posts", "each", "with"])?
+                only_these(which, "$$posts", ["about", "or", "kinds", "not", "limit", "per", "show"])?
+            }
+            let o = Obj.new()
+            for i in 0..keys.len() { o.raw(keys.get(i), as_shown(values.get(i), mut written)?) }
+            o.done()
+        }
+        _ => "$v",
+    }
+}
+
+/// What a plugin shows by a name, as one JSON object. Without its pages.
+pub fn names_shown(all: Vec<(str, str)>) -> str {
+    let o = Obj.new()
+    for x in all { if !x.0.starts_with("/") { o.raw(x.0, x.1) } }
+    o.done()
 }
 
 /// Its card on Today, made from what it shows.
@@ -144,6 +193,7 @@ priv fn unsafe_part(v: std.json.Value) -> Option<str> {
             for i in 0..keys.len() {
                 if keys.get(i) == "$$safe" { return .Some("A plugin can't give a page HTML.") }
                 if keys.get(i).lower().ends_with("url") {
+                    if values.get(i) is .Object { .. } || values.get(i) is .List { .. } { return .Some("${keys.get(i)} has to be one address, as text.") }
                     let url = values.get(i).as_str() ?? ""
                     if url.len() > 0 && !site_html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { return .Some("\"${dtl.truncate_with(url, 60, "…")}\" isn't an address a page can link to.") }
                 }
@@ -158,7 +208,7 @@ priv fn unsafe_part(v: std.json.Value) -> Option<str> {
 /// Has plugins say again what the site should show, if something changed since, or a new day began. With `now`, that one does in
 /// any case. What is the same isn't written, because pages are made again after a write.
 priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT p.name, p.version, p.changes, p.seen, p.shown, p.today, p.shown_day, s.clock_changes, s.activity_units, $NOW AS now FROM plugins p, site s WHERE p.is_on = 1", [])?
+    let rows = Db.query("SELECT p.name, p.version, p.changes, p.seen, p.today, p.shown_day, p.settings, s.clock_changes, s.activity_units, $NOW AS now, (SELECT COUNT(*) FROM subjects WHERE plugin = p.name AND is_public = 0) AS hidden, $PUBLIC AS public FROM plugins p, site s WHERE p.is_on = 1", [])?
     for row in rows {
         let clock = dtl.Heap.new()
         clock.clock = clock_of(row.text("clock_changes"))
@@ -171,22 +221,69 @@ priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
         if p.version != row.text("version") { continue }
         let site = Obj.new()
         site.text("today", today)
+        site.text("now", row.text("now"))
         site.text("units", row.text("activity_units"))
+        site.raw("settings", row.text("settings"))
+        // How many of its subjects are private is all that it is told of them.
+        site.int("hidden", row.int("hidden"))
         let about = site.done()
         let state: str = "plugin-$name"
         // A plugin that fails keeps what it showed, and is asked again after the next change.
-        let made: Result<(str, str), str> = match p.show(code, clock, about) {
-            .Ok(shown) => match p.card(code, clock, about, shown) { .Ok(card) => .Ok((shown, card)), .Err(why) => .Err(why) },
+        let made: Result<(Vec<(str, str)>, str), str> = match p.show(code, clock, about) {
+            .Ok(shown) => match p.card(code, clock, about, names_shown(shown)) { .Ok(card) => .Ok((shown, card)), .Err(why) => .Err(why) },
             .Err(why) => .Err(why),
         }
         match made {
             .Ok(x) => {
-                if x.0 != row.text("shown") { let _ = Db.run("UPDATE plugins SET shown = ? WHERE name = ?", [text(x.0), text(name)])? }
+                if !keep_shown(name, x.0, row.text("public"))? { continue }
                 if x.1 != row.text("today") { let _ = Db.run("UPDATE plugins SET today = ? WHERE name = ?", [text(x.1), text(name)])? }
                 let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text(state)])?
             }
             .Err(why) => went_wrong(state, why)?,
         }
         let _ = Db.run("UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", [int(row.int("changes")), text(today), text(name)])?
+    }
+}
+
+/// The ids of the subjects of plugin `p` that the public can see.
+const PUBLIC: str = "(SELECT COALESCE(group_concat(id), '') FROM (SELECT id FROM subjects WHERE plugin = p.name AND is_public = 1 ORDER BY id))"
+
+/// Keeps what is different from last time, all at once. Nothing, if what is `public` changed while the plugin was thinking: something
+/// that just turned private would come back. Then it is asked again in a minute.
+priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs { Db } fails { cf.BindingError } {
+    let old: Map<str, str> = Map.new()
+    for row in Db.query("SELECT at, print FROM plugin_shown WHERE plugin = ?", [text(name)])? { old.insert(row.text("at"), row.text("print")) }
+    let out: Vec<cf.Statement> = []
+    let all: Vec<str> = []
+    for x in shown {
+        all.push(x.0.clone())
+        let print = sha256_hex(std.bytes.of_str(x.1))
+        if (old.lookup(x.0) ?? "") == print { continue }
+        out.push(cf.Statement {
+            sql: "INSERT INTO plugin_shown (plugin, at, value, print) SELECT p.name, ?, ?, ? FROM plugins p WHERE p.name = ? AND $PUBLIC = ? ON CONFLICT (plugin, at) DO UPDATE SET value = excluded.value, print = excluded.print"
+            params: [text(x.0), text(x.1), text(print), text(name), text(public)]
+        })
+    }
+    for at in old.keys() { if !all.contains(at) { out.push(cf.Statement { sql: "DELETE FROM plugin_shown WHERE plugin = ? AND at = ?", params: [text(name), text(at)] }) } }
+    if out.len() > 0 { Db.batch(out)? }
+    Db.query("SELECT 1 FROM plugins p WHERE p.name = ? AND $PUBLIC = ?", [text(name), text(public)])?.len() > 0
+}
+
+/// Notes what the Worker's variables say of plugins' settings. They win from what was set in the admin.
+priv fn settings_from_worker() needs { Db, cf.Vars } fails { cf.BindingError } {
+    for row in Db.query("SELECT name, settings FROM plugins WHERE is_on = 1", [])? {
+        let .Some(p) = own_plugin(row.text("name")) else { continue }
+        let h = dtl.Heap.new()
+        let all = from_json(mut h, row.text("settings"))
+        let is_new = false
+        for x in p.settings {
+            if x.1.len() == 0 { continue }
+            let value: str = cf.Vars.get(x.1) ?? ""
+            if value == text_at(h, all, x.0) { continue }
+            set_text(mut h, all, x.0, value)
+            is_new = true
+        }
+        // What it shows can be different with another setting.
+        if is_new { let _ = Db.run("UPDATE plugins SET settings = ?, changes = changes + 1 WHERE name = ?", [text(dtl.json_text(h, all)), text(p.name)])? }
     }
 }

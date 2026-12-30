@@ -69,8 +69,8 @@ export function site(db) {
 	/** Takes back the last write that can be. */
 	at.undo = (plugin = goals) => at.does({ plugin, undo: db.prepare("SELECT id FROM plugin_undo ORDER BY rowid DESC LIMIT 1").get()?.id ?? "" });
 	/** What the plugin's code returns, or why it stopped. */
-	at.run = async (code, plugin = goals) => {
-		const said = await at.does({ plugin, code });
+	at.run = async (code, plugin = goals, more = {}) => {
+		const said = await at.does({ plugin, code, ...more });
 		return Array.isArray(said) ? said[0] : said.why;
 	};
 	at.stop = () => (child.kill(), running.delete(child));

@@ -218,3 +218,38 @@ test("what can't be asked says why", async () => {
 	])
 		assert.equal(await at.run(`return ${code}`), why);
 });
+
+test("days are the site's, and counts go by day, week, and two things at once", async () => {
+	const commits = plain({ repos: { name: "text" }, commits: { repo: { to: "repos" }, at: "time", day: "day?", lines: "integer" } });
+	const at = site();
+	await at.make(commits);
+	// Seven hours behind: the first is still on Sunday there.
+	const run = (code) => at.run(code, commits, { clock: [[0, -420]] });
+	const all = ["2026-12-21T06:59:59.999Z", "2026-12-21T07:00:00Z", "2026-12-21T07:00:30Z", "2026-12-28T06:59:00Z", "2026-12-28T07:00:00Z"].map((at, i) => ({ repo: i === 2 ? 2 : 1, at, day: at.slice(0, 10), lines: i }));
+	assert.equal(await at.write({ add: { repos: [{ name: "A" }, { name: "B" }] } }, commits), "done");
+	assert.equal(await at.write({ add: { commits: all } }, commits), "done");
+	assert.deepEqual(await run("return days(['2026-12-21T06:59:59.999Z', '2026-12-21T07:00:00Z', ''])"), ["2026-12-20", "2026-12-21", ""]);
+	assert.deepEqual(await run("return total('commits', { by: { at: 'day' } })"), [["2026-12-20", 1], ["2026-12-21", 2], ["2026-12-27", 1], ["2026-12-28", 1]].map(([by, total]) => ({ by, total })));
+	assert.deepEqual(await run("return total('commits', { by: { at: 'week' }, sum: 'lines' })"), [["2026-12-14", 0], ["2026-12-21", 6], ["2026-12-28", 4]].map(([by, total]) => ({ by, total })));
+	assert.deepEqual(await run("return total('commits', { by: ['repo', { day: 'week' }] })"), [[[1, "2026-12-21"], 2], [[1, "2026-12-28"], 2], [[2, "2026-12-21"], 1]].map(([by, total]) => ({ by, total })));
+	assert.equal(await run("return total('commits', { where: { at: { from: '2026-12-21', to: '2026-12-21' } } })"), 2);
+	assert.equal(await run("return total('commits', { where: { at: { after: '2026-12-21', before: '2026-12-28' } } })"), 1);
+	assert.equal(await run("return total('commits', { where: { at: { after: '2026-12-21T07:00:30Z' } } })"), 2);
+	assert.match(await run("return total('commits', { by: { lines: 'week' } })"), /can't be grouped by "week"/);
+	assert.match(await run("return total('commits', { by: ['repo', 'day', 'lines'] })"), /one or two columns/);
+});
+
+test("what is private isn't there when it is for everyone, and neither is what belongs to it", async () => {
+	const trips = { ...plain({ trips: { name: "text", open: "yes/no" }, stops: { trip: { to: "trips" }, name: "text" }, photos: { stop: { to: "stops?" }, name: "text" } }), subjects: { table: "trips", name: "name", slug: "name", public: "open" } };
+	const at = site();
+	at.db.exec("CREATE TABLE subjects (plugin TEXT, row_id INTEGER, is_public INTEGER); INSERT INTO subjects VALUES ('plain', 1, 1), ('plain', 2, 0), ('other', 2, 1)");
+	await at.make(trips);
+	// Ichor's own word counts, not the plugin's.
+	assert.equal(await at.write({ add: { trips: [{ name: "Open", open: true }, { name: "Closed", open: true }] } }, trips), "done");
+	assert.equal(await at.write({ add: { stops: [{ trip: 1, name: "a" }, { trip: 2, name: "b" }] } }, trips), "done");
+	assert.equal(await at.write({ add: { photos: [{ stop: 1, name: "x" }, { stop: 2, name: "y" }, { stop: null, name: "z" }] } }, trips), "done");
+	const code = "return [await total('trips'), (await rows('stops')).map((x) => x.name), (await rows('photos')).map((x) => x.name), await row('trips', 2) && 'there', (await total('stops', { by: 'trip' })).length]";
+	assert.deepEqual(await at.run(code, trips), [2, ["a", "b"], ["x", "y", "z"], "there", 2]);
+	assert.deepEqual(await at.run(code, trips, { public: true }), [1, ["a"], ["x", "z"], null, 1]);
+	assert.match(await at.does({ plugin: { ...trips, subjects: { table: "trips", public: "name" } }, make: true }), /yes\/no column/);
+});

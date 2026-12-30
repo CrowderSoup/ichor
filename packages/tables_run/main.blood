@@ -80,8 +80,8 @@ priv layer NoFiles: ichor.Files {
 priv fn shown(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
     let c = provide { NoFiles } { ichor.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
     match p.show(code, c.r.heap, c.site_json()) {
-        .Ok(s) => {
-            let v = ichor.from_json(mut c.r.heap, s)
+        .Ok(all) => {
+            let v = ichor.from_json(mut c.r.heap, ichor.names_shown(all))
             dtl.json_text(c.r.heap, v)
         }
         .Err(why) => ichor.quoted(why),
@@ -101,7 +101,11 @@ priv fn does(line: str) -> str needs { ichor.Db } {
         }
         if (try v.get("show")).ok() is .Some(code) { return shown(p, code.as_str() ?? "")? }
         if (try v.get("code")).ok() is .Some(code) {
-            return provide { ichor.Within_plugin(p, dtl.Heap.new()) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
+            // What it is asked for everyone, or for the owner.
+            p.for_all = (try v.get("public")).ok().is_some()
+            let clock = dtl.Heap.new()
+            clock.clock = ichor.clock_of("${(try v.get("clock")).ok() ?? std.json.Value.Null}")
+            return provide { ichor.Within_plugin(p, clock) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
         }
         let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else { p.write(v.get("write")?)? }
         match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }

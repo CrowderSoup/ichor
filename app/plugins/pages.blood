@@ -45,6 +45,7 @@ priv struct Place {
 pub fn Ctx.site_json(c: Ctx) -> str {
     let o = Obj.new()
     o.text("today", day_text(c.today()))
+    o.text("now", c.now)
     o.text("units", c.setting("activity_units"))
     o.text("url", c.origin)
     o.done()

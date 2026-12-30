@@ -1,6 +1,6 @@
 # Projects as a plugin
 
-A design. Of the steps [below](#getting-there), the first is built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
+A design. Of the steps [below](#getting-there), the first two are built. [Plugins](plugins.md) says how a plugin works, with goals as the first one, and all of that holds here:
 a plugin answers questions, Ichor does everything. Projects need five things that goals didn't. This is about those.
 
 ## What projects are today
@@ -59,8 +59,8 @@ A private project is answered like one that doesn't exist, as now. Today each qu
 
 ```json
 "pages": [
-  { "name": "projects", "at": "projects/", "template": "projects/index.html" },
-  { "name": "project", "at": "projects/{slug}/", "template": "projects/detail.html" }
+  { "at": "/projects/", "template": "projects/index.html", "shows": ["families", "featured", "project_totals"] },
+  { "at": "/projects/{slug}/", "template": "projects/detail.html", "shows": ["project", "card", "heatmap", "changelog", "timeline"] }
 ]
 ```
 
@@ -73,7 +73,10 @@ to change.
 async function show({ site }) {
   return {
     project_cards, project_totals, live_commit,
-    pages: { "projects/": { families, featured, project_totals }, "projects/ichor/": { project, card, heatmap, changelog, timeline } },
+    pages: {
+      "/projects/": { title: "Projects", has: { families, featured, project_totals } },
+      "/projects/ichor/": { title: "Ichor", text: "For link previews.", has: { project, card, heatmap, changelog, timeline } },
+    },
   };
 }
 ```
@@ -85,15 +88,20 @@ background, and only pages that are different are saved.
 without the plugin. So it only says which:
 
 ```js
-timeline: { $posts: { about: 3, or: digestIds, per: 20, filters: { releases: ["release"], digests: ["digest"] } }, with: { 812: { commits, commit_count } } }
+timeline: { $posts: { about: [3], or: digestIds, per: 20, show: [{ value: "releases", label: "Releases", kinds: ["release"] }] }, with: { 812: { commits, commit_count } } }
 ```
 
 Ichor finds those posts when the page is made, only public ones, and handles `?show=` and `?page=`. `with` adds the plugin's own facts to
 one of them, such as this project's commits in a digest's week. The admin's "Written about it" works the same way and includes your drafts, which the plugin
 never sees.
 
-What I don't know yet is how long `show` takes for 20 projects and 2,800 commits. It is measured in step 2. If it is more than a second or two, `show` is asked
-for one page at a time, for the projects that something happened to.
+One post in the middle of something else is `{ $post: 812 }`, such as the notes of a version. The owner's text is `{ $markdown: text }`, or `{ $plain: text, most: 200 }`
+for the start of it: Ichor makes the HTML, because a plugin can't.
+
+**When something turns private, all that its plugin showed is gone at once**, in the same transaction, and the plugin is asked again without it. If it was
+just thinking about the old state, that answer isn't kept.
+
+`show` takes about 0.35 seconds for 20 projects and 2,800 commits, all pages together, so it isn't asked for one page at a time.
 
 ## 4. Hearing from other servers
 
@@ -187,7 +195,10 @@ Each step can ship by itself, and until the last one your site uses what it does
    database keep it the same as `projects`, with the same ids. On a copy of a real site, 1,383 pages were the same as before, also with a project turned
    private. `dev/check_private.py` goes over every public page to look for a private project. Whether a post names several subjects comes with step 3, because
    only digests do. Until then those are written again right after a project turns private, as before.
-2. **The site.** The plugin's tables with a copy of the data, what `total` needs to learn, `show` with pages, and `$posts`. Compared with every page there is now, and timed.
+2. **The site.** Done. The plugin's tables with a copy of the data, what `total` needed to learn, `show` with pages, and `$posts` (`plugins/projects/`, `app/plugins/shown.blood`).
+   On a copy of a real site, 187 pages were the same as Ichor's own, and a project's page took about half the time. `dev/check_projects.py` compares them with a theme that writes
+   down all there is, and `dev/check_private.py` looks for private projects with the plugin too. It is a `"draft"`: it only runs where someone puts it in the database, as those
+   checks do, so a site doesn't notice it.
 3. **Collecting.** Settings, hooks, `work`, and posts. The checks have a made-up GitHub and Forgejo, and both versions have to end up with the same commits, releases and posts.
 4. **The admin.** You look at it before it goes further, as with goals.
 5. **Agents.** Both versions get the same calls.

@@ -42,7 +42,7 @@ check("and what was missing is there", one("SELECT url FROM plugin_goals_items L
 check("and it isn't a problem anymore", one("SELECT * FROM collector_states WHERE name LIKE 'plugin-%'") is None)
 
 # What it shows is made in the background, and again after what could change it.
-shown = lambda: {g["goal"]["slug"]: g for g in json.loads(one("SELECT shown FROM plugins")["shown"]).get("goals", [])}
+shown = lambda: {g["goal"]["slug"]: g for g in json.loads(one("SELECT json_group_object(at, json(value)) AS shown FROM plugin_shown WHERE plugin = 'goals'")["shown"]).get("goals", [])}
 
 
 def waits(what, ok):
@@ -70,7 +70,8 @@ db.execute("INSERT INTO posts (id, title, slug, kind, content) VALUES (902, 'Dra
 db.execute("UPDATE posts SET title = 'Draft 2' WHERE id = 902")
 db.execute("UPDATE posts SET content = 'other words' WHERE id = 901")
 check("a draft or other words change nothing", row() == was, row())
-db.execute("UPDATE plugins SET shown_day = '2020-01-01', shown = '{}'")
+db.execute("DELETE FROM plugin_shown")
+db.execute("UPDATE plugins SET shown_day = '2020-01-01'")
 cron()
 waits("a new day has it made again", lambda s: "scribble" in s)
 # Someone changes something, and nobody waits for the next minute.

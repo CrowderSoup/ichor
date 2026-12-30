@@ -67,7 +67,7 @@ db.execute("INSERT INTO goals (title, slug, mode, target, unit, year) VALUES ('F
 for n, (title, when) in enumerate((("Solstice hike", "+0 days"), ("Hike to nowhere", "-1 hours"), ("Soup today", "+0 days"), ("Old hike", "-60 days"))):
     db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES (?, ?, 'article', 'x', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds', ?))", (title, f"hike-{n}", when))
 plugins_ready()
-until("the plugin is ready", "SELECT is_on, shown != '{}' AS shown FROM plugins WHERE name = 'goals'", want={"is_on": 1, "shown": 1})
+until("the plugin is ready", "SELECT is_on, EXISTS (SELECT 1 FROM plugin_shown WHERE plugin = 'goals') AS shown FROM plugins WHERE name = 'goals'", want={"is_on": 1, "shown": 1})
 
 
 # --- The list
@@ -244,7 +244,7 @@ check("an address says nothing on the page", "<script>alert" not in http_(AT + "
 check("a page to go back to stays inside", do({**log, "title": "", "_page": "//evil.example/"}, 302, accept="text/html")["Location"] == AT)
 # --- Off is off
 public = lambda: get("/", who={})
-seen = json.loads(one("SELECT shown FROM plugins WHERE name = 'goals'")["shown"])
+seen = json.loads(one("SELECT json_group_object(at, json(value)) AS shown FROM plugin_shown WHERE plugin = 'goals'")["shown"])
 check("it says what it shows", len(seen["goals"]) > 3)
 kept = [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")]
 said = do({"section": "goals", "on": "0"}, at="/admin/site/sections/")

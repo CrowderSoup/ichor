@@ -21,6 +21,7 @@ pub fn add_job(kind: str, key: str, data: str) needs { Db } fails { cf.BindingEr
 priv fn job_one(spare: bool) -> bool needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if spare {
         ready_plugins()?
+        settings_from_worker()?
         digests_when_due()?
         social_when_due()?
         strava_when_due()?

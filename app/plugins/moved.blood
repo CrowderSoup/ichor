@@ -4,13 +4,37 @@ namespace ichor
 
 /// Whether a plugin starts as on, because the site had it before.
 priv fn was_used(name: str) -> bool needs { Db } fails { cf.BindingError } {
+    if name == "projects" { return has_subjects()? }
     if name != "goals" { return false }
     Db.query("SELECT EXISTS (SELECT 1 FROM goals) OR COALESCE(json_extract(admin_sections, '$$.goals'), 0) AS used FROM site", [])?[0].int("used") == 1
 }
 
+/// Projects, with the ids they had. Posts are about them by that. Families were in Ichor's own code.
+const PROJECTS_MOVE: [str; 11] = [
+    "DELETE FROM \"plugin_projects_related\"",
+    "DELETE FROM \"plugin_projects_commits\"",
+    "DELETE FROM \"plugin_projects_releases\"",
+    "DELETE FROM \"plugin_projects_projects\"",
+    "DELETE FROM \"plugin_projects_families\"",
+    "INSERT INTO \"plugin_projects_families\" (slug, name, place) SELECT * FROM (VALUES ('vsuite', 'vSuite', 1), ('indieweb', 'IndieWeb', 2), ('hardware', 'Hardware', 3), ('games', 'Games', 4), ('dotfiles', 'Dotfiles', 5)) WHERE column1 IN (SELECT family FROM projects)",
+    """
+    INSERT INTO "plugin_projects_projects" (id, name, slug, public, family, status, description, stack, color, logo, featured, place, started, runs_on, live_url, repo_url, forge, repo, repo_id, branch)
+    SELECT id, name, slug, is_public, (SELECT f.id FROM "plugin_projects_families" f WHERE f.slug = family), status, description, stack, color, logo_id, featured, sort_order, started_on, runs_on, live_url, repo_url, forge, repo_name, repo_id, default_branch
+    FROM projects
+    """,
+    "INSERT INTO \"plugin_projects_related\" (project, other) SELECT project_id, other_id FROM related_projects ORDER BY 1, 2",
+    "INSERT INTO \"plugin_projects_commits\" (id, project, sha, subject, at, url) SELECT id, project_id, sha, subject, authored_at, url FROM commits",
+    "INSERT INTO \"plugin_projects_releases\" (id, project, tag, sha, at, tagged, prerelease, url, release_id, post) SELECT id, project_id, tag, sha, released_at, tagged_at, prerelease, url, release_id, post_id FROM releases",
+    "DELETE FROM \"plugin_undo\" WHERE plugin = 'projects'",
+]
+
 /// Puts what there was into the plugin's tables.
 priv fn moved_in(name: str) -> Vec<cf.Statement> {
     let out: Vec<cf.Statement> = []
+    if name == "projects" {
+        for sql in PROJECTS_MOVE { out.push(cf.Statement { sql: sql.clone() }) }
+        return out
+    }
     if name != "goals" { return out }
     for sql in [
         // An earlier copy, from when the plugin was only being tried.

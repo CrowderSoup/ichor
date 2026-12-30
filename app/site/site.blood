@@ -307,7 +307,7 @@ priv fn every_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     c.r.set("user", user)
     c.r.set("request", request)
     c.set_none(["live_commit"])
-    if c.loaded.uses("live_commit") {
+    if plugins_shown(mut c, ["live_commit"])?.len() == 0 && c.loaded.uses("live_commit") {
         let newest = commits_where(mut c, "pr.is_public = 1 AND k.authored_at <= $NOW ORDER BY k.authored_at DESC, k.id DESC LIMIT 1", [])?
         if newest.len() > 0 { c.r.set("live_commit", newest[0]) }
     }

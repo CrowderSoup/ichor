@@ -95,16 +95,16 @@ await rows("items", { where: { goal: 3 }, order: "-day", limit: 50 })
 await rows("commits", { where: { project: 3, at: { from: "2026-12-01" } }, after: last })          // the next page
 await row("goals", 3)                                                                              // or null
 await total("commits", { where: { project: 3 }, by: "day", sum: "lines" })                        // [{ by: "2026-12-01", total: 120 }, ...]
+await total("commits", { by: ["project", { at: "week" }] })                                          // [{ by: [3, "2026-12-21"], total: 14 }, ...]
 await posts({ kinds, tag, ids, like, from, to, limit, after })                                      // public posts, newest first
 await activities({ sports, from, to, order: "-distance", limit: 1 })                               // the longest one
 ```
 
-`where` takes a value, null, a list, or `from`, `to` and `before`. `rows` gives 500 at most, and `after` takes the last one of them to go on from. The database
+`where` takes a value, null, a list, or `from`, `to`, `before` and `after`. For a moment they can be a day, which is all of that day on the site's clock. `rows` gives 500 at most, and `after` takes the last one of them to go on from. The database
 does the work, so this holds for a hundred thousand rows as well as for four. A name that doesn't exist is an error that says which do.
 
 A post comes as `{ id, title, name, url, kind, at, day, tags }`, where `name` is what to call it when it has no title. `like` is a word in the title or a tag.
-There is also `slug(text)`, which makes a name for an address.
- and a Strava activity as `{ post, title, url, sport, at, day, distance, time, climb }`, in meters
+There is also `slug(text)`, which makes a name for an address, and `days(moments)`, which says on which days some moments are. and a Strava activity as `{ post, title, url, sport, at, day, distance, time, climb }`, in meters
 and seconds. Drafts, private projects' posts and scheduled posts are never in them. `day` is in the site's time zone, and so are `from` and `to`, which are
 both included. Every call is told what day it is today, because a plugin has no clock.
 

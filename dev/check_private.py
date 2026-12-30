@@ -10,7 +10,7 @@ import html
 import json
 import re
 
-from checks import BASE, check, db, done, http_, one, plugins_ready, until
+from checks import BASE, check, db, done, http_, one, plugins_ready, projects_plugin, until
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 owner = {**SAME, "Cookie": http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]["Set-Cookie"].split(";")[0]}
@@ -114,8 +114,22 @@ visibility("0")
 is_hidden("private again")
 
 # A plugin only gets what the public can see, so a goal can't count what is hidden.
-kept = one("SELECT group_concat(shown) AS s FROM plugins")["s"] or ""
+kept = one("SELECT group_concat(value) AS s FROM plugin_shown")["s"] or ""
 check("plugins show nothing of it", not any(w.lower() in kept.lower() for w in WORDS), kept[:500])
+# The same with projects as a plugin.
+shown = lambda: one("SELECT COUNT(*) AS n, COALESCE(group_concat(value), '') AS s FROM plugin_shown WHERE plugin = 'projects'")
+projects_plugin()
+check("the plugin has pages", shown()["n"] > 5 and not any(w.lower() in shown()["s"].lower() for w in WORDS), shown()["n"])
+is_hidden("private, with the plugin")
+visibility("1")
+projects_plugin()
+pages = crawl()
+check("public, with the plugin", {"/", "/about/", "/projects/", "/projects/ichor/", "/projects/zephyrine/"} <= {p for p, _ in found(pages)} and NAME in shown()["s"] and COMMIT in shown()["s"], sorted(found(pages)))
+visibility("0")
+check("what it showed is gone at once", shown()["n"] == 0)
+is_hidden("private again, with the plugin")
+projects_plugin(False)
+
 # The owner sees it, and so do agents, who are told that it is private.
 check("the owner still has it", NAME in http_("/admin/posts/?q=zeph", headers=owner)[1] and NAME in http_("/admin/posts/new/", headers=owner)[1])
 told = tool("search_posts", query="Tea.")

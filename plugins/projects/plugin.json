@@ -1,0 +1,67 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "projects",
+  "label": "Projects",
+  "about": "What you make, with a page for each project. Commits and releases come from GitHub and Forgejo.",
+  "draft": true,
+  "reads": ["posts"],
+  "shows": ["project_cards", "project_totals", "live_commit"],
+  "pages": [
+    { "at": "/projects/", "template": "projects/index.html", "shows": ["project_cards", "project_totals", "families", "featured", "private_count"] },
+    {
+      "at": "/projects/{slug}/",
+      "template": "projects/detail.html",
+      "shows": ["project", "card", "last_commit", "heatmap", "timeline", "changelog", "write_ups", "related_projects", "unwritten"]
+    }
+  ],
+  "subjects": { "table": "projects", "as": "project", "label": "Project", "name": "name", "slug": "slug", "public": "public" },
+  "settings": { "mirror": { "worker": "FORGEJO_MIRROR_URL" } },
+  "tables": {
+    "families": { "name": "text", "slug": { "type": "text", "unique": true }, "place": "integer" },
+    "projects": {
+      "name": "text",
+      "slug": { "type": "text", "unique": true },
+      "public": "yes/no",
+      "family": { "to": "families?" },
+      "status": "text",
+      "description": "text",
+      "stack": "json",
+      "color": "text",
+      "logo": { "to": "site.files?" },
+      "featured": "yes/no",
+      "place": "integer",
+      "started": "day?",
+      "runs_on": "text",
+      "live_url": "text",
+      "repo_url": "text",
+      "forge": "text",
+      "repo": "text",
+      "repo_id": "text",
+      "branch": "text"
+    },
+    "related": { "project": { "to": "projects" }, "other": { "to": "projects" }, "unique": [["project", "other"]] },
+    "commits": {
+      "project": { "to": "projects" },
+      "sha": "text",
+      "subject": "text",
+      "at": { "type": "time", "index": true },
+      "url": "text",
+      "unique": [["project", "sha"]],
+      "index": [["project", "at"]]
+    },
+    "releases": {
+      "project": { "to": "projects" },
+      "tag": "text",
+      "sha": "text",
+      "at": "time",
+      "tagged": "time?",
+      "prerelease": "yes/no",
+      "url": "text",
+      "release_id": "text",
+      "post": { "to": "site.posts?" },
+      "unique": [["project", "tag"]],
+      "index": [["project", "at"]]
+    }
+  }
+}
