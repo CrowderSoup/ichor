@@ -1,0 +1,134 @@
+/// The ways in: signing in, the bar on the public site, and what is on this device when there is no connection.
+namespace desk
+
+/// For someone who isn't signed in, so there is no menu and no palette. `problem` is what was wrong with the key, or "".
+pub fn login_page(f: Frame, next: str, problem: str) -> str {
+    part { v =>
+        v.html(web.Html.trusted("<!doctype html>"))
+        v.el("html", lang: "en") { v =>
+            v.el("head") { v =>
+                f.head(mut v)
+                tag(mut v, "meta", [("name", "robots"), ("content", "noindex")])
+            }
+            v.el("body") { v =>
+                v.main_el(class: "wb-login") { v =>
+                    form(mut v, "", "wb-card wb-stack") { v =>
+                        hidden(mut v, "next", next)
+                        for x in [("wb-for-light", "/static/site_admin/logo.svg"), ("wb-for-dark", "/static/site_admin/logo-dark.svg")] {
+                            v.el("img", class: x.0) { v =>
+                                v.attr("src", x.1)
+                                v.attr("alt", "Ichor")
+                            }
+                        }
+                        put(mut v, "h1", "", "Sign in")
+                        put(mut v, "p", "wb-muted", "to look after ${if f.site.len() > 0 { f.site.clone() } else { "your site" }}")
+                        if problem.len() > 0 { v.ul(class: "errorlist", role: "alert") { v => put(mut v, "li", "", problem) } }
+                        v.div(class: "wb-field") { v =>
+                            v.label(class: "wb-label") { v =>
+                                v.attr("for", "key")
+                                v.text("Owner key")
+                            }
+                            tag(mut v, "input", [("id", "key"), ("name", "key"), ("type", "password"), ("autocomplete", "current-password"), ("required", ""), ("autofocus", "")])
+                        }
+                        send(mut v, "wb-btn wb-hot", "Sign in")
+                    }
+                }
+                for x in f.files.scripts { script(mut v, x) }
+            }
+        }
+    }
+}
+
+/// What the app saved, and what still has to go out. A script fills it in.
+pub fn device_page(f: Frame) -> Vec<u8> {
+    f.page { v =>
+        v.div(class: "wb-narrow wb-stack") { v =>
+            mark(mut v, "data-device")
+            v.header(class: "wb-head") { v =>
+                put(mut v, "h1", "", "On this device")
+                v.p { v =>
+                    mark(mut v, "data-lead")
+                    v.text("What you can read and write without a connection. Logging out clears it.")
+                }
+            }
+            v.section(class: "wb-card", hidden: true) { v =>
+                mark(mut v, "data-waiting-list")
+                put(mut v, "h2", "", "Not sent yet")
+                v.div { _v => () }
+            }
+            v.section(class: "wb-card") { v =>
+                mark(mut v, "data-saved-list")
+                put(mut v, "h2", "", "To read")
+                v.div { _v => () }
+                v.p(class: "wb-muted") { v =>
+                    mark(mut v, "data-empty")
+                    v.text("Nothing yet. The newest edition is saved a moment after you open the admin.")
+                }
+            }
+            v.section(class: "wb-card wb-bar") { v =>
+                put(mut v, "p", "wb-grow", "Write something. It's saved here, and becomes a draft on your site later.")
+                link(mut v, "/admin/posts/new/", "wb-btn wb-hot", "Write")
+            }
+        }
+    }
+}
+
+/// The bar at the top of the public site.
+pub struct SiteBar {
+    pub waiting: i64
+    pub me: str
+    pub photo: str
+    pub initials: str
+}
+
+pub fn SiteBar.html(p: SiteBar) -> str {
+    part { v =>
+        v.el("style") { v =>
+            mark(mut v, "data-site-admin-bar-styles")
+            v.html(web.Html.trusted(BAR_STYLES))
+        }
+        v.div(class: "site-admin-bar", role: "region", label: "Site admin") { v =>
+            mark(mut v, "data-site-admin-bar")
+            link(mut v, "/admin/", "", "Today")
+            v.link("/admin/inbox/") { v =>
+                v.text("Inbox")
+                if p.waiting > 0 {
+                    v.text(" ")
+                    put(mut v, "span", "site-admin-bar__badge", "${p.waiting}")
+                }
+            }
+            link(mut v, "/admin/posts/new/", "site-admin-bar__write", "Write")
+            v.el("details", class: "site-admin-bar__menu") { v =>
+                v.el("summary", label: "Account menu") { v =>
+                    if p.photo.len() > 0 { picture(mut v, p.photo, "site-admin-bar__avatar") } else { v.span(class: "site-admin-bar__avatar", decorative: true) { v => v.text(p.initials) } }
+                    put(mut v, "span", "site-admin-bar__name", p.me)
+                }
+                v.div(class: "site-admin-bar__panel") { v =>
+                    link(mut v, "/admin/posts/", "", "Content")
+                    link(mut v, "/admin/site/", "", "Site")
+                    link(mut v, "/admin/site/#you", "", "Your profile")
+                    form(mut v, "/admin/logout/", "") { v => send(mut v, "", "Log out") }
+                }
+            }
+        }
+    }
+}
+
+/// Themes can't be trusted to leave the bar alone, so it brings its own colours and resets.
+const BAR_STYLES: str = """
+    .site-admin-bar { all: initial; position: sticky; top: 0; z-index: 1000; display: flex; align-items: center; gap: 6px; box-sizing: border-box; width: 100%; padding: 7px 14px; background: #161413; color: #f6f2ea; color-scheme: dark; font: 500 14px/1.4 "Space Grotesk", system-ui, sans-serif; }
+    .site-admin-bar :is(a, summary, button) { display: inline-flex; align-items: center; gap: 7px; box-sizing: border-box; margin: 0; border: 0; border-radius: 99px; background: none; box-shadow: none; padding: 6px 12px; color: #d4cbbb; font: inherit; letter-spacing: normal; text-decoration: none; text-transform: none; white-space: nowrap; cursor: pointer; }
+    .site-admin-bar :is(a, summary, button):hover { background: #35302a; color: #fff; }
+    .site-admin-bar :focus-visible { outline: 3px solid #f0b13d; outline-offset: 1px; }
+    .site-admin-bar .site-admin-bar__write { background: #f0b13d; color: #161413; }
+    .site-admin-bar .site-admin-bar__write:hover { background: #fde280; color: #161413; }
+    .site-admin-bar__badge { border-radius: 99px; background: #f0b13d; padding: 0 7px; color: #161413; font-size: 11px; }
+    .site-admin-bar__menu { position: relative; margin: 0 0 0 auto; border: 0; background: none; padding: 0; }
+    .site-admin-bar__menu > summary { list-style: none; }
+    .site-admin-bar__menu > summary::-webkit-details-marker { display: none; }
+    .site-admin-bar__avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #35302a; object-fit: cover; font-size: 11px; }
+    .site-admin-bar__panel { position: absolute; right: 0; top: calc(100% + 8px); display: grid; min-width: 190px; border: 1px solid #35302a; border-radius: 14px; background: #161413; padding: 6px; box-shadow: 0 16px 40px #0006; }
+    .site-admin-bar__panel form { display: grid; margin: 0; }
+    .site-admin-bar .site-admin-bar__panel :is(a, button) { border-radius: 9px; justify-content: flex-start; }
+    @media (max-width: 600px) { .site-admin-bar__name { display: none; } }
+    """

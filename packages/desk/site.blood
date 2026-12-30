@@ -1,0 +1,567 @@
+/// The Site part: who the owner is, what shows where, menus, redirects, and which sections there are.
+namespace desk
+
+/// An address that people asked for and didn't find.
+pub struct Missing {
+    pub path: str
+    pub people: i64
+    /// Where it probably went, or "".
+    pub guess: str = ""
+    /// Where a redirect for it is made.
+    pub elsewhere: str
+}
+
+/// A link or an email address of the owner's card. `start` is how the names of its fields start.
+pub struct CardLink {
+    pub start: str
+    /// What it is called where it is stored, or "" for a new one.
+    pub id: str = ""
+    pub value: str = ""
+    pub is_removed: bool = false
+    /// What sort of link it is. An email address has none.
+    pub kind: Option<Field> = .None
+    pub errors: Vec<str> = []
+}
+
+pub struct Portrait {
+    pub id: i64
+    pub url: str
+}
+
+/// Where a kind of post shows.
+pub struct Placed {
+    pub name: str
+    pub label: str
+    pub value: str
+}
+
+pub struct MenuLink {
+    pub id: i64
+    pub text: str
+    pub url: str
+}
+
+/// A place for a menu, with the one that is there. `id` is 0 when none is.
+pub struct MenuPlace {
+    pub key: str
+    pub label: str
+    pub id: i64 = 0
+    pub links: Vec<MenuLink> = []
+}
+
+pub struct Site {
+    /// The id of the form. The page has forms of its own between these fields, so each names it.
+    pub form: str
+    pub has_errors: bool
+    /// What is wrong with the photos that were sent.
+    pub photo_errors: Vec<str>
+    pub you: Vec<Field>
+    /// The rest of the card, which is folded.
+    pub card: Vec<Field>
+    pub photos: Vec<Portrait>
+    pub urls: Vec<CardLink>
+    pub emails: Vec<CardLink>
+    /// How many rows were shown, as (name, value).
+    pub counts: Vec<(str, str)>
+    pub basics: Vec<Field>
+    pub menus: Vec<MenuPlace>
+    /// Menus that aren't on the site: (id, title)
+    pub other_menus: Vec<(i64, str)>
+    pub placements: Vec<Placed>
+    /// Where a kind can show.
+    pub shown: Vec<Choice>
+    pub homepage: Vec<Field>
+    pub sends_blog_home: bool
+    pub theme: Option<Theme>
+    pub takes_comments: bool
+    pub shows_replies: bool
+    pub missing: Vec<Missing>
+    pub advanced: Vec<Field>
+    /// What an address can be: (address, name)
+    pub destinations: Vec<(str, str)>
+}
+
+pub fn site_page(f: Frame, p: Site) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+const PARTS: [(str, str); 8] = [("you", "You"), ("basics", "Basics"), ("menus", "Menus"), ("feeds", "What shows where"), ("theme", "Theme"), ("comments", "Comments"), ("redirects", "Redirects"), ("advanced", "Advanced")]
+
+priv fn is_wrong(all: Vec<Field>) -> bool {
+    for x in all { if x.errors.len() > 0 { return true } }
+    false
+}
+
+priv fn has_wrong(all: Vec<CardLink>) -> bool {
+    for x in all { if x.errors.len() > 0 { return true } }
+    false
+}
+
+priv fn fields(mut v: web.View<web.Empty>, class: str, all: Vec<Field>) { v.div(class: class) { v => for x in all { x.draw(mut v) } } }
+
+/// Something folded, behind a line that says what it is.
+priv fn folded(mut v: web.View<web.Empty>, class: str, is_open: bool, line: str, body: (mut web.View<web.Empty>) -> ()) {
+    v.el("details", class: class) { v =>
+        if is_open { mark(mut v, "open") }
+        put(mut v, "summary", "wb-link", line)
+        body(mut v)
+    }
+}
+
+/// A box to check. Only when it is on does a form say so.
+priv fn tick(mut v: web.View<web.Empty>, form: str, name: str, on: bool, is_switch: bool = false) {
+    v.el("input", class: if is_switch { "wb-switch" } else { "" }, role: if is_switch { "switch" } else { "" }) { v =>
+        for x in [("form", form.clone()), ("type", "checkbox"), ("name", name.clone()), ("id", "id_$name")] { v.attr(x.0, x.1) }
+        mark(mut v, "checked", on)
+    }
+}
+
+priv fn Site.draw(p: Site, mut v: web.View<web.Empty>) {
+    head(mut v, "Site", "Who you are, how it looks, and what shows where. Everything is on this one page.")
+    v.div(class: "wb-set") { v =>
+        v.nav(class: "wb-setnav wb-swipe", label: "On this page") { v => for x in PARTS { link(mut v, "#${x.0}", "", x.1) } }
+        v.div(class: "wb-stack") { v =>
+            if p.has_errors {
+                v.div(class: "wb-problems", role: "alert") { v =>
+                    put(mut v, "b", "", "Nothing was saved yet.")
+                    v.text(" Fix what's marked below.")
+                    if p.photo_errors.len() > 0 { v.ul(class: "errorlist nonfield") { v => for x in p.photo_errors { put(mut v, "li", "", x) } } }
+                }
+            }
+            p.draw_you(mut v)
+            v.section(class: "wb-card", id: "basics") { v =>
+                put(mut v, "h2", "", "Basics")
+                fields(mut v, "wb-fields wb-detail-body", p.basics)
+            }
+            p.draw_menus(mut v)
+            p.draw_placements(mut v)
+            v.section(class: "wb-card", id: "theme") { v =>
+                top(mut v, "Theme", "/admin/site/themes/", "All themes, or upload one →")
+                if p.theme is .Some(t) { t.draw(mut v) } else { put(mut v, "p", "wb-muted", "The built-in theme.") }
+                put(mut v, "p", "wb-muted wb-small wb-note", "To change it, ask Claude or upload a zip. Changes wait as a draft until you publish.")
+            }
+            v.section(class: "wb-card", id: "comments") { v =>
+                put(mut v, "h2", "", "Comments")
+                p.switch(mut v, "comments_enabled", p.takes_comments, "Let people comment", "You approve each one first.")
+                p.switch(mut v, "show_social_replies", p.shows_replies, "Show replies from Mastodon and Bluesky", "Only when the spam check is sure. The rest wait in your inbox. Turned off, they all wait.")
+            }
+            v.section(class: "wb-card", id: "redirects") { v =>
+                top(mut v, "Redirects", "/admin/site/redirects/", "All, or add one →")
+                if p.missing.len() > 0 {
+                    put(mut v, "p", "wb-muted wb-small", "Pages people asked for and didn't find, most wanted first.")
+                    missing(mut v, p.missing)
+                } else { put(mut v, "p", "wb-muted wb-small", "Nobody asked for a page that isn't there this month.") }
+            }
+            v.section(class: "wb-card", id: "advanced") { v =>
+                put(mut v, "h2", "", "Advanced")
+                folded(mut v, "", is_wrong(p.advanced), "How long to keep visits, robots.txt, and parts of this admin") { v =>
+                    v.div(class: "wb-stack wb-note") { v =>
+                        for x in p.advanced { x.draw(mut v) }
+                        v.p { v => link(mut v, "/admin/site/sections/", "wb-link", "Turn Projects or Goals on or off →") }
+                    }
+                }
+            }
+            p.save_bar(mut v)
+            destinations(mut v, p.destinations)
+        }
+    }
+}
+
+priv fn Site.draw_you(p: Site, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card", id: "you") { v =>
+        put(mut v, "h2", "", "You")
+        fields(mut v, "wb-fields wb-detail-body", p.you)
+        folded(mut v, "", is_wrong(p.you) || is_wrong(p.card) || has_wrong(p.urls) || has_wrong(p.emails), "Photo, links and contact details") { v =>
+            put(mut v, "p", "wb-muted wb-small wb-note", "Your profile card. All of it is public, and other sites read it when you sign in or link to them.")
+            put(mut v, "p", "wb-label wb-note", "Photos")
+            v.div(class: "wb-bar") { v =>
+                for i in 0..p.photos.len() { p.portrait(mut v, i) }
+                v.label(class: "wb-field") { v =>
+                    put(mut v, "span", "", "Add photos")
+                    v.el("input") { v => for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", ""), ("form", p.form.clone())] { v.attr(x.0, x.1) } }
+                }
+            }
+            put(mut v, "p", "wb-label wb-note", "Links")
+            v.div { v =>
+                v.attr("data-rows", "urls")
+                for x in p.urls { x.draw(mut v, p.form) }
+            }
+            put(mut v, "p", "wb-label wb-note", "Email")
+            v.div { v =>
+                v.attr("data-rows", "emails")
+                for x in p.emails { x.draw(mut v, p.form) }
+            }
+            fields(mut v, "wb-fields wb-note", p.card)
+        }
+    }
+}
+
+/// One of the owner's photos. The first is the main one.
+priv fn Site.portrait(p: Site, mut v: web.View<web.Empty>, i: u64) {
+    let photo = p.photos[i]
+    v.div(class: "wb-portrait") { v =>
+        v.el("img") { v =>
+            v.attr("src", photo.url)
+            v.attr("alt", "Photo ${i + 1} of you")
+        }
+        for x in [("radio", "photo_main", " Main"), ("checkbox", "photo_remove", " Remove")] {
+            v.label(class: "wb-check") { v =>
+                v.el("input") { v =>
+                    for y in [("type", x.0.clone()), ("name", x.1.clone()), ("value", "${photo.id}"), ("form", p.form.clone())] { v.attr(y.0, y.1) }
+                    mark(mut v, "checked", i == 0 && x.0 == "radio")
+                }
+                v.text(x.2)
+            }
+        }
+    }
+}
+
+priv fn CardLink.draw(x: CardLink, mut v: web.View<web.Empty>, form: str) {
+    v.div(class: "wb-log") { v =>
+        tag(mut v, "input", [("form", form.clone()), ("type", "hidden"), ("name", "${x.start}-id"), ("value", x.id.clone()), ("id", "id_${x.start}-id")])
+        let name: str = "${x.start}-value"
+        let is_link = x.kind.is_some()
+        v.el("input", label: if is_link { "Link" } else { "Email" }) { v =>
+            for y in [("form", form.clone()), ("type", if is_link { "text" } else { "email" }), ("name", name.clone()), ("value", x.value.clone()), ("placeholder", if is_link { "https:// or you@example.com" } else { "you@example.com" }), ("id", "id_$name")] { v.attr(y.0, y.1) }
+        }
+        if x.kind is .Some(kind) { kind.widget(mut v) }
+        if x.id.len() > 0 {
+            v.label(class: "wb-check") { v =>
+                tick(mut v, form, "${x.start}-DELETE", x.is_removed)
+                v.text(" Remove")
+            }
+        }
+        errors(mut v, x.errors)
+    }
+}
+
+/// A form of a menu, which is sent in the background and then shows the menus as they are.
+priv fn menu_form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut web.View<web.Empty>) -> ()) {
+    form(mut v, to, class) { v =>
+        mark(mut v, "data-quick")
+        v.attr("data-refresh", "#menus")
+        body(mut v)
+    }
+}
+
+/// What a link of a menu is called, or where it goes.
+priv fn menu_input(mut v: web.View<web.Empty>, label: str, attrs: Vec<(str, str)>) {
+    v.el("input", label: label) { v =>
+        for x in attrs { v.attr(x.0, x.1) }
+        mark(mut v, "required")
+    }
+}
+
+priv fn Site.draw_menus(p: Site, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card", id: "menus") { v =>
+        v.div(class: "wb-top") { v =>
+            put(mut v, "h2", "", "Menus")
+            put(mut v, "span", "wb-mono", "saved as you go")
+        }
+        v.div(class: "wb-halves") { v => for x in p.menus { x.draw(mut v) } }
+        if p.other_menus.len() > 0 {
+            folded(mut v, "wb-note", false, "Menus that aren't on your site") { v =>
+                for x in p.other_menus {
+                    menu_form(mut v, "/admin/site/menus/${x.0}/use/", "wb-row") { v =>
+                        put(mut v, "h3", "wb-grow", x.1)
+                        send(mut v, "wb-link", "Use at the top", "action", "main_menu")
+                        send(mut v, "wb-link", "Use in the footer", "action", "footer_menu")
+                        v.el("button", class: "wb-link") { v =>
+                            for y in [("name", "action"), ("value", "delete"), ("data-confirm", "Delete this menu? It can't be brought back.")] { v.attr(y.0, y.1) }
+                            v.text("Delete")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn MenuPlace.draw(p: MenuPlace, mut v: web.View<web.Empty>) {
+    v.div { v =>
+        put(mut v, "p", "wb-label", p.label)
+        v.div { v =>
+            if p.id > 0 { v.attr("data-sort", "/admin/site/menus/${p.id}/order/") }
+            for x in p.links { x.draw(mut v) }
+            if p.links.len() == 0 { put(mut v, "p", "wb-muted wb-small wb-note", "Nothing here yet.") }
+        }
+        folded(mut v, "wb-note", false, "Add a link") { v =>
+            menu_form(mut v, "/admin/site/menus/${p.key}/add/", "wb-stack wb-note") { v =>
+                menu_input(mut v, "Address", [("name", "url"), ("placeholder", "Pick a page, or paste a link"), ("list", "destinations"), ("data-names", "text")])
+                menu_input(mut v, "Name", [("name", "text"), ("placeholder", "What to call it")])
+                v.div { v => send(mut v, "wb-btn wb-sm", "Add") }
+            }
+        }
+    }
+}
+
+priv fn MenuLink.draw(x: MenuLink, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row wb-menu-row") { v =>
+        v.attr("data-sort-id", "${x.id}")
+        let label = "Move ${x.text}. Use the arrow keys."
+        v.el("button", class: "wb-handle", label: label) { v =>
+            v.attr("type", "button")
+            mark(mut v, "data-handle")
+            v.text("⠿")
+        }
+        v.el("details", class: "wb-grow") { v =>
+            v.el("summary") { v =>
+                put(mut v, "b", "", x.text)
+                v.text(" ")
+                put(mut v, "span", "wb-mono", x.url)
+            }
+            let does: str = "/admin/site/menus/items/${x.id}/"
+            let removes: str = "remove-${x.id}"
+            menu_form(mut v, does, "wb-stack wb-note") { v =>
+                menu_input(mut v, "Name", [("name", "text"), ("value", x.text.clone())])
+                menu_input(mut v, "Address", [("name", "url"), ("value", x.url.clone()), ("list", "destinations")])
+                v.div(class: "wb-bar") { v =>
+                    send(mut v, "wb-btn wb-sm", "Save")
+                    v.el("button", class: "wb-link") { v =>
+                        v.attr("form", removes)
+                        v.text("Remove")
+                    }
+                }
+            }
+            menu_form(mut v, "${does}remove/", "") { v => v.attr("id", removes) }
+        }
+    }
+}
+
+priv fn Site.draw_placements(p: Site, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card", id: "feeds") { v =>
+        put(mut v, "h2", "", "What shows where")
+        put(mut v, "p", "wb-muted wb-small wb-detail-body", "The main feed is your homepage, stream and RSS. “Stream only” shows when someone asks for everything. Hidden posts still have their own address.")
+        v.div(class: "wb-scroll") { v =>
+            v.el("table", class: "wb-table wb-radios") { v =>
+                v.el("thead") { v =>
+                    v.el("tr") { v =>
+                        put(mut v, "th", "", "Kind")
+                        for x in p.shown { put(mut v, "th", "", x.label) }
+                    }
+                }
+                v.el("tbody") { v => for x in p.placements { x.draw(mut v, p.shown, p.form) } }
+            }
+        }
+        folded(mut v, "wb-note", is_wrong(p.homepage), "The homepage") { v =>
+            v.div(class: "wb-fields wb-note") { v =>
+                for x in p.homepage { x.draw(mut v) }
+                v.label(class: "wb-check wb-wide") { v =>
+                    tick(mut v, p.form, "home_feed_redirect", p.sends_blog_home)
+                    v.text(" ")
+                    put(mut v, "span", "", "Send /blog/ to the homepage, when all your posts are there")
+                }
+            }
+        }
+    }
+}
+
+priv fn Placed.draw(p: Placed, mut v: web.View<web.Empty>, shown: Vec<Choice>, form: str) {
+    v.el("tr") { v =>
+        v.el("td") { v => put(mut v, "b", "", p.label) }
+        for x in shown {
+            v.el("td") { v =>
+                v.label { v =>
+                    put(mut v, "span", "wb-sr", "${p.label}: ${x.label}")
+                    v.el("input") { v =>
+                        for y in [("type", "radio"), ("name", p.name.clone()), ("value", x.value.clone()), ("form", form.clone())] { v.attr(y.0, y.1) }
+                        mark(mut v, "checked", x.value == p.value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn Site.switch(p: Site, mut v: web.View<web.Empty>, name: str, on: bool, label: str, line: str) {
+    v.label(class: "wb-row") { v =>
+        v.span(class: "wb-grow") { v =>
+            put(mut v, "b", "", label)
+            put(mut v, "span", "wb-muted wb-small wb-block", line)
+        }
+        tick(mut v, p.form, name, on, true)
+    }
+}
+
+/// The form that all of those fields belong to, which shows once something changed.
+priv fn Site.save_bar(p: Site, mut v: web.View<web.Empty>) {
+    v.el("form", id: p.form) { v =>
+        v.attr("method", "post")
+        v.attr("enctype", "multipart/form-data")
+        mark(mut v, "data-dirty")
+        for x in p.counts { tag(mut v, "input", [("type", "hidden"), ("name", x.0.clone()), ("value", x.1.clone()), ("id", "id_${x.0}")]) }
+        v.div(class: "wb-savebar") { v =>
+            mark(mut v, "data-dirty-bar")
+            put(mut v, "span", "", "Unsaved changes")
+            put(mut v, "span", "wb-space", "")
+            v.link("/admin/site/", class: "wb-btn wb-ghost wb-sm") { v =>
+                mark(mut v, "data-discard")
+                v.text("Discard")
+            }
+            send(mut v, "wb-btn wb-hot wb-sm", "Save")
+        }
+    }
+}
+
+/// What fields for an address offer while someone types.
+priv fn destinations(mut v: web.View<web.Empty>, all: Vec<(str, str)>) {
+    v.el("datalist", id: "destinations") { v =>
+        for x in all {
+            v.el("option") { v =>
+                v.attr("value", x.0)
+                v.text(x.1)
+            }
+        }
+    }
+}
+
+priv fn missing(mut v: web.View<web.Empty>, all: Vec<Missing>) {
+    v.div { v =>
+        mark(mut v, "data-list")
+        for x in all { x.draw(mut v) }
+    }
+}
+
+priv fn Missing.draw(x: Missing, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text("404") }
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "h3", "", x.path)
+            put(mut v, "p", "wb-mono", "${x.people} people this month")
+        }
+        v.div(class: "wb-bar wb-actions") { v =>
+            if x.guess.len() > 0 {
+                form(mut v, "/admin/site/redirects/", "") { v =>
+                    mark(mut v, "data-quick")
+                    hidden(mut v, "from_path", x.path)
+                    hidden(mut v, "to_path", x.guess)
+                    hidden(mut v, "redirect_type", "permanently")
+                    let line = "Send to ${x.guess}"
+                    v.el("button", class: "wb-btn wb-ghost wb-sm", title: line) { v => put(mut v, "span", "wb-cutoff", line) }
+                }
+            }
+            link(mut v, x.elsewhere, "wb-link", if x.guess.len() > 0 { "Elsewhere…" } else { "Redirect…" })
+        }
+    }
+}
+
+// --- Redirects ------------------------------------------------------------------------------
+
+pub struct Redirect {
+    pub id: i64
+    pub from: str
+    pub to: str
+    pub is_for_now: bool
+}
+
+pub struct Redirects {
+    pub query: str
+    pub redirects: Vec<Redirect>
+    pub turn: Turn
+    pub fields: Vec<Field>
+    /// Whether the form is of one that is there already.
+    pub is_change: bool
+    pub missing: Vec<Missing>
+    pub destinations: Vec<(str, str)>
+}
+
+pub fn redirects_page(f: Frame, p: Redirects) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Redirects.draw(p: Redirects, mut v: web.View<web.Empty>) {
+    v.header(class: "wb-head wb-head-row") { v =>
+        v.div { v =>
+            put(mut v, "h1", "", "Redirects")
+            put(mut v, "p", "", "Old addresses, and where they lead now.")
+        }
+        v.el("form", class: "wb-search", role: "search") { v =>
+            v.attr("method", "get")
+            v.el("input", label: "Search redirects") { v => for x in [("type", "search"), ("name", "q"), ("value", p.query.clone()), ("placeholder", "Search")] { v.attr(x.0, x.1) } }
+        }
+    }
+    v.div(class: "wb-two") { v =>
+        v.section(class: "wb-card") { v =>
+            mark(mut v, "data-list")
+            for x in p.redirects { x.draw(mut v) }
+            v.p(class: "wb-muted", hidden: p.redirects.len() > 0) { v =>
+                mark(mut v, "data-empty")
+                v.text(if p.query.len() > 0 { "Nothing matches “${p.query}”." } else { "None yet." })
+            }
+            p.turn.draw(mut v)
+        }
+        v.div(class: "wb-stack") { v =>
+            form(mut v, "", "wb-card wb-stack") { v =>
+                put(mut v, "h2", "", if p.is_change { "Change it" } else { "Add one" })
+                for x in p.fields { x.draw(mut v) }
+                v.div(class: "wb-bar") { v =>
+                    send(mut v, "wb-btn", "Save")
+                    if p.is_change { link(mut v, "/admin/site/redirects/", "wb-link", "Cancel") }
+                }
+            }
+            if p.missing.len() > 0 {
+                v.section(class: "wb-card") { v =>
+                    put(mut v, "h2", "", "Asked for, not found")
+                    missing(mut v, p.missing)
+                }
+            }
+        }
+    }
+    destinations(mut v, p.destinations)
+}
+
+priv fn Redirect.draw(x: Redirect, mut v: web.View<web.Empty>) {
+    let to: str = "/admin/site/redirects/${x.id}/"
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.div(class: "wb-grow") { v =>
+            v.h3 { v => link(mut v, to, "", x.from) }
+            put(mut v, "p", "wb-mono", "→ ${x.to}${if x.is_for_now { " · for now" } else { "" }}")
+        }
+        form(mut v, "${to}remove/", "") { v =>
+            mark(mut v, "data-quick")
+            send(mut v, "wb-link", "Remove")
+        }
+    }
+}
+
+// --- Sections -------------------------------------------------------------------------------
+
+/// A part of the admin that not everyone wants.
+pub struct Extra {
+    pub key: str
+    pub label: str
+    /// What it is for.
+    pub pitch: str
+    /// An SVG.
+    pub icon: str
+    pub url: str
+    pub is_on: bool
+    /// Off is off for a plugin. Projects only leave the menu.
+    pub is_plugin: bool
+}
+
+pub fn sections_page(f: Frame, all: Vec<Extra>) -> Vec<u8> {
+    f.page { v =>
+        head(mut v, "Sections", "Extra parts of the admin. Turn on what sounds useful, and turn it off again whenever you like.")
+        v.div(class: "wb-sections") { v => for x in all { x.draw(mut v) } }
+        put(mut v, "p", "wb-note", "Nothing is deleted when you turn something off. Projects only leave the menu, and stay on your site. Everything else here also goes from your site, and your agents can't use it.")
+    }
+}
+
+priv fn Extra.draw(x: Extra, mut v: web.View<web.Empty>) {
+    v.section(class: "wb-card") { v =>
+        v.div(class: "wb-section-title") { v =>
+            v.span(class: "wb-ico") { v => svg(mut v, x.icon) }
+            put(mut v, "h2", "", x.label)
+            if x.is_on { put(mut v, "span", "wb-pill wb-go", "on") }
+        }
+        put(mut v, "p", "", x.pitch)
+        form(mut v, "", "") { v =>
+            hidden(mut v, "section", x.key)
+            hidden(mut v, "on", if x.is_on { "0" } else { "1" })
+            if x.is_on {
+                link(mut v, x.url, "wb-btn", "Open ${x.label}")
+                v.text(" ")
+                send(mut v, "wb-btn wb-ghost", if x.is_plugin { "Turn it off" } else { "Take it out of the menu" })
+            } else { send(mut v, "wb-btn", "Turn on ${x.label}") }
+        }
+    }
+}
