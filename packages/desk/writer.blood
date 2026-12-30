@@ -79,7 +79,7 @@ priv fn ask(mut v: web.View<web.Empty>, text: str, kinds: str, body: (mut web.Vi
 }
 
 /// A button for the script, which `flag` tells it.
-priv fn does(mut v: web.View<web.Empty>, class: str, flag: str, value: str, text: str, is_hidden: bool = false) {
+priv fn writer_does(mut v: web.View<web.Empty>, class: str, flag: str, value: str, text: str, is_hidden: bool = false) {
     v.el("button", class: class, hidden: is_hidden) { v =>
         v.attr("type", "button")
         v.attr(flag, value)
@@ -144,7 +144,7 @@ priv fn tools(mut v: web.View<web.Empty>) {
         mark(mut v, "data-tools")
         for t in TOOLS { tool(mut v, t) }
         put(mut v, "span", "wb-space", "")
-        does(mut v, "wb-undescribed", "data-undescribed", "", "", true)
+        writer_does(mut v, "wb-undescribed", "data-undescribed", "", "", true)
         v.span(class: "wb-count-words") { v => mark(mut v, "data-count") }
         v.el("button", title: "Show the Markdown as it is") { v =>
             for x in [("type", "button"), ("aria-pressed", "false"), ("data-source", "")] { v.attr(x.0, x.1) }
@@ -259,9 +259,9 @@ priv fn PostWriter.bar(p: PostWriter, mut v: web.View<web.Empty>) {
         sends(mut v, "wb-btn wb-hot", "writer-restore", "Put it back")
         return
     }
-    does(mut v, "wb-btn wb-ghost wb-sm", "data-preview", "", "Preview", true)
+    writer_does(mut v, "wb-btn wb-ghost wb-sm", "data-preview", "", "Preview", true)
     v.el("noscript") { v => send(mut v, "wb-btn wb-ghost wb-sm", "Save draft", "publishing_action", if p.is_due() { "save" } else { "draft" }) }
-    does(mut v, "wb-btn wb-ghost wb-sm", "data-open", "schedule", if p.is_due() { "Change time" } else { "Schedule" })
+    writer_does(mut v, "wb-btn wb-ghost wb-sm", "data-open", "schedule", if p.is_due() { "Change time" } else { "Schedule" })
     send(mut v, "wb-btn wb-hot", if p.is_due() { "Publish now" } else { "Publish" }, "publishing_action", "publish")
 }
 
@@ -317,7 +317,7 @@ priv fn PostWriter.place(p: PostWriter, mut v: web.View<web.Empty>) {
             ask(mut v, "Longitude", "") { v => p.writing.field(mut v, "checkin_longitude", .Number) }
         }
         v.div(class: "wb-bar") { v =>
-            does(mut v, "wb-btn wb-ghost wb-sm", "data-locate", "", "Use my location")
+            writer_does(mut v, "wb-btn wb-ghost wb-sm", "data-locate", "", "Use my location")
             put(mut v, "span", "wb-mono", "or click the map")
         }
         v.div(class: "wb-map") { v => mark(mut v, "data-map") }
@@ -377,13 +377,13 @@ priv fn PostWriter.tray(p: PostWriter, mut v: web.View<web.Empty>) {
             v.span(class: "wb-label") { v => mark(mut v, "data-material-label") }
             put(mut v, "p", "wb-mono", "Commits you can pull in as notes.")
             v.ul { v => mark(mut v, "data-commits") }
-            does(mut v, "wb-link", "data-add-all", "", "Add all of them")
+            writer_does(mut v, "wb-link", "data-add-all", "", "Add all of them")
         }
     }
     v.div { v =>
         v.div(class: "wb-top wb-tight") { v =>
             put(mut v, "span", "wb-label", "Tags")
-            does(mut v, "wb-link", "data-suggest-tags-btn", "", "Suggest tags")
+            writer_does(mut v, "wb-link", "data-suggest-tags-btn", "", "Suggest tags")
         }
         v.div(class: "tag-input") { v =>
             for x in [("data-tag-input", ""), ("data-suggest-url", "/blog/tags/suggest/"), ("data-suggest-content-url", "/blog/tags/suggest-for-content/")] { v.attr(x.0, x.1) }
@@ -439,7 +439,7 @@ priv fn PostWriter.after(p: PostWriter, mut v: web.View<web.Empty>) {
                     for x in [("form", "writer"), ("name", "publishing_action"), ("value", "schedule")] { v.attr(x.0, x.1) }
                     v.text("Schedule it")
                 }
-                does(mut v, "wb-btn wb-ghost", "data-close", "", "Cancel")
+                writer_does(mut v, "wb-btn wb-ghost", "data-close", "", "Cancel")
             }
         }
     }
