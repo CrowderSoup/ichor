@@ -6,38 +6,23 @@ test "commit subjects in Markdown" {
     assert escape_markdown("1. first") == "1\\. first" && escape_markdown("- x") == "\\- x" && escape_markdown("v1.2") == "v1.2" && escape_markdown("café ☕") == "café ☕"
 }
 
-/// Commits to write about: those of the week asked for, of the last 7 days, or else the latest ones.
+/// What there is to write about a subject, such as commits: its plugin knows, for the week asked for or lately.
 pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
     let c = open_admin(req)?
-    let project = std.num.parse_i64(c.param("project")) ?? 0
-    if Db.query("SELECT 1 AS n FROM subjects WHERE id = ?", [int(project)])?.len() == 0 { return .None }
-    let label: str = "The last 7 days"
-    let rows: Vec<cf.Row> = []
-    let week = week_asked(c)
-    if week is .Some(day) {
-        label = "Week of ${dtl.format_date(date_of(day), "M j") ?? ""}"
-        rows = Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at >= ? AND authored_at < ? ORDER BY authored_at, id LIMIT 200", [int(project), c.midnight(day), c.midnight(day + 7)])?
-    } else {
-        rows = Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') AND authored_at <= $NOW ORDER BY authored_at, id LIMIT 200", [int(project)])?
+    let rows = Db.query("SELECT plugin, row_id FROM subjects WHERE id = ?", [int(std.num.parse_i64(c.param("project")) ?? 0)])?
+    if rows.len() == 0 { return .None }
+    let name = rows[0].text("plugin")
+    let nothing = private_json(200, "{\"label\":\"\",\"commits\":[]}")
+    let (.Some(p), .Some(code)) = (own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .Some(nothing) }
+    if !has_its_tables(p)? || !yes_in(p.about(), "material") { return .Some(nothing) }
+    let given = Obj.new()
+    given.raw("site", c.site_json(settings_of(name)?))
+    given.int("about", rows[0].int("row_id"))
+    given.text("week", if week_asked(c) is .Some(day) { day_text(day) } else { "" })
+    match p.ask(code, c.r.heap, "material", given.done()) {
+        .Err(why) => .Some(private_json(500, "{\"text\":${quoted(why)}}")),
+        .Ok(v) => .Some(private_json(200, "{\"label\":${quoted(text_in(v, "label"))},\"commits\":${member(v, "lines") ?? NOTHING}}")),
     }
-    let found = worth_telling(rows, 200)
-    if found.len() == 0 && week.is_none() {
-        label = "Latest commits"
-        found = worth_telling(Db.query("SELECT subject FROM commits WHERE project_id = ? AND authored_at <= $NOW ORDER BY authored_at DESC, id DESC LIMIT 20", [int(project)])?, 10)
-    }
-    .Some(private_json(200, "{\"label\":${quoted(label)},\"commits\":${array(found)}}"))
-}
-
-priv fn worth_telling(rows: Vec<cf.Row>, most: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    for row in rows {
-        if out.len() == most || is_noise(row.text("subject")) { continue }
-        let o = Obj.new()
-        o.text("subject", row.text("subject"))
-        o.text("markdown", "- ${escape_markdown(row.text("subject"))}")
-        out.push(o.done())
-    }
-    out
 }
 
 /// The title and author of a page that someone is about to answer, like or save.

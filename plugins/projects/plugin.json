@@ -13,6 +13,12 @@
     "project_totals",
     "live_commit"
   ],
+  "today": true,
+  "asks": [
+    "find_logo",
+    "from_repo"
+  ],
+  "material": true,
   "pages": [
     {
       "at": "/projects/",

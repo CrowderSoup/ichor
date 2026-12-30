@@ -141,6 +141,30 @@
   document.addEventListener("quick:failed", (event) => eachSwitch(event.target, (field, now, saved) => (field[now] = field[saved])));
 
   // Long forms: a bar to save with once something changed, and a warning before losing it
+  // A card that shows what a form is about to save. Each part says which field it is from.
+  document.querySelectorAll("[data-preview]").forEach((card) => {
+    const form = card.closest(".wb-two")?.querySelector("form[data-dirty]");
+    if (!form) return;
+    const value = (name) => {
+      const field = form.elements[name];
+      return field?.selectedOptions ? field.selectedOptions[0].text.toLowerCase() : (field?.value ?? "");
+    };
+    const draw = () => {
+      for (const part of card.querySelectorAll("[data-from]")) {
+        // Close to what the site shows: the text without Markdown's marks.
+        const text = value(part.dataset.from).replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").trim();
+        part.textContent = text.length > 200 ? `${text.slice(0, 199)}…` : text;
+      }
+      const letter = card.querySelector("[data-letter-from]");
+      if (!letter) return;
+      letter.firstElementChild.textContent = value(letter.dataset.letterFrom).slice(0, 1).toUpperCase();
+      const color = value(letter.dataset.colorFrom);
+      if (/^#[0-9a-f]{6}$/i.test(color)) letter.firstElementChild.style.background = color;
+    };
+    form.addEventListener("input", draw);
+    draw();
+  });
+
   document.querySelectorAll("form[data-dirty]").forEach((form) => {
     const bar = form.querySelector("[data-dirty-bar]");
     let dirty = Boolean(document.querySelector(".wb-problems"));

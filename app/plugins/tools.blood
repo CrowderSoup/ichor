@@ -31,7 +31,7 @@ pub fn all_tools(plugins: Vec<str>) -> str {
 }
 
 /// Runs one. The scopes and arguments were looked at.
-pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
+pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs { Db, Files, cf.Vars } fails { cf.BindingError, Refused } {
     let name = text_at(who.h, tool, "name")
     let plugin = text_at(who.h, tool, "plugin")
     let code = ichor.builtin.plugin_file("$plugin/plugin.js") ?? ""
@@ -39,7 +39,8 @@ pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs {
     if !has_its_tables(p)? { fail Refused { message: NOT_READY } }
     let c = open_site(req)?
     let given = Obj.new()
-    given.raw("site", c.site_json())
+    let site = c.site_json(settings_of(plugin)?)
+    given.raw("site", site)
     given.text("name", name)
     given.raw("args", tool_args(who, tool)?)
     let ask = given.done()
@@ -47,21 +48,22 @@ pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs {
         let v = match p.ask(code, c.r.heap, "tool", ask) { .Ok(v) => v, .Err(why) => fail Refused { message: why } }
         if member(v, "refuse").is_some() { fail Refused { message: text_in(v, "refuse") } }
         if member(v, "answer") is .Some(answer) { return tool_answer(answer)? }
-        let changes = Obj.new()
-        for x in ["add", "change", "remove"] { if member(v, x) is .Some(some) { changes.raw(x, "$some") } }
-        let what = changes.done()
-        if true_at(who.h, tool, "confirm") {
+        // Some always ask first, and others only for what they say.
+        if true_at(who.h, tool, "confirm") || yes_in(v, "confirm") {
+            let changes = Obj.new()
+            for x in ["add", "change", "remove"] { if member(v, x) is .Some(some) { changes.raw(x, "$some") } }
+            let what = changes.done()
             let plan = with_addresses(member(v, "plan") ?? NOTHING)?
             // What changes has the revision of each row, so a plan is only good for what it saw.
             if asking_first(who, name, "$what$plan", plan, text_in(v, "say"))? is .Some(w) { return w }
         }
-        match p.write(std.json.Value.parse(what) catch { _ => NOTHING })? {
+        match p.carry_out(v, [])? {
             .Stale => continue,
             .Refused { why } => fail Refused { message: why },
             .Done { added, .. } => {
                 show_plugins(plugin)?
                 let then = member(v, "then") ?? NOTHING
-                return match p.ask(code, c.r.heap, "done", "{\"site\":${c.site_json()},\"then\":$then,\"added\":$added}") {
+                return match p.ask(code, c.r.heap, "done", "{\"site\":$site,\"then\":$then,\"added\":$added}") {
                     .Ok(answer) => tool_answer(answer)?,
                     // It is saved, and doing it again would do it twice.
                     .Err(why) => "{\"message\":${quoted("It is saved, but the answer went wrong: $why")}}",
@@ -93,7 +95,14 @@ priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.B
             let found = posts_named(words)?
             if found.problem.len() > 0 { fail Refused { message: "$key: ${found.problem}" } }
             o.raw(key, array(found.ids))
-        } else { o.raw(key, dtl.json_text(who.h, who.h.get(who.args, key) ?? dtl.Value.None)) }
+        } else {
+            let v = who.h.get(who.args, key) ?? dtl.Value.None
+            if v is .Str(_) {
+                let code = code_problem(who.scopes, "", who.h.str_of(v))
+                if code.len() > 0 { fail Refused { message: code } }
+            }
+            o.raw(key, dtl.json_text(who.h, v))
+        }
     }
     o.done()
 }

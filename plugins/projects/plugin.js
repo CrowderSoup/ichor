@@ -544,3 +544,515 @@ function long(day) {
   const [year, month, date] = day.split("-").map(Number);
   return `${MONTHS[month - 1]} ${date}, ${year}`;
 }
+
+// --- The admin -------------------------------------------------------------------------------
+
+const STATUSES = ["active", "maintained", "paused", "retired"].map((value) => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) }));
+/** Addresses of screens, which no project can have. */
+const SCREENS = ["new", "from-repo", "families", "do", "undo"];
+/** A week is busy with this many commits that say something, and is let go after so many weeks. */
+const BUSY_COMMITS = 8;
+const LOOK_BACK_WEEKS = 8;
+const LOGO_NAMES = ["logo", "icon", "favicon"];
+const LOGO_TYPES = ["svg", "png", "webp"];
+const MOST_LOGO = 1048576;
+const ON_ITS_WAY = " Its commits and releases will show up in a few minutes.";
+
+const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const cut = (s, most) => ([...s].length > most ? `${[...s].slice(0, most - 1).join("")}…` : s);
+const short = (day) => `${MONTHS[Number(day.slice(5, 7)) - 1].slice(0, 3)} ${Number(day.slice(8))}`;
+const faceOf = (project) => ({ url: project.logo?.url ?? "", color: project.color, name: project.name });
+const draftOf = (project, week) => `/admin/posts/new/?project=${encodeURIComponent(project.slug)}&week=${week}`;
+const everyProject = async () => (await every((after) => rows("projects", { after }))).sort(byPlace);
+const everyFamily = () => rows("families", { order: "place" });
+const repoOf = (project) => project.repo_url || project.repo;
+
+/** The newest busy week that nobody wrote about, of each public project that has one. An article or a note about the project since that
+ * week began is what makes it go away, or skipping it. The busiest come first. */
+async function unwrittenWeeks(all, site) {
+  const projects = new Map(all.filter((project) => project.public).map((project) => [project.id, project]));
+  const now = monday(site.today);
+  const from = plus(now, -7 * LOOK_BACK_WEEKS);
+  const found = (await every((after) => rows("commits", { where: { at: { from, to: plus(now, -1) } }, after }))).filter((commit) => projects.has(commit.project) && !isNoise(commit.subject));
+  if (!found.length) return [];
+  const on = await days(found.map((commit) => commit.at));
+  const written = new Map();
+  for (const post of await every((after) => posts({ kinds: ["article", "note"], about: [...projects.keys()], from, after }))) if (!written.has(post.about)) written.set(post.about, post.day);
+  const out = new Map();
+  for (const [key, commits] of grouped(found.map((commit, i) => `${commit.project} ${monday(on[i])}`), (key) => key)) {
+    const [id, week] = [Number(key.split(" ")[0]), key.split(" ")[1]];
+    const { skipped } = projects.get(id);
+    if (commits.length < BUSY_COMMITS || week <= (out.get(id)?.week ?? "") || (skipped && week <= skipped) || written.get(id) >= week) continue;
+    out.set(id, { project: projects.get(id), week, count: commits.length });
+  }
+  return [...out.values()].sort((a, b) => b.count - a.count || a.project.id - b.project.id);
+}
+
+/** What needs the owner, and what came in since yesterday. */
+async function today({ site }) {
+  const all = await everyProject();
+  const needs = all.filter((project) => project.hidden && project.public).map((project) => ({ face: faceOf(project), title: `${project.name}'s repo went private`, line: "The project is still public here", actions: [{ label: "Decide", to: project.slug }] }));
+  for (const { project, week, count: commits } of await unwrittenWeeks(all, site))
+    needs.push({
+      face: faceOf(project), title: `You haven't written about ${project.name}`, line: `${commits} commits the week of ${short(week)}`,
+      actions: [{ label: "Draft it", url: draftOf(project, week) }, { label: "Skip", act: "skip", id: project.id, fields: { week } }],
+    });
+  const since = new Date(Date.parse(site.now) - 86400000).toISOString();
+  const came = [];
+  for (const [id, commits] of grouped(await every((after) => rows("commits", { where: { at: { from: since, to: site.now } }, order: "-at", after })), (commit) => commit.project)) {
+    const project = all.find((project) => project.id === id);
+    came.push({
+      face: faceOf(project), title: `${count(commits.length, "commit")} to ${project.name}`, at: commits[0].at, tag: project.public ? "next digest" : "private",
+      line: `${cut(commits[0].subject, 70)}${commits.length > 1 ? ` and ${commits.length - 1} more` : ""}`,
+    });
+  }
+  return needs.length || came.length ? { needs, came } : null;
+}
+
+async function page({ site, path }) {
+  if (path === "") return list(site);
+  if (path === "families") return familiesPage();
+  if (path === "from-repo")
+    return {
+      title: "Add from a repo", intro: "The name, description and logo fill in. You can change them after.", back: { label: "Projects", to: "" },
+      form: { act: "from_repo", button: "Add it", sections: [{ fields: [{ name: "repo", ask: "Repository", example: "github.com/you/thing", needed: true, wide: true }] }] },
+      actions: [{ label: "It has no repo", to: "new" }],
+    };
+  if (path === "new") return editing(site, null);
+  const [project] = await rows("projects", { where: { slug: path } });
+  return project ? editing(site, project) : null;
+}
+
+async function list(site) {
+  const all = await everyProject();
+  const intro = "Drag to set the order on your site. Commits and releases arrive by themselves.";
+  const actions = [{ label: "Families", to: "families", look: "link" }, { label: "Add by hand", to: "new", look: "ghost" }, { label: "Add from a repo", to: "from-repo" }];
+  if (!all.length) return { title: "Projects", intro, actions, empty: { title: "No projects yet.", text: "Each one gets its own page, with the posts you write about it." } };
+  const families = await everyFamily();
+  const commits = new Map((await total("commits", { by: "project" })).map((x) => [String(x.by), x.total]));
+  const written = grouped(await every((after) => posts({ kinds: ["article", "note"], about: all.map((project) => project.id), after })), (post) => post.about);
+  const quiet = new Map((await unwrittenWeeks(all, site)).map((x) => [x.project.id, x]));
+  const could = (project) => {
+    const week = quiet.get(project.id);
+    if (week) return { text: `${week.count} commits, nothing written`, url: draftOf(project, week.week) };
+    if (project.public && !project.description) return { text: "A description", quiet: true };
+    return { text: project.public && !project.logo ? "A logo" : "", quiet: true };
+  };
+  return {
+    title: "Projects", intro, actions,
+    table: {
+      order: "order", groups: families.filter((family) => all.some((project) => project.family === family.id)).map((family) => ({ value: family.slug, label: family.name })),
+      columns: [{ label: "Project" }, { label: "Status", wide: true }, { label: "Homepage" }, { label: "Commits", wide: true }, { label: "Written", wide: true }, { label: "Could use", wide: true }],
+      rows: all.map((project) => ({
+        id: project.id, name: project.name, group: familyOf(project, families),
+        cells: [
+          { face: faceOf(project), text: project.name, to: project.slug }, { tag: { label: project.status, good: project.status === "active" } },
+          project.public ? { switch: { act: "feature", id: project.id, name: "featured", label: `Show ${project.name} on the homepage`, on: project.featured } } : { tag: { label: "private" } },
+          { text: commits.get(String(project.id)) ?? "", mono: true }, { text: written.has(project.id) ? count(written.get(project.id).length, "post") : "", mono: true }, could(project),
+        ],
+      })),
+    },
+  };
+}
+
+async function familiesPage() {
+  return {
+    title: "Families", intro: "Projects that belong together. They stand together on your site, and have one weekly digest.", back: { label: "Projects", to: "" },
+    form: {
+      act: "families", button: "Save",
+      sections: [{ fields: [{ name: "families", type: "rows", value: await everyFamily(), fields: [{ name: "name", ask: "Name", most: 64 }, { name: "place", ask: "Order", type: "number" }] }] }],
+    },
+  };
+}
+
+/** What a card says of a project: its text without Markdown's marks. */
+const plainOf = (markdown) => cut(markdown.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").trim(), 200);
+
+async function editing(site, before) {
+  const project = before ?? { id: null, name: "", slug: "", status: "active", description: "", family: null, stack: [], logo: null, color: "", repo: "", repo_url: "", forge: "", branch: "main", live_url: "", started: null, runs_on: "", public: false, featured: false };
+  const { id, name, slug, status, description, family, stack, logo, color, repo, branch, live_url, started, runs_on, featured } = project;
+  const others = (await everyProject()).filter((other) => other.id !== id);
+  const related = id ? (await every((after) => rows("related", { where: { project: id }, after }))).map((pair) => pair.other) : [];
+  const [last] = id ? await rows("commits", { where: { project: id, at: { to: site.now } }, order: "-at", limit: 1 }) : [];
+  const [version] = id ? await rows("releases", { where: { project: id }, order: "-at", limit: 1 }) : [];
+  const pushed = last ? `last push ${short((await days([last.at]))[0])}` : "";
+  const card = {
+    title: "Its card", note: "live preview",
+    preview: { face: faceOf(project), title: name, tag: version?.tag ?? "", text: plainOf(description), pill: status, from: { title: "name", text: "description", pill: "status", color: "color" } },
+    switch: project.public ? { act: "feature", id, name: "featured", label: "Show it on the homepage", on: featured } : null,
+  };
+  const seen = project.public
+    ? { text: "Everyone. Its name, commits and releases are on your site.", actions: [{ label: "Make it private", act: "visibility", id, fields: { public: "" }, look: "ghost" }] }
+    : { text: "Only you.", actions: [{ label: "Make it public", act: "visibility", id, fields: { public: "yes" }, look: "hot", first: `Everyone will see its name, description, links${repo ? ", commit messages" : ""}, and that its posts belong to it.` }] };
+  return {
+    title: name || "New project", back: { label: "Projects", to: "" }, face: id ? faceOf(project) : null, mono: [repo, pushed].filter(Boolean).join(" · "),
+    tags: id ? [{ label: project.public ? "public" : "private", good: project.public }] : [],
+    actions: project.public ? [{ label: "View page ↗", url: `/projects/${slug}/`, look: "ghost" }] : [],
+    warning: project.hidden ? "Its repo turned private, so nothing new is collected. What the site already shows is still up." : "",
+    side: id ? [card, { title: "Written about it", none: "Nothing yet.", posts: { about: id, slug } }, { title: "Who can see it", ...seen }] : [card],
+    form: {
+      act: "save", id, button: "Save", bar: true, remove: id ? { label: "Delete this project", act: "delete", id } : null,
+      sections: [
+        {
+          title: "What people see",
+          fields: [
+            { name: "name", ask: "Name", value: name, most: 255, needed: true }, { name: "status", ask: "Status", type: "choice", value: status, choices: STATUSES },
+            { name: "description", ask: "What it is", type: "long", lines: 4, value: description, wide: true, hint: "Cards show the start of it. Its own page shows all of it, Markdown included." },
+            { name: "family", ask: "Family", type: "choice", value: family ?? "", choices: [{ value: "", label: "None" }, ...(await everyFamily()).map((x) => ({ value: x.id, label: x.name }))] },
+            { name: "stack", ask: "Built with", value: stack.join(", "), hint: "Separated by commas." },
+          ],
+        },
+        {
+          title: "Logo",
+          fields: [
+            { name: "logo", ask: "Pick a file", type: "picture", face: id ? faceOf(project) : null, find: repo ? { label: "Get it from the repo", act: "find_logo", id } : null, hint: "Square works best. SVG, PNG, WebP or JPEG, up to 1 MB." },
+            { name: "color", ask: "Color", value: color, most: 7, example: "#d56b30", hint: "Without a logo, it shows its first letter on this color." },
+          ],
+        },
+        {
+          title: "Repo and details",
+          fields: [
+            { name: "repo", ask: "Repository", value: repoOf(project), wide: true, hint: "On GitHub or your Forgejo, its commits and releases show on the project's page." },
+            { name: "branch", ask: "Branch", value: branch, most: 255 }, { name: "live_url", ask: "Live at", type: "url", value: live_url },
+            { name: "started", ask: "Started", type: "day", value: started }, { name: "runs_on", ask: "Runs on", value: runs_on, most: 255, hint: "Where it runs, e.g. a Raspberry Pi 5." },
+            { name: "slug", ask: "Address, after /projects/", value: slug, most: 255 },
+            ...(others.length ? [{ name: "related", ask: "Goes with", type: "choices", value: related, choices: others.map((other) => ({ value: other.id, label: other.name })) }] : []),
+          ],
+        },
+      ],
+    },
+  };
+}
+
+// --- What someone does -----------------------------------------------------------------------
+
+async function act({ site, name, id, fields }) {
+  if (name === "order") return order(fields.order);
+  if (name === "families") return saveFamilies(fields.families ?? []);
+  if (name === "from_repo") return fromRepo(site, fields.repo);
+  const project = id ? await row("projects", id) : null;
+  if (name === "save" && (project || !id)) return save(site, project, fields);
+  if (!project) return null;
+  const { revision, slug } = project;
+  if (name === "feature") return { change: { projects: [{ id, revision, featured: !!fields.featured }] }, say: `${project.name} is ${fields.featured ? "on" : "off"} your homepage.` };
+  if (name === "visibility") {
+    const open = fields.public === "yes";
+    const collects = open && project.forge && project.repo;
+    return { change: { projects: [{ id, revision, public: open }] }, ...(collects && { later: [{ name: "history", key: id }] }), ...(!open && (await withoutIt(id))), say: open ? `${project.name} is public now.${collects ? ON_ITS_WAY : ""}` : `${project.name} is private now. Nobody else can see it.` };
+  }
+  if (name === "find_logo" && project.repo) {
+    const logo = await findLogo(site, project);
+    if (!logo) return { say: "No logo.svg, logo.png or icon in the repo.", warn: true };
+    return { files: [{ as: "logo", base64: logo, alt: `${project.name} logo` }], change: { projects: [{ id, revision, logo: "logo" }] }, say: "Got the logo from the repo." };
+  }
+  if (name === "skip" && isDay(fields.week)) return { change: { projects: [{ id, revision, skipped: monday(fields.week) }] }, say: `Skipped. You'll only hear about newer weeks of ${project.name}.`, to: slug };
+  // Its commits are read again if this is undone.
+  if (name === "delete") return { remove: { projects: [id] }, undone: project.public && project.repo ? [{ name: "history", key: id }] : [], say: `Deleted ${project.name}. Its posts are still here, without a project.`, to: "" };
+  return null;
+}
+
+/** Digests that name a project are written again without it, and with it if that is undone. */
+async function withoutIt(id) {
+  const named = (await every((after) => posts({ kinds: ["digest"], after }))).filter((post) => post.names.includes(id) && post.about !== id);
+  const weeks = [...new Set(named.map((post) => post.key.slice(0, 10)))];
+  const later = Array.from({ length: Math.ceil(weeks.length / 8) }, (_, i) => ({ name: "digests", key: `again-${i}`, weeks: weeks.slice(8 * i, 8 * i + 8) }));
+  return { later, undone: later };
+}
+
+/** One added meanwhile isn't in the list; new ones come first. */
+async function order(given) {
+  const ids = (given ?? "").split(",").map(Number);
+  const change = (await everyProject()).map(({ id, revision, place }) => ({ id, revision, place, to: ids.indexOf(id) + 1 })).filter((x) => x.place !== x.to);
+  return { change: { projects: change.map(({ id, revision, to }) => ({ id, revision, place: to })) }, say: "Order saved." };
+}
+
+async function saveFamilies(given) {
+  const before = await everyFamily();
+  const [problems, add, change, remove] = [{}, [], [], []];
+  const taken = before.map((family) => family.slug);
+  for (const [i, { id, name, place, remove: gone }] of given.entries()) {
+    const family = before.find((family) => family.id === Number(id));
+    if (gone) {
+      if (family) remove.push(family.id);
+      continue;
+    }
+    if (!name) problems[`families[${i}].name`] = "Give it a name.";
+    if (size(name) > 64) problems[`families[${i}].name`] = "Use at most 64 characters.";
+    if (place && !/^\d{1,9}$/.test(place)) problems[`families[${i}].place`] = "Enter a whole number.";
+    const at = place ? Number(place) : i + 1;
+    if (!family) {
+      const own = await free(name, taken, "family");
+      taken.push(own);
+      add.push({ name, slug: own, place: at });
+    } else if (family.name !== name || family.place !== at) change.push({ id: family.id, revision: family.revision, name, place: at });
+  }
+  if (Object.keys(problems).length) return { problems };
+  return { add: { families: add }, change: { families: change }, remove: { families: remove }, say: "Families saved.", to: "families" };
+}
+
+const size = (s) => [...s].length;
+const isDay = (day) => /^\d{4}-\d\d-\d\d$/.test(day ?? "") && !Number.isNaN(Date.parse(day)) && plus(day, 0) === day;
+const isWeb = (url) => /^https?:\/\/[^\s/<>"\\]+/i.test(url);
+
+/** An address that nobody has, with a number after it if need be. */
+async function free(wanted, taken, other) {
+  const base = (await slug(wanted)).slice(0, 240).replace(/^-+|-+$/g, "") || other;
+  let name = base;
+  for (let n = 2; taken.includes(name); n++) name = `${base}-${n}`;
+  return name;
+}
+const slugsTaken = (all, id) => [...SCREENS, ...all.filter((project) => project.id !== id).map((project) => project.slug)];
+
+/** What someone typed for a repo: an address, an SSH address, or owner/name, which means GitHub. Its forge is "" for a server that this
+ * can't read from. */
+function parseRepo(typed, forgejo) {
+  let s = typed.trim().replace(/\/$/, "");
+  const ssh = /^git@([^:]+):(.*)$/.exec(s);
+  if (ssh) s = `https://${ssh[1]}/${ssh[2]}`;
+  const parts = s.split("/");
+  if (parts.length === 2 && !parts[0].includes(".")) s = `https://github.com/${s}`;
+  if (!s.includes("://")) s = `https://${s}`;
+  const found = /^(https?):\/\/([^/?#\s]+)([^?#\s]*)/i.exec(s);
+  if (!found || /\s/.test(s) || !found[2].includes(".") || found[2].includes("@")) return null;
+  const [, scheme, at, path] = found;
+  const host = at.toLowerCase().replace(/:\d+$/, "");
+  const own = /^https?:\/\/([^/:]+)/i.exec(forgejo ?? "")?.[1].toLowerCase();
+  const forge = host === "github.com" || host === "www.github.com" ? "github" : host === own ? "forgejo" : "";
+  if (!forge) return { forge, repo: "", repo_url: `${scheme.toLowerCase()}://${at}${path}` };
+  const names = path.split("/").filter(Boolean).slice(0, 2);
+  if (names.length < 2) return null;
+  names[1] = names[1].replace(/\.git$/, "");
+  if (names.some((name) => !/^[\w.-]+$/.test(name) || name.startsWith(".."))) return null;
+  return { forge, repo: names.join("/"), repo_url: `https://${at}/${names.join("/")}` };
+}
+
+/** Who else uses a repo, or "". */
+function takenBy(all, { forge, repo }, id) {
+  const other = repo && all.find((project) => project.id !== id && project.forge === forge && project.repo.toLowerCase() === repo.toLowerCase());
+  return other ? `${other.name} already uses that repository.` : "";
+}
+
+/** What is wrong with a project as it was filled in, except for its repo. */
+function wrongWith(f, all, families, id) {
+  const problems = {};
+  if (!f.name) problems.name = "Give it a name.";
+  for (const key of ["name", "runs_on", "branch"]) if (size(f[key]) > 255) problems[key] = "Use at most 255 characters.";
+  if (f.slug && !/^[\w-]+$/.test(f.slug)) problems.slug = "Use only letters, numbers, underscores and hyphens in the address.";
+  if (f.slug.length > 255) problems.slug = "Use a shorter address.";
+  if (SCREENS.includes(f.slug)) problems.slug = "This address is taken by a screen of the admin.";
+  else if (slugsTaken(all, id).includes(f.slug)) problems.slug = "Another project has this address.";
+  if (f.family && !families.some((family) => String(family.id) === String(f.family))) problems.family = "Choose one from the list.";
+  if (!STATUSES.some((status) => status.value === f.status)) problems.status = "Choose one from the list.";
+  if (f.color && !/^#[0-9a-f]{6}$/i.test(f.color)) problems.color = "Use a hex color like #d56b30.";
+  if (f.started && !isDay(f.started)) problems.started = "Enter a valid date.";
+  if (f.live_url && !isWeb(f.live_url)) problems.live_url = "Enter a valid URL.";
+  if (f.stack.length > 20 || f.stack.some((name) => size(name) > 40)) problems.stack = "It can hold up to 20 names of at most 40 characters each.";
+  return problems;
+}
+
+/** A project's row from what was filled in. */
+const rowOf = (f, address) => ({ name: f.name, slug: address, family: f.family ? Number(f.family) : null, status: f.status, description: f.description, color: f.color, started: f.started || null, runs_on: f.runs_on, live_url: f.live_url, branch: f.branch || "main", stack: f.stack });
+
+/** Related goes both ways, so other projects change too. */
+async function relatedChanges(id, wanted) {
+  const own = id ? await every((after) => rows("related", { where: { project: id }, after })) : [];
+  const back = id ? await every((after) => rows("related", { where: { other: id }, after })) : [];
+  const me = id ?? "new";
+  const add = [];
+  for (const other of wanted) {
+    if (!own.some((pair) => pair.other === other)) add.push({ project: me, other });
+    if (!back.some((pair) => pair.project === other)) add.push({ project: other, other: me });
+  }
+  return { add, remove: [...own.filter((pair) => !wanted.includes(pair.other)), ...back.filter((pair) => !wanted.includes(pair.project))].map((pair) => pair.id) };
+}
+
+async function save(site, before, fields) {
+  const [all, families] = [await everyProject(), await everyFamily()];
+  const id = before?.id ?? null;
+  const f = { ...fields, stack: fields.stack.split(",").map((x) => x.trim()).filter(Boolean) };
+  const problems = wrongWith(f, all, families, id);
+  // A repo that nobody touched stays as it was, whatever this can read from now.
+  const touched = !before || f.repo !== repoOf(before);
+  let repo = { forge: "", repo: "", repo_url: "" };
+  if (touched && f.repo) {
+    repo = parseRepo(f.repo, site.settings.forgejo);
+    if (!repo) problems.repo = NOT_A_REPO;
+    else if (takenBy(all, repo, id)) problems.repo = takenBy(all, repo, id);
+  }
+  if (Object.keys(problems).length) return { problems };
+
+  const address = f.slug || (await free(f.name, slugsTaken(all, id), "project"));
+  const now = { ...rowOf(f, address), ...(touched && { ...repo, repo_id: sameRepo(before, repo) ? before.repo_id : "" }) };
+  if (f.logo) now.logo = "logo";
+  else if (f["logo.remove"]) now.logo = null;
+  const related = await relatedChanges(id, (f.related ?? []).map(Number).filter((other) => all.some((project) => project.id === other)));
+  const collects = touched && before?.public && repo.forge && repo.repo;
+  return {
+    add: { projects: before ? [] : [{ as: "new", ...now }], related: related.add }, change: { projects: before ? [{ id, revision: before.revision, ...now }] : [] }, remove: { related: related.remove },
+    ...(collects && { later: [{ name: "history", key: id }] }), to: address, say: `Saved ${f.name}. It is ${before?.public ? "public" : "private"}.${collects ? ON_ITS_WAY : ""}`,
+  };
+}
+
+const NOT_A_REPO = "That doesn't look like a repo. Paste its address.";
+/** The forge's own id for a repo is learned again from the next push, unless it's the same one. */
+const sameRepo = (before, repo) => before && before.forge === repo.forge && before.repo.toLowerCase() === repo.repo.toLowerCase();
+
+/** The logo in a repo, in base64, or null when no file looks like one. The best name wins, then the best type, then the one nearest the
+ * top. */
+async function findLogo(site, project) {
+  const at = api(site, project);
+  const { data } = await get(`${at}/git/trees/${encodeURIComponent(project.branch)}?recursive=1`);
+  const all = [];
+  for (const { type, path, size, sha } of data?.tree ?? []) {
+    const steps = (path ?? "").toLowerCase().split("/");
+    const [name, kind, ...more] = steps.at(-1).split(".");
+    if (type !== "blob" || more.length || !LOGO_NAMES.includes(name) || !LOGO_TYPES.includes(kind) || (Number.isInteger(size) && (size < 1 || size > MOST_LOGO))) continue;
+    all.push({ sha, rank: [LOGO_NAMES.indexOf(name), LOGO_TYPES.indexOf(kind), steps.length] });
+  }
+  if (!all.length) return null;
+  const [best] = all.sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.rank[2] - b.rank[2]);
+  const blob = (await get(`${at}/git/blobs/${encodeURIComponent(best.sha)}`)).data;
+  return typeof blob?.content === "string" && blob.content.length < MOST_LOGO * 1.5 ? blob.content : null;
+}
+
+/** Starts a private project from its repo: name, description, logo and what it's built with. */
+async function fromRepo(site, typed) {
+  const wrong = (why) => ({ problems: { repo: why } });
+  const all = await everyProject();
+  const typedRepo = parseRepo(typed, site.settings.forgejo);
+  if (!typedRepo) return wrong(NOT_A_REPO);
+  if (!typedRepo.forge) return wrong("This site can only read from GitHub or your Forgejo. Add it by hand instead.");
+  if (takenBy(all, typedRepo)) return wrong(takenBy(all, typedRepo));
+  let about;
+  try {
+    about = (await get(api(site, typedRepo))).data ?? {};
+  } catch (e) {
+    return wrong(e.message);
+  }
+  // The forge says it as it is written there, and after a rename the new name.
+  const repo = parseRepo(`${typedRepo.repo_url.split("/").slice(0, 3).join("/")}/${about.full_name}`, site.settings.forgejo) ?? typedRepo;
+  if (takenBy(all, repo)) return wrong(takenBy(all, repo));
+  const name = text(about.name) || repo.repo.split("/")[1];
+  const [description] = await escape([text(about.description, 1000)]);
+  const home = text(about.homepage, 2000) || text(about.website, 2000);
+  const branch = text(about.default_branch) || "main";
+  const began = (about.created_at ?? "").slice(0, 10);
+  const address = await free(name, slugsTaken(all), "project");
+  let logo = null;
+  try {
+    logo = await findLogo(site, { ...repo, branch });
+  } catch {
+    // Without a logo the rest is still useful.
+  }
+  const f = { name, status: "active", description, color: "", started: isDay(began) ? began : "", runs_on: "", live_url: isWeb(home) ? home : "", branch, stack: [text(about.language, 40)].filter(Boolean) };
+  return {
+    files: logo ? [{ as: "logo", base64: logo, alt: `${name} logo` }] : [], add: { projects: [{ ...rowOf(f, address), ...repo, ...(logo && { logo: "logo" }) }] },
+    say: `Added ${name}. Only you can see it until you make it public.`, to: address,
+  };
+}
+
+// --- Material for the writer -----------------------------------------------------------------
+
+/** Commits to write about: those of the week asked for, of the last 7 days, or else the latest ones. */
+async function material({ site, about, week }) {
+  const worth = async (found, most) => {
+    const subjects = found.map((commit) => commit.subject).filter((subject) => !isNoise(subject)).slice(0, most);
+    const markdown = await escape(subjects);
+    return subjects.map((subject, i) => ({ subject, markdown: `- ${markdown[i]}` }));
+  };
+  const read = (at, more) => rows("commits", { where: { project: about, at }, limit: 200, ...more });
+  if (week) return { label: `Week of ${short(week)}`, lines: await worth(await read({ from: week, to: plus(week, 6) }, { order: "at" }), 200) };
+  const lately = await worth(await read({ from: new Date(Date.parse(site.now) - 7 * 86400000).toISOString(), to: site.now }, { order: "at" }), 200);
+  if (lately.length) return { label: "The last 7 days", lines: lately };
+  return { label: "Latest commits", lines: await worth(await read({ to: site.now }, { order: "-at", limit: 20 }), 10) };
+}
+
+// --- Agents ----------------------------------------------------------------------------------
+//
+// Results name private projects too, and always say that they are private.
+
+const PRIVATE_NOTE = "Private projects must not be named or linked in anything public.";
+/** What the tools call fields that the form has other names for. */
+const TOOL_NAMES = { branch: "default_branch", started: "started_on" };
+const seenBy = (project) => (project.public ? "public" : "private");
+
+async function tool({ site, name, args }) {
+  if (name === "list_projects") {
+    const [all, families] = [await everyProject(), await everyFamily()];
+    const about = all.length ? grouped(await every((after) => posts({ about: all.map((project) => project.id), after })), (post) => post.about) : new Map();
+    const found = all.filter((project) => (!args.visibility || seenBy(project) === args.visibility) && (!args.status || project.status === args.status));
+    const projects = found.map((project) => ({ id: project.id, slug: project.slug, name: project.name, visibility: seenBy(project), status: project.status, family: familyOf(project, families), forge: project.forge, repo_name: project.repo, posts: about.get(project.id)?.length ?? 0 }));
+    return { answer: { message: `${projects.length} project(s). ${PRIVATE_NOTE}`, projects } };
+  }
+  const [project] = await rows("projects", { where: { slug: args.slug.trim() } });
+  if (name === "upsert_project") return upsert(site, args, project ?? null);
+  if (!project) return { refuse: `No project with slug ${JSON.stringify(args.slug)}. Use list_projects to find it.` };
+  return { answer: { message: `${project.name} is ${seenBy(project)}.`, project: await factsFor(site, project) } };
+}
+
+const familyOf = (project, families) => families.find((family) => family.id === project.family)?.slug ?? "";
+
+/** Everything about a project, as the tools say it. */
+async function factsFor(site, project) {
+  const others = (await every((after) => rows("related", { where: { project: project.id }, after }))).map((pair) => pair.other);
+  const { id, slug, name, description, color, runs_on, live_url, repo_url, branch, repo, status, featured, place, started, stack, forge, logo } = project;
+  return {
+    id, slug, name, description, color, runs_on, live_url, repo_url, default_branch: branch, repo_name: repo, family: familyOf(project, await everyFamily()), status, visibility: seenBy(project), featured,
+    sort_order: place, started_on: started, stack, forge, logo: logo ? { id: logo.id, url: site.url + logo.url } : null,
+    related: (await everyProject()).filter((other) => others.includes(other.id)).map((other) => ({ slug: other.slug, name: other.name, visibility: seenBy(other) })),
+  };
+}
+
+async function upsert(site, args, before) {
+  const [all, families] = [await everyProject(), await everyFamily()];
+  const has = (key) => key in args;
+  const words = (key) => (args[key] ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!before && !words("name")) return { refuse: "name is required when creating a project." };
+  const old = before ?? { status: "active", branch: "main", name: "", description: "", color: "", runs_on: "", live_url: "", started: "", family: null, stack: [], forge: "", repo: "", repo_url: "" };
+  const f = { slug: args.slug.trim(), family: old.family, stack: has("stack") ? args.stack.map((x) => x.replaceAll(",", " ").trim()).filter(Boolean) : old.stack };
+  for (const key of ["name", "status", "description", "color", "runs_on", "live_url", "branch", "started"]) f[key] = has(TOOL_NAMES[key] ?? key) ? words(TOOL_NAMES[key] ?? key) : (old[key] ?? "");
+  if (has("family")) f.family = args.family ? (families.find((family) => family.slug === args.family)?.id ?? -1) : null;
+  const problems = wrongWith(f, all, families, before?.id);
+  if (problems.family) problems.family = `There is no such family. Use ${families.map((family) => family.slug).join(", ") || "none"}.`;
+
+  const repo = { forge: has("forge") ? args.forge : old.forge, repo: has("repo_name") ? words("repo_name") : old.repo, repo_url: has("repo_url") ? words("repo_url") : old.repo_url };
+  if (!repo.forge !== !repo.repo) problems[""] = "Set both the forge and the repository, or neither.";
+  if (repo.repo && !/^[^/\s]+\/[^/\s]+$/.test(repo.repo)) problems.repo_name = "It must be owner/name.";
+  if (repo.repo_url && !isWeb(repo.repo_url)) problems.repo_url = "Enter a valid URL.";
+  if (takenBy(all, repo, before?.id)) problems[""] = takenBy(all, repo, before?.id);
+  const others = [];
+  for (const slug of args.related ?? []) {
+    const other = all.find((project) => project.slug === slug);
+    if (!other) return { refuse: `No project with slug ${JSON.stringify(slug)}. Use list_projects to find it.` };
+    if (other.id !== before?.id && !others.includes(other.id)) others.push(other.id);
+  }
+  const wrong = Object.entries(problems).map(([key, why]) => (key ? `${TOOL_NAMES[key] ?? key}: ${why}` : why));
+  if (wrong.length) return { refuse: wrong.join(" ") };
+
+  const open = has("is_public") ? args.is_public : (before?.public ?? false);
+  const now = { ...rowOf(f, f.slug), ...repo, repo_id: sameRepo(before, repo) ? before.repo_id : "", public: open };
+  if (has("featured")) now.featured = args.featured;
+  if (has("sort_order")) now.place = args.sort_order;
+  if (has("logo")) now.logo = args.logo || null;
+  const related = has("related") ? await relatedChanges(before?.id ?? null, others) : { add: [], remove: [] };
+  const opens = open && !before?.public;
+  // A repo that is new here, or that may be shown from now on, has its history read.
+  const collects = open && repo.repo && (opens || !sameRepo(before, repo));
+  const answer = {
+    add: { projects: before ? [] : [{ as: "new", ...now }], related: related.add }, change: { projects: before ? [{ id: before.id, revision: before.revision, ...now }] : [] }, remove: { related: related.remove },
+    ...(before?.public && !open && (await withoutIt(before.id))), ...(collects && { later: [{ name: "history", key: before?.id ?? { $added: "projects" } }] }),
+    then: { id: before?.id ?? null, said: `${before ? "Updated" : "Created"} ${f.name}. It is ${open ? "public" : "private"}.${collects ? ON_ITS_WAY : ""}` },
+  };
+  if (!opens) return answer;
+  const was = before ? await factsFor(site, before) : {};
+  const changes = Object.fromEntries(Object.keys(args).filter((key) => key !== "slug").map((key) => [key, { from: key === "is_public" ? false : (was[key] ?? null), to: args[key] }]));
+  return {
+    ...answer, confirm: true, plan: { action: before ? "update" : "create", slug: f.slug, changes },
+    say: `This would make ${f.name} PUBLIC: anyone could see its name, description, links, and commit messages, and that its posts belong to it.`,
+  };
+}
+
+/** What to tell once it is saved. */
+async function done({ site, then, added }) {
+  return { message: then.said, project: await factsFor(site, await row("projects", then.id ?? added.projects[0])) };
+}

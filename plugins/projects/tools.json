@@ -1,0 +1,180 @@
+[
+ {
+  "name": "list_projects",
+  "title": "List projects",
+  "description": "Every project: slug, name, visibility, status, family, repository, and number of posts. Includes private ones. Private projects must not be named or linked in anything public.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "visibility": {
+     "type": "string",
+     "enum": [
+      "public",
+      "private"
+     ]
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "active",
+      "maintained",
+      "paused",
+      "retired"
+     ]
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "List projects",
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "scopes": [
+   "read",
+   "site"
+  ]
+ },
+ {
+  "name": "get_project",
+  "title": "Get a project",
+  "description": "Everything stored about one project, by slug. May be private. Private projects must not be named or linked in anything public.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "required": [
+    "slug"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Get a project",
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "scopes": [
+   "read",
+   "site"
+  ]
+ },
+ {
+  "name": "upsert_project",
+  "title": "Create or update a project",
+  "description": "Create or update a project by slug. New projects are private. Fields you leave out stay as they are; name is required when creating. The slug identifies the project and does not change. Making a project public takes two calls: the first returns a plan and a confirm_token and saves nothing; show the user, then call again with the same arguments plus confirm_token. Anything else applies on the first call.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "slug": {
+     "type": "string",
+     "minLength": 1
+    },
+    "name": {
+     "type": "string"
+    },
+    "description": {
+     "type": "string",
+     "description": "Markdown."
+    },
+    "color": {
+     "type": "string",
+     "description": "Hex, like #d56b30, or empty."
+    },
+    "runs_on": {
+     "type": "string"
+    },
+    "live_url": {
+     "type": "string"
+    },
+    "repo_url": {
+     "type": "string"
+    },
+    "default_branch": {
+     "type": "string"
+    },
+    "repo_name": {
+     "type": "string",
+     "description": "owner/name on the forge. Set together with forge."
+    },
+    "family": {
+     "type": "string",
+     "description": "The short name of a family of projects that is there, or empty."
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "active",
+      "maintained",
+      "paused",
+      "retired"
+     ]
+    },
+    "is_public": {
+     "type": "boolean"
+    },
+    "featured": {
+     "type": "boolean"
+    },
+    "sort_order": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "started_on": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "YYYY-MM-DD."
+    },
+    "stack": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "forge": {
+     "type": "string",
+     "enum": [
+      "",
+      "github",
+      "forgejo"
+     ]
+    },
+    "related": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Slugs. Replaces the list."
+    },
+    "logo": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "description": "Id of an image from upload_media, or null for none."
+    },
+    "confirm_token": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "slug"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Create or update a project",
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "openWorldHint": false
+  },
+  "scopes": [
+   "site"
+  ]
+ }
+]

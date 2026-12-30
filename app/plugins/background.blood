@@ -384,6 +384,24 @@ priv fn heard_in(req: cf.Request, names: Vec<str>) -> str {
     ""
 }
 
+/// `{ $added: "projects" }` as the id of the first row that was added there.
+priv fn with_added(jobs: std.json.Value, added: std.json.Value) -> std.json.Value {
+    let std.json.Value.List { items } = jobs else { return jobs.clone() }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let o = Obj.new()
+        if items.get(i) is .Object { keys, values } {
+            for j in 0..keys.len() {
+                let v = values.get(j)
+                let ids = list_in(added, text_in(v, "$$added"))
+                o.raw(keys.get(j), if ids.len() > 0 { "${ids[0]}" } else { "$v" })
+            }
+        }
+        out.push(o.done())
+    }
+    std.json.Value.parse(array(out)) catch { _ => std.json.Value.Null }
+}
+
 /// Does what a plugin said to someone's action or an agent's call: keeps files, changes rows, and puts work in line. `files` are those that
 /// came with it. What it names in `undone` is work for when this is taken back.
 pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) -> Wrote needs { Db, Files } fails { cf.BindingError } {
@@ -405,7 +423,8 @@ pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) ->
     let wrote = its.write(what)?
     if wrote is .Done { .. } {
         if member(v, "later") is .Some(jobs) {
-            let all = jobs_of(p.name, jobs)
+            let rows = if wrote is .Done { added, .. } { std.json.Value.parse(added) catch { _ => std.json.Value.Null } } else { std.json.Value.Null }
+            let all = jobs_of(p.name, with_added(jobs, rows))
             if all.len() > 0 { Db.batch(all)? }
         }
     }
