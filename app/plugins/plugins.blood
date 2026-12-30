@@ -40,6 +40,13 @@ pub fn turn_plugin(name: str, on: bool) needs { Db } fails { cf.BindingError } {
     show_plugins(name)?
 }
 
+/// Has every plugin that is on show what it should.
+pub fn settle_plugins() needs { Db, cf.Vars } fails { cf.BindingError } {
+    ready_plugins()?
+    note_settings()?
+    show_plugins("")?
+}
+
 /// Makes the tables of plugins that are on, and new here or of another version than last time. The first time that Ichor sees
 /// one, it decides whether it is on.
 priv fn ready_plugins() needs { Db } fails { cf.BindingError } {

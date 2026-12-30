@@ -39,6 +39,7 @@ priv const SITE: str = """
         FROM menu_items WHERE menu_id = s.footer_menu_id) AS footer_items,
       (SELECT key FROM files WHERE id = s.favicon_id) AS favicon_key,
       (SELECT json_group_array(name) FROM plugins WHERE $IS_ON) AS plugins, (SELECT settings FROM plugins WHERE name = 'projects') AS mirrored,
+      iif(EXISTS (SELECT 1 FROM plugins p WHERE p.is_on IS NULL AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'plugin-' || p.name AND last_error <> '')), '1', '') AS is_unsettled,
       u.username, trim(u.first_name || ' ' || u.last_name) AS full_name,
       t.slug, v.id AS revision_id, v.metadata, v.bundle
     FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN themes t ON t.slug = s.active_theme
