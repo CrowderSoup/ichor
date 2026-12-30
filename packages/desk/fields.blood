@@ -45,6 +45,13 @@ pub struct Field {
     /// For a picture: what there is now, and an action that finds one.
     pub face: Option<Face> = .None
     pub finds: Option<Does> = .None
+    /// The id of the form that it belongs to, when it is outside of it.
+    pub form: str = ""
+    pub class: str = ""
+    /// The id of a list on the page with what it offers, which several fields can share.
+    pub list: str = ""
+    /// For a whole number: the least it can be.
+    pub least: str = ""
 }
 
 /// Its element's id, which its label names.
@@ -54,16 +61,18 @@ priv fn Field.common(f: Field, mut v: web.View<web.Empty>) {
     if f.most > 0 { v.attr("maxlength", "${f.most}") }
     if f.is_needed { mark(mut v, "required") }
     attr_if(mut v, "placeholder", f.placeholder)
+    attr_if(mut v, "form", f.form)
     v.attr("id", f.id())
 }
 
 priv fn Field.input(f: Field, mut v: web.View<web.Empty>, kind: str) {
-    v.el("input") { v =>
+    v.el("input", class: f.class) { v =>
         v.attr("type", kind)
         v.attr("name", f.name)
         attr_if(mut v, "value", f.value)
         attr_if(mut v, "accept", f.takes)
-        if kind == "number" { v.attr("step", "any") }
+        attr_if(mut v, "list", f.list)
+        if f.least.len() > 0 { v.attr("min", f.least) } else if kind == "number" { v.attr("step", "any") }
         if f.suggestions.len() > 0 { v.attr("list", "list_${f.name}") }
         f.common(mut v)
     }
@@ -75,7 +84,7 @@ priv fn Field.input(f: Field, mut v: web.View<web.Empty>, kind: str) {
 /// What someone types in or picks from, without its label.
 pub fn Field.widget(f: Field, mut v: web.View<web.Empty>) {
     match f.look {
-        .Long => v.el("textarea") { v =>
+        .Long => v.el("textarea", class: f.class) { v =>
             v.attr("name", f.name)
             v.attr("cols", "40")
             v.attr("rows", "${f.lines}")
@@ -85,6 +94,7 @@ pub fn Field.widget(f: Field, mut v: web.View<web.Empty>) {
         },
         .Select => v.el("select") { v =>
             v.attr("name", f.name)
+            attr_if(mut v, "form", f.form)
             v.attr("id", f.id())
             for x in f.choices { option(mut v, x.value, x.label, x.value == f.value) }
         },

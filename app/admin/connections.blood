@@ -160,7 +160,7 @@ priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fa
     set_list(mut c, "problems", move problems)
     let crashed = broken_pages(mut c)?
     set_list(mut c, "broken_pages", move crashed)
-    hidden_repos(mut c)?
+    hidden_repos(mut c)
     c.r.set("failed_requests", dtl.Value.Int(count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?))
     let changes = agent_changes(mut c, 6)?
     set_list(mut c, "changes", move changes)

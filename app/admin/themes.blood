@@ -53,88 +53,45 @@ priv fn zipped(name: str, slug: str, files: Vec<Packed>) -> cf.Response {
 /// A link that shows the site with a revision, for a week. 0 is the built-in theme.
 priv fn preview_of(c: Ctx, revision: i64) -> str { "/?theme_preview=${seal(c.secret, "theme:$revision", c.r.now.seconds() + 7 * 86400)}" }
 
-priv fn revision_value(mut c: Ctx, r: Revision) -> dtl.Value {
-    let d = c.r.heap.dict()
-    c.r.heap.set(d, "pk", dtl.Value.Int(r.id))
-    c.r.heap.set(d, "number", dtl.Value.Int(r.number))
-    set_text(mut c.r.heap, d, "note", r.note.clone())
-    for x in [("created_at", r.created_at.clone()), ("published_at", r.published_at.clone())] {
-        if dtl.DateTime.parse(x.1) is .Some(at) { c.r.heap.set(d, x.0, dtl.Value.Date(c.r.heap.local(at))) }
-        c.set_ago(d, x.0)
-    }
-    d
+priv fn version_of(c: Ctx, r: Revision) -> desk.ThemeVersion {
+    desk.ThemeVersion { id: r.id, number: r.number, note: r.note.clone(), ago: c.since(if r.published_at.len() > 0 { r.published_at } else { r.created_at }), preview: preview_of(c, r.id) }
 }
 
-priv fn theme_row(mut c: Ctx, theme: Stored, active: str) -> dtl.Value needs { Db } fails { cf.BindingError } {
-    let row = c.r.heap.dict()
-    let about = c.r.heap.dict()
-    set_text(mut c.r.heap, about, "slug", theme.slug.clone())
-    set_text(mut c.r.heap, about, "label", label_of(theme.slug, theme.latest().metadata))
-    c.r.heap.set(row, "theme", about)
-    c.r.heap.set(row, "active", dtl.Value.Bool(theme.slug == active))
-    if theme.published is .Some(p) {
-        let d = revision_value(mut c, p)
-        c.r.heap.set(row, "published", d)
-        set_text(mut c.r.heap, row, "published_preview", preview_of(c, p.id))
+priv fn theme_of(c: Ctx, theme: Stored, active: str) -> desk.Theme needs { Db } fails { cf.BindingError } {
+    let out = desk.Theme { slug: theme.slug.clone(), label: label_of(theme.slug, theme.latest().metadata), active: active.clone() }
+    if theme.published is .Some(r) { out.published = .Some(version_of(c, r)) }
+    if theme.draft is .Some(r) {
+        out.draft = .Some(version_of(c, r))
+        let found = diff(theme.published, r)
+        for x in [("added", found.added), ("changed", found.changed), ("deleted", found.deleted)] { if x.1.len() > 0 { out.changes.push((x.0.clone(), x.1.clone())) } }
     }
-    if theme.draft is .Some(p) {
-        let d = revision_value(mut c, p)
-        c.r.heap.set(row, "draft", d)
-        set_text(mut c.r.heap, row, "draft_preview", preview_of(c, p.id))
-        let found = diff(theme.published, p)
-        let changes: Vec<str> = []
-        for x in [("added", found.added.clone()), ("changed", found.changed.clone()), ("deleted", found.deleted.clone())] { if x.1.len() > 0 { changes.push("[${quoted(x.0)},${text_array(x.1)}]") } }
-        let list = from_json(mut c.r.heap, array(changes))
-        c.r.heap.set(row, "changes", list)
-    }
-    let revisions: Vec<dtl.Value> = []
-    for r in published_revisions(theme.id, 0)? {
-        let item = c.r.heap.dict()
-        let d = revision_value(mut c, r)
-        c.r.heap.set(item, "revision", d)
-        set_text(mut c.r.heap, item, "preview", preview_of(c, r.id))
-        revisions.push(item)
-    }
-    let list = c.r.heap.list(move revisions)
-    c.r.heap.set(row, "revisions", list)
-    row
+    for r in published_revisions(theme.id, 0)? { out.versions.push(version_of(c, r)) }
+    out
 }
 
-/// `theme`: the one on the site, for the Site page. None is the built-in one.
-pub fn live_theme(mut c: Ctx) needs { Db } fails { cf.BindingError } {
-    c.set_none(["live_theme"])
+/// The one on the site, for the Site page. None is the built-in one.
+pub fn live_theme(c: Ctx) -> Option<desk.Theme> needs { Db } fails { cf.BindingError } {
     let active = active_slug()?
-    for t in stored_themes(active)? {
-        let row = theme_row(mut c, t, active)?
-        c.r.set("live_theme", row)
-    }
+    for t in stored_themes(active)? { return .Some(theme_of(c, t, active)?) }
+    .None
 }
 
 priv fn theme_list(req: cf.Request, problem: str) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let active = active_slug()?
-    let first: Vec<dtl.Value> = []
-    let rest: Vec<dtl.Value> = []
+    let themes: Vec<desk.Theme> = []
+    let rest: Vec<desk.Theme> = []
     let shown = active == BUILTIN
     for t in stored_themes("")? {
         if t.slug == active && t.published.is_some() { shown = true }
-        let row = theme_row(mut c, t, active)?
-        if t.slug == active { first.push(row) } else { rest.push(row) }
+        let x = theme_of(c, t, active)?
+        if t.slug == active { themes.push(x) } else { rest.push(x) }
     }
-    for r in rest { first.push(r) }
-    set_list(mut c, "themes", move first)
-    let builtin = c.r.heap.dict()
-    set_text(mut c.r.heap, builtin, "slug", BUILTIN.clone())
-    set_text(mut c.r.heap, builtin, "label", label_of(BUILTIN, builtin_theme().metadata))
-    c.r.set("builtin", builtin)
-    c.r.set("builtin_active", dtl.Value.Bool(active == BUILTIN))
-    c.set_text("builtin_preview", preview_of(c, 0))
-    c.set_text("missing_theme", if shown { "" } else { active.clone() })
-    c.set_text("active_slug", active)
-    let form = c.r.heap.dict()
-    form_field(mut c, form, "archive", "Archive", "<input type=\"file\" name=\"archive\" accept=\".zip\" required id=\"id_archive\">", if problem.len() > 0 { [("archive", problem.clone())] } else { [] })
-    c.r.set("upload_form", form)
-    show(req, mut c, "site_admin/site/themes.html", THEMES)?
+    for x in rest { themes.push(x.clone()) }
+    admin_page(req, desk.themes_page(frame(req, c, "Themes", THEMES)?, desk.Themes {
+        lost: if shown { "" } else { active.clone() }, themes, builtin: desk.Theme { slug: BUILTIN, label: label_of(BUILTIN, builtin_theme().metadata), active }, builtin_preview: preview_of(c, 0)
+        archive: desk.Field { name: "archive", ask: "Zip file", look: .File, takes: ".zip", is_needed: true, errors: if problem.len() > 0 { [problem.clone()] } else { [] } }
+    }))
 }
 
 /// A problem of the theme store in words for a person.

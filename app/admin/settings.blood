@@ -77,7 +77,7 @@ pub fn site_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
         for k in KINDS { f.values.push(("placement_${k.0}", placement(c, k.0))) }
         card_rows(mut f, "urls", card)?
         card_rows(mut f, "emails", card)?
-        return show_site(req, mut c, f, card)?
+        return show_site(req, c, f, card)?
     }
 
     let sent = read_form(req)
@@ -85,7 +85,7 @@ pub fn site_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
     for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "robots_txt" { dtl.normalize_newlines(x.1) } else if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
     check_site(mut f)?
     let photos = sent_photos(sent, mut f)
-    if f.problems.len() > 0 { return show_site(req, mut c, f, card)? }
+    if f.problems.len() > 0 { return show_site(req, c, f, card)? }
 
     let stored = from_json(mut c.r.heap, c.setting("feed_placement"))
     let places = Obj.new()
@@ -194,12 +194,6 @@ priv fn save_card(f: Filled, given: i64, home: str, photos: Vec<(Vec<u8>, str)>)
     let _ = Db.run("UPDATE hcard_photos SET sort_order = n.place FROM (SELECT id, row_number() OVER (ORDER BY id = ?2 DESC, sort_order, id) - 1 AS place FROM hcard_photos WHERE hcard_id = ?1) n WHERE hcard_photos.id = n.id", [int(card), int(std.num.parse_i64(f.of("photo_main")) ?? 0)])?
 }
 
-/// The page has forms of its own between these fields, so each names the one it is in.
-priv fn of_form(widget: str) -> str {
-    for tag in ["<input ", "<select ", "<textarea "] { if widget.starts_with(tag) { return "${tag}form=\"$FORM_ID\" ${dtl.sub(widget, tag.len(), widget.len())}" } }
-    widget.clone()
-}
-
 priv fn choices_of(sql: str, none: str) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
     let out: Vec<(str, str)> = [("", none.clone())]
     for row in Db.query(sql, [])? { out.push(("${row.int("id")}", row.text("name"))) }
@@ -212,144 +206,103 @@ priv fn list_of(rows: [(str, str)]) -> Vec<(str, str)> {
     out
 }
 
-/// A field with a hint below it.
-priv fn hinted(mut c: Ctx, form: dtl.Value, f: Filled, name: str, label: str, hint: str, widget: str) {
-    show_field(mut c, form, f, name, label, of_form(widget))
-    if c.r.heap.get(form, name) is .Some(d) { set_text(mut c.r.heap, d, "help_text", hint.clone()) }
+/// A field of the settings or the card, with its label and hint. The page has forms of its own between these fields, so each names its form.
+priv fn site_field(f: Filled, name: str, move look: desk.Look) -> desk.Field {
+    let d = f.field(name, "", look)
+    d.form = FORM_ID
+    for x in BASICS { if x.0 == name {
+        d.ask = x.1.clone()
+        d.hint = x.2.clone()
+    } }
+    for x in CARD { if x.0 == name {
+        d.ask = x.1.clone()
+        d.hint = x.2.clone()
+    } }
+    d
 }
 
-priv fn show_site(req: cf.Request, mut c: Ctx, f: Filled, card: i64) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
-    let site = c.r.heap.dict()
-    for x in BASICS {
-        let v = f.of(x.0)
-        let widget: str = match x.0 {
-            "activity_units" => select(x.0, v, list_of(UNITS)),
-            "home_feed_mode" => select(x.0, v, list_of(FEED_MODES)),
-            "favicon" => select(x.0, v, choices_of("SELECT id, key AS name FROM files WHERE kind = 'image' ORDER BY created_at DESC, id DESC", "None")?),
-            "site_author" => select(x.0, v, choices_of("SELECT id, username AS name FROM users ORDER BY username", "Nobody")?),
-            "home_page" => select(x.0, v, choices_of("SELECT id, title AS name FROM pages ORDER BY title", "None, just your posts")?),
-            "home_feed_redirect" => checkbox(x.0, v.len() > 0, ""),
-            "comments_enabled" | "show_social_replies" => checkbox(x.0, v.len() > 0, " class=\"wb-switch\" role=\"switch\""),
-            "analytics_retention_days" => input("number", x.0, v, " min=\"0\""),
-            "robots_txt" => text_area(x.0, v, " rows=\"6\" class=\"wb-code\""),
-            "site_url" => input("url", x.0, v, " placeholder=\"https://\""),
-            _ => input("text", x.0, v, ""),
-        }
-        hinted(mut c, site, f, x.0, x.1, x.2, widget)
-    }
-    let kinds: Vec<dtl.Value> = []
-    for k in KINDS {
-        let name: str = "placement_${k.0}"
-        let options: Vec<dtl.Value> = []
-        for s in SHOWN {
-            let o = c.r.heap.dict()
-            set_text(mut c.r.heap, o, "choice_label", placement_label(s))
-            let tag = c.r.heap.safe("<input type=\"radio\" name=\"$name\" value=\"$s\" form=\"$FORM_ID\"${if f.of(name) == s { " checked" } else { "" }}>")
-            c.r.heap.set(o, "tag", tag)
-            options.push(o)
-        }
-        let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "label", k.1.clone())
-        let list = c.r.heap.list(move options)
-        c.r.heap.set(d, "__iter__", list)
-        kinds.push(d)
-    }
-    let placements = c.r.heap.list(move kinds)
-    c.r.heap.set(site, "placement_fields", placements)
+priv fn site_choice(f: Filled, name: str, all: Vec<(str, str)>) -> desk.Field {
+    let d = site_field(f, name, .Select)
+    d.choices = choices(all)
+    d
+}
 
-    let you = c.r.heap.dict()
-    let fields: Vec<dtl.Value> = []
-    let wrong = false
-    for x in CARD {
-        let v = f.of(x.0)
-        let widget: str = match x.0 {
-            "note" => text_area(x.0, v, " rows=\"3\""),
-            "bday" | "anniversary" => input("date", x.0, v, ""),
-            "uid" => input("url", x.0, v, " placeholder=\"https://\""),
-            _ => input("text", x.0, v, " maxlength=\"255\""),
+priv fn card_field(f: Filled, name: str) -> desk.Field {
+    let d = site_field(f, name, match name { "note" => .Long, "bday" | "anniversary" => .Day, "uid" => .Url, _ => .Text })
+    match name {
+        "note" => {
+            d.lines = 3
+            d.is_wide = true
         }
-        hinted(mut c, you, f, x.0, x.1, x.2, widget)
-        if c.r.heap.get(you, x.0) is .Some(d) { fields.push(d) }
-        for p in f.problems { if p.0 == x.0 { wrong = true } }
+        "bday" | "anniversary" => {}
+        "uid" => { d.placeholder = "https://" }
+        _ => { d.most = 255 }
     }
-    let list = c.r.heap.list(move fields)
-    c.r.heap.set(you, "__iter__", list)
-    c.r.heap.set(you, "errors", dtl.Value.Bool(wrong))
-    // Photos that aren't pictures.
-    let general: str = ""
-    for p in f.problems { if p.0 == "__all__" { general.push("<li>${dtl.escape(p.1)}</li>") } }
-    let shown = c.r.heap.safe(if general.len() > 0 { "<ul class=\"errorlist nonfield\">$general</ul>" } else { "" })
-    c.r.heap.set(you, "non_field_errors", shown)
+    d
+}
 
+/// The rows of links or addresses, as they were filled in.
+priv fn card_links(f: Filled, prefix: str) -> Vec<desk.CardLink> {
+    let out: Vec<desk.CardLink> = []
+    for i in 0..row_count(f, prefix) {
+        let start: str = "$prefix-$i"
+        let x = desk.CardLink { id: f.of("$start-id"), value: f.of("$start-value"), is_removed: f.of("$start-DELETE").len() > 0, errors: f.errors("$start-value"), start: start.clone() }
+        if prefix == "urls" {
+            let kinds = list_of(LINK_KINDS)
+            let kind = f.of("$start-kind")
+            let known = kind.len() == 0
+            for k in LINK_KINDS { if k.0 == kind { known = true } }
+            if !known { kinds.push((kind.clone(), kind.clone())) }
+            x.kind = .Some(desk.Field { name: "$start-kind", look: .Select, value: if kind.len() > 0 { kind } else { "other" }, choices: choices(kinds), form: FORM_ID })
+        }
+        out.push(x)
+    }
+    out
+}
+
+priv fn show_site(req: cf.Request, c: Ctx, f: Filled, card: i64) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
+    let address = site_field(f, "site_url", .Url)
+    address.placeholder = "https://"
+    let days = site_field(f, "analytics_retention_days", .Number)
+    days.least = "0"
+    let robots = site_field(f, "robots_txt", .Long)
+    robots.lines = 6
+    robots.class = "wb-code"
+    let rest: Vec<desk.Field> = []
+    for x in CARD { if x.0 != "name" && x.0 != "locality" && x.0 != "note" { rest.push(card_field(f, x.0)) } }
+    let counts: Vec<(str, str)> = []
     for prefix in ["urls", "emails"] {
-        let rows: Vec<dtl.Value> = []
-        let bad: i64 = 0
-        for i in 0..row_count(f, prefix) {
-            let row = c.r.heap.dict()
-            let start: str = "$prefix-$i"
-            let id = f.of("$start-id")
-            hinted(mut c, row, f, "$start-value", "", "", if prefix == "urls" { input("text", "$start-value", f.of("$start-value"), " placeholder=\"https:// or you@example.com\" aria-label=\"Link\"") } else { input("email", "$start-value", f.of("$start-value"), " placeholder=\"you@example.com\" aria-label=\"Email\"") })
-            if c.r.heap.get(row, "$start-value") is .Some(v) { c.r.heap.set(row, "value", v) }
-            for p in f.problems { if p.0 == "$start-value" { bad += 1 } }
-            let hidden = c.r.heap.safe(of_form(input("hidden", "$start-id", id, "")))
-            c.r.heap.set(row, "id", hidden)
-            if prefix == "urls" {
-                let choices = list_of(LINK_KINDS)
-                let kind = f.of("$start-kind")
-                let known = kind.len() == 0
-                for k in LINK_KINDS { if k.0 == kind { known = true } }
-                if !known { choices.push((kind.clone(), kind.clone())) }
-                let widget = c.r.heap.safe(of_form(select("$start-kind", if kind.len() > 0 { kind } else { "other" }, choices)))
-                c.r.heap.set(row, "kind", widget)
-            }
-            if id.len() > 0 {
-                let instance = c.r.heap.dict()
-                set_text(mut c.r.heap, instance, "pk", id)
-                c.r.heap.set(row, "instance", instance)
-            }
-            let remove = c.r.heap.safe(of_form(checkbox("$start-DELETE", f.of("$start-DELETE").len() > 0, "")))
-            c.r.heap.set(row, "DELETE", remove)
-            rows.push(row)
-        }
-        let set = c.r.heap.dict()
-        let list = c.r.heap.list(move rows)
-        c.r.heap.set(set, "__iter__", list)
-        c.r.heap.set(set, "total_error_count", dtl.Value.Int(bad))
-        let count = c.r.heap.safe("${input("hidden", "$prefix-TOTAL_FORMS", "${row_count(f, prefix)}", "")}${input("hidden", "$prefix-INITIAL_FORMS", f.of("$prefix-INITIAL_FORMS"), "")}")
-        c.r.heap.set(set, "management_form", count)
-        c.r.set(prefix, set)
+        counts.push(("$prefix-TOTAL_FORMS", "${row_count(f, prefix)}"))
+        counts.push(("$prefix-INITIAL_FORMS", f.of("$prefix-INITIAL_FORMS")))
     }
-    c.r.set("site", site)
-    c.r.set("you", you)
-    c.r.set("has_errors", dtl.Value.Bool(f.problems.len() > 0))
-    c.set_text("FORM_ID", FORM_ID.clone())
-    let photos: Vec<dtl.Value> = []
-    for row in Db.query("SELECT p.id AS pk, COALESCE('/media/' || f.key, p.value) AS url FROM hcard_photos p LEFT JOIN files f ON f.id = p.file_id WHERE p.hcard_id = ? ORDER BY p.sort_order, p.id", [int(card)])? { photos.push(from_row(mut c.r.heap, row)) }
-    set_list(mut c, "photos", move photos)
-
-    let menus: Vec<dtl.Value> = []
+    let placements: Vec<desk.Placed> = []
+    for k in KINDS { placements.push(desk.Placed { name: "placement_${k.0}", label: k.1.clone(), value: f.of("placement_${k.0}") }) }
+    let shown: Vec<desk.Choice> = []
+    for s in SHOWN { shown.push(desk.Choice { value: s.clone(), label: placement_label(s) }) }
+    let photos: Vec<desk.Portrait> = []
+    for row in Db.query("SELECT p.id, COALESCE('/media/' || f.key, p.value) AS url FROM hcard_photos p LEFT JOIN files f ON f.id = p.file_id WHERE p.hcard_id = ? ORDER BY p.sort_order, p.id", [int(card)])? { photos.push(desk.Portrait { id: row.int("id"), url: row.text("url") }) }
+    let menus: Vec<desk.MenuPlace> = []
     for place in PLACES_OF_MENUS {
-        let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "key", place.0.clone())
-        set_text(mut c.r.heap, d, "label", place.1.clone())
-        let items: Vec<dtl.Value> = []
-        for row in Db.query("SELECT m.id AS pk, m.title FROM site s JOIN menus m ON m.id = s.${place.0}_id", [])? {
-            let menu = from_row(mut c.r.heap, row)
-            c.r.heap.set(d, "menu", menu)
-            for item in Db.query("SELECT id AS pk, text, url, weight FROM menu_items WHERE menu_id = ? ORDER BY weight, id", [int(row.int("pk"))])? { items.push(from_row(mut c.r.heap, item)) }
-        }
-        let list = c.r.heap.list(move items)
-        c.r.heap.set(d, "items", list)
-        menus.push(d)
+        let p = desk.MenuPlace { key: place.0.clone(), label: place.1.clone() }
+        for row in Db.query("SELECT m.id FROM site s JOIN menus m ON m.id = s.${place.0}_id", [])? { p.id = row.int("id") }
+        for x in Db.query("SELECT id, text, url FROM menu_items WHERE menu_id = ? ORDER BY weight, id", [int(p.id)])? { p.links.push(desk.MenuLink { id: x.int("id"), text: x.text("text"), url: x.text("url") }) }
+        menus.push(p)
     }
-    set_list(mut c, "menus", move menus)
-    let others: Vec<dtl.Value> = []
-    for row in Db.query("SELECT m.id AS pk, m.title FROM menus m, site s WHERE m.id <> COALESCE(s.main_menu_id, 0) AND m.id <> COALESCE(s.footer_menu_id, 0) ORDER BY m.id", [])? { others.push(from_row(mut c.r.heap, row)) }
-    set_list(mut c, "other_menus", move others)
-    destinations(mut c)?
-    live_theme(mut c)?
-    missing_pages(mut c, 5)?
-    show(req, mut c, "site_admin/site/index.html", "/admin/site/")?
+    let other_menus: Vec<(i64, str)> = []
+    for row in Db.query("SELECT m.id, m.title FROM menus m, site s WHERE m.id <> COALESCE(s.main_menu_id, 0) AND m.id <> COALESCE(s.footer_menu_id, 0) ORDER BY m.id", [])? { other_menus.push((row.int("id"), row.text("title"))) }
+    admin_page(req, desk.site_page(frame(req, c, "Site", SITE_PAGE)?, desk.Site {
+        form: FORM_ID, has_errors: f.problems.len() > 0, photo_errors: f.errors("__all__"), you: [card_field(f, "name"), card_field(f, "locality"), card_field(f, "note")], card: rest, photos
+        urls: card_links(f, "urls"), emails: card_links(f, "emails"), counts
+        basics: [
+            site_field(f, "title", .Text), site_field(f, "tagline", .Text), address, site_choice(f, "activity_units", list_of(UNITS))
+            site_choice(f, "favicon", choices_of("SELECT id, key AS name FROM files WHERE kind = 'image' ORDER BY created_at DESC, id DESC", "None")?)
+            site_choice(f, "site_author", choices_of("SELECT id, username AS name FROM users ORDER BY username", "Nobody")?)
+        ]
+        menus, other_menus, placements, shown
+        homepage: [site_choice(f, "home_page", choices_of("SELECT id, title AS name FROM pages ORDER BY title", "None, just your posts")?), site_choice(f, "home_feed_mode", list_of(FEED_MODES))]
+        sends_blog_home: f.of("home_feed_redirect").len() > 0, theme: live_theme(c)?, takes_comments: f.of("comments_enabled").len() > 0, shows_replies: f.of("show_social_replies").len() > 0
+        missing: missing_pages(c, 5)?, advanced: [days, robots], destinations: destinations(c)?
+    }))
 }
 
 /// Every address on the site that a redirect or a menu could lead to, with its name.
@@ -362,10 +315,16 @@ pub fn known_places(c: Ctx) -> Vec<(str, str)> needs { Db } fails { cf.BindingEr
     known
 }
 
-pub fn destinations(mut c: Ctx) needs { Db } fails { cf.BindingError } {
-    let all = c.r.heap.dict()
-    for x in known_places(c)? { if c.r.heap.get(all, x.0).is_none() { set_text(mut c.r.heap, all, x.0, x.1.clone()) } }
-    c.r.set("destinations", all)
+/// The same without repeats, for fields to offer.
+priv fn destinations(c: Ctx) -> Vec<(str, str)> needs { Db } fails { cf.BindingError } {
+    let out: Vec<(str, str)> = []
+    let seen: Map<str, bool> = Map.new()
+    for x in known_places(c)? {
+        if seen.contains(x.0) { continue }
+        seen.insert(x.0.clone(), true)
+        out.push((x.0.clone(), x.1.clone()))
+    }
+    out
 }
 
 // --- Menus ----------------------------------------------------------------------------------
@@ -484,12 +443,9 @@ pub fn to_problem(target: str) -> str {
 priv fn redirect_list(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("from_path", c.param("from")), ("to_path", ""), ("redirect_type", "permanently")] }
-    c.set_none(["current"])
     if id != 0 {
-        let rows = Db.query("SELECT id AS pk, from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type FROM redirects WHERE id = ?", [int(id)])?
+        let rows = Db.query("SELECT from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type FROM redirects WHERE id = ?", [int(id)])?
         if rows.len() == 0 { return .None }
-        let current = from_row(mut c.r.heap, rows[0])
-        c.r.set("current", current)
         f.values = [("from_path", rows[0].text("from_path")), ("to_path", rows[0].text("to_path")), ("redirect_type", rows[0].text("redirect_type"))]
     }
     if req.method == "POST" {
@@ -515,15 +471,15 @@ priv fn redirect_list(req: cf.Request, id: i64) -> Option<cf.Response> needs { D
         }
         if wants_json(req) { return .Some(cant(req, [], REDIRECTS, f.problems[0].1)) }
     }
-    let form = c.r.heap.dict()
-    show_field(mut c, form, f, "from_path", "From", input("text", "from_path", f.of("from_path"), " placeholder=\"/old/\" required"))
-    show_field(mut c, form, f, "to_path", "To", input("text", "to_path", f.of("to_path"), " placeholder=\"/new/ or https://\" list=\"destinations\" required"))
-    show_field(mut c, form, f, "redirect_type", "For how long", select("redirect_type", f.of("redirect_type"), [("permanently", "For good (301)"), ("temporary", "For now (307)")]))
-    let fields: Vec<dtl.Value> = []
-    for name in ["from_path", "to_path", "redirect_type"] { fields.push(c.r.heap.get(form, name) ?? dtl.Value.None) }
-    let all = c.r.heap.list(move fields)
-    c.r.heap.set(form, "__iter__", all)
-    c.r.set("form", form)
+    let from = f.field("from_path", "From", .Text)
+    from.placeholder = "/old/"
+    from.is_needed = true
+    let to = f.field("to_path", "To", .Text)
+    to.placeholder = "/new/ or https://"
+    to.list = "destinations"
+    to.is_needed = true
+    let how_long = f.field("redirect_type", "For how long", .Select)
+    how_long.choices = choices([("permanently", "For good (301)"), ("temporary", "For now (307)")])
 
     let query: str = c.param("q").trim()
     let like = text(query)
@@ -531,15 +487,14 @@ priv fn redirect_list(req: cf.Request, id: i64) -> Option<cf.Response> needs { D
     let total = Db.query("SELECT COUNT(*) AS n $which", [like.clone()])?[0].int("n")
     let last = std.num.max(1i64, (total + 49) / 50)
     let number = page_number(c, last)
-    let found: Vec<dtl.Value> = []
-    for row in Db.query("SELECT id AS pk, from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type $which ORDER BY from_path, id LIMIT 50 OFFSET ${(number - 1) * 50}", [like])? { found.push(from_row(mut c.r.heap, row)) }
-    let page = page_of(mut c, move found, number, last, total, 50)
-    c.r.set("page", page)
-    c.set_text("query", query)
-    c.set_text("pages_query", other_query(c))
-    missing_pages(mut c, 20)?
-    destinations(mut c)?
-    .Some(show(req, mut c, "site_admin/site/redirects.html", REDIRECTS)?)
+    let redirects: Vec<desk.Redirect> = []
+    for row in Db.query("SELECT id, from_path, to_path, permanent $which ORDER BY from_path, id LIMIT 50 OFFSET ${(number - 1) * 50}", [like])? {
+        redirects.push(desk.Redirect { id: row.int("id"), from: row.text("from_path"), to: row.text("to_path"), is_for_now: row.int("permanent") == 0 })
+    }
+    let line: str = "${(number - 1) * 50 + 1}–${(number - 1) * 50 + redirects.len().to_i64()} of $total"
+    .Some(admin_page(req, desk.redirects_page(frame(req, c, "Redirects", REDIRECTS)?, desk.Redirects {
+        query, redirects, turn: turn(number, last, line, other_query(c)), fields: [from, to, how_long], is_change: id != 0, missing: missing_pages(c, 20)?, destinations: destinations(c)?
+    })))
 }
 
 priv fn redirect_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {

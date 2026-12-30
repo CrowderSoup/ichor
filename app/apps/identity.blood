@@ -89,11 +89,10 @@ pub fn logout(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingErr
 
 /// Its templates aren't the theme's, so it works whatever the theme does.
 priv fn login_page(req: cf.Request, status: u16, next: str, problem: str) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_site(req)?
-    c.set_text("next", next.clone())
-    c.set_text("problem", problem.clone())
-    c.prepare("site_admin/login.html")?
-    unframed(html(status, c.render("site_admin/login.html")?))
+    let files = admin_files()
+    files.scripts = [ichor.builtin.asset("js/login.js")]
+    let f = desk.Frame { title: "Sign in", site: open_site(req)?.setting("title"), favicon: "", files, places: [], tabs: [], pen: "", more: "" }
+    unframed(html(status, desk.login_page(f, next, problem)))
 }
 
 // --- Apps -----------------------------------------------------------------------------------

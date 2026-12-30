@@ -243,9 +243,9 @@ priv fn name_in(path: str) -> str {
 
 /// Addresses that several people asked for and that look like a page of this site, the most wanted
 /// first, each with a guess at where it went.
-pub fn missing_pages(mut c: Ctx, limit: u64) needs { Db } fails { cf.BindingError } {
+pub fn missing_pages(c: Ctx, limit: u64) -> Vec<desk.Missing> needs { Db } fails { cf.BindingError } {
     let wanted = Db.query("SELECT path, COUNT(*) AS count, COUNT(DISTINCT visitor) AS people FROM visits WHERE started_at >= ${days_ago(30)} AND status = 404 AND is_bot = 0 AND $UNTRACKED GROUP BY path HAVING people >= 2 ORDER BY people DESC, count DESC, path LIMIT 1000", [])?
-    let rows: Vec<dtl.Value> = []
+    let rows: Vec<desk.Missing> = []
     if wanted.len() > 0 {
         let known: Vec<(str, str)> = []
         let works: Map<str, bool> = Map.new()
@@ -255,8 +255,8 @@ pub fn missing_pages(mut c: Ctx, limit: u64) needs { Db } fails { cf.BindingErro
             if url.starts_with("/") && url != "/" { known.push((name_in(url), url)) }
         }
         for row in Db.query("SELECT from_path FROM redirects", [])? { works.insert(without_slash(row.text("from_path")), true) }
-        let page_like = Pattern.read(PAGE_LIKE) catch { _ => return }
-        let feed_like = Pattern.read(FEED_LIKE) catch { _ => return }
+        let page_like = Pattern.read(PAGE_LIKE) catch { _ => return rows }
+        let feed_like = Pattern.read(FEED_LIKE) catch { _ => return rows }
         for row in wanted {
             if rows.len() >= limit { break }
             let path = row.text("path")
@@ -264,12 +264,10 @@ pub fn missing_pages(mut c: Ctx, limit: u64) needs { Db } fails { cf.BindingErro
             let like = page_like.is_in(path)
             let guess: str = if feed_like.is_in(path) { "/blog/feed/" } else { nearest(name_in(path), known, like) }
             if guess.len() == 0 && !like { continue }
-            let d = from_row(mut c.r.heap, row)
-            set_text(mut c.r.heap, d, "guess", guess)
-            rows.push(d)
+            rows.push(desk.Missing { people: row.int("people"), guess, elsewhere: "/admin/site/redirects/?from=${dtl.quote(path, "")}", path })
         }
     }
-    set_list(mut c, "missing", move rows)
+    rows
 }
 
 /// The address whose name is this one, or with `close` nearly this one.

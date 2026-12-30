@@ -12,10 +12,14 @@ pub struct Mirror {
 /// Worker's variables win from what is set there. Posts have these addresses in them, so this holds when that plugin is off too.
 pub fn forge_mirror(c: Ctx) -> Mirror needs { cf.Vars } {
     let set = std.json.Value.parse(c.setting("mirrored")) catch { _ => NOTHING }
-    let at = { variable: str, name: str => site_html.split_url(match cf.Vars.get(variable) ?? "" { "" => text_in(set, name), v => v }).netloc.clone() }
-    let (from, to) = (at("FORGEJO_URL", "forgejo"), at("FORGEJO_MIRROR_URL", "mirror"))
+    let (from, to) = (server_at("FORGEJO_URL", set, "forgejo"), server_at("FORGEJO_MIRROR_URL", set, "mirror"))
     if from.len() == 0 || to.len() == 0 || from == to { return Mirror {} }
     Mirror { from, to }
+}
+
+priv fn server_at(variable: str, set: std.json.Value, name: str) -> str needs { cf.Vars } {
+    let own = cf.Vars.get(variable) ?? ""
+    site_html.split_url(if own.len() > 0 { own } else { text_in(set, name) }).netloc.clone()
 }
 
 /// A page for visitors, with every address on the Forgejo turned into the mirror's. What is stored keeps the

@@ -3,6 +3,14 @@ namespace ichor
 
 priv fn admin_icon(name: str) -> str { ichor.builtin.admin_template("icons/$name.svg") ?? "" }
 
+/// The scripts and styles of every screen.
+pub fn admin_files() -> desk.Files {
+    desk.Files {
+        icon: "/static/site_admin/favicon.svg", styles: ichor.builtin.asset("css/workbench.css"), theme: ichor.builtin.asset("js/theme.js"), manifest: ichor.builtin.asset("app/ichor.webmanifest"), apple: "/static/site_admin/app/apple-180.png"
+        scripts: [ichor.builtin.asset("js/admin.js"), ichor.builtin.asset("js/outbox.js"), ichor.builtin.asset("js/offline.js")]
+    }
+}
+
 /// What is around a screen that is part of a tab, by that tab's address.
 pub fn frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs { Db } fails { cf.BindingError } {
     let on = sections()?
@@ -47,10 +55,7 @@ pub fn frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs 
     let favicon = c.setting("favicon_key")
     desk.Frame {
         title: title.clone(), site: if c.setting("title").len() > 0 { c.setting("title") } else { "Site" }, favicon: if favicon.len() > 0 { "/media/$favicon" } else { "" }
-        files: desk.Files {
-            icon: "/static/site_admin/favicon.svg", styles: ichor.builtin.asset("css/workbench.css"), theme: ichor.builtin.asset("js/theme.js"), manifest: ichor.builtin.asset("app/ichor.webmanifest"), apple: "/static/site_admin/app/apple-180.png"
-            scripts: [ichor.builtin.asset("js/admin.js"), ichor.builtin.asset("js/outbox.js"), ichor.builtin.asset("js/offline.js")]
-        }
+        files: admin_files()
         places, tabs, back, has_more, waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
         destinations: array(offers), messages: messages_of(req)
     }

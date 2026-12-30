@@ -62,7 +62,7 @@ pub fn is_ahead(req: cf.Request) -> bool { req.header("x-ichor-ahead").is_some()
 /// What the app saved, and what still has to go out. Its script fills it in, also when there is no connection.
 priv fn on_this_device(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    show(req, mut c, "site_admin/offline.html", "/admin/offline/")?
+    admin_page(req, desk.device_page(frame(req, c, "On this device", "/admin/offline/")?))
 }
 
 /// The site for a screen of the admin. The theme has no say here, nor has a preview of one.
@@ -262,9 +262,8 @@ pub fn show(req: cf.Request, mut c: Ctx, name: str, tab: str) -> cf.Response nee
 /// The bar at the top of the public site, which a script there asks for.
 priv fn admin_bar(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    c.r.set("interactions_pending_count", dtl.Value.Int(waiting_count()?))
-    c.prepare("site_admin/_admin_bar.html")?
-    unframed(html(200, c.render("site_admin/_admin_bar.html")?))
+    let owner = owner_of(c)?
+    unframed(html(200, desk.SiteBar { waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: initials(owner.name) }.html()))
 }
 
 /// Posts, pages and what posts are about by name, for the palette.
@@ -291,30 +290,15 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
         for s in sections()? {
             if s.key != field(form, "section") { continue }
             let on = field(form, "on") == "1"
-            if s.is_plugin { turn_plugin(s.key, on)? } else { let _ = Db.run("UPDATE site SET admin_sections = json_set(admin_sections, '$$.' || ?, json(?))", [text(s.key), text(if on { "true" } else { "false" })])? }
+            turn_plugin(s.key, on)?
             if on { return done(req, form, first_tab(s.key), Outcome { text: "${s.label} is on. You'll find it in the menu from now on." }) }
-            return done(req, form, "/admin/site/sections/", Outcome { text: if s.is_plugin { "${s.label} is off. Nothing was deleted, and it's all there when you turn it on again." } else { "${s.label} is out of the menu. Nothing was deleted." } })
+            return done(req, form, "/admin/site/sections/", Outcome { text: "${s.label} is off. Nothing was deleted, and it's all there when you turn it on again." })
         }
         return not_found(mut c)?
     }
-    let on = sections()?
-    let out: Vec<dtl.Value> = []
-    for x in on {
-        let s = c.r.heap.dict()
-        for y in [("key", x.key.clone()), ("label", x.label.clone()), ("pitch", x.pitch.clone())] { set_text(mut c.r.heap, s, y.0, y.1.clone()) }
-        c.r.heap.set(s, "is_plugin", dtl.Value.Bool(x.is_plugin))
-        let place = c.r.heap.dict()
-        c.loaded.also.push("site_admin/icons/${x.key}.svg")
-        set_text(mut c.r.heap, place, "icon", "site_admin/icons/${x.key}.svg")
-        set_text(mut c.r.heap, place, "url", first_tab(x.key))
-        c.r.heap.set(s, "place", place)
-        let d = c.r.heap.dict()
-        c.r.heap.set(d, "section", s)
-        c.r.heap.set(d, "on", dtl.Value.Bool(x.is_on))
-        out.push(d)
-    }
-    set_list(mut c, "sections", move out)
-    show(req, mut c, "site_admin/site/sections.html", "/admin/site/sections/")?
+    let all: Vec<desk.Extra> = []
+    for x in sections()? { all.push(desk.Extra { key: x.key.clone(), label: x.label.clone(), pitch: x.pitch.clone(), icon: admin_icon(x.key), url: first_tab(x.key), is_on: x.is_on }) }
+    admin_page(req, desk.sections_page(frame(req, c, "Sections", "/admin/site/sections/")?, all))
 }
 
 // --- What screens share ---------------------------------------------------------------------

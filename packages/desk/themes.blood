@@ -1,0 +1,179 @@
+/// Themes: what is live, what is waiting, and the way back.
+namespace desk
+
+/// A version of a theme, or a draft of one.
+pub struct ThemeVersion {
+    pub id: i64
+    /// Its place in the history. A draft has none yet.
+    pub number: i64
+    pub note: str
+    /// When it was published, or for a draft when it was saved.
+    pub ago: str
+    /// Shows the site with it.
+    pub preview: str
+}
+
+pub struct Theme {
+    pub slug: str
+    pub label: str
+    /// The theme that the site uses. What a button does depends on it, so each form says which one it was.
+    pub active: str
+    pub published: Option<ThemeVersion> = .None
+    pub draft: Option<ThemeVersion> = .None
+    /// What the draft does to files: ("added", paths)
+    pub changes: Vec<(str, Vec<str>)> = []
+    /// What was published, newest first.
+    pub versions: Vec<ThemeVersion> = []
+}
+
+pub struct Themes {
+    /// A theme that the site should use and can't, or "".
+    pub lost: str
+    pub themes: Vec<Theme>
+    /// The one that is always there.
+    pub builtin: Theme
+    pub builtin_preview: str
+    /// Takes a zip.
+    pub archive: Field
+}
+
+pub fn themes_page(f: Frame, p: Themes) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+
+priv fn Themes.draw(p: Themes, mut v: web.View<web.Empty>) {
+    head(mut v, "Themes", "To change a theme, ask Claude or upload a zip. Visitors see nothing until you publish it.")
+    v.div(class: "wb-stack wb-narrow") { v =>
+        if p.lost.len() > 0 { put(mut v, "p", "wb-problems", "The site is set to use ${p.lost}, which has nothing published, so visitors see the built-in theme.") }
+        for t in p.themes {
+            let id = "theme-${t.slug}"
+            v.section(class: "wb-card", id: id) { v => t.draw(mut v) }
+        }
+        v.section(class: "wb-card") { v =>
+            let t = p.builtin
+            v.div(class: "wb-row") { v =>
+                v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text(first_letter(t.label)) }
+                v.div(class: "wb-grow") { v =>
+                    t.name(mut v)
+                    put(mut v, "p", "wb-mono", "Built in. Copy it to make your own.")
+                }
+                v.div(class: "wb-bar wb-actions") { v =>
+                    preview(mut v, p.builtin_preview, "wb-link", "Preview")
+                    link(mut v, "/admin/site/themes/${t.slug}.zip", "wb-link", "Download")
+                    if !t.is_active() { t.act(mut v, "activate", "Switch to this", "Switch the live site to the built-in theme?", []) }
+                }
+            }
+        }
+        form(mut v, "", "wb-card wb-stack") { v =>
+            v.attr("enctype", "multipart/form-data")
+            hidden(mut v, "action", "upload")
+            v.div { v =>
+                put(mut v, "h2", "", "Upload a theme")
+                put(mut v, "p", "wb-muted wb-small", "A zip with theme.json, templates/ and static/. It becomes a draft, and replaces the draft of a theme with the same slug.")
+            }
+            p.archive.draw(mut v)
+            v.div { v => send(mut v, "wb-btn", "Upload as draft") }
+        }
+    }
+}
+
+priv fn Theme.is_active(t: Theme) -> bool { t.slug == t.active }
+
+priv fn Theme.name(t: Theme, mut v: web.View<web.Empty>) {
+    v.h3 { v =>
+        v.text(t.label)
+        if t.is_active() {
+            v.text(" ")
+            put(mut v, "span", "wb-pill wb-go", "on your site")
+        }
+    }
+}
+
+/// The site as it would be, in a tab of its own.
+priv fn preview(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
+    v.link(to, class: class) { v =>
+        v.attr("target", "_blank")
+        v.attr("rel", "noopener")
+        v.text(text)
+    }
+}
+
+/// A button that asks before it does something. `sends` has the ids that this page showed, so that it does what it says or nothing.
+priv fn Theme.act(t: Theme, mut v: web.View<web.Empty>, action: str, label: str, question: str, sends: Vec<(str, i64)>, is_hot: bool = false) {
+    form(mut v, "/admin/site/themes/", "") { v =>
+        v.attr("data-confirm", question)
+        hidden(mut v, "action", action)
+        hidden(mut v, "slug", t.slug)
+        hidden(mut v, "active", t.active)
+        for x in sends { hidden(mut v, x.0, "${x.1}") }
+        send(mut v, if is_hot { "wb-btn wb-sm wb-hot" } else { "wb-link" }, label)
+    }
+}
+
+/// " · “what someone said about it”", if they did.
+priv fn ThemeVersion.said(x: ThemeVersion) -> str { if x.note.len() > 0 { " · “${x.note}”" } else { "" } }
+
+priv fn Theme.download(t: Theme, mut v: web.View<web.Empty>, id: i64) { link(mut v, "/admin/site/themes/${t.slug}/$id.zip", "wb-link", "Download") }
+
+pub fn Theme.draw(t: Theme, mut v: web.View<web.Empty>) {
+    v.div(class: "wb-row") { v =>
+        v.span(class: "wb-ico", decorative: true) { v => v.text(first_letter(t.label)) }
+        v.div(class: "wb-grow") { v =>
+            t.name(mut v)
+            put(mut v, "p", "wb-mono", if t.published is .Some(x) { "version ${x.number}, ${x.ago}${x.said()}" } else { "never published" })
+        }
+        if t.published is .Some(x) {
+            v.div(class: "wb-bar wb-actions") { v =>
+                preview(mut v, x.preview, "wb-link", "Preview")
+                t.download(mut v, x.id)
+                if !t.is_active() { t.act(mut v, "activate", "Switch to this", "Switch the live site to this theme?", [("revision", x.id)], true) }
+            }
+        }
+    }
+    if t.draft is .Some(x) { t.draw_draft(mut v, x) }
+    if t.versions.len() > 1 { t.draw_versions(mut v) }
+}
+
+priv fn Theme.draw_draft(t: Theme, mut v: web.View<web.Empty>, x: ThemeVersion) {
+    let was_published = t.published.is_some()
+    v.div(class: "wb-material wb-note") { v =>
+        put(mut v, "h3", "", "A draft is waiting")
+        put(mut v, "p", "wb-mono", "saved ${x.ago}${x.said()}")
+        if was_published {
+            for y in t.changes {
+                let n = y.1.len().to_i64()
+                v.el("details") { v =>
+                    put(mut v, "summary", "wb-small", "$n ${many(n, "file")} ${y.0}")
+                    v.ul { v => for path in y.1 { put(mut v, "li", "wb-mono", path) } }
+                }
+            }
+            if t.changes.len() == 0 { put(mut v, "p", "wb-muted wb-small", "It's the same as what's published.") }
+        }
+        v.div(class: "wb-bar wb-note") { v =>
+            preview(mut v, x.preview, "wb-btn wb-ghost wb-sm", "Preview the draft")
+            let its: Vec<(str, i64)> = [("revision", x.id)]
+            if t.is_active() { t.act(mut v, "publish", "Publish it", "Publish this draft? It changes the live site at once.", its, true) }
+            else if was_published { t.act(mut v, "publish", "Publish it", "Publish this draft? This theme isn't active, so the live site doesn't change.", its, true) }
+            else { t.act(mut v, "activate", "Publish and switch to it", "Publish this draft and switch the live site to it?", its, true) }
+            t.download(mut v, x.id)
+            if was_published { t.act(mut v, "discard", "Discard", "Discard this draft? This can't be undone.", its) }
+            else { t.act(mut v, "discard", "Delete theme", "This theme was never published, so discarding its draft deletes it. This can't be undone. Continue?", its) }
+        }
+    }
+}
+
+priv fn Theme.draw_versions(t: Theme, mut v: web.View<web.Empty>) {
+    let now: i64 = if t.published is .Some(x) { x.id } else { 0 }
+    folded(mut v, "wb-note", false, "Earlier versions") { v =>
+        for x in t.versions {
+            if x.id == now { continue }
+            v.div(class: "wb-row") { v =>
+                put(mut v, "span", "wb-ico wb-plain", "${x.number}")
+                v.div(class: "wb-grow") { v =>
+                    put(mut v, "h3", "", if x.note.len() > 0 { x.note.clone() } else { "No note" })
+                    put(mut v, "p", "wb-mono", x.ago)
+                }
+                preview(mut v, x.preview, "wb-link", "Preview")
+                t.act(mut v, "revert", "Go back to this", if t.is_active() { "Go back to this version? It changes the live site at once." } else { "Go back to this version? This theme isn't active, so the live site doesn't change." }, [("number", x.number), ("published", now)])
+            }
+        }
+    }
+}
