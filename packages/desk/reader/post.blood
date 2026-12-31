@@ -1,0 +1,404 @@
+/// What can be done with a post in the reader: like it, answer it, keep it, and what is in its menu. The post itself is only on the page, so
+/// that its text isn't sent twice. reader.js tells the island when someone opens it or picks words to quote.
+namespace desk
+
+/// A post, as far as the island needs it.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Actable {
+    pub id: i64 = 0
+    pub feed: i64 = 0
+    pub shape: PostShape = .Note
+    pub url: str = ""
+    pub title: str = ""
+    pub first: str = ""
+    pub host: str = ""
+    pub minutes: i64 = 0
+    /// When it is from, for browsers and for people.
+    pub stamp: str = ""
+    pub time: str = ""
+    /// What the owner answered.
+    pub replied: str = ""
+    pub is_kept: bool = false
+    pub is_liked: bool = false
+    pub is_reposted: bool = false
+    pub is_bookmarked: bool = false
+    /// Whether a reply is told to who it is to.
+    pub tells: bool = false
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum PostShape {
+    Long
+    Note
+    /// A like or a check-in, in one line.
+    Passing
+    /// One to start with, after some days away.
+    Pick
+}
+
+impl Default for PostShape { fn default() -> Self { .Note } }
+
+/// Something that the site was asked to do with it.
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Act { Like, Keep, Repost, Bookmark, Reply, SeeLess }
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct ActState {
+    pub post: Actable = Actable {}
+    pub is_open: bool = false
+    /// The next time it opens or closes, that was a key, so the focus stays where it is.
+    pub by_key: bool = false
+    pub has_menu: bool = false
+    /// How often O opened it on the site that it is from.
+    pub leaves: i64 = 0
+    /// The answer that is being written, if one is. What was typed also stays on this device until it is sent.
+    pub writing: Option<str> = .None
+    pub asking: Vec<(web.RequestId, Act)> = []
+    pub sayings: Sayings<Act> = Sayings {}
+}
+
+@derive(Eq, Show)
+pub enum ActMsg {
+    Do(Act)
+    /// The same, from the menu.
+    Pick(Act)
+    Menu
+    MenuGone
+    /// The focus goes up or down in the menu.
+    MenuKey(str)
+    OpenOrFold
+    Write
+    /// What was typed before, on this device.
+    Draft(Option<str>)
+    Type(str)
+    Send
+    StopWriting
+    /// From reader.js: "opened", "folded", or "quote " and the words.
+    Told(str)
+    Answer(web.RequestId, Result<web.Response, web.NetError>)
+    Said(u64, Heard)
+    News(Option<ReaderNews>)
+}
+
+pub fn act_island() -> web.App<ActState, ActMsg, Actable> { web.App.from("post", { move post => ActState { post } }, ActState.draw, ActState.on).listen(ActState.listen) }
+
+fn ActState.draft_key(s: ActState) -> str { "reader-reply-${s.post.id}" }
+fn ActState.element(s: ActState, inside: str = "") -> web.Target { .Doc("#post-${s.post.id}$inside") }
+fn ActState.is_asking(s: ActState, act: Act) -> bool { s.asking.find_index({ x => x.1 == act }).is_some() }
+
+/// Whether it was done to the post, for what can be on or off.
+fn Actable.has(p: Actable, act: Act) -> bool {
+    match act { .Like => p.is_liked, .Keep => p.is_kept, .Repost => p.is_reposted, .Bookmark => p.is_bookmarked, .Reply => p.replied.len() > 0, .SeeLess => false }
+}
+
+fn ActState.set(mut s: ActState, act: Act, on: bool, mut cmds: web.Cmds<ActMsg>) {
+    match act {
+        .Like => {
+            s.post.is_liked = on
+            tell_reader(mut cmds, .Liked { id: s.post.id, on })
+        }
+        .Keep => {
+            s.post.is_kept = on
+            tell_reader(mut cmds, .Kept { on })
+        }
+        .Repost => { s.post.is_reposted = on }
+        .Bookmark => { s.post.is_bookmarked = on }
+        .Reply | .SeeLess => {}
+    }
+}
+
+fn ActState.on(mut s: ActState, move msg: ActMsg, mut cmds: web.Cmds<ActMsg>) {
+    match move msg {
+        .Do(act) => s.act(act, mut cmds),
+        .Pick(act) => {
+            cmds.hide_popover(web.Id.root().child("menu"))
+            s.act(act, mut cmds)
+        }
+        .Menu => {
+            s.has_menu = true
+            cmds.show_popover(web.Id.root().child("menu"))
+            cmds.focus_target(.Select(".rd-menu button"))
+        }
+        .MenuGone => { s.has_menu = false }
+        .MenuKey(at) => cmds.focus_target(.Select("[data-row=\"$at\"]")),
+        .OpenOrFold => if s.is_open { cmds.remove_attr(s.element(" > details"), "open") } else { cmds.set_attr(s.element(" > details"), "open", "") }
+        .Write => if s.writing.is_some() { s.writing = .None } else { s.write("", mut cmds) }
+        .Draft(text) => if s.writing is .Some(quoted) {
+            // What was picked to quote comes after what was there.
+            let before = text ?? ""
+            if before.trim().len() > 0 { s.writing = .Some(if quoted.len() > 0 { "${before.trim_end()}\n\n$quoted" } else { before }) }
+            s.keep_draft(mut cmds)
+            cmds.focus_target(.Select("textarea"))
+        }
+        .Type(text) => {
+            s.writing = .Some(text)
+            s.keep_draft(mut cmds)
+        }
+        .Send => {
+            let text = (s.writing ?? "").trim()
+            if text.len() == 0 { cmds.focus_target(.Select("textarea")) } else if !s.is_asking(.Reply) { s.ask(.Reply, [("content", text.clone())], mut cmds) }
+        }
+        .StopWriting => { s.writing = .None }
+        .Told(text) => s.told(text, mut cmds),
+        .Answer(id, result) => s.answered(id, move result, mut cmds),
+        .Said(id, heard) => if s.sayings.hear(id, heard) is .Some(act) { s.undone(act, mut cmds) }
+        .News(news) => if news is .Some(.Key { id, key }) && id == s.post.id { s.key(key, mut cmds) }
+    }
+}
+
+fn ActState.key(mut s: ActState, key: str, mut cmds: web.Cmds<ActMsg>) {
+    match key {
+        "l" => s.act(.Like, mut cmds),
+        "s" => s.act(.Keep, mut cmds),
+        "r" => if s.post.shape is .Long | .Note { cmds.send(.Write) }
+        "o" => if s.post.shape is .Long {
+            s.by_key = true
+            cmds.send(.OpenOrFold)
+        } else { s.leaves += 1 }
+        _ => {}
+    }
+}
+
+fn ActState.told(mut s: ActState, text: str, mut cmds: web.Cmds<ActMsg>) {
+    if (try text.strip_prefix("quote ")).ok() is .Some(words) {
+        let quoted = "> ${words.replace("\n", "\n> ")}\n\n"
+        if s.writing is .Some(before) {
+            s.writing = .Some(if before.trim().len() > 0 { "${before.trim_end()}\n\n$quoted" } else { quoted })
+            s.keep_draft(mut cmds)
+            cmds.focus_target(.Select("textarea"))
+        } else { s.write(quoted, mut cmds) }
+        return
+    }
+    s.is_open = text == "opened"
+    if s.is_open {
+        tell_reader(mut cmds, .Busy)
+        if !s.by_key { cmds.focus_target(s.element(" > details h3[tabindex]"), prevent_scroll: true) }
+    } else { cmds.scroll_into_view(s.element()) }
+    s.by_key = false
+}
+
+/// Opens the field for an answer, with what was typed before.
+fn ActState.write(mut s: ActState, quoted: str, mut cmds: web.Cmds<ActMsg>) {
+    s.writing = .Some(quoted.clone())
+    tell_reader(mut cmds, .Busy)
+    cmds.storage_get(s.draft_key())
+}
+
+fn ActState.keep_draft(s: ActState, mut cmds: web.Cmds<ActMsg>) {
+    let text = s.writing ?? ""
+    if text.trim().len() > 0 { cmds.storage_set(s.draft_key(), text) } else { cmds.storage_remove(s.draft_key()) }
+}
+
+fn ActState.ask(mut s: ActState, act: Act, fields: Vec<(str, str)>, mut cmds: web.Cmds<ActMsg>) {
+    let form = web.Form.new()
+    for x in fields { form.set(x.0, x.1) }
+    let to: str = match act { .Like => "posts/${s.post.id}/like/", .Keep => "posts/${s.post.id}/keep/", .Repost => "posts/${s.post.id}/repost/", .Bookmark => "posts/${s.post.id}/bookmark/", .Reply => "posts/${s.post.id}/reply/", .SeeLess => "sites/${s.post.feed}/" }
+    s.asking.push((cmds.fetch(ask_site("/admin/reader/$to", form)), act))
+}
+
+fn ActState.act(mut s: ActState, act: Act, mut cmds: web.Cmds<ActMsg>) {
+    if s.is_asking(act) { return }
+    match act {
+        .Like => {
+            // It shows before the site knows, and goes back if that fails.
+            let on = !s.post.is_liked
+            s.set(.Like, on, mut cmds)
+            s.ask(.Like, [("on", if on { "1" } else { "0" })], mut cmds)
+        }
+        .Keep => if s.post.is_kept { s.sayings.tell(.SeeLess, "Already kept.") } else { s.ask(.Keep, [("on", "1")], mut cmds) }
+        .Repost | .Bookmark => s.ask(act, [("on", if s.post.has(act) { "0" } else { "1" })], mut cmds),
+        .SeeLess => s.ask(.SeeLess, [("less", "1")], mut cmds),
+        .Reply => cmds.send(.Send),
+    }
+}
+
+fn ActState.answered(mut s: ActState, id: web.RequestId, move result: Result<web.Response, web.NetError>, mut cmds: web.Cmds<ActMsg>) {
+    let .Some(i) = s.asking.find_index({ x => x.0 == id }) else { return }
+    let act = s.asking[i].1
+    s.asking.retain({ x => x.0 != id })
+    let went_well = s.sayings.say(act, move result)
+    match act {
+        .Like => if !went_well { s.set(.Like, !s.post.is_liked, mut cmds) }
+        .Reply => if went_well {
+            s.post.replied = (s.writing ?? "").trim().clone()
+            s.writing = .None
+            cmds.storage_remove(s.draft_key())
+            tell_reader(mut cmds, .Wrote { id: s.post.id, first: s.post.first.clone() })
+        }
+        _ => if went_well { s.set(act, !s.post.has(act), mut cmds) }
+    }
+}
+
+fn ActState.undone(mut s: ActState, act: Act, mut cmds: web.Cmds<ActMsg>) {
+    if act is .Reply {
+        tell_reader(mut cmds, .TookBack { id: s.post.id })
+        s.writing = .Some(std.mem.replace(mut s.post.replied, ""))
+        s.keep_draft(mut cmds)
+        cmds.focus_target(.Select("textarea"))
+        return
+    }
+    s.set(act, !s.post.has(act), mut cmds)
+}
+
+fn ActState.listen(s: ActState, mut subs: web.Subs<ActMsg>) {
+    subs.responses({ id, move result => .Answer(id, result) })
+    subs.storage(s.draft_key()) { move text => .Draft(text) }
+    hear_reader(mut subs) { move news => .News(news) }
+}
+
+// --- How it looks ------------------------------------------------------------------------------
+
+const HEART: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.800 5.600a5.500 5.500 0 0 0-7.800 0l-1 1-1-1a5.500 5.500 0 0 0-7.800 7.800l1 1 7.800 7.600 7.800-7.600 1-1a5.500 5.500 0 0 0 0-7.800z"/></svg>
+    """
+const ANSWER: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v5"/></svg>
+    """
+const DOTS: str = """
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>
+    """
+
+fn ActState.draw(s: ActState, mut v: web.View<ActMsg>) {
+    let p = s.post
+    if s.leaves > 0 {
+        let key = "leaves-${s.leaves}"
+        v.el("open-away", key: key) { v => v.attr("href", p.url) }
+    }
+    if p.shape is .Pick {
+        v.button("keep", if p.is_kept { "Kept" } else { "Keep" }, .Do(.Keep), class: "wb-btn wb-ghost wb-sm")
+        s.sayings.draw(mut v) { id, heard => .Said(id, heard) }
+        return
+    }
+    v.div(class: "rd-acts") { v =>
+        if p.shape is .Long {
+            v.el("button", key: "open", class: "wb-btn wb-ghost wb-sm rd-open") { v =>
+                v.attr("type", "button")
+                v.aria(.Expanded(s.is_open))
+                v.on_click(.OpenOrFold)
+                v.text(if s.is_open { "Fold it up" } else { "Read, ${p.minutes} min" })
+            }
+        }
+        if !(p.shape is .Passing) && p.stamp.len() > 0 {
+            v.el("time") { v =>
+                v.attr("datetime", p.stamp)
+                away(mut v, p.url, "", p.time, "Open on ${p.host}")
+            }
+        }
+        icon_button(mut v, "like", "Like", HEART) { v =>
+            v.aria(.Pressed(p.is_liked))
+            v.on_click(.Do(.Like))
+        }
+        if !(p.shape is .Passing) {
+            let label = "Reply to ${p.first}"
+            icon_button(mut v, "reply", label, ANSWER) { v => v.on_click(.Write) }
+        }
+        icon_button(mut v, "more", "More", DOTS) { v =>
+            v.aria(.Expanded(s.has_menu))
+            v.attr("aria-haspopup", "true")
+            v.attr("style", "anchor-name: --post-${p.id}")
+            v.on_click(.Menu)
+        }
+        s.menu(mut v)
+    }
+    if s.writing is .Some(text) { s.reply(text, mut v) } else if p.replied.len() > 0 {
+        v.div(key: "sent", class: "rd-sent") { v =>
+            put(mut v, "p", "wb-mono", "You replied")
+            put(mut v, "p", "", p.replied)
+        }
+    }
+    let told = "told-${p.id}"
+    v.el("input", key: "told", id: told) { v =>
+        v.attr("type", "hidden")
+        v.on(web.CHANGE) { e => .Some(.Told(e.value.clone())) }
+    }
+    s.sayings.draw(mut v) { id, heard => .Said(id, heard) }
+}
+
+/// A button with only an icon.
+fn icon_button(mut v: web.View<ActMsg>, key: str, label: str, icon: str, more: (mut web.View<ActMsg>) -> ()) {
+    v.el("button", key: key, class: "rd-act", label: label, title: label) { v =>
+        v.attr("type", "button")
+        more(mut v)
+        svg(mut v, icon)
+    }
+}
+
+fn write_url(fields: Vec<(str, str)>) -> str {
+    let form = web.Form.new()
+    for x in fields { form.set(x.0, x.1) }
+    "/admin/posts/new/?${form.to_urlencoded()}"
+}
+
+fn ActState.reply(s: ActState, text: str, mut v: web.View<ActMsg>) {
+    let p = s.post
+    v.form("reply-form", "", { move _form => .Send }) { v =>
+        v.class("rd-reply")
+        let label = "Your reply to ${p.first}"
+        v.el("textarea", key: "words", label: label) { v =>
+            v.attr("name", "content")
+            v.attr("placeholder", "Write back to ${p.first}…")
+            v.value(text)
+            v.on(web.INPUT) { e => .Some(.Type(e.value.clone())) }
+            v.on(web.KEY_DOWN) { e => match e.key { "Enter" => if e.meta || e.ctrl { .Some(.Send) } else { .None }, "Escape" => .Some(.StopWriting), _ => .None } }
+        }
+        v.div(class: "wb-bar") { v =>
+            put(mut v, "span", "wb-mono", if p.tells { "Goes on your site, and ${p.first} is told if their site listens" } else { "Goes on your site. ${p.first} isn't told while webmentions are off" })
+            let full = write_url([("kind", "reply"), ("about", p.url.clone()), ("text", text.clone())])
+            link(mut v, full, "wb-link", "Full editor")
+            v.submit("Reply", class: "wb-btn wb-hot wb-sm", disabled: s.is_asking(.Reply))
+        }
+    }
+}
+
+/// Its rows are only there while it is open.
+fn ActState.menu(s: ActState, mut v: web.View<ActMsg>) {
+    let p = s.post
+    v.div(key: "menu", class: "rd-menu") { v =>
+        v.attr("popover", "auto")
+        v.attr("style", "position-anchor: --post-${p.id}")
+        v.on(web.TOGGLE) { e => if e.open { .None } else { .Some(.MenuGone) } }
+        if !s.has_menu { return }
+        menu_row(mut v, 0, "Keep for later", "Only you see it", .Keep)
+        menu_row(mut v, 1, if p.is_reposted { "Take back the repost" } else { "Repost" }, if p.is_reposted { "" } else { "Public, on your site" }, .Repost)
+        menu_row(mut v, 2, if p.is_bookmarked { "Take back the bookmark" } else { "Bookmark" }, if p.is_bookmarked { "" } else { "Public, on your site" }, .Bookmark)
+        let name = if p.title.len() > 0 { p.title.replace("[", "").replace("]", "") } else { p.url.clone() }
+        let about = write_url([("kind", "article"), ("text", "[$name](${p.url})\n\n")])
+        v.link(about) { v =>
+            menu_at(mut v, 3)
+            v.text("Write a post about it")
+        }
+        v.leaf("hr")
+        menu_row(mut v, 4, "See less of ${p.first}", "", .SeeLess)
+        v.link(p.url) { v =>
+            menu_at(mut v, 5)
+            v.attr("target", "_blank")
+            v.attr("rel", "noopener noreferrer")
+            v.text("Open on ${p.host} ↗")
+        }
+    }
+}
+
+const MENU_ROWS: i64 = 6
+
+/// The arrow keys go to the rows beside it.
+fn menu_at(mut v: web.View<ActMsg>, i: i64) {
+    v.attr("data-row", "$i")
+    v.on(web.KEY_DOWN) { e =>
+        match e.key {
+            "ArrowDown" => .Some(.MenuKey("${(i + 1) % MENU_ROWS}")),
+            "ArrowUp" => .Some(.MenuKey("${(i + MENU_ROWS - 1) % MENU_ROWS}")),
+            _ => .None,
+        }
+    }
+}
+
+fn menu_row(mut v: web.View<ActMsg>, i: i64, text: str, note: str, act: Act) {
+    let key = "row-$i"
+    v.el("button", key: key) { v =>
+        v.attr("type", "button")
+        menu_at(mut v, i)
+        v.on_click(.Pick(act))
+        v.text(text)
+        if note.len() > 0 { put(mut v, "small", "", note) }
+    }
+}

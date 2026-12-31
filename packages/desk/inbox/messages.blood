@@ -38,7 +38,7 @@ pub struct InboxState {
     pub is_narrow: bool = false
     /// The message was asked for by a link.
     pub is_linked: bool = false
-    pub sayings: Sayings = Sayings {}
+    pub sayings: Sayings<u64> = Sayings {}
 }
 
 @derive(Eq, Show)

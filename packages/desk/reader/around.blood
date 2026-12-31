@@ -1,0 +1,180 @@
+/// The islands around the posts of the reader: the keys, the list beside the page, and the end of the edition.
+namespace desk
+
+// --- Keys --------------------------------------------------------------------------------------
+
+/// J and K mark a post, and other keys do something with it.
+@derive(Eq, Show, Default, web.Wire)
+pub struct KeysState {
+    /// Posts are still coming in, so the page loads again by itself.
+    pub is_coming: bool = false
+    pub is_busy: bool = false
+    /// The post that is marked, or 0.
+    pub current: i64 = 0
+    /// Where J or K goes, once it is known which posts show.
+    pub step: i64 = 0
+}
+
+@derive(Eq, Show)
+pub enum KeysMsg {
+    Move(i64)
+    Shown(Vec<i64>)
+    Press(str)
+    News(Option<ReaderNews>)
+    LoadAgain
+    At(f32)
+}
+
+const MARK: str = "data-on"
+
+pub fn keys_island() -> web.App<KeysState, KeysMsg, bool> { web.App.from("reader_keys", { move is_coming => KeysState { is_coming } }, { _s, mut _v => () }, KeysState.on).listen(KeysState.listen) }
+
+fn post_target(id: i64) -> web.Target { .Doc("#post-$id") }
+
+fn KeysState.on(mut s: KeysState, move msg: KeysMsg, mut cmds: web.Cmds<KeysMsg>) {
+    match move msg {
+        .Move(step) => {
+            s.step = step
+            cmds.measure_all("posts", ".rd-item", doc: true)
+        }
+        .Shown(ids) => {
+            let here = ids.find_index({ id => id == s.current })
+            let next = if here is .Some(i) { i.to_i64() + s.step } else if s.step > 0 { 0 } else { -1 }
+            if next < 0 || next >= ids.len().to_i64() { return }
+            if s.current != 0 { cmds.remove_attr(post_target(s.current), MARK) }
+            s.current = ids[next.to_u64()]
+            cmds.set_attr(post_target(s.current), MARK, "")
+            cmds.scroll_into_view(post_target(s.current), block: .Start)
+        }
+        .Press(key) => tell_reader(mut cmds, .Key { id: s.current, key }),
+        .News(news) => if news is .Some(.Busy) { s.is_busy = true }
+        .LoadAgain => if !s.is_busy { cmds.measure_viewport("page") }
+        // Not away from someone who began to read.
+        .At(scrolled) => if scrolled < 200.0 { cmds.reload() }
+    }
+}
+
+fn KeysState.listen(s: KeysState, mut subs: web.Subs<KeysMsg>) {
+    subs.shortcut("j", .Move(1), repeat: true)
+    subs.shortcut("k", .Move(-1), repeat: true)
+    if s.current != 0 { for key in ["l", "s", "o", "r"] { subs.shortcut(key, .Press(key.clone())) } }
+    subs.measured_all("posts") { move all =>
+        let ids: Vec<i64> = []
+        for x in all { if x.rect.height > 0.0 { ids.push(std.num.parse_i64(x.id.replace("post-", "")) ?? 0) } }
+        .Shown(ids)
+    }
+    hear_reader(mut subs) { move news => .News(news) }
+    if s.is_coming && !s.is_busy { subs.after("coming", std.time.seconds(4), .LoadAgain) }
+    subs.viewport("page") { at => .At(at.scroll_y) }
+}
+
+// --- Beside the page ---------------------------------------------------------------------------
+
+/// What is in the edition, as (where it is on the page, what it is called).
+@derive(Eq, Show, Default, web.Wire)
+pub struct RailState {
+    pub longs: Vec<(str, str)> = []
+    pub people: Vec<(str, str)> = []
+    /// Who is in passing, or "".
+    pub bypassers: str = ""
+    /// Where the reader is.
+    pub at: str = ""
+}
+
+@derive(Eq, Show)
+pub enum RailMsg { At(str) }
+
+pub fn rail_island() -> web.App<RailState, RailMsg, RailState> { web.App.from("reader_rail", { move s => s }, RailState.draw, { mut s, move msg, mut _cmds => match move msg { .At(at) => if at.len() > 0 { s.at = at } } }).listen(RailState.listen) }
+
+fn RailState.listen(s: RailState, mut subs: web.Subs<RailMsg>) {
+    let all = s.longs.clone()
+    for x in s.people { all.push(x.clone()) }
+    if s.bypassers.len() > 0 { all.push(("passing", "")) }
+    for x in all { subs.intersect(x.0, .Doc("#${x.0}"), root_margin: "-15% 0px -75% 0px") { e => .At(if e.visible { x.0.clone() } else { "" }) } }
+}
+
+fn RailState.draw(s: RailState, mut v: web.View<RailMsg>) {
+    s.group(mut v, "Long reads", s.longs)
+    s.group(mut v, "Short notes", s.people)
+    if s.bypassers.len() > 0 { s.group(mut v, "In passing", [("passing", s.bypassers.clone())]) }
+    v.p(class: "wb-mono") { v =>
+        put(mut v, "kbd", "", "J")
+        v.text(" ")
+        put(mut v, "kbd", "", "K")
+        v.text(" move")
+        for x in [("O", " open"), ("L", " like"), ("R", " reply"), ("S", " keep")] {
+            v.leaf("br")
+            put(mut v, "kbd", "", x.0)
+            v.text(x.1)
+        }
+    }
+}
+
+fn RailState.group(s: RailState, mut v: web.View<RailMsg>, name: str, all: Vec<(str, str)>) {
+    if all.len() == 0 { return }
+    put(mut v, "h2", "", name)
+    for x in all {
+        let to = "#${x.0}"
+        v.link(to) { v =>
+            if x.0 == s.at { v.attr("aria-current", "true") }
+            v.text(x.1)
+        }
+    }
+}
+
+// --- The end -----------------------------------------------------------------------------------
+
+/// The end of an edition, which says what the owner did with it.
+@derive(Eq, Show, Default, web.Wire)
+pub struct EndState {
+    pub title: str = ""
+    /// What comes next.
+    pub said: str = ""
+    pub liked: Vec<i64> = []
+    /// Whom they wrote back to, by post.
+    pub wrote: Vec<(i64, str)> = []
+    pub kept: i64 = 0
+}
+
+@derive(Eq, Show)
+pub enum EndMsg { News(Option<ReaderNews>) }
+
+pub fn end_island() -> web.App<EndState, EndMsg, EndState> { web.App.from("reader_end", { move s => s }, EndState.draw, EndState.on).listen({ _s, mut subs => hear_reader(mut subs) { move news => .News(news) } }) }
+
+fn EndState.on(mut s: EndState, move msg: EndMsg, mut _cmds: web.Cmds<EndMsg>) {
+    match move msg {
+        .News(.Some(.Liked { id, on })) => {
+            s.liked.retain({ x => x != id })
+            if on { s.liked.push(id) }
+        }
+        .News(.Some(.Wrote { id, first })) => { s.wrote.push((id, first)) }
+        .News(.Some(.TookBack { id })) => s.wrote.retain({ x => x.0 != id }),
+        .News(.Some(.Kept { on })) => { s.kept += if on { 1 } else { -1 } }
+        .News(_) => {}
+    }
+}
+
+/// "You liked 2 posts and wrote back to Ann and Bo.", or "".
+fn EndState.tally(s: EndState) -> str {
+    let names: Vec<str> = []
+    for x in s.wrote { if !names.contains(x.1) { names.push(x.1.clone()) } }
+    let did: Vec<str> = []
+    let n = s.liked.len().to_i64()
+    if n > 0 { did.push("liked $n ${many(n, "post")}") }
+    if names.len() > 0 {
+        let last = names.pop() ?? ""
+        did.push("wrote back to ${if names.len() > 0 { "${std.text.join(names, ", ")} and " } else { "" }}$last")
+    }
+    if did.len() > 0 { "You ${std.text.join(did, " and ")}." } else { "" }
+}
+
+fn EndState.draw(s: EndState, mut v: web.View<EndMsg>) {
+    put(mut v, "h2", "", s.title)
+    let tally = s.tally()
+    if tally.len() > 0 { v.p(key: "tally") { v => v.text(tally) } }
+    v.p(key: "said") { v => v.text(s.said) }
+    v.div(class: "wb-bar") { v =>
+        link(mut v, "/admin/posts/new/", "wb-btn wb-hot", "Write something")
+        if s.kept > 0 { link(mut v, "/admin/reader/kept/", "wb-btn wb-ghost", "Read what you kept (${s.kept})") }
+    }
+}

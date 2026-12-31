@@ -1,0 +1,27 @@
+/// What the islands of the reader tell each other. Each post has one of its own, and so do the keys, the list beside the page and
+/// the end of the edition. They all hear everything.
+namespace desk
+
+@derive(Eq, Show, web.Wire)
+pub enum ReaderNews {
+    /// A key was pressed for the post that is marked.
+    Key { id: i64, key: str }
+    Liked { id: i64, on: bool }
+    Kept { on: bool }
+    /// The owner answered someone, or took that back.
+    Wrote { id: i64, first: str }
+    TookBack { id: i64 }
+    /// A post was opened or an answer begun, so the page can't be loaded again by itself.
+    Busy
+}
+
+const READER_NEWS: str = "reader"
+
+fn tell_reader<M>(mut cmds: web.Cmds<M>, news: ReaderNews) { cmds.broadcast(READER_NEWS, web.hex_encode(web.encode(news))) }
+
+fn hear_reader<M>(mut subs: web.Subs<M>, f: (move Option<ReaderNews>) -> M) {
+    subs.broadcast(READER_NEWS) { move text =>
+        let bytes = web.hex_decode(text) ?? []
+        f((try { web.decode<ReaderNews>(bytes)? }).ok())
+    }
+}
