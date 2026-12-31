@@ -1,7 +1,7 @@
 /// The frame around every screen, filled in for packages/desk to draw.
 namespace admin
 
-priv fn admin_icon(name: str) -> str { ichor.builtin.admin_icon("$name.svg") ?? "" }
+pub fn admin_icon(name: str) -> str { ichor.builtin.admin_icon("$name.svg") ?? "" }
 
 /// The scripts and styles of every screen.
 pub fn admin_files() -> desk.Files {
@@ -184,6 +184,22 @@ pub fn ask_paged(columns: str, rest: str, order: str, per: i64, page: str, param
         cf.Statement { sql: "$columns $rest $order LIMIT $per OFFSET ${core.offset_of(page, per, rest)}", params: params.clone() },
     ]
 }
+
+/// The query without `page`, for links to other pages of a list.
+pub fn other_query(c: site.Ctx) -> str {
+    let kept: Vec<(str, str)> = []
+    for p in c.params { if p.0 != "page" { kept.push((p.0.clone(), p.1.clone())) } }
+    site.query_of(kept)
+}
+
+/// Where to go afterwards: the list they came from with its filters, or the plain list.
+pub fn back_to(req: cf.Request, given: str, home: str) -> str { if given.starts_with(home) && apps.safe_next(req, given) == given { given.clone() } else { home.clone() } }
+
+/// How many rows `sql` has, from its FROM on. Where functions still wait.
+pub fn count(sql: str, params: Vec<cf.Value>) -> i64 needs { core.Db } fails { cf.BindingError } { core.Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
+
+/// Where a page is shown.
+pub fn site.Ctx.page_url(c: site.Ctx, slug: str) -> str { if c.has_moved(slug) { "/$slug/" } else { "/page/$slug/" } }
 
 /// The pages around page `number` of `last`. `query` is what else their addresses say.
 pub fn turn(number: i64, last: i64, line: str, query: str) -> desk.Turn {

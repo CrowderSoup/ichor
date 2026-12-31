@@ -3,7 +3,26 @@ namespace admin
 
 pub enum Screen {
     Posts { at: PostsScreen }
+    Pages { at: PagesScreen }
+    Media { at: MediaScreen }
+    Photos { at: PhotosScreen }
+    Nearby
+    Link { at: LinkScreen }
+    Find
+    Bar
+    Sections
+    /// Tags for a text, at /blog/tags/suggest-for-content/.
+    Tags
     Nothing
+}
+
+/// A screen that checks who is asking itself, because its answers aren't the admin's.
+pub fn Screen.own_door(s: Screen) -> bool {
+    match s {
+        .Posts { at: .OnTheSite { .. } } => true,
+        .Tags => true,
+        _ => false,
+    }
 }
 
 /// None for what isn't written step by step yet.
@@ -13,17 +32,36 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
     for x in dtl.sub(req.path(), 7, req.path().len()).split("/") { if x.len() > 0 { at.push(x.clone()) } }
     if at.len() == 0 { return .None }
     match at[0] {
-        "posts" => if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None },
+        "posts" => posts_at(req, at, posted),
         "trash" => .Some(.Posts { at: .Gone }),
+        "pages" => if pages_screen(at, posted) is .Some(x) { .Some(.Pages { at: x }) } else { .None },
+        "files" => if media_screen(at, posted) is .Some(x) { .Some(.Media { at: x }) } else { .None },
+        "write" => if !posted && at.len() == 2 && at[1] == "link" { .Some(.Link { at: .Ask }) } else { .None },
+        "find" => .Some(.Find),
+        "bar" => .Some(.Bar),
+        "site" => if !posted && at.len() == 2 && at[1] == "sections" { .Some(.Sections) } else { .None },
         _ => .None,
     }
+}
+
+priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
+    if at.len() == 2 && at[1] == "nearby-places" { return .Some(.Nearby) }
+    if at.len() == 2 && posted && at[1] == "upload-photo" { return .Some(.Photos { at: .Upload }) }
+    if at.len() == 2 && posted && at[1] == "delete-photo" { return .Some(.Photos { at: .Delete { id: std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0 } }) }
+    if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None }
 }
 
 /// What it can ask by its address alone. It is only read, and only shown to the owner.
 pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
     match s {
         .Posts { at } => at.asks(req),
-        .Nothing => [],
+        .Pages { at } => at.asks(req),
+        .Media { at } => at.asks(req),
+        .Photos { at } => at.asks(req),
+        .Nearby => nearby_asks(),
+        .Find => find_asks(req),
+        .Tags => tags_asks(),
+        _ => [],
     }
 }
 
@@ -33,6 +71,27 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
             let (next, part) = at.hear(v, mut a)?
             (.Posts { at: next }, part)
         }
+        .Pages { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Pages { at: next }, part)
+        }
+        .Media { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Media { at: next }, part)
+        }
+        .Photos { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Photos { at: next }, part)
+        }
+        .Nearby => (.Nearby, nearby_hear(v, mut a)),
+        .Link { at } => {
+            let (next, part) = at.hear(v, a)?
+            (.Link { at: next }, part)
+        }
+        .Find => (.Find, find_hear(v, mut a)),
+        .Bar => (.Bar, bar_hear(v)?),
+        .Sections => (.Sections, sections_hear(v)?),
+        .Tags => (.Tags, tags_hear(v, mut a)),
         .Nothing => (.Nothing, NOT_THERE),
     }
 }

@@ -1,0 +1,67 @@
+/// The content screens, with made-up answers and without a server.
+namespace admin
+
+priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+
+priv fn rows_said(all: Vec<str>) -> web.worker.Outcome {
+    let out: Vec<web.worker.D1Result> = []
+    for x in all { out.push(rows_as(x)) }
+    .D1Batch(out)
+}
+
+priv const A_SITE: str = "[{\"title\":\"Test\",\"tagline\":\"A test\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"secret\":\"s\",\"clock_changes\":\"\",\"plugins\":\"[]\",\"mirrored\":null,\"is_unsettled\":\"\",\"username\":\"ann\",\"full_name\":\"Ann\",\"revision_id\":null,\"comments_enabled\":1,\"home_feed_mode\":\"\"}]"
+
+priv fn step_of(part: core.Part<cf.Response>) -> str {
+    match part {
+        .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
+        .Ask { what: .Fetch(f) } => "sends to ${f.url}",
+        .Ask { .. } => "asks something else",
+        .Done { value } => "answers ${value.status}",
+    }
+}
+
+priv fn owner_request(path: str) -> cf.Request {
+    let req = cf.Request { method: "GET", url: "https://a.test$path" }
+    req.headers.set("cookie", "__Host-ichor_session=abc")
+    req
+}
+
+test "the bar is one trip, and a stranger gets nothing" {
+    let (stranger, part) = AdminSteps.start(cf.Request { url: "https://a.test/admin/bar/" }, .Bar)
+    assert step_of(part) == "answers 204"
+    let (s, part) = AdminSteps.start(owner_request("/admin/bar/"), .Bar)
+    assert step_of(part) == "asks 5"
+    provide { cf.Vars.Given([]) } {
+        let .Done { value } = s.hear(rows_said(["[{\"n\":1}]", A_SITE, "[]", "[]", "[{\"n\":3}]"]))? else { assert false; return }
+        assert value.status == 200 && value.text_body().contains("site-admin-bar") && value.text_body().contains("Ann")
+        let _ = stranger
+    }
+}
+
+test "the button on a post checks the form before who it is" {
+    let req = cf.Request { method: "POST", url: "https://a.test/blog/post/hello/delete/" }
+    req.headers.set("sec-fetch-site", "cross-site")
+    req.headers.set("cookie", "__Host-ichor_session=abc")
+    let (s, part) = AdminSteps.start(req, .Posts { at: .OnTheSite { slug: "hello" } })
+    assert step_of(part) == "asks 6"
+    provide { cf.Vars.Given([]) } {
+        let .Done { value } = s.hear(rows_said(["[{\"n\":1}]", A_SITE, "[]", "[]", "[{\"n\":0}]", "[]"]))? else { assert false; return }
+        assert value.status == 403 && value.text_body().contains("another site")
+    }
+    let plain = cf.Request { method: "POST", url: "https://a.test/blog/post/hello/delete/" }
+    plain.headers.set("sec-fetch-site", "same-origin")
+    let (t, _) = AdminSteps.start(plain, .Posts { at: .OnTheSite { slug: "hello" } })
+    provide { cf.Vars.Given([]) } {
+        let .Done { value } = t.hear(rows_said(["[]", A_SITE, "[]", "[]", "[{\"n\":0}]", "[]"]))? else { assert false; return }
+        assert value.status == 401 && value.text_body().len() == 0
+    }
+}
+
+test "a short search asks nothing" {
+    let (s, part) = AdminSteps.start(owner_request("/admin/find/?q=a"), .Find)
+    assert step_of(part) == "asks 5"
+    provide { cf.Vars.Given([]) } {
+        let .Done { value } = s.hear(rows_said(["[{\"n\":1}]", A_SITE, "[]", "[]", "[{\"n\":0}]"]))? else { assert false; return }
+        assert value.status == 200 && value.text_body() == "{\"results\": []}"
+    }
+}

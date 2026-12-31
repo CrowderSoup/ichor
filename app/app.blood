@@ -35,6 +35,14 @@ pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)>
         let (steps, part) = posts.CommentSteps.start(req, slug)
         return .Some((.Comment { steps }, part))
     }
+    if req.method == "POST" && site.between(path, "/blog/post/", "/delete/") is .Some(slug) {
+        let (steps, part) = admin.AdminSteps.start(req, .Posts { at: .OnTheSite { slug } })
+        return .Some((.Admin { steps }, part))
+    }
+    if req.method == "POST" && path == "/blog/tags/suggest-for-content/" {
+        let (steps, part) = admin.AdminSteps.start(req, .Tags)
+        return .Some((.Admin { steps }, part))
+    }
     .None
 }
 
@@ -103,7 +111,6 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
         "/admin/login/" => return apps.login(req)?,
         "/admin/logout/" => return apps.logout(req)?,
         "/_ichor/work" => { if posted { return jobs.work(req)? } }
-        "/blog/tags/suggest-for-content/" => { if posted { return admin.tags_for_text(req)? } }
         "/collect/forge" => { if posted { return plugins.plugin_hook(req, "projects", "")? } }
         "/strava/auth/start/" | "/strava/auth/callback/" => return networks.strava_auth(req)?,
         "/webmention" => { if posted { return posts.receive_webmention(req)? } }
@@ -124,9 +131,6 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
         let parts = dtl.sub(req.path(), 7, req.path().len()).split("/")
         if parts.len() == 2 { return plugins.plugin_hook(req, parts[0].clone(), parts[1].clone())? }
     }
-    if posted {
-        if site.between(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
-    }
     if posted { return cf.Response.text(405, "Method Not Allowed\n") }
     let c = site.open_site(req)?
     site.not_found(mut c)?
@@ -139,11 +143,4 @@ pub fn broken(reason: str) -> cf.Response {
     res
 }
 
-/// The owner's button on a post.
-priv fn trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    if !apps.is_own_form(req) { return apps.forbidden() }
-    if !apps.is_owner(req)? { return cf.Response.text(401, "") }
-    let .Some(d) = posts.post_to_change(slug)? else { return cf.Response.not_found() }
-    d.set_deleted(posts.Actor { source: "admin" }, true)?
-    site.moved(302, site.open_site(req)?.posts_index())
-}
+

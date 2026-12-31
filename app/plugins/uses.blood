@@ -1,4 +1,6 @@
 /// Where plugins use the site's files, so that none is deleted that something needs. A plugin that is off still has its rows.
+///
+/// Which tables exist comes first. The rows of those tables come after.
 namespace plugins
 
 /// A file in a column of a plugin's row, or text of a row that may show some.
@@ -11,10 +13,29 @@ pub struct PluginUse {
     pub body: str
 }
 
-pub fn plugin_uses() -> Vec<PluginUse> needs { core.Db } fails { cf.BindingError } {
-    let out: Vec<PluginUse> = []
-    let made: Vec<str> = []
-    for row in core.Db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin!_%' ESCAPE '!'", [])? { made.push(row.text("name")) }
+/// Asks which plugin tables are there.
+pub fn ask_made() -> cf.Statement { cf.Statement { sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin!_%' ESCAPE '!'" } }
+
+pub fn made_in(rows: Vec<cf.Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { out.push(row.text("name")) }
+    out
+}
+
+/// One table that may hold a file or some text, and the query for the rows that do.
+pub struct UseAsk {
+    pub ask: cf.Statement
+    /// What one row is called, such as "Project".
+    pub label: str
+    /// The plugin's own name, when a row has no title of its own.
+    pub plugin: str
+    pub home: str
+    pub files: Vec<str>
+}
+
+/// The queries for tables that exist, in the order their uses are read.
+pub fn use_asks(made: Vec<str>) -> Vec<UseAsk> {
+    let out: Vec<UseAsk> = []
     for p in own_plugins() {
         for t in p.tables {
             // What was read from elsewhere shows no files from here.
@@ -28,7 +49,8 @@ pub fn plugin_uses() -> Vec<PluginUse> needs { core.Db } fails { cf.BindingError
             } }
             if texts.len() == 0 && files.len() == 0 { continue }
             let what: Vec<str> = ["'' AS title", "'' AS slug"]
-            let (label, home): (str, str) = (p.label.clone(), plugin_home(p.name))
+            let label = p.label.clone()
+            let home = plugin_home(p.name)
             if p.subjects is .Some(s) { if s.table == t.name {
                 what = ["\"${s.name}\" AS title", "\"${s.slug}\" AS slug"]
                 label = s.label.clone()
@@ -40,13 +62,37 @@ pub fn plugin_uses() -> Vec<PluginUse> needs { core.Db } fails { cf.BindingError
                 what.push("\"$f\" AS \"file_$f\"")
                 where.push("\"$f\" IS NOT NULL")
             }
-            for row in core.Db.query("SELECT ${std.text.join(what, ", ")} FROM \"${p.stored(t.name)}\" WHERE ${std.text.join(where, " OR ")}", [])? {
-                let title: str = if row.text("title").len() > 0 { row.text("title") } else { p.label.clone() }
-                let url: str = if row.text("slug").len() > 0 { "$home${row.text("slug")}/" } else { home.clone() }
-                for f in files { if !row.is_null("file_$f") { out.push(PluginUse { label: "$label $f", title: title.clone(), url: url.clone(), file: row.int("file_$f"), body: "" }) } }
-                if row.text("body").contains("uploads/") { out.push(PluginUse { label: label.clone(), title, url, file: 0, body: row.text("body") }) }
-            }
+            out.push(UseAsk { ask: cf.Statement { sql: "SELECT ${std.text.join(what, ", ")} FROM \"${p.stored(t.name)}\" WHERE ${std.text.join(where, " OR ")}" }, label, plugin: p.label.clone(), home, files })
         }
     }
     out
 }
+
+pub fn statements_of(asks: Vec<UseAsk>) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
+    for x in asks { out.push(x.ask.clone()) }
+    out
+}
+
+/// What those queries found.
+pub fn uses_in(asks: Vec<UseAsk>, mut a: core.Answers) -> Vec<PluginUse> {
+    let rows: Vec<Vec<cf.Row>> = []
+    for _ in asks { rows.push(a.next()) }
+    uses_of(asks, rows)
+}
+
+priv fn uses_of(asks: Vec<UseAsk>, rows: Vec<Vec<cf.Row>>) -> Vec<PluginUse> {
+    let out: Vec<PluginUse> = []
+    for i in 0..asks.len() {
+        let ask = asks[i]
+        let got = if i < rows.len() { rows[i].clone() } else { [] }
+        for row in got {
+            let title: str = if row.text("title").len() > 0 { row.text("title") } else { ask.plugin.clone() }
+            let url: str = if row.text("slug").len() > 0 { "${ask.home}${row.text("slug")}/" } else { ask.home.clone() }
+            for f in ask.files { if !row.is_null("file_$f") { out.push(PluginUse { label: "${ask.label} $f", title: title.clone(), url: url.clone(), file: row.int("file_$f"), body: "" }) } }
+            if row.text("body").contains("uploads/") { out.push(PluginUse { label: ask.label.clone(), title, url, file: 0, body: row.text("body") }) }
+        }
+    }
+    out
+}
+

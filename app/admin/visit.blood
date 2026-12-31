@@ -13,6 +13,8 @@ pub struct Visit {
     on: Vec<str>
     /// How many messages wait in the inbox.
     waiting: i64
+    /// Whether this request has the owner's session. A screen that checks that itself reads it.
+    signed_in: bool = true
 }
 
 pub fn Visit.param(v: Visit, name: str) -> str { v.c.param(name) }
@@ -65,8 +67,11 @@ priv fn turned_away(req: cf.Request) -> cf.Response {
 
 pub fn AdminSteps.start(req: cf.Request, move screen: Screen) -> (AdminSteps, core.Part<cf.Response>) {
     let s = AdminSteps { req: req.clone(), screen }
-    if apps.get_cookie(req, "ichor_session").len() == 0 { return (s, .Done { value: turned_away(req) }) }
-    if req.method == "POST" && !apps.is_own_form(req) { return (s, .Done { value: apps.forbidden() }) }
+    // A screen that checks for itself keeps its own answers, which aren't the admin's.
+    if !s.screen.own_door() {
+        if apps.get_cookie(req, "ichor_session").len() == 0 { return (s, .Done { value: turned_away(req) }) }
+        if req.method == "POST" && !apps.is_own_form(req) { return (s, .Done { value: apps.forbidden() }) }
+    }
     let all: Vec<cf.Statement> = [apps.ask_session(req), site.ask_site_row(), site.ask_card(), plugins.ask_on(), ask_waiting()]
     for x in s.screen.asks(req) { all.push(x.clone()) }
     (s, .Ask { what: core.ask_all(all) })
@@ -76,12 +81,15 @@ pub fn AdminSteps.hear(mut s: AdminSteps, outcome: web.worker.Outcome) -> core.P
     match std.mem.replace(mut s.at, .First) {
         .First => {
             let a = core.Answers.from(outcome)?
-            if !apps.has_session(s.req, a.next()) { return .Done { value: turned_away(s.req) } }
-            // The theme has no say here, nor has a preview of one.
-            let c = site.site_of(s.req, site.first_row(a.next())?, .None, true)
+            let signed_in = apps.has_session(s.req, a.next())
+            if !s.screen.own_door() && !signed_in { return .Done { value: turned_away(s.req) } }
+            let row = site.first_row(a.next())?
+            // The theme has no say on a screen. The button on a post sends people to the posts, which it does.
+            let theme: Option<themes.Theme> = if s.screen.own_door() { themes.theme_in(row.clone()) } else { .None }
+            let c = site.site_of(s.req, row, theme, signed_in)
             let owner = site.owner_in(c, a.next())
             let on = plugins.names_on(a.next())
-            s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n") }, a)?
+            s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n"), signed_in }, a)?
         }
         .Screen { visit } => s.goes_on(visit, core.Answers.from(outcome)?)?,
         .Missing { steps } => {
@@ -95,7 +103,8 @@ pub fn AdminSteps.hear(mut s: AdminSteps, outcome: web.worker.Outcome) -> core.P
 priv fn AdminSteps.goes_on(mut s: AdminSteps, move visit: Visit, move answers: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
     let (screen, part) = std.mem.replace(mut s.screen, .Nothing).hear(mut visit, mut answers)?
     s.screen = screen
-    if part is .Done { value } && value.status == 404 && !wants_json(s.req) {
+    // An empty 404 is the site's own page. One that already says what is missing stays as it is.
+    if part is .Done { value } && value.status == 404 && value.body.len() == 0 && !wants_json(s.req) {
         let (steps, first) = site.PageSteps.start(s.req, .Missing)
         s.at = .Missing { steps }
         return first
