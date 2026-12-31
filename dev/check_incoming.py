@@ -92,6 +92,63 @@ check("only the owner sends", status in (302, 303, 401, 403), status)
 other = {"Sec-Fetch-Site": "cross-site", "Cookie": owner["Cookie"]}
 check("and only from the site", http_("/admin/files/send/", {"name": "a.png", "size": "9", "for": "file"}, other)[0] == 403)
 
+# --- Films. A job takes the places out, piece by piece
+def box(name, *inside):
+    inside = b"".join(inside)
+    return struct.pack(">I", len(inside) + 8) + name + inside
+
+
+def longs(*all_):
+    return struct.pack(f">{len(all_)}I", *all_)
+
+
+def track_of(kind, places, size):
+    tables = box(b"stsc", longs(0, 1, 1, 1, 1)), box(b"stsz", longs(0, size, len(places))), box(b"stco", longs(0, len(places), *places))
+    return box(b"trak", box(b"mdia", box(b"hdlr", longs(0, 0), kind, longs(0, 0, 0)), box(b"minf", box(b"stbl", *tables))))
+
+
+def cleaned(to):
+    for _ in range(300):
+        said = complete(to)
+        if "cleaning" not in said:
+            return said
+        time.sleep(0.1)
+    return row(to)
+
+
+head = box(b"ftyp", b"isomisom")
+data = bytearray(bytes(range(256)) * 156_250)
+notes = [1_000, 16_777_216 - 16 - 8 - 4, 39_000_000]
+for at in notes:
+    data[at : at + 8] = b"GPSPLACE"
+index = box(b"moov", track_of(b"vide", [24], 900), track_of(b"meta", [at + 24 for at in notes], 8), box(b"udta", box(b"\xa9xyz", b"+37.1234-122.1234/")))
+film = head + box(b"mdat", bytes(data)) + index
+to = start("GX01.MP4", len(film))
+put(to, film)
+check("a film isn't ready at once", complete(to) == {"cleaning": to["id"]})
+file = cleaned(to)
+status, kept = fetch(file.get("url", "/nothing"))
+right = bytearray(film)
+for at in notes:
+    right[at + 24 : at + 32] = bytes(8)
+check("the film is whole", status == 200 and len(kept) == len(film) and kept[: len(head) + 8 + len(data)] == right[: len(head) + 8 + len(data)], (file, status, len(kept), len(film)))
+check("and says nowhere where it was made", b"GPSPLACE" not in kept and b"37.1234" not in kept and b"vide" in kept)
+check("it is a video", dict(one("SELECT kind, key FROM files WHERE id = ?", file["file"])) == {"kind": "video", "key": file["url"][7:]})
+check("nothing is left to do", not one("SELECT 1 FROM jobs WHERE kind = 'film'") and not one("SELECT 1 FROM collector_states WHERE name = ?", to["id"]))
+web = b"\x1a\x45\xdf\xa3" + bytes(16_777_200) + b"+37.1234-122.1234/ and more"
+to = start("a.webm", len(web))
+put(to, web)
+complete(to)
+check("one without boxes too, between two pieces", fetch(cleaned(to)["url"])[1] == web.replace(b"+37.1234-122.1234/", b"+00.0000-000.0000/"))
+to = start("a.mp4", len(page))
+put(to, page)
+complete(to)
+for _ in range(100):
+    if row(to)["state"] != "cleaning":
+        break
+    time.sleep(0.1)
+check("a page isn't a film", "isn't a film" in complete(to, 422)["error"], dict(row(to)))
+
 # --- What is over
 unsent, sent = start("never.png", 9), start("late.txt", len(words))
 put(sent, words)
@@ -102,6 +159,6 @@ for _ in range(50):
         break
     time.sleep(0.1)
 check("the sweep takes what is too old", not row(unsent) and not row(sent))
-check("and leaves the rest", row(to)["state"] == "ready")
+check("and leaves the rest", row(to)["state"] == "refused")
 complete(sent, 422)
 done()

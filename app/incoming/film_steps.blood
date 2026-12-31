@@ -1,0 +1,180 @@
+/// The job that takes out of a film where it was made, and gives it its address. It goes through the file in pieces. Storage copies those that
+/// stay as they are, and only the others come here. After some of them it writes down how far it is and has another turn, so that neither a
+/// long film nor a Worker that stops is any trouble.
+namespace incoming
+
+/// All pieces but the last have to be of one size. The largest file, of 5 GB, has 299 of them.
+const PIECE: u64 = 16_777_216
+const PIECES_A_TURN: u64 = 24
+
+priv enum FilmAt {
+    First
+    Scanning { scan: photo.FilmScan }
+    Beginning { scan: photo.FilmScan }
+    /// A piece is being read, to be written as it has to be.
+    Reading { scan: photo.FilmScan }
+    /// Storage has a piece, or copied it.
+    Placing { scan: photo.FilmScan }
+    Joining
+    Looking
+    Written { step: jobs.Step }
+}
+
+pub struct FilmSteps {
+    job: cf.Row
+    at: FilmAt = .First
+    asker: Option<Asker> = .None
+    size: u64 = 0
+    extension: str = ""
+    key: str = ""
+    upload: str = ""
+    tags: Vec<str> = []
+    done_now: u64 = 0
+}
+
+pub fn FilmSteps.start(job: cf.Row) -> (FilmSteps, core.Part<jobs.Step>) {
+    let h = dtl.Heap.new()
+    let before = core.from_json(mut h, job.text("progress"))
+    let s = FilmSteps { job: job.clone(), key: core.text_at(h, before, "key"), upload: core.text_at(h, before, "upload") }
+    let tags = core.text_at(h, before, "tags")
+    if tags.len() > 0 { s.tags = tags.split("\n") }
+    let ask = cf.Statement {
+        sql: "SELECT size, extension, strftime('%Y%m%dT%H%M%SZ', 'now') AS now, 'uploads/video/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.' || extension AS key FROM incoming WHERE id = ? AND state = 'cleaning'"
+        params: [core.text(job.text("key"))]
+    }
+    (s, .Ask { what: core.ask_all([ask]) })
+}
+
+priv fn stuck(why: str) -> core.Part<jobs.Step> { .Done { value: .Stuck { trouble: jobs.Trouble { why: why.clone(), again: true } } } }
+
+/// The answer of storage if it did what it was asked.
+priv fn did(a: core.Answers) -> Option<cf.Response> {
+    match a.site_or_not() {
+        .Ok(res) => if res.status >= 200 && res.status < 300 { .Some(res) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+pub fn FilmSteps.hear(mut s: FilmSteps, mut a: core.Answers) -> core.Part<jobs.Step> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: .Done } }
+            let .Some(bucket) = storage(s.job.text("data")) else { return stuck("The site's storage has no key.") }
+            s.asker = .Some(Asker { storage: bucket, now: rows[0].text("now") })
+            s.size = rows[0].int("size").to_u64()
+            s.extension = rows[0].text("extension")
+            if s.key.len() == 0 { s.key = rows[0].text("key") }
+            let scan = photo.FilmScan.start(s.size)
+            s.scans(scan)
+        }
+        .Scanning { scan } => {
+            let .Some(w) = scan.wants() else { return stuck("The film couldn't be read.") }
+            let .Some(res) = did(a) else { return stuck("The film couldn't be read.") }
+            if res.body.len() != w.1 - w.0 { return stuck("The film couldn't be read.") }
+            scan.sees(res.body.into_vec())
+            s.scans(scan)
+        }
+        .Beginning { scan } => {
+            let .Some(res) = did(a) else { return stuck("Storage didn't take the film.") }
+            s.upload = said_in(res.text_body(), "UploadId")
+            if s.upload.len() == 0 { return stuck("Storage didn't take the film.") }
+            s.goes_on(scan)
+        }
+        .Reading { scan } => {
+            let .Some(asker) = s.asker.clone() else { return stuck("") }
+            let (from, to) = s.piece()
+            let start = from - std.num.min(from, scan.around())
+            let .Some(res) = did(a) else { return stuck("The film couldn't be read.") }
+            let b = res.body.into_vec()
+            if b.len() != std.num.min(s.size, to + scan.around()) - start { return stuck("The film couldn't be read.") }
+            let what = if scan.clean(start, mut b) {
+                let its = if start == from && b.len() == to - from { b } else { b[from - start..to - start].to_vec() }
+                asker.writes(s.key, s.upload, s.tags.len() + 1, its)
+            } else { asker.copies(s.key, s.upload, s.tags.len() + 1, place_of(s.job.text("key")), from, to) }
+            s.at = .Placing { scan }
+            .Ask { what }
+        }
+        .Placing { scan } => {
+            let .Some(res) = did(a) else { return stuck("Storage didn't take a piece of the film.") }
+            // A copy says it in its answer, and what was sent in a header.
+            let tag = said_in(res.text_body(), "ETag")
+            if tag.len() == 0 { tag = res.headers.get("etag") ?? "" }
+            if tag.len() == 0 { return stuck("Storage didn't take a piece of the film.") }
+            s.tags.push(tag)
+            s.done_now += 1
+            s.goes_on(scan)
+        }
+        // Whatever it said: if this was asked before, and only the answer got lost, the file is there.
+        .Joining => {
+            s.at = .Looking
+            .Ask { what: cf.ask_info("FILES", "media/${s.film_key()}") }
+        }
+        .Looking => {
+            let is_there = if a.info()? is .Some(info) { info.size == s.size } else { false }
+            if !is_there { return stuck("Storage couldn't put the film together.") }
+            let id = s.job.text("key")
+            s.at = .Written { step: .Done }
+            .Ask { what: core.ask_all([
+                cf.Statement { sql: "INSERT INTO files (kind, key, created_at) SELECT 'video', ?1, ${core.NOW} WHERE NOT EXISTS (SELECT 1 FROM files WHERE key = ?1)", params: [core.text(s.film_key())] },
+                is_file(id, "key = ?1", core.text(s.film_key())),
+            ]) }
+        }
+        .Written { step } => .Done { value: step },
+    }
+}
+
+/// Its key among the files. In storage those are under media/.
+priv fn FilmSteps.film_key(s: FilmSteps) -> str { if s.key.starts_with("media/") { dtl.sub(s.key, 6, s.key.len()) } else { s.key.clone() } }
+
+/// The piece that is next, as (from, to).
+priv fn FilmSteps.piece(s: FilmSteps) -> (u64, u64) {
+    let from = s.tags.len() * PIECE
+    (from, std.num.min(s.size, from + PIECE))
+}
+
+priv fn FilmSteps.scans(mut s: FilmSteps, move scan: photo.FilmScan) -> core.Part<jobs.Step> {
+    let .Some(asker) = s.asker.clone() else { return stuck("") }
+    let id = s.job.text("key")
+    if scan.wants() is .Some(w) {
+        s.at = .Scanning { scan }
+        return .Ask { what: asker.part(place_of(id), w.0, w.1) }
+    }
+    if scan.problem_of().len() > 0 {
+        s.at = .Written { step: .Done }
+        return .Ask { what: core.ask_all([cant_keep_film(id, scan.problem_of())]) }
+    }
+    if s.upload.len() > 0 { return s.goes_on(scan) }
+    s.key = "media/${s.film_key()}"
+    s.at = .Beginning { scan }
+    .Ask { what: asker.begins(s.key, site.content_type(".${s.extension}")) }
+}
+
+priv fn FilmSteps.goes_on(mut s: FilmSteps, move scan: photo.FilmScan) -> core.Part<jobs.Step> {
+    let .Some(asker) = s.asker.clone() else { return stuck("") }
+    let (from, to) = s.piece()
+    if from >= s.size {
+        s.at = .Joining
+        return .Ask { what: asker.joins(s.key, s.upload, s.tags) }
+    }
+    if s.done_now == PIECES_A_TURN {
+        let o = core.Obj.new()
+        o.text("key", s.key)
+        o.text("upload", s.upload)
+        o.text("tags", std.text.join(s.tags, "\n"))
+        return .Done { value: .More { progress: o.done() } }
+    }
+    let source = place_of(s.job.text("key"))
+    if scan.touches(from, to) {
+        let what = asker.part(source, from - std.num.min(from, scan.around()), std.num.min(s.size, to + scan.around()))
+        s.at = .Reading { scan }
+        return .Ask { what }
+    }
+    s.at = .Placing { scan }
+    .Ask { what: asker.copies(s.key, s.upload, s.tags.len() + 1, source, from, to) }
+}
+
+/// Says that a film isn't kept, and why. What was sent goes with the next sweep.
+pub fn cant_keep_film(id: str, why: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE incoming SET state = 'refused', why = name || ' can''t be kept: ' || ?1 || '.', expires_at = $SOON WHERE id = ?2 AND state = 'cleaning'", params: [core.text(why), core.text(id)] }
+}

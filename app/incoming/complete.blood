@@ -24,12 +24,16 @@ priv enum CompleteAt {
     Leaving { done: Option<Completed> }
 }
 
-pub struct CompleteSteps { at: CompleteAt = .Row }
+pub struct CompleteSteps {
+    /// The address of the site, for the job that cleans a film.
+    origin: str
+    at: CompleteAt = .Row
+}
 
 /// `token_id` is 0 for the owner. Whoever started an upload completes it.
-pub fn CompleteSteps.start(id: str, token_id: i64) -> (CompleteSteps, core.Part<Completed>) {
+pub fn CompleteSteps.start(id: str, token_id: i64, origin: str) -> (CompleteSteps, core.Part<Completed>) {
     let ask = cf.Statement { sql: "SELECT *, (SELECT key FROM files WHERE id = file_id) AS key FROM incoming WHERE id = ? AND COALESCE(token_id, 0) = ? AND expires_at > ${core.NOW}", params: [core.text(id), core.int(token_id)] }
-    (CompleteSteps {}, .Ask { what: core.ask_all([ask]) })
+    (CompleteSteps { origin: origin.clone() }, .Ask { what: core.ask_all([ask]) })
 }
 
 pub fn CompleteSteps.hear(mut s: CompleteSteps, mut a: core.Answers) -> core.Part<Completed> fails { cf.BindingError } {
@@ -54,7 +58,7 @@ pub fn CompleteSteps.hear(mut s: CompleteSteps, mut a: core.Answers) -> core.Par
             if info.size.to_i64() != row.int("size") { return s.refuses(row, "it isn't as large as it was said to be") }
             let id = row.text("id")
             if is_for_reading(row.text("purpose")) { return s.leaves([is_now(id, "ready", "")], .Some(.Waiting { id })) }
-            if row.text("kind") == "video" { return s.leaves([is_now(id, "cleaning", ""), cleans_film(id)], .Some(.Cleaning { id })) }
+            if row.text("kind") == "video" { return s.leaves([is_now(id, "cleaning", ""), cleans_film(id, s.origin)], .Some(.Cleaning { id })) }
             if row.text("kind") == "image" {
                 s.at = .Read { row }
                 return .Ask { what: cf.ask_object("FILES", place_of(id)) }
@@ -127,4 +131,4 @@ fn is_file(id: str, which: str, value: cf.Value) -> cf.Statement {
 }
 
 /// The jobs Worker takes the places out of a film.
-priv fn cleans_film(id: str) -> cf.Statement { cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, next_try_at) VALUES ('film', ?, ${core.NOW})", params: [core.text(id)] } }
+priv fn cleans_film(id: str, origin: str) -> cf.Statement { jobs.add_job("film", id, origin) }

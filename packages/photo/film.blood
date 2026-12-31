@@ -16,18 +16,25 @@ priv fn is_named(b: [u8], x: Box, name: str) -> bool {
     true
 }
 
+/// How much of a box comes before what is inside it, and how large it is, by how it begins. None if it doesn't fit in `room`.
+priv fn head_of(b: [u8], room: u64) -> Option<(u64, u64)> {
+    if b.len() < 8 || room < 8 { return .None }
+    let size = long_at(b, 0)
+    let skip: u64 = 8
+    if size == 1 {
+        if b.len() < 16 || room < 16 { return .None }
+        size = long_at(b, 8) << 32 | long_at(b, 12)
+        skip = 16
+    } else if size == 0 { size = room }
+    if size < skip || size > room { return .None }
+    .Some((skip, size))
+}
+
 /// The box that begins at `from`, if it is whole and ends by `to`.
 priv fn box_at(b: [u8], from: u64, to: u64) -> Option<Box> {
     if from + 8 > to { return .None }
-    let size = long_at(b, from)
-    let inside = from + 8
-    if size == 1 {
-        if from + 16 > to || long_at(b, from + 8) > 0 { return .None }
-        size = long_at(b, from + 12)
-        inside = from + 16
-    } else if size == 0 { size = to - from }
-    if size < inside - from || size > to - from { return .None }
-    .Some(Box { from, inside, to: from + size })
+    let .Some(head) = head_of(b[from..to], to - from) else { return .None }
+    .Some(Box { from, inside: from + head.0, to: from + head.1 })
 }
 
 priv fn boxes(b: [u8], from: u64, to: u64) -> Vec<Box> {
@@ -59,25 +66,6 @@ priv fn free(mut b: Vec<u8>, x: Box) {
     blank(mut b, x.inside, x.to)
 }
 
-priv fn forget_boxes(mut b: Vec<u8>) -> bool {
-    let changed = false
-    for x in boxes(b, 0, b.len()) {
-        if !is_named(b, x, "moov") { continue }
-        for y in boxes(b, x.inside, x.to) {
-            if is_named(b, y, "trak") {
-                if forget_in_user_data(mut b, y) { changed = true }
-                let parts = parts_of(b, y)
-                if !tells_place(b, y, parts) { continue }
-                for p in parts { blank(mut b, p.0, p.1) }
-                free(mut b, y)
-                changed = true
-            }
-        }
-        if forget_in_user_data(mut b, x) { changed = true }
-    }
-    changed
-}
-
 /// `loci` is a place, and GoPro's `GPMF` has whatever the camera knew.
 priv fn forget_in_user_data(mut b: Vec<u8>, x: Box) -> bool {
     let .Some(data) = inner(b, x, ["udta"]) else { return false }
@@ -91,20 +79,23 @@ priv fn forget_in_user_data(mut b: Vec<u8>, x: Box) -> bool {
     changed
 }
 
-/// Whether a track is one of measurements, or of subtitles that a drone wrote its place into.
-priv fn tells_place(b: [u8], track: Box, parts: Vec<(u64, u64)>) -> bool {
-    let .Some(kind) = inner(b, track, ["mdia", "hdlr"]) else { return false }
-    if kind.inside + 12 > kind.to { return false }
-    let name = b[kind.inside + 8..kind.inside + 12]
-    if name == b"meta" || name == b"camm" { return true }
-    if name != b"text" && name != b"sbtl" && name != b"subt" { return false }
-    for p in parts { for word in ["latitude", "Latitude", "GPS"] { if std.bytes.find(b, p.0, p.1, word) < p.1 { return true } } }
+/// What a track is of, as four letters.
+priv fn kind_of_track(b: [u8], track: Box) -> str {
+    let .Some(kind) = inner(b, track, ["mdia", "hdlr"]) else { return "" }
+    if kind.inside + 12 > kind.to { return "" }
+    std.text.from_utf8_lossy(b[kind.inside + 8..kind.inside + 12])
+}
+
+/// Whether some of a subtitle is a place: drones write theirs into those.
+priv fn words_tell_place(b: [u8]) -> bool {
+    for word in ["latitude", "Latitude", "GPS"] { if std.bytes.find(b, 0, b.len(), word) < b.len() { return true } }
+    for i in 0..b.len() { if (b[i] == '+' || b[i] == '-') && place_ends(b, i) > 0 { return true } }
     false
 }
 
-/// Where in the file a track's samples are. They are in chunks, and three tables say how many are in each, how large
+/// Where in a file of `whole` bytes a track's samples are. They are in chunks, and three tables say how many are in each, how large
 /// they are, and where each chunk begins.
-priv fn parts_of(b: [u8], track: Box) -> Vec<(u64, u64)> {
+priv fn parts_of(b: [u8], track: Box, whole: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let .Some(tables) = inner(b, track, ["mdia", "minf", "stbl"]) else { return out }
     let .Some(counts) = inner(b, tables, ["stsc"]) else { return out }
@@ -128,17 +119,16 @@ priv fn parts_of(b: [u8], track: Box) -> Vec<(u64, u64)> {
     // Chunks don't overlap, so what they come to is less than the file.
     let total: u64 = 0
     for i in 0..chunks {
-        if runs == 0 || sample >= samples || total > b.len() { break }
+        if runs == 0 || sample >= samples || total > whole { break }
         while run + 1 < runs && long_at(b, counts.inside + 8 + (run + 1) * 12) <= i + 1 { run += 1 }
         let each = std.num.min(long_at(b, counts.inside + 8 + run * 12 + 4), samples - sample)
         let size: u64 = same_size * each
         if same_size == 0 { for k in 0..each { size += long_at(b, sizes.inside + 12 + (sample + k) * 4) } }
         sample += each
         let at = starts.inside + 8 + i * width
-        if is_wide && long_at(b, at) > 0 { continue }
-        let from = long_at(b, if is_wide { at + 4 } else { at })
-        if from >= b.len() { continue }
-        let to = std.num.min(b.len(), from + size)
+        let from = if is_wide { long_at(b, at) << 32 | long_at(b, at + 4) } else { long_at(b, at) }
+        if from >= whole { continue }
+        let to = std.num.min(whole, from + size)
         total += to - from
         out.push((from, to))
     }

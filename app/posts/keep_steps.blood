@@ -33,7 +33,6 @@ pub fn KeepSteps.start(move files: Vec<Upload>) -> (KeepSteps, core.Part<Vec<i64
     if s.files.len() == 0 { return (s, .Done { value: [] }) }
     for i in 0..s.files.len() {
         if s.files[i].kind == "image" { let _ = photo.forget_place(mut s.files[i].bytes) }
-        if s.files[i].kind == "video" { let _ = photo.forget_film_place(mut s.files[i].bytes) }
     }
     let names: Vec<cf.Statement> = []
     for f in s.files { names.push(cf.Statement { sql: "SELECT 'uploads/${f.kind}/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.${f.extension}' AS key" }) }

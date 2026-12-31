@@ -17,10 +17,9 @@ pub fn forget_place(mut b: Vec<u8>) -> bool {
     changed
 }
 
-/// The same for a film. Phones write it as text: +37.1234-122.1234+010.000/. Film boxes say more in film.blood.
-pub fn forget_film_place(mut b: Vec<u8>) -> bool {
-    let changed = forget_boxes(mut b)
-    if forget_xmp(mut b) { changed = true }
+/// Places in the words of a film. Phones write them as text: +37.1234-122.1234+010.000/. film_scan.blood knows where else they are.
+fn forget_words(mut b: Vec<u8>) -> bool {
+    let changed = forget_xmp(mut b)
     let i: u64 = 0
     while i + 12 < b.len() {
         let end = if b[i] == '+' || b[i] == '-' { place_ends(b, i) } else { 0 }

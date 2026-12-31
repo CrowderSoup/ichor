@@ -29,6 +29,7 @@ priv enum JobKind {
     Plugin { steps: plugins.JobSteps }
     Social { steps: networks.SocialSteps }
     Look { steps: networks.LookSteps }
+    Film { steps: incoming.FilmSteps }
 }
 
 priv enum RunAt {
@@ -50,11 +51,12 @@ fn RunJobSteps.hear(mut s: RunJobSteps, mut a: core.Answers) -> core.Part<()> ne
             let rows = a.next()
             if rows.len() == 0 { return .Done { value: () } }
             let job = rows[0].clone()
-            if job.int("tries") > MOST_JOB_TRIES { return .Ask { what: core.ask_all([went_wrong(state_of(job), "It stopped halfway every time, so it was given up."), forgets(job)]) } }
+            if job.int("tries") > MOST_JOB_TRIES { return .Ask { what: core.ask_all([gives_up(job, "It stopped halfway every time, so it was given up."), forgets(job)]) } }
             let (of, part): (JobKind, core.Part<Step>) = match job.text("kind") {
                 "plugin" => { let x = plugins.JobSteps.start(job); (.Plugin { steps: x.0 }, x.1) }
                 "social" => { let x = networks.SocialSteps.start(job); (.Social { steps: x.0 }, x.1) }
                 "social-look" => { let x = networks.LookSteps.start(job); (.Look { steps: x.0 }, x.1) }
+                "film" => { let x = incoming.FilmSteps.start(job); (.Film { steps: x.0 }, x.1) }
                 _ => return .Ask { what: core.ask_all([forgets(job)]) },
             }
             s.goes(job, of, part)
@@ -72,6 +74,10 @@ fn RunJobSteps.hear(mut s: RunJobSteps, mut a: core.Answers) -> core.Part<()> ne
                 let part = steps.hear(mut a)?
                 s.goes(job, .Look { steps }, part)
             }
+            .Film { steps } => {
+                let part = steps.hear(mut a)?
+                s.goes(job, .Film { steps }, part)
+            }
         }
         .Written => .Done { value: () },
     }
@@ -87,8 +93,11 @@ priv fn RunJobSteps.goes(mut s: RunJobSteps, move job: cf.Row, move of: JobKind,
     }
 }
 
-/// The social collectors note how each of their parts went by themselves.
-priv fn notes_itself(job: cf.Row) -> bool { job.text("kind") == "social" || job.text("kind") == "social-look" }
+/// Notes that a job isn't tried again, where the owner sees it.
+priv fn gives_up(job: cf.Row, why: str) -> cf.Statement { if job.text("kind") == "film" { incoming.cant_keep_film(job.text("key"), "it couldn't be prepared. Try sending it again") } else { went_wrong(state_of(job), why) } }
+
+/// The social collectors note how each of their parts went by themselves, and so does a film.
+priv fn notes_itself(job: cf.Row) -> bool { job.text("kind") == "social" || job.text("kind") == "social-look" || job.text("kind") == "film" }
 
 /// What its state is kept as, for the admin.
 priv fn state_of(job: cf.Row) -> str { if job.text("kind") == "plugin" { plugins.state_of_job(job.text("key")) } else { job.text("key") } }
@@ -102,7 +111,7 @@ priv fn after(job: cf.Row, step: Step) -> Vec<cf.Statement> {
         .Done => if notes_itself(job) { [forgets(job)] } else { [went_well(state_of(job)), forgets(job)] },
         .More { progress } => [cf.Statement { sql: "UPDATE jobs SET progress = ?, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", params: [core.text(progress), id] }],
         .Stuck { trouble } => {
-            let all: Vec<cf.Statement> = if job.text("kind") == "social-look" { [] } else { [went_wrong(state_of(job), trouble.why)] }
+            let all: Vec<cf.Statement> = if job.text("kind") == "social-look" || job.text("kind") == "film" { [] } else { [went_wrong(state_of(job), trouble.why)] }
             let tries = job.int("tries")
             if trouble.again && tries < MOST_JOB_TRIES {
                 // A minute, then four times as long each time. A plugin can say that it takes longer.
@@ -110,7 +119,10 @@ priv fn after(job: cf.Row, step: Step) -> Vec<cf.Statement> {
                 let times: i64 = if wait > 1 { 2 } else { 4 }
                 for _ in 1..tries { wait *= times }
                 all.push(cf.Statement { sql: "UPDATE jobs SET next_try_at = ${in_minutes(wait)} WHERE id = ?", params: [id] })
-            } else { all.push(forgets(job)) }
+            } else {
+                if job.text("kind") == "film" { all.push(gives_up(job, trouble.why)) }
+                all.push(forgets(job))
+            }
             all
         }
     }

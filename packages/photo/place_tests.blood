@@ -60,7 +60,7 @@ test "a place in XMP goes, and XMP without one stays" {
 
 test "a film's place" {
     let b: Vec<u8> = std.bytes.of_str("moov xyz+40.5042-111.8889+1400.123/ and +1.5-2.5 and 10-12.50+3")
-    assert forget_film_place(mut b)
+    assert forget_words(mut b)
     assert b == std.bytes.of_str("moov xyz+00.0000-000.0000+0000.000/ and +1.5-2.5 and 10-12.50+3")
 }
 

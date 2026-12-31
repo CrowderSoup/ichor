@@ -1,0 +1,184 @@
+/// Finds what a film says about where it was made, without having all of it: films can be larger than any memory. It says which part it has to
+/// see (`wants`), is shown that (`sees`), and in the end knows what has to be different in any piece of the file (`clean`).
+///
+/// The picture and the sound are never looked at. What a camera notes beside them is in a track of its own, and all else is in the film's
+/// index, which is small.
+namespace photo
+
+/// An index that is larger than this is of no film that a person made.
+const MOST_INDEX: u64 = 32_000_000
+/// How many boxes a film may have. One that is made for streaming has many.
+const MOST_BOXES: u64 = 4000
+/// How many of the texts in a track are looked at, from all over the film.
+const LOOKS: u64 = 20
+/// How much around a piece has to be seen too, since a text can go from one into the next.
+pub const AROUND: u64 = 65_536
+
+priv struct Texts { track: Box, parts: Vec<(u64, u64)>, looks: Vec<(u64, u64)> }
+
+priv enum ScanAt {
+    Head
+    Region { name: str, to: u64 }
+    /// Some of the film's index are tracks of text, and it isn't known yet whether those tell a place.
+    Texts { index: Vec<u8>, from: u64, all: Vec<Texts> }
+    Done
+}
+
+pub struct FilmScan {
+    size: u64
+    from: u64 = 0
+    count: u64 = 0
+    at: ScanAt = .Head
+    /// Parts of the file as they have to be.
+    patches: Vec<(u64, Vec<u8>)> = []
+    /// Parts that have to be zeros.
+    blanks: Vec<(u64, u64)> = []
+    /// It isn't made of boxes (WebM), so all of it has to be seen.
+    is_plain: bool = false
+    is_streamed: bool = false
+    has_places: bool = false
+    problem: str = ""
+}
+
+pub fn FilmScan.start(size: u64) -> FilmScan { FilmScan { size } }
+
+/// Why this film can't be cleaned, or "".
+pub fn FilmScan.problem_of(s: FilmScan) -> str { s.problem.clone() }
+
+/// The part of the file that it has to see next, as (from, to), or None when it knows enough.
+pub fn FilmScan.wants(s: FilmScan) -> Option<(u64, u64)> {
+    match s.at {
+        .Head => .Some((s.from, std.num.min(s.size, s.from + 16))),
+        .Region { to, .. } => .Some((s.from, to)),
+        .Texts { all, .. } => if all.len() > 0 && all[0].looks.len() > 0 { .Some(all[0].looks[0]) } else { .None },
+        .Done => .None,
+    }
+}
+
+pub fn FilmScan.sees(mut s: FilmScan, move b: Vec<u8>) {
+    match move std.mem.replace(mut s.at, .Done) {
+        .Head => s.sees_head(b),
+        .Region { name, to } => s.sees_region(name, to, move b),
+        .Texts { index, from, all } => s.sees_text(move index, from, move all, b),
+        .Done => {}
+    }
+}
+
+priv fn is_one_of(name: str, all: str) -> bool { name.len() == 4 && !name.contains(" ") && all.contains(name) }
+
+priv fn FilmScan.stops(mut s: FilmScan, why: str) { if s.problem.len() == 0 { s.problem = why.clone() } }
+
+/// On to the next box, if there is one.
+priv fn FilmScan.goes_to(mut s: FilmScan, to: u64) {
+    s.from = to
+    if to < s.size { s.at = .Head } else if s.is_streamed && s.has_places { s.stops("where it was made is written all over it") }
+}
+
+priv fn FilmScan.sees_head(mut s: FilmScan, b: [u8]) {
+    s.count += 1
+    if s.count > MOST_BOXES { return s.stops("it is in too many parts") }
+    let name = if b.len() >= 8 { std.text.from_utf8_lossy(b[4..8]) } else { "" }
+    if s.count == 1 {
+        if b.starts_with([0x1Au8, 0x45u8, 0xDFu8, 0xA3u8]) {
+            s.is_plain = true
+            return
+        }
+        if !is_one_of(name, "ftyp moov mdat wide free skip pnot") { return s.stops("it isn't a film this site can show") }
+    }
+    let left = s.size - s.from
+    let .Some(head) = head_of(b, left) else {
+        // It was cut short. What can't be read as a box is still looked through for words.
+        if name == "mdat" { return s.goes_to(s.size) }
+        if left > MOST_INDEX { return s.stops("it is damaged") }
+        s.at = .Region { name: "", to: s.size }
+        return
+    }
+    let to = s.from + head.1
+    if name == "moof" { s.is_streamed = true }
+    if is_one_of(name, "ftyp mdat free skip wide moof sidx styp mfra") { return s.goes_to(to) }
+    if head.1 > MOST_INDEX { return s.stops("there is too much in it besides the film") }
+    s.at = .Region { name, to }
+}
+
+priv fn FilmScan.sees_region(mut s: FilmScan, name: str, to: u64, move b: Vec<u8>) {
+    let from = s.from
+    let changed = false
+    let texts: Vec<Texts> = []
+    if name == "moov" { if box_at(b, 0, b.len()) is .Some(index) {
+        for y in boxes(b, index.inside, index.to) {
+            if !is_named(b, y, "trak") { continue }
+            if forget_in_user_data(mut b, y) { changed = true }
+            let kind = kind_of_track(b, y)
+            if kind != "meta" && kind != "camm" && kind != "text" && kind != "sbtl" && kind != "subt" { continue }
+            let parts = parts_of(b, y, s.size)
+            if kind == "meta" || kind == "camm" {
+                s.drops(mut b, y, parts)
+                changed = true
+                continue
+            }
+            let looks: Vec<(u64, u64)> = []
+            let step = std.num.max(1, parts.len() / LOOKS)
+            let i: u64 = 0
+            while i < parts.len() && looks.len() < LOOKS + 1 {
+                if parts[i].1 > parts[i].0 { looks.push((parts[i].0, std.num.min(parts[i].1, parts[i].0 + 4096))) }
+                i += step
+            }
+            if looks.len() > 0 { texts.push(Texts { track: y, parts, looks }) }
+        }
+        if forget_in_user_data(mut b, index) { changed = true }
+    } }
+    if forget_words(mut b) { changed = true }
+    if texts.len() > 0 {
+        s.from = to
+        s.at = .Texts { index: b, from, all: texts }
+        return
+    }
+    if changed { s.patches.push((from, b)) }
+    s.goes_to(to)
+}
+
+priv fn FilmScan.drops(mut s: FilmScan, mut index: Vec<u8>, track: Box, parts: Vec<(u64, u64)>) {
+    for p in parts { s.blanks.push(p) }
+    free(mut index, track)
+    s.has_places = true
+}
+
+priv fn FilmScan.sees_text(mut s: FilmScan, move index: Vec<u8>, from: u64, move all: Vec<Texts>, b: [u8]) {
+    if words_tell_place(b) {
+        s.drops(mut index, all[0].track, all[0].parts)
+        all[0].looks = []
+    } else { let _ = try all[0].looks.remove(0) }
+    if all[0].looks.len() == 0 { let _ = try all.remove(0) }
+    if all.len() > 0 {
+        s.at = .Texts { index, from, all }
+        return
+    }
+    s.patches.push((from, index))
+    let to = s.from
+    s.goes_to(to)
+}
+
+/// Whether anything between two places in the file has to be different. When all of it has to be seen, that isn't known before.
+pub fn FilmScan.touches(s: FilmScan, from: u64, to: u64) -> bool {
+    if s.is_plain { return true }
+    for p in s.patches { if p.0 < to && p.0 + p.1.len() > from { return true } }
+    for p in s.blanks { if p.0 < to && p.1 > from { return true } }
+    false
+}
+
+/// How much more of the file `clean` has to be given on both sides.
+pub fn FilmScan.around(s: FilmScan) -> u64 { if s.is_plain { AROUND } else { 0 } }
+
+/// Makes a piece of the file that begins at `from` as it has to be. Whether it wasn't.
+pub fn FilmScan.clean(s: FilmScan, from: u64, mut b: Vec<u8>) -> bool {
+    if s.is_plain { return forget_words(mut b) }
+    let to = from + b.len()
+    let changed = false
+    for p in s.patches {
+        for i in std.num.max(from, p.0)..std.num.max(std.num.max(from, p.0), std.num.min(to, p.0 + p.1.len())) { b[i - from] = p.1[i - p.0]; changed = true }
+    }
+    for p in s.blanks {
+        for i in std.num.max(from, p.0)..std.num.max(std.num.max(from, p.0), std.num.min(to, p.1)) { b[i - from] = 0; changed = true }
+    }
+    changed
+}

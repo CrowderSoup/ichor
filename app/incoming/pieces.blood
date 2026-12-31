@@ -1,0 +1,57 @@
+/// What the site itself asks of its storage by signed addresses: a part of a file, and a new file put together from pieces.
+namespace incoming
+
+/// Whether an address is one of the site's own storage. Such a request doesn't go the way of those to strangers (core/elsewhere.blood).
+pub fn is_own_storage(url: str, vars: Vec<(str, str)>) -> bool {
+    let at: str = ""
+    let name: str = ""
+    for v in vars {
+        if v.0 == "STORAGE_AT" { at = v.1.clone() }
+        if v.0 == "STORAGE_BUCKET" { name = v.1.clone() }
+    }
+    if name.len() == 0 || !url.contains("&X-Amz-Signature=") { return false }
+    if at.len() > 0 && url.starts_with("$at/$name/") { return true }
+    (url.starts_with("http://localhost:") || url.starts_with("http://127.0.0.1:")) && url.contains("$LOCAL/$name/")
+}
+
+test "only signed addresses of its own storage are" {
+    let vars = [("STORAGE_AT", "https://a.r2.example"), ("STORAGE_BUCKET", "files")].to_vec()
+    assert is_own_storage("https://a.r2.example/files/x?a=b&X-Amz-Signature=1", vars)
+    for no in ["https://a.r2.example/files/x", "https://a.r2.example/others/x?a&X-Amz-Signature=1", "https://b.example/files/x?a&X-Amz-Signature=1", "https://b.example/?https://a.r2.example/files/&X-Amz-Signature=1"] { assert !is_own_storage(no, vars) }
+    assert !is_own_storage("https://a.r2.example/files/x?a&X-Amz-Signature=1", [])
+}
+
+/// Signs what a job asks for. An hour is more than one of its turns takes.
+struct Asker { storage: cf.Bucket, now: str }
+
+priv fn Asker.ask(s: Asker, method: str, key: str, query: Vec<(str, str)>, signed: Vec<(str, str)>, plain: Vec<(str, str)>, move body: Vec<u8>) -> web.worker.Call {
+    let headers: Vec<web.worker.Header> = []
+    for x in signed { headers.push(web.worker.Header.new(x.0, x.1)) }
+    for x in plain { headers.push(web.worker.Header.new(x.0, x.1)) }
+    .Fetch(web.worker.FetchOptions { method: method.clone(), url: s.storage.sign(method, key, query, signed, s.now, 3600), headers, body, timeout_ms: 120_000u32, max_bytes: 40_000_000u32 })
+}
+
+fn Asker.part(s: Asker, key: str, from: u64, to: u64) -> web.worker.Call { s.ask("GET", key, [], [], [("range", "bytes=$from-${to - 1}")], []) }
+
+fn Asker.begins(s: Asker, key: str, content_type: str) -> web.worker.Call { s.ask("POST", key, [("uploads", "")], [("content-type", content_type.clone())], [], []) }
+
+fn Asker.copies(s: Asker, key: str, upload: str, n: u64, source: str, from: u64, to: u64) -> web.worker.Call {
+    s.ask("PUT", key, [("partNumber", "$n"), ("uploadId", upload.clone())], [("x-amz-copy-source", "/${s.storage.name}/$source"), ("x-amz-copy-source-range", "bytes=$from-${to - 1}")], [], [])
+}
+
+fn Asker.writes(s: Asker, key: str, upload: str, n: u64, move body: Vec<u8>) -> web.worker.Call { s.ask("PUT", key, [("partNumber", "$n"), ("uploadId", upload.clone())], [], [], body) }
+
+/// `tags` are what storage called each piece, in their order.
+fn Asker.joins(s: Asker, key: str, upload: str, tags: Vec<str>) -> web.worker.Call {
+    let all = "<CompleteMultipartUpload>"
+    for i in 0..tags.len() { all.push("<Part><PartNumber>${i + 1}</PartNumber><ETag>${tags[i]}</ETag></Part>") }
+    s.ask("POST", key, [("uploadId", upload.clone())], [], [], std.bytes.of_str("$all</CompleteMultipartUpload>"))
+}
+
+/// What is in an element of an answer, as it is written there, or "".
+fn said_in(text: str, name: str) -> str {
+    let open = "<$name>"
+    let from = (try text.find(open)).ok() ?? return ""
+    let rest: str = dtl.sub(text, from + open.len(), text.len())
+    dtl.sub(rest, 0, (try rest.find("</$name>")).ok() ?? 0)
+}

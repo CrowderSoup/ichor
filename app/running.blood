@@ -116,6 +116,7 @@ priv fn Running.hear(mut r: Running, move outcome: web.worker.Outcome) -> web.wo
 /// Asks blood-web. What is for another site goes there with care.
 priv fn Running.ask(mut r: Running, move what: web.worker.Call) -> web.worker.Step {
     let .Fetch(o) = what else { return web.worker.Step.call(what) }
+    if incoming.is_own_storage(o.url, r.vars) { return web.worker.Step.call(what) }
     let pretend: str = ""
     for v in r.vars { if v.0 == "PRETEND" { pretend = v.1.clone() } }
     let (away, went) = core.Elsewhere.start(o.clone(), pretend)
