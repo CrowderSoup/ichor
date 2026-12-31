@@ -13,102 +13,99 @@ priv fn hear() -> str needs { std.sys.Stdio } {
     std.text.from_utf8_lossy(got.view_of()).trim()
 }
 
-priv fn param(v: cf.Value) -> str {
+priv fn param(v: web.worker.D1Value) -> str {
     match v {
-        .Null | .Blob { .. } => "null",
-        .Int { value } => "$value",
-        .Real { value } => "$value",
-        .Text { value } => core.quoted(value),
+        .Int(n) => "$n",
+        .Float(n) => "$n",
+        .Text(s) => core.quoted(s),
+        _ => "null",
     }
 }
 
-priv fn statement(sql: str, params: Vec<cf.Value>) -> str {
+/// Asks the database of the other side some things at once. It says the rows of each, or why it didn't take them.
+priv fn ask(what: web.worker.Call) -> core.Answers needs { std.sys.Stdio } fails { cf.BindingError } {
+    let .D1Batch { stmts, .. } = what else { fail cf.unexpected("tables_run") }
     let all: Vec<str> = []
-    for x in params { all.push(param(x)) }
-    "[${core.quoted(sql)},${core.array(all)}]"
+    for x in stmts {
+        let params: Vec<str> = []
+        for v in x.params { params.push(param(v)) }
+        all.push("[${core.quoted(x.sql)},${core.array(params)}]")
+    }
+    say("{\"batch\":${core.array(all)}}")
+    let said = std.json.Value.parse(hear()) catch { _ => fail cf.BindingError { binding: "DB", reason: "no answer" } }
+    match said {
+        .Str { value } => fail cf.BindingError { binding: "DB", reason: value.clone() },
+        .List { items } => {
+            let out: Vec<web.worker.D1Result> = []
+            for i in 0..items.len() { out.push(web.worker.D1Result { ok: true, rows_json: "${items.get(i)}" }) }
+            core.Answers.from(.D1Batch(out))?
+        }
+        _ => fail cf.BindingError { binding: "DB", reason: "no rows" },
+    }
 }
 
-/// What the other side says: rows, or why not.
-priv fn asked(line: str) -> std.json.Value needs { std.sys.Stdio } fails { cf.BindingError } {
-    say(line)
-    let v = std.json.Value.parse(hear()) catch { _ => fail cf.BindingError { binding: "DB", reason: "no answer" } }
-    if v is .Str { value } { fail cf.BindingError { binding: "DB", reason: value.clone() } }
-    v
+priv fn rows(s: cf.Statement) -> Vec<cf.Row> needs { std.sys.Stdio } fails { cf.BindingError } { ask(core.ask_all([s]))?.last() }
+
+/// Writes it, and says what came of that.
+priv fn writes(p: plugins.Plugin, all: Vec<cf.Statement>) -> str needs { std.sys.Stdio } fails { cf.BindingError } {
+    if all.len() == 0 { return "\"done\"" }
+    let refusal = try { let _ = ask(core.ask_all(all))?; "" } catch { cf.BindingError { reason, .. } => reason.clone() }
+    if refusal.len() == 0 { return "\"done\"" }
+    match p.refusal(refusal)? { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => core.quoted("refused: $why") }
 }
 
-priv layer Asks: core.Db needs { std.sys.Stdio } {
-    fn query(sql: str, params: Vec<cf.Value>) -> Vec<cf.Row> fails { cf.BindingError } {
-        let out: Vec<cf.Row> = []
-        let v = asked("{\"query\":${statement(sql, params)}}")?
-        let std.json.Value.List { items } = v else { return out }
-        for i in 0..items.len() {
-            let std.json.Value.Object { keys, values } = items.get(i) else { continue }
-            let row = cf.Row { columns: [], values: [] }
-            for j in 0..keys.len() {
-                row.columns.push(keys.get(j).clone())
-                row.values.push(match values.get(j) {
-                    .Str { value } => cf.Value.Text { value: value.clone() },
-                    .Number { value } => if values.get(j).as_i64() is .Some(n) { cf.Value.Int { value: n } } else { cf.Value.Real { value: std.num.parse_f64(value.text) ?? 0.0 } },
-                    _ => cf.Value.Null,
-                })
+/// Runs a function of a plugin until it ends.
+priv fn runs(p: plugins.Plugin, clock: dtl.Heap, code: str, function: str, given: str) -> script.Said needs { std.sys.Stdio } fails { cf.BindingError } {
+    let (run, part) = plugins.RunSteps.start(.Plugin { p: p.clone(), clock: clock.clone(), hosts: [] }, p.name, code, function, given)
+    loop {
+        match part {
+            .Done { value } => return value.clone(),
+            .Ask { what } => {
+                let a = ask(what)?
+                part = run.hear(mut a)?
             }
-            out.push(row)
         }
-        out
-    }
-    fn run(sql: str, params: Vec<cf.Value>) -> cf.D1Run fails { cf.BindingError } {
-        let _ = asked("{\"batch\":[${statement(sql, params)}]}")?
-        cf.D1Run {}
-    }
-    fn batch(all: Vec<cf.Statement>) fails { cf.BindingError } {
-        let out: Vec<str> = []
-        for x in all { out.push(statement(x.sql, x.params)) }
-        let _ = asked("{\"batch\":${core.array(out)}}")?
     }
 }
 
-/// A site without files, so with the theme that comes with Ichor.
-priv layer NoFiles: core.Files {
-    fn get(_key: str) -> Option<cf.Object> fails { cf.BindingError } { .None }
-    fn put(key: str, _body: [u8], _content_type: str) -> cf.ObjectInfo fails { cf.BindingError } { fail cf.BindingError { binding: "FILES", reason: "no $key here" } }
-    fn delete(_key: str) fails { cf.BindingError } {}
-    fn head(_key: str) -> Option<cf.ObjectInfo> fails { cf.BindingError } { .None }
-    fn serve(_key: str) -> cf.Response { cf.Response.not_found() }
-}
-
-/// What a plugin shows, as themes get it, or why there is nothing.
-priv fn shown(p: plugins.Plugin, code: str) -> str needs { core.Db } fails { cf.BindingError } {
-    let c = provide { NoFiles } { site.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
-    match p.show(code, c.r.heap, c.site_json()) {
-        .Ok(all) => {
-            let v = core.from_json(mut c.r.heap, plugins.names_shown(all))
-            dtl.json_text(c.r.heap, v)
-        }
-        .Err(why) => core.quoted(why),
+/// What a plugin shows, or why there is nothing.
+priv fn shown(p: plugins.Plugin, code: str) -> str needs { std.sys.Stdio } fails { cf.BindingError } {
+    let now = rows(cf.Statement { sql: "SELECT ${core.NOW} AS now" })?[0].text("now")
+    let said = runs(p, dtl.Heap.new(), code, "show", "{\"site\":{\"today\":${core.quoted(dtl.sub(now, 0, 10))},\"now\":${core.quoted(now)},\"units\":\"mi\",\"settings\":{},\"hidden\":0}}")?
+    match plugins.returned("show", said) {
+        .Err(t) => core.quoted(t.why),
+        .Ok(v) => match p.shown(v) { .Err(why) => core.quoted(why), .Ok(all) => plugins.names_shown(all) },
     }
 }
 
-/// `{ plugin, make }`, `{ plugin, show }` with the code, `{ plugin, code }` for the inside of a function, or `{ plugin, write }`.
-priv fn does(line: str) -> str needs { core.Db } {
+/// `{ plugin, make }`, `{ plugin, show }` with the code, `{ plugin, code }` for the inside of a function, or one of `write`, `found` and `undo`.
+priv fn does(line: str) -> str needs { std.sys.Stdio } {
     try {
         let v = std.json.Value.parse(line)?
         let p = plugins.read_plugin("${v.get("plugin")?}")?
-        if (try v.get("make")).ok() is .Some(_) {
-            let all = p.to_make()?
-            let n = all.len()
-            if n > 0 { core.Db.batch(all)? }
-            return "$n"
+        if plugins.member(v, "make").is_some() {
+            let all = p.to_make(rows(plugins.ask_made())?)?
+            if all.len() > 0 { let _ = ask(core.ask_all(all))? }
+            return "${all.len()}"
         }
-        if (try v.get("show")).ok() is .Some(code) { return shown(p, code.as_str() ?? "")? }
-        if (try v.get("code")).ok() is .Some(code) {
+        if plugins.member(v, "show") is .Some(code) { return shown(p, code.as_str() ?? "")? }
+        if plugins.member(v, "code") is .Some(code) {
             // What it is asked for everyone, or for the owner.
-            p.for_all = (try v.get("public")).ok().is_some()
+            p.for_all = plugins.member(v, "public").is_some()
             let clock = dtl.Heap.new()
-            clock.clock = core.clock_of("${(try v.get("clock")).ok() ?? std.json.Value.Null}")
-            return provide { plugins.Within_plugin(p, clock) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => core.quoted(why) } }
+            clock.clock = core.clock_of("${plugins.member(v, "clock") ?? std.json.Value.Null}")
+            return match runs(p, clock, "async function f() { ${code.as_str() ?? ""} }", "f", "")? { .Ok(s) => s, .Failed { why, .. } => core.quoted(why) }
         }
-        let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else if (try v.get("found")).ok() is .Some(found) { p.write_found(dtl.Heap.new(), found)? } else { p.write(v.get("write")?)? }
-        match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => core.quoted("refused: $why") }
+        if plugins.member(v, "undo") is .Some(id) {
+            let kept = rows(plugins.ask_before_write(p.name, id.as_str() ?? ""))?
+            if kept.len() == 0 { return "\"refused: That can't be undone anymore.\"" }
+            return writes(p, p.puts_back(id.as_str() ?? "", std.json.Value.parse(kept[0].text("data"))?))?
+        }
+        let last = rows(plugins.ask_last_ids())?
+        if plugins.member(v, "found") is .Some(found) { return writes(p, p.writes_found(dtl.Heap.new(), found, last)?)? }
+        let all = p.writes(v.get("write")?, last, rows(cf.Statement { sql: "SELECT lower(hex(randomblob(16))) AS r" })?[0].text("r"))?
+        if all.len() > 0 { all.push(plugins.forget_undos()) }
+        writes(p, all)?
     } catch {
         plugins.BadAsk { why } => core.quoted("refused: $why"),
         cf.BindingError { reason, .. } => core.quoted("failed: $reason"),
@@ -120,7 +117,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     while true {
         let line = hear()
         if line.len() == 0 { return 0 }
-        say("{\"done\":${provide { Asks } { does(line) }}}")
+        say("{\"done\":${does(line)}}")
     }
     0
 }

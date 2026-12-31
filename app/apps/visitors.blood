@@ -34,7 +34,7 @@ priv fn cookie_text(req: cf.Request, name: str, what: str) -> Option<str> needs 
 }
 
 /// Where a page's owner is asked, and where the code is traded.
-priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
+priv fn endpoints_of(me: str) -> (str, str) needs { cf.Any, cf.Fetch } {
     let page = jobs.get_page(me)
     if page.status != 200 { return ("", "") }
     let doc = if page.content_type.contains("html") { site_html.parse(page.body) } else { site_html.parse("") }
@@ -53,7 +53,7 @@ priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
     (found[1].clone(), found[2].clone())
 }
 
-pub fn visitor_login(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+pub fn visitor_login(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
     if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return forbidden() }
     let given = if req.method == "POST" { core.form_of(req) } else { site.parse_query(req.query_string()) }
@@ -76,7 +76,7 @@ pub fn visitor_login(req: cf.Request) -> cf.Response needs { core.Db, core.Files
     res
 }
 
-pub fn visitor_callback(req: cf.Request) -> cf.Response needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+pub fn visitor_callback(req: cf.Request) -> cf.Response needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
     let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return site.moved(302, "/") }
     let h = dtl.Heap.new()
     let list = core.from_json(mut h, kept)

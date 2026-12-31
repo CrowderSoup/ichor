@@ -1,0 +1,161 @@
+/// What this site keeps of each post of the owner's on another network, and which post here that is a part of.
+namespace networks
+
+/// A row of social_posts, and whether its post is still here.
+struct Link {
+    id: i64
+    network: str
+    remote_id: str
+    url: str
+    role: str
+    /// 0 when it was deleted for good.
+    post: i64
+    deleted: bool
+    /// Whether it was deleted there.
+    is_gone: bool = false
+    published_on: str
+    title: str
+    content: str
+    text: str
+    tags: Vec<str>
+    images: Vec<Picture>
+    is_article: bool = false
+}
+
+/// A picture of a post there, and its file here, or 0.
+struct Picture {
+    key: str
+    url: str
+    alt: str
+    file: i64 = 0
+    tries: i64 = 0
+}
+
+fn pictures_of(json: str) -> Vec<Picture> {
+    let h = dtl.Heap.new()
+    let list = core.from_json(mut h, json)
+    let out: Vec<Picture> = []
+    for i in 0..h.list_len(list) {
+        let x = h.at(list, i)
+        out.push(Picture { key: core.text_at(h, x, "key"), url: core.text_at(h, x, "url"), alt: core.text_at(h, x, "alt"), file: number_at(h, x, "file"), tries: number_at(h, x, "tries") })
+    }
+    out
+}
+
+fn pictures_json(all: Vec<Picture>) -> str {
+    let out: Vec<str> = []
+    for p in all {
+        let o = core.Obj.new()
+        o.text("key", p.key)
+        o.text("url", p.url)
+        o.text("alt", p.alt)
+        o.raw("file", if p.file > 0 { "${p.file}" } else { "null" })
+        o.int("tries", p.tries)
+        out.push(o.done())
+    }
+    core.array(out)
+}
+
+fn texts_in(json: str) -> Vec<str> {
+    let h = dtl.Heap.new()
+    let list = core.from_json(mut h, json)
+    let out: Vec<str> = []
+    for i in 0..h.list_len(list) { out.push(h.str_of(h.at(list, i))) }
+    out
+}
+
+/// Asks for some of those rows. `rest` picks and sorts them.
+fn ask_links(rest: str, params: Vec<cf.Value>) -> cf.Statement {
+    cf.Statement { sql: "SELECT s.*, COALESCE(p.id, 0) AS here, COALESCE(p.deleted, 0) AS post_deleted, COALESCE(p.kind, '') AS post_kind FROM social_posts s LEFT JOIN posts p ON p.id = s.post_id WHERE $rest", params: params.clone() }
+}
+
+fn links_in(rows: Vec<cf.Row>) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for r in rows {
+        out.push(Link {
+            id: r.int("id"), network: r.text("network"), remote_id: r.text("remote_id"), url: r.text("url"), role: r.text("role"), post: r.int("here"), deleted: r.int("post_deleted") == 1, is_gone: !r.is_null("gone_at"), published_on: r.text("published_on")
+            title: r.text("title"), content: r.text("content"), text: r.text("text"), tags: texts_in(r.text("tags")), images: pictures_of(r.text("images")), is_article: r.text("post_kind") == "article"
+        })
+    }
+    out
+}
+
+fn Link.is_part(l: Link) -> bool { l.role == "origin" || l.role == "thread" }
+
+fn seconds_of(s: str) -> i64 { if dtl.DateTime.parse(s) is .Some(at) { at.seconds() } else { 0 } }
+
+// --- What belongs together -----------------------------------------------------------------------------
+
+/// Some posts there, with everything else that is on the same posts here.
+struct Family {
+    links: Vec<Link>
+    /// The posts here, and what a collector last wrote of them.
+    posts: Vec<cf.Row>
+}
+
+fn ask_family(network: str, ids: Vec<str>) -> Vec<cf.Statement> {
+    let these: str = "SELECT post_id FROM social_posts WHERE network = ?1 AND remote_id IN (SELECT value FROM json_each(?2)) AND post_id IS NOT NULL"
+    let params: Vec<cf.Value> = [core.text(network), core.text(core.text_array(ids))]
+    [
+        ask_links("(s.network = ?1 AND s.remote_id IN (SELECT value FROM json_each(?2)) OR s.post_id IN ($these)) ORDER BY s.published_on, s.id", params),
+        cf.Statement { sql: "SELECT p.id, p.source, p.source_id, p.title, p.content, COALESCE(p.subject_id, 0) AS project, c.fingerprint FROM posts p LEFT JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id WHERE p.id IN ($these)", params },
+    ]
+}
+
+fn family_in(mut a: core.Answers) -> Family { Family { links: links_in(a.next()), posts: a.next() } }
+
+fn Family.link(f: Family, network: str, remote_id: str) -> Option<Link> {
+    for l in f.links { if l.network == network && l.remote_id == remote_id { return .Some(l.clone()) } }
+    .None
+}
+
+/// Whether the owner changed a post since a collector last wrote it. One that no collector wrote is the owner's.
+fn Family.is_changed_here(f: Family, post: i64) -> bool {
+    for row in f.posts { if row.int("id") == post { return row.is_null("fingerprint") || is_edited(row) } }
+    true
+}
+
+/// The parts that a post has now, oldest first, without some.
+fn Family.parts(f: Family, post: i64, but: Vec<i64>) -> Vec<Link> {
+    let out: Vec<Link> = []
+    for l in f.links { if l.post == post && l.is_part() && !l.is_gone && !but.contains(l.id) { out.push(l.clone()) } }
+    out
+}
+
+/// A post again, after its parts changed. `parts` are those it has now.
+fn Family.rewritten(f: Family, clock: dtl.Heap, post: i64, parts: Vec<Link>, more_tags: Vec<str>) -> Option<Found> {
+    let origin: Option<Link> = .None
+    for l in f.links {
+        if l.post != post || l.role != "origin" { continue }
+        let is_first = if origin is .Some(o) { l.id < o.id } else { true }
+        if is_first { origin = .Some(l.clone()) }
+    }
+    let .Some(o) = origin else { return .None }
+    if parts.len() == 0 { return .None }
+    let sorted: Vec<Link> = parts.clone()
+    sorted.sort_by({ a, b => a.published_on.cmp(b.published_on) })
+    .Some(post_from(clock, o, sorted, more_tags))
+}
+
+/// The post that some parts make up, oldest first. Any picture makes it a photo post, the only kind whose pictures themes show.
+fn post_from(clock: dtl.Heap, origin: Link, parts: Vec<Link>, more_tags: Vec<str>) -> Found {
+    let kind: str = "note"
+    let content: Vec<str> = []
+    let tags: Vec<str> = []
+    for p in parts {
+        if p.images.len() > 0 { kind = "photo" }
+        if p.content.len() > 0 { content.push(p.content.clone()) }
+        for t in p.tags { tags.push(t.clone()) }
+    }
+    let title = parts[0].title.clone()
+    let is_article = parts[0].is_article
+    if is_article { kind = "article" }
+    if title.len() == 0 {
+        let day: str = if dtl.DateTime.parse(parts[0].published_on) is .Some(at) { dtl.format_date(clock.local(at), "F j, Y") catch { _ => "" } } else { "" }
+        title = "${if kind == "photo" { "Photo" } else { "Note" }} from $day"
+    }
+    Found {
+        source: origin.network.clone(), source_id: origin.remote_id.clone(), kind: kind.clone(), title, content: std.text.join(content, "\n\n"), published_on: origin.published_on.clone(), source_url: origin.url.clone()
+        slug: if is_article { parts[0].title.clone() } else { "$kind-${seconds_of(origin.published_on)}" }, tags, more_tags: more_tags.clone(), follow_kind: true
+    }
+}

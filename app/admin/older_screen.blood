@@ -1,0 +1,78 @@
+/// Posts from before a network was connected: looking how many there are, and then bringing them in or leaving them. The work is a job, in
+/// networks/social/look_steps.blood.
+namespace admin
+
+const OLDER_PAGE: str = "/admin/connections/older/"
+
+pub enum OlderScreen {
+    List
+    /// look, take or forget.
+    Act { what: str }
+    Written { say: Outcome }
+}
+
+pub fn OlderScreen.asks(s: OlderScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => [
+            cf.Statement { sql: "SELECT n.key, n.username, n.network, (SELECT COUNT(*) FROM social_waiting w WHERE w.network = n.key) AS waiting FROM (${networks.connected()}) n" },
+            cf.Statement { sql: "SELECT name, cursor FROM collector_states WHERE name LIKE '%-older'" },
+        ],
+        .Act { .. } => {
+            let key = core.field(core.form_of(req), "network")
+            [cf.Statement { sql: "SELECT 1 AS n FROM (${networks.connected()}) WHERE key = ?", params: [core.text(key)] }, networks.ask_cursors(["$key-older"])]
+        }
+        .Written { .. } => [],
+    }
+}
+
+pub fn OlderScreen.hear(move s: OlderScreen, v: Visit, mut a: core.Answers) -> (OlderScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .List => {
+            let found = a.next()
+            let cursors = a.next()
+            let all: Vec<desk.Older> = []
+            for row in found {
+                let its = networks.cursor_in(cursors, "${row.text("key")}-older")
+                all.push(desk.Older {
+                    name: row.text("key"), label: if row.text("key").contains(":") { row.text("username") } else { networks.source_label(row.text("network")) }, stage: its.text("stage"), problem: its.text("problem"), count: its.number("count")
+                    waiting: row.int("waiting"), oldest: if dtl.DateTime.parse(its.text("oldest")) is .Some(at) { dtl.format_date(at, "F j, Y")? } else { "" }
+                })
+            }
+            (.List, v.shows(desk.older_page(v.frame("Older posts", OLDER_PAGE), all)))
+        }
+        .Act { what } => acts(v, what, a.next().len() > 0, a.next()),
+        .Written { say } => {
+            let part = v.says(v.form(), OLDER_PAGE, say.clone())
+            (.Written { say }, part)
+        }
+    }
+}
+
+priv fn acts(v: Visit, what: str, is_connected: bool, cursors: Vec<cf.Row>) -> (OlderScreen, core.Part<cf.Response>) {
+    if !is_connected { return refuses(v, "That isn't connected.") }
+    let key = core.field(v.form(), "network")
+    let c = networks.cursor_in(cursors, "$key-older")
+    match what {
+        "look" => {
+            let day: str = core.field(v.form(), "since").trim()
+            if day.len() > 0 && !core.is_day(day) { return refuses(v, "Enter a date, or leave it empty for everything.") }
+            c.clear()
+            c.put("stage", "look")
+            c.put("since", if day.len() > 0 { core.moment(v.c.r.heap, core.day_in(day), 0) } else { "1970-01-01T00:00:00.000+00:00" })
+            does("Counting. Nothing is added yet.", [c.keep(), jobs.add_job("social-look", key, "{}")])
+        }
+        "take" => {
+            if c.text("stage") != "found" { return refuses(v, "Look for them first.") }
+            c.put("stage", "take")
+            // A run that is under way goes on, and the next one goes back.
+            does("Bringing them in. You can leave this page.", [c.keep(), cf.Statement { sql: "INSERT OR IGNORE INTO jobs (kind, key, next_try_at) VALUES ('social', ?, ${core.NOW})", params: [core.text(key)] }])
+        }
+        "forget" => does("Left where they are.", [networks.forget_older(key)]),
+        _ => (.List, NOT_THERE),
+    }
+}
+
+priv fn refuses(v: Visit, why: str) -> (OlderScreen, core.Part<cf.Response>) { (.List, v.cant(v.form(), OLDER_PAGE, why)) }
+
+/// Writes all of it, and says so then.
+priv fn does(say: str, all: Vec<cf.Statement>) -> (OlderScreen, core.Part<cf.Response>) { (.Written { say: Outcome { text: say.clone() } }, .Ask { what: core.ask_all(all) }) }

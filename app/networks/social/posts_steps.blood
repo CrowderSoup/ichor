@@ -1,0 +1,213 @@
+/// Works the oldest post in line into a post here: a new one, a part of a thread, or only one more place that a post is at.
+namespace networks
+
+const THREAD_SECONDS: i64 = 86400
+
+priv enum PostsAt {
+    Taking
+    Looking { r: Remote }
+    Writing { steps: CollectSteps }
+}
+
+struct PostsSteps { at: PostsAt = .Taking }
+
+fn PostsSteps.start(w: Work) -> (PostsSteps, core.Part<bool>) {
+    (PostsSteps {}, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE social_waiting SET tries = tries + 1 WHERE network = ?1 AND remote_id = (SELECT remote_id FROM social_waiting WHERE network = ?1 ORDER BY published_on, remote_id LIMIT 1) RETURNING remote_id, data, tries", params: [core.text(w.n.key)] }]) })
+}
+
+fn PostsSteps.hear(mut s: PostsSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> {
+    match move std.mem.replace(mut s.at, .Taking) {
+        .Taking => {
+            let rows = a.next()
+            if rows.len() == 0 {
+                w.p.stage = "photos"
+                return .Done { value: false }
+            }
+            let r = remote_from(rows[0].text("data"))
+            // One that breaks this every time mustn't hold up the rest.
+            if rows[0].int("tries") > 3 {
+                w.p.failed = "A post could not be collected: ${r.remote_id}"
+                return s.writes([], [w.is_done(r)])
+            }
+            let what = core.ask_all(w.asks_about(r))
+            s.at = .Looking { r }
+            .Ask { what }
+        }
+        .Looking { r } => {
+            let f = family_in(mut a)
+            let near = Near { own: a.next(), written: a.next(), copied: links_in(a.next()) }
+            let (found, also) = if f.link(w.n.name, r.remote_id) is .Some(l) { w.refreshes(f, l, r) } else { w.adds(f, near, r) }
+            also.push(w.is_done(r))
+            s.writes(found, also)
+        }
+        .Writing { steps } => {
+            match steps.hear(mut a) {
+                .Ask { what } => {
+                    s.at = .Writing { steps }
+                    .Ask { what }
+                }
+                .Done { .. } => .Done { value: true },
+            }
+        }
+    }
+}
+
+priv fn PostsSteps.writes(mut s: PostsSteps, move found: Vec<Found>, move also: Vec<cf.Statement>) -> core.Part<bool> {
+    let (steps, part) = CollectSteps.start(found, [], also)
+    s.at = .Writing { steps }
+    match move part { .Ask { what } => .Ask { what }, .Done { .. } => .Done { value: true } }
+}
+
+priv fn Work.is_done(w: Work, r: Remote) -> cf.Statement { cf.Statement { sql: "DELETE FROM social_waiting WHERE network = ? AND remote_id = ?", params: [core.text(w.n.key), core.text(r.remote_id)] } }
+
+/// What a post there could be a copy of.
+priv struct Near {
+    /// The post here that it links to.
+    own: Vec<cf.Row>
+    /// Posts written here, and those from other networks, from around the same time.
+    written: Vec<cf.Row>
+    copied: Vec<Link>
+}
+
+priv fn Work.asks_about(w: Work, r: Remote) -> Vec<cf.Statement> {
+    let all = ask_family(w.n.name, [r.remote_id.clone(), r.parent.clone()])
+    all.push(cf.Statement { sql: "SELECT id FROM posts WHERE slug = ?", params: [core.text(w.own_slug(r.points_to))] })
+    all.push(cf.Statement { sql: "SELECT id, title, content FROM posts WHERE source = 'manual' AND abs(julianday(published_on) - julianday(?)) <= 1.0 / 24", params: [core.text(r.published_on)] })
+    all.push(ask_links("s.role IN ('origin', 'thread') AND s.network <> ?1 AND abs(julianday(s.published_on) - julianday(?2)) <= 1.0 / 24 AND NOT EXISTS (SELECT 1 FROM social_posts x WHERE x.copy_of_id = s.id AND x.network = ?1)", [core.text(w.n.name), core.text(r.published_on)]))
+    all
+}
+
+/// The slug, if an address is of a post on this site, whether or not it exists. Or "".
+priv fn Work.own_slug(w: Work, url: str) -> str { if url.len() == 0 || posts.host_of(url) != posts.host_of(w.site_url) { "" } else { posts.slug_in(url) } }
+
+/// The post written here that this is a copy of, if exactly one has the same words as its title or text. That is for copies without a link
+/// back: Bridgy, for one, links a copied bookmark to the bookmarked page.
+priv fn Near.written_here(n: Near, r: Remote) -> i64 {
+    let found: Vec<i64> = []
+    for p in n.written { if same_words(p.text("title"), r.text) || same_words(posts.plain(posts.markdown(p.text("content"))), r.text) { found.push(p.int("id")) } }
+    if found.len() == 1 { found[0] } else { 0 }
+}
+
+/// The imported post from another network that this is a copy of, if exactly one fits.
+priv fn Near.original_of(n: Near, r: Remote) -> Option<Link> {
+    if r.is_article { return .None }
+    let found: Vec<Link> = []
+    for l in n.copied { if same_post(l.text, l.images.len() > 0, r.text, r.images.len() > 0) { found.push(l.clone()) } }
+    if found.len() == 1 { .Some(found[0].clone()) } else { .None }
+}
+
+// --- A new one ------------------------------------------------------------------------------------------
+
+priv fn Work.adds(w: Work, f: Family, near: Near, r: Remote) -> (Vec<Found>, Vec<cf.Statement>) {
+    let role: str = "origin"
+    let post: i64 = 0
+    let copy_of: i64 = 0
+    let gone_here = false
+    let joins = false
+    let parent: Option<Link> = if r.parent.len() > 0 { f.link(w.n.name, r.parent) } else { .None }
+    let points_here = w.own_slug(r.points_to).len() > 0
+    // A copy of a post that isn't here any more stays out.
+    if points_here && near.own.len() == 0 { return ([], []) }
+    let copied = if points_here { near.own[0].int("id") } else { near.written_here(r) }
+    if copied > 0 {
+        role = "syndicated"
+        post = copied
+    } else if r.parent.len() > 0 && parent.is_none() { return ([], []) }
+    else {
+        let is_answer = if parent is .Some(above) {
+            if above.role == "syndicated" { return ([], []) }
+            if above.post == 0 || above.deleted {
+                role = "thread"
+                post = above.post
+                gone_here = true
+            }
+            !gone_here && above.is_part() && seconds_of(r.published_on) - seconds_of(above.published_on) <= THREAD_SECONDS && !f.is_changed_here(above.post)
+        } else { false }
+        if !gone_here {
+            if near.original_of(r) is .Some(o) {
+                role = "crosspost"
+                post = o.post
+                copy_of = o.id
+            } else if is_answer { if parent is .Some(above) {
+                role = "thread"
+                post = above.post
+                joins = true
+            } }
+        }
+    }
+    let pictures: Vec<Picture> = []
+    if role == "origin" || role == "thread" { for i in r.images { pictures.push(Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }) } }
+    let link = Link { id: 0, network: w.n.name.clone(), remote_id: r.remote_id.clone(), url: r.url.clone(), role: role.clone(), post, deleted: false, published_on: r.published_on.clone(), title: r.title.clone(), content: r.content.clone(), text: r.text.clone(), tags: r.tags.clone(), images: pictures, is_article: r.is_article }
+    let found: Vec<Found> = []
+    if role == "origin" { found.push(post_from(w.clock, link, [link.clone()], [])) }
+    if joins {
+        let parts = f.parts(post, [])
+        parts.push(link.clone())
+        if f.rewritten(w.clock, post, parts, r.tags) is .Some(x) { found.push(x) }
+    }
+    (found, [
+        cf.Statement {
+            sql: """
+            INSERT OR IGNORE INTO social_posts (network, account, remote_id, url, role, post_id, copy_of_id, published_on, title, content, text, tags, images, images_pending, counts, next_sync_at, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, IIF(?5 = 'origin', (SELECT post_id FROM collected_posts WHERE source = ?1 AND source_id = ?3), NULLIF(?6, 0)), NULLIF(?7, 0), ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ${core.NOW}, ${core.NOW})
+            """
+            params: [
+                core.text(w.n.name), core.text(w.n.account), core.text(r.remote_id), core.text(r.url), core.text(role), core.int(post), core.int(copy_of), core.text(r.published_on), core.text(r.title), core.text(r.content), core.text(r.text)
+                core.text(core.text_array(r.tags)), core.text(pictures_json(link.images)), core.int(if link.images.len() > 0 && !gone_here { 1 } else { 0 }), core.text(r.counts),
+            ]
+        },
+        // It may have been read as a reply by the owner before.
+        cf.Statement { sql: "DELETE FROM social_responses WHERE network = ? AND remote_id = ?", params: [core.text(w.n.name), core.text(r.uri)] },
+    ])
+}
+
+// --- An edit there --------------------------------------------------------------------------------------
+
+/// What a file here says for a picture's description: a short one, and the whole as its caption if it's longer.
+fn described(alt: str) -> (str, str) { (dtl.truncate_with(alt, 255, "…"), if dtl.char_count(alt) > 255 { alt.clone() } else { "" }) }
+
+priv fn Work.refreshes(w: Work, f: Family, l: Link, r: Remote) -> (Vec<Found>, Vec<cf.Statement>) {
+    if !l.is_part() || l.post == 0 || l.deleted || is_as_before(l.title, l.content, l.tags, l.images, r) || f.is_changed_here(l.post) { return ([], []) }
+    let also: Vec<cf.Statement> = []
+    let pictures: Vec<Picture> = []
+    let pending = false
+    for i in r.images {
+        let p = Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }
+        for old in l.images {
+            if old.key != i.key { continue }
+            p.file = old.file
+            p.tries = old.tries
+            if old.file > 0 && old.alt != i.alt {
+                // It follows a changed description, unless that was changed here.
+                let was = described(old.alt)
+                let is = described(i.alt)
+                also.push(cf.Statement { sql: "UPDATE files SET alt_text = ?, caption = ? WHERE id = ? AND alt_text = ? AND caption = ?", params: [core.text(is.0), core.text(is.1), core.int(old.file), core.text(was.0), core.text(was.1)] })
+            }
+        }
+        if p.file == 0 { pending = true }
+        pictures.push(p)
+    }
+    // Pictures that were dropped come off the post. The files stay.
+    for old in l.images {
+        let kept = false
+        for p in pictures { if p.key == old.key { kept = true } }
+        if !kept && old.file > 0 { also.push(cf.Statement { sql: "DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ? AND file_id = ?", params: [core.int(l.post), core.int(old.file)] }) }
+    }
+    let new_tags: Vec<str> = []
+    for t in r.tags { if !l.tags.contains(t) { new_tags.push(t.clone()) } }
+    also.push(cf.Statement {
+        sql: "UPDATE social_posts SET title = ?, content = ?, text = ?, tags = ?, images = ?, images_pending = ? WHERE id = ?"
+        params: [core.text(r.title), core.text(r.content), core.text(r.text), core.text(core.text_array(r.tags)), core.text(pictures_json(pictures)), core.int(if pending { 1 } else { 0 }), core.int(l.id)]
+    })
+    let now = l.clone()
+    now.title = r.title.clone()
+    now.content = r.content.clone()
+    now.text = r.text.clone()
+    now.tags = r.tags.clone()
+    now.images = pictures
+    let parts = f.parts(l.post, [l.id])
+    parts.push(now)
+    let found: Vec<Found> = []
+    if f.rewritten(w.clock, l.post, parts, new_tags) is .Some(x) { found.push(x) }
+    (found, also)
+}

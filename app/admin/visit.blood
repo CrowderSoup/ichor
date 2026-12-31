@@ -83,7 +83,7 @@ pub fn AdminSteps.hear(mut s: AdminSteps, outcome: web.worker.Outcome) -> core.P
             let on = plugins.names_on(a.next())
             s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n") }, a)?
         }
-        .Screen { visit } => s.goes_on(visit, core.Answers.from(outcome)?)?,
+        .Screen { visit } => s.goes_on(visit, core.Answers.of(outcome, s.screen.can_be_refused())?)?,
         .Missing { steps } => {
             let part = steps.hear(outcome)?
             s.at = .Missing { steps }

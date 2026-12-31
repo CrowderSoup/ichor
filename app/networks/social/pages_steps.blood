@@ -1,0 +1,150 @@
+/// Reads a page of the owner's posts. What is new on it is put in line, and on the first page also what changed. Posts that are missing from
+/// that one are noted.
+namespace networks
+
+const MOST_PAGES: i64 = 25
+/// The same when going back to older ones. That is twenty thousand posts.
+const MOST_OLD_PAGES: i64 = 500
+
+priv enum PagesAt {
+    Page { run: plugins.RunSteps }
+    Sorting { page: Vec<Remote>, next: str }
+    Kept { is_enough: bool }
+}
+
+struct PagesSteps { at: PagesAt = .Kept { is_enough: true } }
+
+fn PagesSteps.start(mut w: Work) -> (PagesSteps, core.Part<bool>) {
+    let s = PagesSteps {}
+    let (run, part) = w.n.asks_page(w.p.page)
+    let first = s.goes(mut w, run, part)
+    (s, first)
+}
+
+fn PagesSteps.hear(mut s: PagesSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Kept { is_enough: true }) {
+        .Page { run } => {
+            let part = run.hear(mut a)?
+            s.goes(mut w, run, part)
+        }
+        .Sorting { page, next } => {
+            let all = w.sorts(page, a.next())
+            // On later pages nobody looks for missing ones.
+            if w.p.pages == 1 { for row in a.next() { w.p.missing.push(row.text("remote_id")) } }
+            let is_old = if page.len() == 0 { true } else { page[page.len() - 1].published_on < w.p.since }
+            let is_last = is_old || next.len() == 0 || w.p.pages >= (if w.p.older { MOST_OLD_PAGES } else { MOST_PAGES })
+            if is_last {
+                // Everything is in line, so the next run can begin where this one did.
+                if w.p.overlap > w.p.since { w.c.put("since", w.p.overlap) }
+                all.push(w.c.keep())
+                if w.p.older { all.push(forget_older(w.n.key)) }
+                w.p.stage = "posts"
+            } else { w.p.page = next }
+            if all.len() == 0 { return .Done { value: true } }
+            s.at = .Kept { is_enough: !is_last }
+            .Ask { what: core.ask_all(all) }
+        }
+        .Kept { is_enough } => .Done { value: is_enough },
+    }
+}
+
+priv fn PagesSteps.goes(mut s: PagesSteps, mut w: Work, move run: plugins.RunSteps, move part: core.Part<script.Said>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Page { run }
+            .Ask { what }
+        }
+        .Done { value: said } => match w.n.page_in(said, w.now) {
+            .Err(t) => {
+                w.p.stage = "notes"
+                .Ask { what: core.ask_all([jobs.went_wrong(w.n.key, t.why)]) }
+            }
+            .Ok(got) => {
+                w.p.pages += 1
+                let what = w.asks_known(got.0)
+                s.at = .Sorting { page: got.0, next: got.1 }
+                .Ask { what }
+            }
+        }
+    }
+}
+
+/// Asks what is here of a page, and on the first page also which posts it should have had.
+priv fn Work.asks_known(w: Work, page: Vec<Remote>) -> web.worker.Call {
+    let ids: Vec<str> = []
+    let oldest: str = "9999"
+    for r in page {
+        ids.push(r.remote_id.clone())
+        if r.published_on < oldest { oldest = r.published_on.clone() }
+    }
+    let these = core.text(core.text_array(ids))
+    let all: Vec<cf.Statement> = [cf.Statement {
+        sql: """
+        SELECT s.id, s.remote_id, s.role, s.title AS title_there, s.content AS content_there, s.tags, s.images, s.counts, s.synced_at, p.id AS post, p.title, p.content, COALESCE(p.subject_id, 0) AS project, p.deleted, c.fingerprint
+        FROM social_posts s LEFT JOIN posts p ON p.id = s.post_id LEFT JOIN collected_posts c ON c.source = p.source AND c.source_id = p.source_id
+        WHERE s.network = ? AND s.remote_id IN (SELECT value FROM json_each(?))
+        """
+        params: [core.text(w.n.name), these.clone()]
+    }]
+    if w.p.pages == 1 { all.push(cf.Statement { sql: "SELECT remote_id FROM social_posts WHERE network = ?1 AND gone_at IS NULL AND account = ?2 AND published_on > ?3 AND remote_id NOT IN (SELECT value FROM json_each(?4)) LIMIT 100", params: [core.text(w.n.name), core.text(w.n.account), core.text(oldest), these] }) }
+    core.ask_all(all)
+}
+
+priv fn Work.sorts(w: Work, page: Vec<Remote>, known: Vec<cf.Row>) -> Vec<cf.Statement> {
+    let waiting: Vec<str> = []
+    let due: Vec<str> = []
+    for r in page {
+        if r.skip { continue }
+        let new = true
+        let changed = false
+        for k in known {
+            if k.text("remote_id") != r.remote_id { continue }
+            new = false
+            if w.p.pages > 1 { continue }
+            // Without synced_at its reactions were never read, and it is in line for that already.
+            if !k.is_null("synced_at") && k.text("counts") != r.counts { due.push("${k.int("id")}") }
+            let part = k.text("role") == "origin" || k.text("role") == "thread"
+            if !part || k.is_null("post") || k.is_null("fingerprint") { continue }
+            changed = k.int("deleted") == 0 && !is_as_before(k.text("title_there"), k.text("content_there"), texts_in(k.text("tags")), pictures_of(k.text("images")), r) && !is_edited(k)
+        }
+        if changed || new && r.published_on >= w.p.since { waiting.push(remote_json(r)) }
+    }
+    let out: Vec<cf.Statement> = []
+    if waiting.len() > 0 {
+        out.push(cf.Statement { sql: "INSERT INTO social_waiting (network, remote_id, published_on, data) SELECT ?1, value ->> 'remote_id', value ->> 'published_on', value FROM json_each(?2) WHERE 1 ON CONFLICT DO UPDATE SET data = excluded.data", params: [core.text(w.n.key), core.text(core.array(waiting))] })
+    }
+    if due.len() > 0 { out.push(cf.Statement { sql: "UPDATE social_posts SET next_sync_at = ${core.NOW} WHERE id IN (SELECT value FROM json_each(?))", params: [core.text(core.array(due))] }) }
+    out
+}
+
+fn is_as_before(title: str, content: str, tags: Vec<str>, images: Vec<Picture>, r: Remote) -> bool {
+    if title != r.title || content != r.content || tags != r.tags || images.len() != r.images.len() { return false }
+    for i in 0..images.len() { if images[i].key != r.images[i].key || images[i].alt != r.images[i].alt { return false } }
+    true
+}
+
+// --- A post that waits ---------------------------------------------------------------------------------
+
+fn remote_json(r: Remote) -> str {
+    let o = core.Obj.new()
+    for x in [("remote_id", r.remote_id.clone()), ("url", r.url.clone()), ("published_on", r.published_on.clone()), ("uri", r.uri.clone()), ("parent", r.parent.clone()), ("title", r.title.clone()), ("content", r.content.clone()), ("text", r.text.clone()), ("points_to", r.points_to.clone()), ("counts", r.counts.clone())] { o.text(x.0, x.1) }
+    o.raw("tags", core.text_array(r.tags))
+    let images: Vec<Picture> = []
+    for i in r.images { images.push(Picture { key: i.key.clone(), url: i.url.clone(), alt: i.alt.clone() }) }
+    o.raw("images", pictures_json(images))
+    o.bool("article", r.is_article)
+    o.done()
+}
+
+fn remote_from(json: str) -> Remote {
+    let h = dtl.Heap.new()
+    let d = core.from_json(mut h, json)
+    let tags: Vec<str> = []
+    for t in list_at(h, d, "tags") { tags.push(h.str_of(t)) }
+    let images: Vec<SocialImage> = []
+    for i in list_at(h, d, "images") { images.push(SocialImage { key: core.text_at(h, i, "key"), url: core.text_at(h, i, "url"), alt: core.text_at(h, i, "alt") }) }
+    Remote {
+        remote_id: core.text_at(h, d, "remote_id"), url: core.text_at(h, d, "url"), published_on: core.text_at(h, d, "published_on"), uri: core.text_at(h, d, "uri"), parent: core.text_at(h, d, "parent"), title: core.text_at(h, d, "title"), content: core.text_at(h, d, "content")
+        text: core.text_at(h, d, "text"), points_to: core.text_at(h, d, "points_to"), counts: core.text_at(h, d, "counts"), tags, images, is_article: core.true_at(h, d, "article")
+    }
+}

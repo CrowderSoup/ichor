@@ -6,7 +6,7 @@ const MENTIONS: str = "/admin/connections/webmentions/"
 const APPS: str = "/admin/connections/apps/"
 
 /// Everything under /admin/connections/.
-pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
+pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let n = at.len()
     if n == 1 { return if posted { .None } else { .Some(overview(req)?) } }
@@ -31,27 +31,7 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
         "agents" => { if n == 2 && !posted { return .Some(agent_log(req)?) } }
         "requests" => { if n == 2 && !posted { return .Some(request_log(req)?) } }
         "check" => { if n == 2 && posted { return .Some(check_now(req)?) } }
-        "strava" => {
-            if n == 2 { return .Some(networks.strava_page(req)?) }
-            if n == 3 && what == "import" { return .Some(networks.strava_import(req)?) }
-            if n == 3 && posted && what == "disconnect" {
-                networks.disconnect_strava()?
-                return .Some(done(req, core.form_of(req), networks.STRAVA_PAGE, Outcome { text: "Disconnected Strava. What was copied stays." }))
-            }
-        }
-        "older" => {
-            if n == 2 && !posted { return .Some(older_page(req)?) }
-            if n == 3 && posted { return older_act(req, what)? }
-        }
-        _ => {
-            let .Some(by) = networks.connector(at[1]) else { return if n == 2 { plugins.plugin_settings(req, at[1])? } else { .None } }
-            if n == 2 && !posted { return .Some(connector_page(req, by)?) }
-            if n == 3 && posted && what == "connect" && !by.signs_in { return .Some(connect(req, by)?) }
-            if n == 3 && posted && what == "disconnect" {
-                if by.is_many { networks.forget_one(by.name, std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0)? } else { networks.disconnect(by)? }
-                return .Some(done(req, core.form_of(req), connector_home(by), Outcome { text: if by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${by.label}. What was copied stays." } }))
-            }
-        }
+        _ => {}
     }
     .None
 }
@@ -85,15 +65,6 @@ priv fn feeding() -> Vec<Feeding> needs { core.Db, cf.Vars } fails { cf.BindingE
         }
         out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
-    let runs = core.Db.query("SELECT name, (SELECT MAX(started_at) FROM activities) AS last FROM accounts WHERE network = 'strava'", [])?
-    out.push(Feeding {
-        icon: "S", name: "Strava", on: runs.len() > 0, what: "Runs, hikes and rides", who: if runs.len() > 0 { runs[0].text("name") } else { "" }, url: networks.STRAVA_PAGE, last_what: "last activity", states: ["strava"]
-        last: if runs.len() == 0 { "" } else if runs[0].is_null("last") { "" } else { runs[0].text("last") }
-    })
-    for p in plugins.own_plugins() {
-        if !plugins.plugins_on()?.contains(p.name) { continue }
-        for x in p.heard()? { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${p.label}", url: plugins.settings_home(p), last_what: "last push", states: [x.state.clone()] }) }
-    }
     out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: if row[0].is_null("mentioned") { "" } else { row[0].text("mentioned") }, last_what: "last one" })
     out
 }
@@ -101,10 +72,10 @@ priv fn feeding() -> Vec<Feeding> needs { core.Db, cf.Vars } fails { cf.BindingE
 priv fn overview(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let sent = core.Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?[0]
-    let has_networks = networks.connected_networks()?.len() > 0
+    let has_networks = count("FROM (${networks.connected()})", [])? > 0
     let p = desk.Connections {
-        can_check: has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0, has_older: has_networks, on: [], off: []
-        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: posts.is_sending()?, apps: [], unused: [], problems: []
+        can_check: has_networks, has_older: has_networks, on: [], off: []
+        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: (core.ask_now(posts.ask_sending())?.len() > 0), apps: [], unused: [], problems: []
         failed_requests: count("FROM failed_requests WHERE created_at >= ${jobs.in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
     }
     let states = core.Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
@@ -148,44 +119,8 @@ priv fn set_sending(req: cf.Request) -> cf.Response needs { core.Db } fails { cf
 /// Has everything that this site asks by itself asked now.
 priv fn check_now(req: cf.Request) -> cf.Response needs { core.Db, cf.Vars } fails { cf.BindingError } {
     // One that is already at it just goes on.
-    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', value, ${core.NOW} FROM json_each(?)", [core.text(core.text_array(networks.connected_networks()?))])?
-    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', ${core.NOW} FROM accounts WHERE network = 'strava' AND auto_post = 1", [])?
+    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', key, ${core.NOW} FROM (${networks.connected()})", [])?
     core.with_work(done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
-}
-
-pub fn connector_home(c: networks.Connector) -> str { "$CONNECTIONS${c.name}/" }
-
-priv fn connector_page(req: cf.Request, by: networks.Connector) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    admin_page(req, desk.network_page(frame(req, c, by.label, connector_home(by))?, desk.Network {
-        key: by.name.clone(), label: by.label.clone(), asks: by.asks.clone(), example: by.example.clone(), is_site: by.is_site, signs_in: by.signs_in, is_many: by.is_many
-        accounts: accounts_on(by.name)?, own_address: core.Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
-    }))
-}
-
-/// The owner's accounts on a network, without their tokens.
-pub fn accounts_on(network: str) -> Vec<desk.Account> needs { core.Db } fails { cf.BindingError } {
-    let out: Vec<desk.Account> = []
-    for row in core.Db.query("SELECT id, name, username, photo_url FROM accounts WHERE network = ? ORDER BY id", [core.text(network)])? { out.push(desk.Account { id: row.int("id"), name: row.text("name"), username: row.text("username"), photo: row.text("photo_url") }) }
-    out
-}
-
-priv fn connect(req: cf.Request, by: networks.Connector) -> cf.Response needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let typed: str = dtl.truncate_with(core.field(form, "account").trim(), 300, "")
-    if typed.len() == 0 { return cant(req, form, connector_home(by), "Fill in: ${by.asks}.") }
-    if by.is_site {
-        return match networks.connect_site(by, typed)? {
-            .Err(why) => cant(req, form, connector_home(by), why),
-            .Ok(id) => {
-                jobs.add_job("social", "${by.name}:$id", "{}")?
-                core.with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
-            }
-        }
-    }
-    if networks.connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
-    jobs.add_job("social", by.name, "{}")?
-    core.with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
 }
 
 /// What agents changed lately, newest first, each with a way to look or go back.
@@ -269,7 +204,7 @@ priv fn rows_of_page(c: site.Ctx, select: str, from: str, order: str, params: Ve
     (core.Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, turn(number, last, "${(number - 1) * 30 + 1}–${std.num.min(number * 30, total)} of $total", other_query(c)))
 }
 
-priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("mention_type", "mention")] }
     if req.method == "POST" {
@@ -280,13 +215,13 @@ priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files
         for k in MENTION_KINDS { if k.0 == f.of("mention_type") { known = true } }
         if !known { f.bad("mention_type", "Choose one from the list.") }
         if f.problems.len() == 0 {
-            if !posts.is_sending()? { return cant(req, [], MENTIONS, OFF) }
+            if !(core.ask_now(posts.ask_sending())?.len() > 0) { return cant(req, [], MENTIONS, OFF) }
             let rows = core.Db.query("""
                 INSERT INTO webmentions (source, target, kind, status, incoming, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ${core.NOW}, ${core.NOW})
                 ON CONFLICT (source, target) DO UPDATE SET tries = 0, updated_at = ${core.NOW} WHERE incoming = 0 RETURNING *
                 """, [core.text(f.of("source")), core.text(f.of("target")), core.text(f.of("mention_type"))])?
             if rows.len() == 0 { return cant(req, [], MENTIONS, "That one came in from there, so it can't go out.") }
-            return say_sent(req, posts.attempt(rows[0])?)
+            return say_sent(req, posts.attempt_now(rows[0])?)
         }
         if wants_json(req) { return cant(req, [], MENTIONS, f.problems[0].1) }
     }
@@ -318,28 +253,28 @@ priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files
 
 const OFF: str = "Sending is off. Turn it on under Connections first."
 
-priv fn say_sent(req: cf.Request, how: (str, str)) -> cf.Response {
-    let said: str = match how.0 {
+priv fn say_sent(req: cf.Request, how: posts.Told) -> cf.Response {
+    let said: str = match how.status {
         "accepted" => "They got it.",
         "pending" => "They got it, and will check it themselves.",
         "timed_out" => "Still no answer.",
-        _ => "They didn't take it: ${if how.1.len() > 0 { how.1 } else { "no reason given" }}",
+        _ => "They didn't take it: ${if how.error.len() > 0 { how.error } else { "no reason given" }}",
     }
-    done(req, core.form_of(req), MENTIONS, Outcome { text: said, level: if how.0 == "accepted" || how.0 == "pending" { "success" } else { "warning" } })
+    done(req, core.form_of(req), MENTIONS, Outcome { text: said, level: if how.status == "accepted" || how.status == "pending" { "success" } else { "warning" } })
 }
 
-priv fn mention_resend(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+priv fn mention_resend(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
     let rows = core.Db.query("SELECT * FROM webmentions WHERE id = ? AND incoming = 0", [core.int(id)])?
     if rows.len() == 0 { return .None }
     if rows[0].text("status") == "accepted" || rows[0].text("status") == "rejected" { return .Some(cant(req, core.form_of(req), MENTIONS, "That one already has an answer.")) }
-    if !posts.is_sending()? { return .Some(cant(req, core.form_of(req), MENTIONS, OFF)) }
-    .Some(say_sent(req, posts.attempt(rows[0])?))
+    if !(core.ask_now(posts.ask_sending())?.len() > 0) { return .Some(cant(req, core.form_of(req), MENTIONS, OFF)) }
+    .Some(say_sent(req, posts.attempt_now(rows[0])?))
 }
 
 /// Tries everything that never got an answer once more.
 priv fn mention_retry(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     let form = core.form_of(req)
-    if !posts.is_sending()? { return cant(req, form, CONNECTIONS, OFF) }
+    if !(core.ask_now(posts.ask_sending())?.len() > 0) { return cant(req, form, CONNECTIONS, OFF) }
     let n = core.Db.run("UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE incoming = 0 AND status = 'timed_out'", [])?.changes
     core.with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
 }

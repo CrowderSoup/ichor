@@ -45,51 +45,46 @@ pub fn connector(name: str) -> Option<Connector> {
         signs_in: core.text_at(h, connect, "kind") == "oauth", register: core.text_at(h, connect, "register"), authorize: core.text_at(h, connect, "authorize"), token_at: core.text_at(h, connect, "token"), revoke: core.text_at(h, connect, "revoke"), scopes: core.text_at(h, connect, "scopes") })
 }
 
-/// `get` and `getFeed`, for one connector: only its own hosts, only to read.
-priv layer Within(c: Connector): script.Ask needs { cf.Fetch } {
-    fn get(url: str) -> script.Answer {
-        let got = c.read(url, "application/json, */*;q=0.5")
-        got.0
-    }
-    fn feed(url: str) -> script.Answer {
-        let got = c.read(url, "application/atom+xml, application/rss+xml, application/feed+json, application/xml;q=0.9, */*;q=0.5")
-        let a = got.0
-        if a.why.len() > 0 { return a }
-        let .Some(f) = site_html.read_feed(a.body, got.1) else { return script.Answer { status: a.status, why: "What ${c.label} sent is no feed." } }
-        let posts: Vec<str> = []
-        for p in f.posts {
-            let o = core.Obj.new()
-            for x in [("url", p.url.clone()), ("at", p.published.clone()), ("title", p.title.clone()), ("html", p.html.clone())] { o.text(x.0, x.1) }
-            o.bool("isPart", p.is_part)
-            o.bool("isCopy", p.is_copy)
-            posts.push(o.done())
-        }
-        a.body = "{\"title\":${core.quoted(f.title)},\"posts\":${core.array(posts)}}"
-        a
-    }
-    fn data(_what: str, _given: str) -> script.Answer { script.Answer { status: 0, why: "A connector has no tables." } }
-}
-
-/// What is at an address, and where that was in the end.
-priv fn Connector.read(c: Connector, url: str, accept: str) -> (script.Answer, str) needs { cf.Fetch } {
+/// A request for something that a connector wants to read: only its own hosts, only to read. Or why not.
+pub fn Connector.may_read(c: Connector, url: str, accept: str) -> Result<cf.Request, str> {
     let u = site_html.split_url(url)
-    if u.scheme != "https" && !(c.is_site && u.scheme == "http") || !c.hosts.contains(u.netloc) { return (script.Answer { status: 0, why: "The ${c.label} connector asked for an address it may not read." }, "") }
-    if c.signs_in && c.token.len() == 0 { return (script.Answer { status: 0, why: "The token can't be read, because CONNECTION_KEY changed. Reconnect ${c.label}." }, "") }
+    if u.scheme != "https" && !(c.is_site && u.scheme == "http") || !c.hosts.contains(u.netloc) { return .Err("The ${c.label} connector asked for an address it may not read.") }
+    if c.signs_in && c.token.len() == 0 { return .Err("The token can't be read, because CONNECTION_KEY changed. Reconnect ${c.label}.") }
     let req = cf.Request { method: "GET", url: url.clone() }
     req.headers.set("accept", accept)
     req.headers.set("x-ichor-most", "8000000")
     if c.token.len() > 0 { req.headers.set("authorization", "Bearer ${c.token}") }
-    let got = jobs.ask(req)
-    if got.problem.len() > 0 { return (script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true }, "") }
-    let gone = got.status == 404 || got.status == 410
-    let why: str = if got.status == 200 { "" } else if gone { "${c.label} says this no longer exists." } else if got.status == 429 { "${c.label}'s rate limit is reached." } else { "${c.label} answered with status ${got.status}." }
-    (script.Answer { status: got.status, body: got.body, next: site_html.link_header(got.link, "next") ?? "", why, again: got.status == 429 || got.status >= 500, missing: gone }, got.url)
+    .Ok(req)
 }
 
-/// What a function of a connector returns.
-pub fn Connector.call(c: Connector, mut h: dtl.Heap, function: str, given: str) -> Result<dtl.Value, jobs.Trouble> needs { cf.Fetch } {
-    let code = ichor.builtin.plugin_file("${c.name}/plugin.js") ?? ""
-    match provide { Within(c) } { script.call(c.label, code, function, given) } {
+/// What a connector hears of an answer. A feed of any kind is JSON for it.
+pub fn Connector.heard(c: Connector, got: jobs.Reply, is_feed: bool) -> script.Answer {
+    if got.problem.len() > 0 { return script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true } }
+    let gone = got.status == 404 || got.status == 410
+    let why: str = if got.status == 200 { "" } else if gone { "${c.label} says this no longer exists." } else if got.status == 429 { "${c.label}'s rate limit is reached." } else { "${c.label} answered with status ${got.status}." }
+    let a = script.Answer { status: got.status, body: got.body.clone(), next: site_html.link_header(got.link, "next") ?? "", why, again: got.status == 429 || got.status >= 500, missing: gone }
+    if !is_feed || a.why.len() > 0 { return a }
+    let .Some(f) = site_html.read_feed(a.body, got.url) else { return script.Answer { status: a.status, why: "What ${c.label} sent is no feed." } }
+    let all: Vec<str> = []
+    for p in f.posts {
+        let o = core.Obj.new()
+        for x in [("url", p.url.clone()), ("at", p.published.clone()), ("title", p.title.clone()), ("html", p.html.clone())] { o.text(x.0, x.1) }
+        o.bool("isPart", p.is_part)
+        o.bool("isCopy", p.is_copy)
+        all.push(o.done())
+    }
+    a.body = "{\"title\":${core.quoted(f.title)},\"posts\":${core.array(all)}}"
+    a
+}
+
+/// Asks a function of a connector.
+pub fn Connector.asks(c: Connector, function: str, given: str) -> (plugins.RunSteps, core.Part<script.Said>) {
+    plugins.RunSteps.start(.Connector { by: c.clone() }, c.label, ichor.builtin.plugin_file("${c.name}/plugin.js") ?? "", function, given)
+}
+
+/// What it returned.
+pub fn Connector.returned(c: Connector, mut h: dtl.Heap, said: script.Said) -> Result<dtl.Value, jobs.Trouble> {
+    match said {
         .Failed { why, again, missing } => .Err(jobs.Trouble { why: "The ${c.label} connector stopped. ${one_line(why, 200)}", again, missing }),
         .Ok(answer) => {
             let v = core.from_json(mut h, answer)
@@ -187,6 +182,9 @@ priv fn counts_of(h: dtl.Heap, d: dtl.Value) -> str {
     for x in list_at(h, d, "counts") { all.push(if x is .Int(n) { "$n" } else { "0" }) }
     std.text.join(all, "/")
 }
+
+/// An id, which some send as a number.
+pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { core.text_at(h, d, key) } }
 
 pub fn person_of(h: dtl.Heap, d: dtl.Value) -> Person {
     let handle = clean_name(core.text_at(h, d, "handle"))

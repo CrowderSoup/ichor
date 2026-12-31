@@ -1,0 +1,72 @@
+/// Connects a public account, which only takes its name.
+namespace networks
+
+priv enum ConnectAt {
+    Asking { run: plugins.RunSteps }
+    Written
+}
+
+pub struct ConnectSteps {
+    by: Connector
+    at: ConnectAt = .Written
+}
+
+/// Ends with why not, if it can't.
+pub fn ConnectSteps.start(by: Connector, typed: str) -> (ConnectSteps, core.Part<Option<str>>) {
+    let s = ConnectSteps { by: by.clone() }
+    let (run, part) = by.asks("account", "{\"typed\":${core.quoted(typed)}}")
+    let first = s.goes(run, part)
+    (s, first)
+}
+
+pub fn ConnectSteps.hear(mut s: ConnectSteps, mut a: core.Answers) -> core.Part<Option<str>> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Asking { run } => {
+            let part = run.hear(mut a)?
+            s.goes(run, part)
+        }
+        .Written => .Done { value: .None },
+    }
+}
+
+priv fn ConnectSteps.goes(mut s: ConnectSteps, move run: plugins.RunSteps, move part: core.Part<script.Said>) -> core.Part<Option<str>> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Asking { run }
+            .Ask { what }
+        }
+        .Done { value: said } => match s.by.whose(said) {
+            .Err(why) => .Done { value: .Some(why) },
+            .Ok(who) => .Ask { what: core.ask_all(s.by.connects(who, "", "")) },
+        }
+    }
+}
+
+/// Whose account it is, as the connector says.
+struct Whose {
+    who: Person
+    username: str
+}
+
+fn Connector.whose(c: Connector, said: script.Said) -> Result<Whose, str> {
+    let h = dtl.Heap.new()
+    match c.returned(mut h, said) {
+        .Err(t) => .Err(t.why),
+        .Ok(d) => {
+            let x = Whose { who: person_of(h, d), username: clean_name(core.text_at(h, d, "handle")) }
+            if x.who.id.len() == 0 || x.username.len() == 0 { .Err("${c.label} didn't say whose account it is.") } else { .Ok(x) }
+        }
+    }
+}
+
+/// Keeps it, and has it read. `token` is concealed already.
+fn Connector.connects(c: Connector, x: Whose, server: str, token: str) -> Vec<cf.Statement> {
+    [
+        cf.Statement {
+            sql: "INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ${core.NOW})"
+            params: [core.text(c.name), core.text(x.who.id), core.text(x.who.name), core.text(x.username), core.text(x.who.photo), core.text(server), core.text(token)]
+        },
+        works_again(c.name),
+        jobs.add_job("social", c.name, "{}"),
+    ]
+}

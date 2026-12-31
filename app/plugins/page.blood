@@ -1,0 +1,314 @@
+/// A plugin's page in the admin, drawn with the parts that the admin has. The plugin only says what is on it, as plain data.
+namespace plugins
+
+const NOTHING: std.json.Value = std.json.Value.Null
+
+/// A plugin, and where its pages are.
+pub struct Place {
+    p: Plugin
+    base: str
+    /// The site's clock.
+    clock: dtl.Heap
+    found: PagePosts = PagePosts {}
+}
+
+/// An address inside of a plugin's pages, such as `3` or `?year=2025`. Whatever else it says leads to its first page.
+fn address_in(base: str, to: str) -> str {
+    for i in 0..to.len() {
+        let b = to.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || "-_./?=&%".contains(dtl.sub(to, i, i + 1))) { return base.clone() }
+    }
+    if to.starts_with("/") || to.contains("..") || to.contains("//") { return base.clone() }
+    let mark = (try to.find("?")).ok() ?? to.len()
+    let path = dtl.sub(to, 0, mark)
+    "${base}$path${if path.len() > 0 && !path.ends_with("/") { "/" } else { "" }}${dtl.sub(to, mark, to.len())}"
+}
+
+// --- What a plugin says is there -------------------------------------------------------------
+
+pub fn list_in(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if member(v, key) is .Some(.List { items }) { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    out
+}
+
+pub fn yes_in(v: std.json.Value, key: str) -> bool { member(v, key) is .Some(.Bool { value: true }) }
+
+/// A number or text as text.
+priv fn plain_in(v: std.json.Value, key: str) -> str { plain_text(member(v, key) ?? NOTHING) }
+
+pub fn number_in(v: std.json.Value, key: str, other: i64) -> i64 { (member(v, key) ?? NOTHING).as_i64() ?? other }
+
+/// The part of a page that has this name, if it is there.
+fn part_in(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if member(v, key) is .Some(x) { if x is .Object { .. } { return .Some(x) } }
+    .None
+}
+
+/// `{ mode: ["a", "b"] }` as `mode=a,b`.
+priv fn when_text(v: std.json.Value) -> str {
+    let std.json.Value.Object { keys, values } = v else { return "" }
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let some: Vec<str> = []
+        if values.get(i) is .List { items } { for j in 0..items.len() { some.push(plain_text(items.get(j))) } } else { some.push(plain_text(values.get(i))) }
+        out.push("${keys.get(i)}=${std.text.join(some, ",")}")
+    }
+    std.text.join(out, ";")
+}
+
+/// A value as a form has it.
+fn plain_text(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => value.clone(),
+        .Bool { value } => if value { "yes" } else { "" },
+        .Number { value } => value.text.clone(),
+        _ => "",
+    }
+}
+
+/// `{ post: 3 }` as pairs.
+fn pairs_in(v: std.json.Value, key: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if member(v, key) is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push((keys.get(i).clone(), plain_text(values.get(i)))) } }
+    out
+}
+
+/// Where something leads: `to` is in the plugin's own pages, and `url` is anywhere.
+pub fn Place.leads(here: Place, v: std.json.Value) -> str { if member(v, "to") is .Some(.Str { value }) { address_in(here.base, value) } else { text_in(v, "url") } }
+
+priv fn Place.does_of(here: Place, v: std.json.Value) -> desk.Does {
+    let act = text_in(v, "act")
+    let weight = match text_in(v, "look") { "hot" => desk.Weight.Hot, "ghost" => desk.Weight.Ghost, "link" => desk.Weight.Link, "plain" => desk.Weight.Plain, _ => if act.len() > 0 { desk.Weight.Ghost } else { desk.Weight.Plain } }
+    desk.Does { label: text_in(v, "label"), to: here.leads(v), act, id: plain_in(v, "id"), sends: pairs_in(v, "fields"), hint: text_in(v, "hint"), first: text_in(v, "first"), weight }
+}
+
+priv fn Place.all_does(here: Place, v: std.json.Value, key: str) -> Vec<desk.Does> {
+    let out: Vec<desk.Does> = []
+    for x in list_in(v, key) { out.push(here.does_of(x)) }
+    out
+}
+
+pub fn Place.does_in(here: Place, v: std.json.Value, key: str) -> Option<desk.Does> { if part_in(v, key) is .Some(x) { .Some(here.does_of(x)) } else { .None } }
+
+pub fn face_of(v: std.json.Value) -> desk.Face { desk.Face { url: text_in(v, "url"), color: text_in(v, "color"), name: text_in(v, "name") } }
+
+priv fn tag_of(v: std.json.Value) -> desk.Tag { desk.Tag { label: text_in(v, "label"), is_good: yes_in(v, "good") } }
+
+priv fn toggle_in(v: std.json.Value, key: str, is_named: bool) -> Option<desk.Toggle> {
+    let .Some(x) = part_in(v, key) else { return .None }
+    .Some(desk.Toggle { act: text_in(x, "act"), id: plain_in(x, "id"), name: text_in(x, "name"), label: text_in(x, "label"), is_on: yes_in(x, "on"), is_named })
+}
+
+pub fn Place.row_of(here: Place, v: std.json.Value) -> desk.Row { desk.Row { icon: text_in(v, "icon"), face: if part_in(v, "face") is .Some(f) { .Some(face_of(f)) } else { .None }, tag: text_in(v, "tag"), title: text_in(v, "title"), to: here.leads(v), line: text_in(v, "line"), actions: here.all_does(v, "actions") } }
+
+priv fn Place.card_of(here: Place, v: std.json.Value) -> desk.Card fails { dtl.Error } {
+    let c = desk.Card {
+        id: plain_in(v, "id"), title: text_in(v, "title"), to: here.leads(v), note: text_in(v, "note"), number: plain_in(v, "number"), of: plain_in(v, "of"), percent: number_in(v, "percent", -1), line: text_in(v, "line")
+        tag: text_in(v, "tag"), text: text_in(v, "text"), toggle: toggle_in(v, "switch", true), none: text_in(v, "none"), actions: here.all_does(v, "actions"), more: here.does_in(v, "more")
+    }
+    for x in list_in(v, "rows") { c.rows.push(here.row_of(x)) }
+    if part_in(v, "preview") is .Some(x) {
+        c.preview = .Some(desk.Preview { face: face_of(member(x, "face") ?? NOTHING), title: text_in(x, "title"), tag: text_in(x, "tag"), text: text_in(x, "text"), pill: text_in(x, "pill"), from: pairs_in(x, "from") })
+    }
+    if part_in(v, "form") is .Some(x) {
+        let q = desk.Quick { act: text_in(x, "act"), id: plain_in(x, "id"), button: text_in(x, "button"), fields: [] }
+        for f in list_in(x, "fields") { q.fields.push(desk.Field { name: text_in(f, "name"), ask: text_in(f, "ask"), most: number_in(f, "most", 0), is_needed: yes_in(f, "needed") }) }
+        c.quick = .Some(q)
+    }
+    // Posts about something, with drafts, which the plugin never sees.
+    if part_in(v, "posts") is .Some(x) {
+        for row in here.found.about {
+            if row.int("about") != number_in(x, "about", 0) { continue }
+            c.rows.push(desk.Row { kind: row.text("kind"), title: admin.admin_title(row.text("title"), row.text("kind"), row.text("content")), to: "/admin/posts/${row.text("slug")}/", line: if dtl.DateTime.parse(row.text("published_on")) is .Some(at) { dtl.format_date(here.clock.local(at), "M j, Y")? } else { "draft" } })
+        }
+        c.actions.push(desk.Does { label: if c.rows.len() > 0 { "Write another" } else { "Write something" }, to: "/admin/posts/new/?project=${dtl.quote(text_in(x, "slug"), "")}" })
+    }
+    c
+}
+
+priv fn Place.table_of(here: Place, v: std.json.Value) -> desk.Table {
+    let t = desk.Table { columns: [], rows: [], order: text_in(v, "order"), groups: [] }
+    for x in list_in(v, "columns") { t.columns.push(desk.Column { label: text_in(x, "label"), is_wide: yes_in(x, "wide") }) }
+    for x in list_in(v, "groups") { t.groups.push((text_in(x, "value"), text_in(x, "label"))) }
+    for x in list_in(v, "rows") {
+        let r = desk.TableRow { id: plain_in(x, "id"), name: text_in(x, "name"), group: text_in(x, "group"), cells: [] }
+        for y in list_in(x, "cells") {
+            let cell = desk.Cell { text: plain_in(y, "text"), to: here.leads(y), toggle: toggle_in(y, "switch", false), is_mono: yes_in(y, "mono"), is_quiet: yes_in(y, "quiet") }
+            if part_in(y, "face") is .Some(f) { cell.face = .Some(face_of(f)) }
+            if part_in(y, "tag") is .Some(f) { cell.tag = .Some(tag_of(f)) }
+            r.cells.push(cell)
+        }
+        t.rows.push(r)
+    }
+    t
+}
+
+/// What came back from a form, to show again.
+pub struct Sent {
+    all: Vec<(str, str)>
+    any: bool
+    problems: Vec<(str, str)>
+}
+
+priv fn Place.form_of_page(here: Place, v: std.json.Value, s: Sent) -> desk.Form {
+    let f = desk.Form { act: text_in(v, "act"), id: plain_in(v, "id"), button: text_in(v, "button"), sections: [], remove: here.does_in(v, "remove"), has_bar: yes_in(v, "bar") }
+    for x in list_in(v, "sections") {
+        let section = desk.Section { title: text_in(x, "title"), text: text_in(x, "text"), fields: [], when: when_text(member(x, "when") ?? NOTHING), is_folded: yes_in(x, "folded"), is_open: yes_in(x, "open") }
+        for y in list_in(x, "fields") { section.fields.push(here.field_of(y, "", s)) }
+        f.sections.push(section)
+    }
+    for y in list_in(v, "beside") { f.beside.push(here.field_of(y, "", s)) }
+    f
+}
+
+/// A field with its value: what was typed, if something was. `start` is what its name begins with, for one in a row.
+priv fn Place.field_of(here: Place, v: std.json.Value, start: str, s: Sent) -> desk.Field {
+    let own: str = "$start${text_in(v, "name")}"
+    let kind = text_in(v, "type")
+    let choices: Vec<desk.Choice> = []
+    let has_hints = false
+    for x in list_in(v, "choices") {
+        choices.push(desk.Choice { value: plain_in(x, "value"), label: text_in(x, "label"), hint: text_in(x, "hint") })
+        if text_in(x, "hint").len() > 0 { has_hints = true }
+    }
+    let look = match kind {
+        "long" | "posts" => desk.Look.Long,
+        "number" => desk.Look.Number,
+        "day" => desk.Look.Day,
+        "url" => desk.Look.Url,
+        "yes/no" => desk.Look.Check,
+        "picture" => desk.Look.Picture,
+        "choice" => if has_hints { desk.Look.Cards } else { desk.Look.Select },
+        "choices" => desk.Look.Chips,
+        "rows" => desk.Look.Rows,
+        _ => desk.Look.Text,
+    }
+    let name: str = match kind { "choices" => "$own[]", "posts" => "$own:posts", _ => own.clone() }
+    let stored = member(v, "value") ?? NOTHING
+    let sent = core.all_of(s.all, name)
+    let f = desk.Field {
+        name, ask: text_in(v, "ask"), look, choices, hint: text_in(v, "hint"), most: number_in(v, "most", 0), lines: if kind == "posts" { 4 } else { std.num.max(2i64, number_in(v, "lines", 0)) }
+        is_needed: yes_in(v, "needed"), is_wide: yes_in(v, "wide"), when: when_text(member(v, "when") ?? NOTHING), placeholder: if kind == "url" { "https://" } else { text_in(v, "example") }
+        value: if s.any { if sent.len() > 0 { sent[sent.len() - 1].clone() } else { "" } } else if kind == "posts" { here.found.slugs_of(stored) } else { plain_text(stored) }
+    }
+    for x in s.problems { if x.0 == own { f.errors.push(x.1.clone()) } }
+    for x in list_in(v, "suggestions") { f.suggestions.push(plain_text(x)) }
+    if kind == "choices" { if s.any { f.on = sent.clone() } else { for x in list_in(v, "value") { f.on.push(plain_text(x)) } } }
+    if kind == "picture" {
+        f.value = ""
+        f.takes = ".svg,.png,.webp,.jpg,.jpeg"
+        f.face = if part_in(v, "face") is .Some(x) { .Some(face_of(x)) } else { .None }
+        f.finds = here.does_in(v, "find")
+    }
+    if kind == "rows" {
+        let had = list_in(v, "value")
+        let count: u64 = if s.any { sent_rows(s.all, own).len() } else { had.len() }
+        // And one more, to add one.
+        for i in 0..count + 1 {
+            let at: str = "$own[$i]."
+            let its = if s.any || i >= had.len() { NOTHING } else { had[i].clone() }
+            let r = desk.FieldRow { start: at.clone(), id: if s.any { core.field(s.all, "${at}id") } else { plain_in(its, "id") }, is_removed: core.field(s.all, "${at}remove").len() > 0, fields: [] }
+            for x in list_in(v, "fields") {
+                let o = core.Obj.new()
+                if x is .Object { keys, values } { for j in 0..keys.len() { if keys.get(j) != "value" { o.raw(keys.get(j), "${values.get(j)}") } } }
+                if member(its, text_in(x, "name")) is .Some(value) { o.raw("value", "$value") }
+                r.fields.push(here.field_of(std.json.Value.parse(o.done()) catch { _ => NOTHING }, at, s))
+            }
+            f.rows.push(r)
+        }
+    }
+    f
+}
+
+fn Place.page_of(here: Place, v: std.json.Value, s: Sent) -> desk.Page fails { dtl.Error } {
+    let p = desk.Page { title: text_in(v, "title"), intro: text_in(v, "intro"), mono: text_in(v, "mono"), back: here.does_in(v, "back"), chips_label: text_in(v, "chips_label"), actions: here.all_does(v, "actions"), warning: text_in(v, "warning") }
+    if part_in(v, "face") is .Some(x) { p.face = .Some(face_of(x)) }
+    for x in list_in(v, "tags") { p.tags.push(tag_of(x)) }
+    for x in list_in(v, "chips") { p.chips.push((here.leads(x), text_in(x, "label"), yes_in(x, "on"))) }
+    for x in list_in(v, "cards") { p.cards.push(here.card_of(x)?) }
+    for x in list_in(v, "side") { p.side.push(here.card_of(x)?) }
+    if part_in(v, "table") is .Some(x) { p.table = .Some(here.table_of(x)) }
+    let has_some = p.cards.len() > 0 || p.table.is_some()
+    if part_in(v, "empty") is .Some(x) { if !has_some { p.empty = .Some(desk.Empty { title: text_in(x, "title"), text: text_in(x, "text"), action: here.does_in(x, "action") }) } }
+    if part_in(v, "form") is .Some(x) { p.form = .Some(here.form_of_page(x, s)) }
+    p
+}
+
+// --- Posts that a page names -----------------------------------------------------------------------
+
+/// Posts that a page has places for. The plugin only knows drafts by id, so they are looked up here.
+pub struct PagePosts {
+    slugs: Vec<(i64, str)> = []
+    about: Vec<cf.Row> = []
+}
+
+/// Asks for those, if there are any: posts by id in fields, and the newest about some of its rows, with drafts, in cards.
+fn Plugin.ask_page_posts(p: Plugin, page: std.json.Value) -> Vec<cf.Statement> {
+    let ids: Vec<str> = []
+    let rows: Vec<str> = []
+    names_posts(page, mut ids, mut rows)
+    if ids.len() == 0 && rows.len() == 0 { return [] }
+    [
+        ask_slugs(ids),
+        cf.Statement {
+            sql: """
+            SELECT * FROM (
+              SELECT u.row_id AS about, p.slug, p.title, p.kind, substr(p.content, 1, 300) AS content, p.published_on, ROW_NUMBER() OVER (PARTITION BY u.id ORDER BY p.published_on DESC NULLS FIRST) AS place
+              FROM subjects u JOIN posts p ON p.subject_id = u.id WHERE u.plugin = ? AND u.row_id IN (SELECT value FROM json_each(?)) AND p.kind IN ('article', 'note') AND p.deleted = 0
+            ) WHERE place <= 6 ORDER BY about, place
+            """
+            params: [core.text(p.name), core.text(core.array(rows))]
+        },
+    ]
+}
+
+priv fn names_posts(v: std.json.Value, mut ids: Vec<str>, mut rows: Vec<str>) {
+    match v {
+        .List { items } => { for i in 0..items.len() { names_posts(items.get(i), mut ids, mut rows) } }
+        .Object { values, .. } => {
+            if text_in(v, "type") == "posts" { for x in list_in(v, "value") { ids.push("$x") } }
+            if part_in(v, "posts") is .Some(x) { rows.push("${number_in(x, "about", 0)}") }
+            for i in 0..values.len() { names_posts(values.get(i), mut ids, mut rows) }
+        }
+        _ => {}
+    }
+}
+
+/// Asks what some posts are called, by id. Only who may see drafts gets the answer.
+fn ask_slugs(ids: Vec<str>) -> cf.Statement { cf.Statement { sql: "SELECT id, slug FROM posts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", params: [core.text(core.array(ids))] } }
+
+fn slugs_in(rows: Vec<cf.Row>) -> Vec<(i64, str)> {
+    let out: Vec<(i64, str)> = []
+    for row in rows { out.push((row.int("id"), row.text("slug"))) }
+    out
+}
+
+/// Their addresses, one per line.
+priv fn PagePosts.slugs_of(f: PagePosts, ids: std.json.Value) -> str {
+    let out: Vec<str> = []
+    if ids is .List { items } { for x in f.slugs { for i in 0..items.len() { if items.get(i).as_i64() == .Some(x.0) && !out.contains(x.1) { out.push(x.1.clone()) } } } }
+    std.text.join(out, "\n")
+}
+
+// --- On Today ----------------------------------------------------------------------------------------
+
+/// What plugins have on Today. It is made in the background, together with what they show.
+pub struct PluginToday {
+    place: Place
+    said: std.json.Value
+}
+
+/// Asks for that.
+pub fn ask_today() -> cf.Statement { cf.Statement { sql: "SELECT name, today FROM plugins WHERE $IS_ON AND today != 'null' ORDER BY name" } }
+
+pub fn today_in(rows: Vec<cf.Row>) -> Vec<PluginToday> {
+    let out: Vec<PluginToday> = []
+    for row in rows {
+        let name = row.text("name")
+        let .Some(p) = own_plugin(name) else { continue }
+        let said = std.json.Value.parse(row.text("today")) catch { _ => continue }
+        out.push(PluginToday { place: Place { p, base: plugin_home(name), clock: dtl.Heap.new() }, said })
+    }
+    out
+}

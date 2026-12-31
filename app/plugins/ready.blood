@@ -1,0 +1,137 @@
+/// A plugin that is about to do something, and what it needs for that. All of it comes in one row, so that whoever starts one can ask
+/// for it together with their own questions.
+namespace plugins
+
+pub struct Ready {
+    p: Plugin
+    code: str
+    is_on: bool
+    /// Whether its tables are those that this version of it needs, so that its code can run.
+    has_tables: bool
+    /// The site's clock, and this moment.
+    clock: dtl.Heap
+    now: str
+    units: str
+    /// What the owner set, without its secrets, as JSON.
+    settings: str
+    /// What the owner typed under Connections, as the database has it: (name, value).
+    kept: Vec<(str, str)>
+    /// How often anything changed that it shows, and when it last said what to show: after how many changes, and on which day.
+    changes: i64
+    seen: i64
+    shown_day: str
+    /// The ids of its subjects that the public can see, and how many it can't.
+    public: str
+    hidden: i64
+    /// All of them: (row, id).
+    subjects: Vec<(i64, i64)>
+    /// Text that nobody can guess.
+    random: str
+}
+
+/// The ids of the subjects of plugin `p` that the public can see.
+const PUBLIC: str = "(SELECT COALESCE(group_concat(id), '') FROM (SELECT id FROM subjects WHERE plugin = p.name AND is_public = 1 ORDER BY id))"
+
+const READY: str = """
+    p.version, p.is_on, COALESCE(p.settings, '{}') AS settings, COALESCE(p.changes, 0) AS changes, COALESCE(p.seen, -1) AS seen, COALESCE(p.shown_day, '') AS shown_day, s.clock_changes, s.activity_units, ${core.NOW} AS now, lower(hex(randomblob(16))) AS random,
+    (SELECT json_group_object(name, value) FROM plugin_settings WHERE plugin = p.name) AS kept, (SELECT COUNT(*) FROM subjects WHERE plugin = p.name AND is_public = 0) AS hidden,
+    (SELECT json_group_object(row_id, id) FROM subjects WHERE plugin = p.name) AS subjects, $PUBLIC AS public
+    """
+
+/// Asks for one of them, on or not.
+pub fn ask_ready(name: str) -> cf.Statement { cf.Statement { sql: "SELECT ? AS name, $READY FROM site s LEFT JOIN plugins p ON p.name = ?1", params: [core.text(name)] } }
+
+/// The same for the one that a subject belongs to.
+pub fn ask_ready_of(subject: cf.Value) -> cf.Statement { cf.Statement { sql: "SELECT p.name, $READY FROM site s, plugins p WHERE p.name = (SELECT plugin FROM subjects WHERE id = ?)", params: [subject.clone()] } }
+
+/// Asks for all that were ever looked at.
+fn ask_all_ready() -> cf.Statement { cf.Statement { sql: "SELECT p.name, $READY FROM plugins p, site s ORDER BY p.name" } }
+
+/// None when there is no such plugin.
+pub fn ready_in(row: cf.Row) -> Option<Ready> {
+    let name = row.text("name")
+    let (.Some(p), .Some(code)) = (own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .None }
+    let clock = dtl.Heap.new()
+    clock.clock = core.clock_of(row.text("clock_changes"))
+    let kept: Vec<(str, str)> = []
+    for x in members_of(row.text("kept")) { kept.push((x.0.clone(), x.1.as_str() ?? "")) }
+    let subjects: Vec<(i64, i64)> = []
+    for x in members_of(row.text("subjects")) { subjects.push((std.num.parse_i64(x.0) ?? 0, x.1.as_i64() ?? 0)) }
+    let has_tables = row.int("is_on") == 1 && row.text("version") == p.version
+    .Some(Ready {
+        p, code, is_on: row.int("is_on") == 1, has_tables, clock, now: row.text("now"), units: row.text("activity_units"), settings: row.text("settings"), kept
+        changes: row.int("changes"), seen: row.int("seen"), shown_day: row.text("shown_day"), public: row.text("public"), hidden: row.int("hidden"), subjects, random: row.text("random")
+    })
+}
+
+priv fn members_of(json: str) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    let v = std.json.Value.parse(json) catch { _ => return out }
+    if v is .Object { keys, values } { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) } }
+    out
+}
+
+pub fn Ready.today(r: Ready) -> str { local_day(r.clock, r.now) }
+
+/// What a plugin is told of the site, whatever it is asked.
+pub fn Ready.site(r: Ready, url: str = "") -> str {
+    let o = core.Obj.new()
+    o.text("today", r.today())
+    o.text("now", r.now)
+    o.text("units", r.units)
+    o.text("url", url)
+    o.raw("settings", r.settings)
+    // How many of its subjects are private is all that it is told of them, when it says what everyone sees.
+    o.int("hidden", r.hidden)
+    o.done()
+}
+
+// --- What the owner set ------------------------------------------------------------------------
+
+/// Something that a plugin wants to have asked, and what for.
+pub struct Setting {
+    name: str
+    ask: str
+    hint: str
+    worker: str
+    secret: bool
+    kind: str
+}
+
+pub fn Plugin.wants(p: Plugin) -> Vec<Setting> {
+    let out: Vec<Setting> = []
+    if member(p.about(), "settings") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            let v = values.get(i).clone()
+            out.push(Setting { name: keys.get(i).clone(), ask: text_in(v, "ask"), hint: text_in(v, "hint"), worker: text_in(v, "worker"), secret: member(v, "secret") is .Some(.Bool { value: true }), kind: text_in(v, "type") })
+        }
+    }
+    out
+}
+
+/// The value of a setting, and whether it is one of the Worker's own.
+pub fn Ready.setting(r: Ready, s: Setting) -> (str, bool) needs { cf.Vars } {
+    let own: str = if s.worker.len() > 0 { cf.Vars.get(s.worker) ?? "" } else { "" }
+    if own.len() > 0 { return (own, true) }
+    for x in r.kept { if x.0 == s.name { return (if s.secret { networks.reveal(x.1) } else { x.1.clone() }, false) } }
+    ("", false)
+}
+
+pub fn Ready.setting_named(r: Ready, name: str) -> str needs { cf.Vars } {
+    for s in r.p.wants() { if s.name == name { return r.setting(s).0 } }
+    ""
+}
+
+/// The settings that aren't secret, as the plugin gets them.
+pub fn Ready.settings_now(r: Ready) -> str needs { cf.Vars } {
+    let all = core.Obj.new()
+    for s in r.p.wants() { if !s.secret { all.text(s.name, r.setting(s).0) } }
+    all.done()
+}
+
+/// Keeps those where the plugin gets them. What it shows can be different with another setting.
+pub fn Ready.keeps_settings(r: Ready) -> Option<cf.Statement> needs { cf.Vars } {
+    let now = r.settings_now()
+    if now == r.settings { return .None }
+    .Some(cf.Statement { sql: "UPDATE plugins SET settings = ?, changes = changes + 1 WHERE name = ?", params: [core.text(now), core.text(r.p.name)] })
+}

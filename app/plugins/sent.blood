@@ -1,0 +1,126 @@
+/// What a form of a plugin sent. Its fields are named after what they are: `x` is text, `x[]` one of a list, `x[0].y` is in a row of a list,
+/// and `x:posts` has posts by address, which the plugin gets as ids. What starts with _ is Ichor's.
+namespace plugins
+
+/// The fields that are the plugin's.
+fn sent_by(form: Vec<(str, str)>) -> Vec<(str, str)> {
+    let sent: Vec<(str, str)> = []
+    for x in form { if !x.0.starts_with("_") { sent.push((x.0.clone(), dtl.normalize_newlines(x.1).trim())) } }
+    without_empty_rows(sent)
+}
+
+/// The rows of a list that was sent, without the ones that nobody filled in.
+fn sent_rows(sent: Vec<(str, str)>, name: str) -> Vec<Vec<(str, str)>> {
+    let out: Vec<Vec<(str, str)>> = []
+    for i in 0u64..200u64 {
+        let start: str = "$name[$i]."
+        let row: Vec<(str, str)> = []
+        let any = false
+        for x in sent {
+            if !x.0.starts_with(start) { continue }
+            if x.1.len() > 0 { any = true }
+            row.push((dtl.sub(x.0, start.len(), x.0.len()), x.1.clone()))
+        }
+        if row.len() == 0 { break }
+        if any { out.push(row) }
+    }
+    out
+}
+
+/// Counts the rows again without the empty ones, so that a problem of the second is with the second that the plugin sees.
+priv fn without_empty_rows(sent: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    for x in sent {
+        let .Some(at) = (try x.0.find("[")).ok() else {
+            out.push((x.0.clone(), x.1.clone()))
+            continue
+        }
+        if x.0.ends_with("[]") {
+            out.push((x.0.clone(), x.1.clone()))
+            continue
+        }
+        let name: str = dtl.sub(x.0, 0, at)
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        let rows = sent_rows(sent, name)
+        for i in 0..rows.len() { for y in rows[i] { out.push(("$name[$i].${y.0}", y.1.clone())) } }
+    }
+    out
+}
+
+/// What a form sent, as the plugin gets it, and what is wrong with the posts in it.
+fn fields_json(sent: Vec<(str, str)>, posts_there: Vec<cf.Row>, mut problems: Vec<(str, str)>) -> str {
+    let o = core.Obj.new()
+    let seen: Vec<str> = []
+    for x in sent {
+        let bracket = (try x.0.find("[")).ok()
+        let name: str = if bracket is .Some(at) { dtl.sub(x.0, 0, at) } else { x.0.clone() }
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        if x.0.ends_with("[]") {
+            let some: Vec<str> = []
+            for v in core.all_of(sent, x.0) { if v.len() > 0 { some.push(v.clone()) } }
+            o.raw(name, core.text_array(some))
+        } else if bracket.is_some() {
+            let rows: Vec<str> = []
+            for r in sent_rows(sent, name) {
+                let one = core.Obj.new()
+                for y in r { one.text(y.0, y.1) }
+                rows.push(one.done())
+            }
+            o.raw(name, core.array(rows))
+        } else if name.ends_with(":posts") {
+            let own = dtl.sub(name, 0, name.len() - 6)
+            let found = named_in(dtl.words_of(x.1), posts_there)
+            o.raw(own, core.array(found.ids))
+            if found.problem.len() > 0 { problems.push((own.clone(), found.problem)) }
+        } else {
+            let all = core.all_of(sent, name)
+            o.text(name, all[all.len() - 1])
+        }
+    }
+    o.done()
+}
+
+// --- Posts by address --------------------------------------------------------------------------------
+
+/// Asks for all posts that a form names.
+fn ask_sent_posts(sent: Vec<(str, str)>) -> cf.Statement {
+    let all: Vec<str> = []
+    for x in sent { if x.0.ends_with(":posts") { for w in dtl.words_of(x.1) { all.push(w.clone()) } } }
+    ask_named(all)
+}
+
+/// Asks for posts by address or slug.
+fn ask_named(given: Vec<str>) -> cf.Statement {
+    let slugs: Vec<str> = []
+    for x in given { slugs.push(slug_at_end(x)) }
+    cf.Statement { sql: "SELECT id, slug FROM posts WHERE slug IN (SELECT value FROM json_each(?))", params: [core.text(core.text_array(slugs))] }
+}
+
+priv fn slug_at_end(given: str) -> str {
+    let path = site_html.split_url(given).path
+    while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Posts that were named, by id.
+pub struct Named {
+    ids: Vec<str> = []
+    /// Which aren't there, or "".
+    problem: str = ""
+}
+
+fn named_in(given: Vec<str>, there: Vec<cf.Row>) -> Named {
+    let out = Named {}
+    let missing: Vec<str> = []
+    for x in given {
+        let id: str = ""
+        for row in there { if row.text("slug") == slug_at_end(x) { id = "${row.int("id")}" } }
+        if id.len() == 0 { missing.push(x.clone()) } else if !out.ids.contains(id) { out.ids.push(id) }
+    }
+    if missing.len() > 0 { out.problem = "No post found for: ${std.text.join(missing, ", ")}" }
+    out
+}

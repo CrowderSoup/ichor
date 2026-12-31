@@ -1,0 +1,176 @@
+/// Runs one function of a plugin. When the plugin asks something the run is put aside, and goes on with the answer.
+///
+/// It never sees a secret: tokens are added to what it asks of its own hosts, and it can ask nobody else.
+namespace plugins
+
+/// What a plugin can read besides the site.
+pub enum Reach {
+    /// Its tables and the site's posts, and its own hosts if there are any.
+    Plugin { p: Plugin, clock: dtl.Heap, hosts: Vec<Host> }
+    /// What reads a service has only that.
+    Connector { by: networks.Connector }
+}
+
+/// A server that a plugin may read, and what to say there to be let in.
+pub struct Host {
+    label: str
+    base: str
+    auth: str
+}
+
+pub struct RunSteps {
+    reach: Reach
+    run: script.Run
+    /// What it asked and has no answer to yet. Those for the database are asked together, and those for other sites one by one.
+    left: Vec<script.Question>
+    /// What the database is asked now, by the question's id.
+    reading: Vec<(u64, Read)> = []
+    answers: Vec<(u64, script.Answer)> = []
+}
+
+/// Ends with what it returned.
+pub fn RunSteps.start(move reach: Reach, label: str, code: str, function: str, given: str) -> (RunSteps, core.Part<script.Said>) {
+    let (run, went) = script.Run.start(label, code, function, given)
+    let s = RunSteps { reach, run, left: [] }
+    let part = s.goes(went)
+    (s, part)
+}
+
+pub fn RunSteps.hear(mut s: RunSteps, mut a: core.Answers) -> core.Part<script.Said> fails { cf.BindingError } {
+    if s.reading.len() > 0 {
+        for x in std.mem.take(mut s.reading) { if s.reach is .Plugin { clock, .. } { s.answers.push((x.0, x.1.answer(clock, a.next()))) } }
+    } else {
+        let q = s.left[0].clone()
+        s.left = s.left[1..s.left.len()].to_vec()
+        s.answers.push((q.id, s.reach.heard(q.what, a.site_or_not())))
+    }
+    s.next()
+}
+
+/// Goes on from what a run said, until something has to be asked.
+priv fn RunSteps.goes(mut s: RunSteps, move went: script.Went) -> core.Part<script.Said> {
+    match went {
+        .Ends { said } => .Done { value: said.clone() },
+        .Asks { all } => {
+            s.left = all.clone()
+            s.next()
+        }
+    }
+}
+
+priv fn RunSteps.next(mut s: RunSteps) -> core.Part<script.Said> {
+    let asks: Vec<cf.Statement> = []
+    let others: Vec<script.Question> = []
+    for q in std.mem.take(mut s.left) {
+        match s.reach.asks(q.what) {
+            .Known { answer } => s.answers.push((q.id, answer.clone())),
+            .Rows { what, read } => {
+                asks.push(what.clone())
+                s.reading.push((q.id, read.clone()))
+            }
+            .Site { .. } => others.push(q.clone()),
+        }
+    }
+    s.left = others
+    if asks.len() > 0 { return .Ask { what: core.ask_all(asks) } }
+    if s.left.len() > 0 { if s.reach.asks(s.left[0].what) is .Site { req } { return .Ask { what: jobs.ask_other(req) } } }
+    let went = s.run.hear(std.mem.take(mut s.answers))
+    s.goes(went)
+}
+
+/// Where the answer to a question is.
+priv enum Where {
+    Known { answer: script.Answer }
+    Rows { what: cf.Statement, read: Read }
+    Site { req: cf.Request }
+}
+
+priv fn no(why: str) -> Where { .Known { answer: script.Answer { status: 0, why: why.clone() } } }
+
+priv fn Reach.asks(r: Reach, what: script.Asks) -> Where {
+    match r {
+        .Plugin { p, clock, hosts } => match what {
+            .Data { what: name, given } => match p.answer(clock, name, given) { .Known { answer } => .Known { answer: answer.clone() }, .Asks { what: s, read } => .Rows { what: s.clone(), read: read.clone() } },
+            .Feed { .. } => no("This plugin reads no feeds."),
+            .Get { url } => {
+                if hosts.len() == 0 { return no("This plugin can't read other sites now.") }
+                let .Some(h) = host_for(hosts, url) else { return no("The ${p.label} plugin asked for an address that it may not read, or that isn't set up yet.") }
+                let req = cf.Request { method: "GET", url: url.clone() }
+                req.headers.set("accept", "application/json")
+                req.headers.set("x-ichor-most", "8000000")
+                if h.auth.len() > 0 { req.headers.set("authorization", h.auth) }
+                .Site { req }
+            }
+        }
+        .Connector { by } => {
+            let (url, accept): (str, str) = match what {
+                .Get { url } => (url.clone(), "application/json, */*;q=0.5"),
+                .Feed { url } => (url.clone(), "application/atom+xml, application/rss+xml, application/feed+json, application/xml;q=0.9, */*;q=0.5"),
+                .Data { .. } => return no("A connector has no tables."),
+            }
+            match by.may_read(url, accept) { .Ok(req) => .Site { req }, .Err(why) => no(why) }
+        }
+    }
+}
+
+priv fn host_for(hosts: Vec<Host>, url: str) -> Option<Host> {
+    if url.contains("/../") || url.contains("\\") { return .None }
+    for h in hosts { if url.starts_with("${h.base}/") { return .Some(h.clone()) } }
+    .None
+}
+
+priv fn Reach.heard(r: Reach, what: script.Asks, given: Result<cf.Response, cf.BindingError>) -> script.Answer {
+    let url: str = match what { .Get { url } | .Feed { url } => url.clone(), .Data { .. } => "" }
+    let got = jobs.reply_of(url, given)
+    match r {
+        .Connector { by } => by.heard(got, what is .Feed { .. }),
+        .Plugin { hosts, .. } => {
+            let there: str = if host_for(hosts, url) is .Some(h) { h.label.clone() } else { "" }
+            if got.problem.len() > 0 { return script.Answer { status: 0, why: "Couldn't reach $there.", again: true } }
+            if got.status == 200 { return script.Answer { status: 200, body: got.body, next: site_html.link_header(got.link, "next") ?? "" } }
+            if got.status == 429 || got.status == 403 && got.headers.get("x-ratelimit-remaining") == .Some("0") { return script.Answer { status: got.status, why: "$there's rate limit is used up. Try again later.", again: true } }
+            script.Answer { status: got.status, why: if got.status == 404 { "$there has no such thing, or it is private." } else { "$there answered with status ${got.status}." }, again: got.status >= 500, missing: got.status == 404 || got.status == 410 }
+        }
+    }
+}
+
+// --- A plugin with tables ------------------------------------------------------------------------
+
+/// Asks one of its functions, with JSON.
+pub fn Ready.asks(r: Ready, function: str, given: str) -> (RunSteps, core.Part<script.Said>) {
+    RunSteps.start(.Plugin { p: r.p.clone(), clock: r.clock.clone(), hosts: [] }, "The ${r.p.name} plugin", r.code, function, given)
+}
+
+/// The same for what may also read its hosts.
+pub fn Ready.asks_out(r: Ready, function: str, given: str) -> (RunSteps, core.Part<script.Said>) needs { cf.Vars } {
+    RunSteps.start(.Plugin { p: r.p.clone(), clock: r.clock.clone(), hosts: r.hosts() }, "The ${r.p.name} plugin", r.code, function, given)
+}
+
+/// What a function returned, or why there is nothing.
+pub fn returned(function: str, said: script.Said) -> Result<std.json.Value, jobs.Trouble> {
+    match said {
+        .Failed { why, again, missing } => .Err(jobs.Trouble { why: why.clone(), again, missing }),
+        .Ok(answer) => {
+            let v = std.json.Value.parse(answer) catch { _ => return .Err(jobs.Trouble { why: "`$function` answered with something that isn't JSON." }) }
+            if v is .Object { .. } { return .Err(jobs.Trouble { why: text_in(v, "why"), again: yes_in(v, "again"), missing: yes_in(v, "missing") }) }
+            let std.json.Value.List { items } = v else { return .Err(jobs.Trouble { why: "`$function` answered with nothing." }) }
+            .Ok(if items.len() == 1 { items.get(0).clone() } else { std.json.Value.Null })
+        }
+    }
+}
+
+/// All that is in its plugin.json.
+pub fn Plugin.about(p: Plugin) -> std.json.Value { std.json.Value.parse(ichor.builtin.plugin_file("${p.name}/plugin.json") ?? "{}") catch { _ => std.json.Value.Null } }
+
+priv fn Ready.hosts(r: Ready) -> Vec<Host> needs { cf.Vars } {
+    let out: Vec<Host> = []
+    for x in list_in(r.p.about(), "hosts") {
+        let name = text_in(x, "setting")
+        let base: str = if name.len() > 0 { r.setting_named(name) } else { "https://${text_in(x, "host")}" }
+        while base.ends_with("/") { base = dtl.sub(base, 0, base.len() - 1) }
+        if !site_html.is_web(base) { continue }
+        let token = r.setting_named(text_in(x, "token"))
+        out.push(Host { label: text_in(x, "label"), base, auth: if token.len() > 0 { "${text_in(x, "as")} $token" } else { "" } })
+    }
+    out
+}

@@ -6,27 +6,8 @@ test "commit subjects in Markdown" {
     assert networks.escape_markdown("1. first") == "1\\. first" && networks.escape_markdown("- x") == "\\- x" && networks.escape_markdown("v1.2") == "v1.2" && networks.escape_markdown("café ☕") == "café ☕"
 }
 
-/// What there is to write about a subject, such as commits: its plugin knows, for the week asked for or lately.
-pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError } {
-    let c = open_admin(req)?
-    let rows = core.Db.query("SELECT plugin, row_id FROM subjects WHERE id = ?", [core.int(std.num.parse_i64(c.param("project")) ?? 0)])?
-    if rows.len() == 0 { return .None }
-    let name = rows[0].text("plugin")
-    let nothing = private_json(200, "{\"label\":\"\",\"commits\":[]}")
-    let (.Some(p), .Some(code)) = (plugins.own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .Some(nothing) }
-    if !plugins.has_its_tables(p)? || !plugins.yes_in(p.about(), "material") { return .Some(nothing) }
-    let given = core.Obj.new()
-    given.raw("site", c.site_json(plugins.settings_of(name)?))
-    given.int("about", rows[0].int("row_id"))
-    given.text("week", if week_asked(c) is .Some(day) { core.day_text(day) } else { "" })
-    match p.ask(code, c.r.heap, "material", given.done()) {
-        .Err(why) => .Some(private_json(500, "{\"text\":${core.quoted(why)}}")),
-        .Ok(v) => .Some(private_json(200, "{\"label\":${core.quoted(plugins.text_in(v, "label"))},\"commits\":${plugins.member(v, "lines") ?? plugins.NOTHING}}")),
-    }
-}
-
 /// The title and author of a page that someone is about to answer, like or save.
-pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Fetch } {
+pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Any, cf.Fetch } {
     let url: str = (req.query("url") ?? "").trim()
     let out = core.Obj.new()
     let found: (str, str, str) = ("", "", "")

@@ -175,7 +175,7 @@ priv fn client_from(row: cf.Row) -> Client {
 }
 
 /// An app, from what its address says about it. That is asked again after twelve hours.
-priv fn client(id: str) -> Option<Client> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+priv fn client(id: str) -> Option<Client> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
     let u = site_html.split_url(id)
     if !site_html.is_web(id) || u.fragment.is_some() || u.netloc.contains("@") || id.len() > 2000 { return .None }
     let known = core.Db.query("SELECT *, fetched_at > ${jobs.in_minutes(-720)} AS fresh FROM auth_clients WHERE client_id = ?", [core.text(id)])?
@@ -192,7 +192,7 @@ priv fn client(id: str) -> Option<Client> needs { core.Db, cf.Fetch } fails { cf
 }
 
 /// Fills in an app. Returns what went wrong, or "".
-priv fn ask_client(mut c: Client) -> str needs { cf.Fetch } {
+priv fn ask_client(mut c: Client) -> str needs { cf.Any, cf.Fetch } {
     let req = cf.Request { method: "GET", url: c.id.clone() }
     req.headers.set("accept", "application/json, text/html;q=0.9, */*;q=0.5")
     let page = jobs.ask(req)
@@ -271,7 +271,7 @@ priv fn refuse(req: cf.Request, why: str) -> cf.Response needs { core.Db, core.F
 }
 
 /// Checks a request, from its address or from the consent form.
-priv fn read_asked(req: cf.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+priv fn read_asked(req: cf.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
     let id = site.param_of(all, "client_id")
     let .Some(c) = client(id)? else { return .Err("Invalid client_id") }
     let to = site.param_of(all, "redirect_uri")
@@ -286,7 +286,7 @@ priv fn read_asked(req: cf.Request, all: Vec<(str, str)>) -> Result<Asked, str> 
     .Ok(Asked { client: c, redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(site.param_of(all, "scope")), " "), state: site.param_of(all, "state"), challenge })
 }
 
-pub fn authorize(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+pub fn authorize(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     if req.method == "POST" { return authorize_post(req)? }
     let all = site.parse_query(req.query_string())
     if site.param_of(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
@@ -340,7 +340,7 @@ pub fn authorize(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf
     unframed(site.finish(mut c, "indieauth/authorize.html", 200)?)
 }
 
-priv fn authorize_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+priv fn authorize_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let form = core.form_of(req)
     // An app that only wants to know who this is trades its code here (IndieAuth, 5.3).
     if core.field(form, "code").len() > 0 && core.field(form, "code_verifier").len() > 0 {

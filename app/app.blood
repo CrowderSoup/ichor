@@ -8,6 +8,8 @@ pub enum Machine {
     Comment { steps: posts.CommentSteps }
     File { steps: site.FileSteps }
     Admin { steps: admin.AdminSteps }
+    Hook { steps: plugins.HookSteps }
+    SignIn { steps: networks.SignInSteps }
 }
 
 /// An answer that takes no steps at all.
@@ -21,6 +23,16 @@ pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)>
             return .Some((.Admin { steps }, part))
         }
     }
+    for end in ["/auth/start/", "/auth/callback/"] {
+        if site.between(path, "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in {
+            let (steps, part) = networks.SignInSteps.start(req, c)
+            return .Some((.SignIn { steps }, part))
+        } } }
+    }
+    if req.method == "POST" { if hook_at(path) is .Some(which) {
+        let (steps, part) = plugins.HookSteps.start(req, which.0, which.1)
+        return .Some((.Hook { steps }, part))
+    } }
     if req.method == "GET" || req.method == "HEAD" {
         if site.FileSteps.start(req) is .Some((steps, part)) { return .Some((.File { steps }, part)) }
         // Over the bridge until each has its steps.
@@ -56,11 +68,29 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
             let part = steps.hear(outcome)?
             (.Admin { steps }, part)
         }
+        .Hook { steps } => {
+            let answers = core.Answers.from(outcome)?
+            let part = steps.hear(mut answers)?
+            (.Hook { steps }, part)
+        }
+        .SignIn { steps } => {
+            let answers = core.Answers.from(outcome)?
+            let part = steps.hear(mut answers)?
+            (.SignIn { steps }, part)
+        }
     }
 }
 
+/// The plugin and the hook that another server calls.
+priv fn hook_at(path: str) -> Option<(str, str)> {
+    if path == "/collect/forge" { return .Some(("projects", "")) }
+    if !path.starts_with("/hooks/") { return .None }
+    let parts = dtl.sub(path, 7, path.len()).split("/")
+    if parts.len() == 2 { .Some((parts[0].clone(), parts[1].clone())) } else { .None }
+}
+
 /// Answers what goes over the bridge.
-pub fn answer_request(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } {
+pub fn answer_request(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } {
     let path = req.path()
     match req.method {
         "GET" | "HEAD" => if path == "/mcp" { agents.mcp(req) } else { answer_account(req) },
@@ -79,7 +109,7 @@ pub fn answer_request(req: cf.Request) -> cf.Response needs { core.Db, core.File
 priv fn is_account(path: str) -> bool { path.starts_with("/indieauth/") || path == "/admin" || path.starts_with("/admin/") || path.starts_with("/micropub") || path.starts_with("/.well-known/") || path.ends_with("/auth/start/") || path.ends_with("/auth/callback/") || path.starts_with("/strava/") }
 
 /// Answers those, and every POST except to /mcp.
-priv fn answer_account(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } {
+priv fn answer_account(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } {
     try {
         let res = route_account(req)?
         if res.status >= 400 && res.status < 500 { agents.note_refusal(req, res)? }
@@ -90,7 +120,7 @@ priv fn answer_account(req: cf.Request) -> cf.Response needs { core.Db, core.Fil
     }
 }
 
-priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
+priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     match req.path() {
         "/indieauth/authorize" => return apps.authorize(req)?,
@@ -102,10 +132,7 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
         "/micropub" | "/micropub/media" => return apps.micropub(req)?,
         "/admin/login/" => return apps.login(req)?,
         "/admin/logout/" => return apps.logout(req)?,
-        "/_ichor/work" => { if posted { return jobs.work(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return admin.tags_for_text(req)? } }
-        "/collect/forge" => { if posted { return plugins.plugin_hook(req, "projects", "")? } }
-        "/strava/auth/start/" | "/strava/auth/callback/" => return networks.strava_auth(req)?,
         "/webmention" => { if posted { return posts.receive_webmention(req)? } }
         "/webmention/submit" => { if posted { return apps.submit_webmention(req)? } }
         "/indieauth/callback" => { if !posted { return apps.visitor_callback(req)? } }
@@ -114,16 +141,8 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
         "/.well-known/oauth-protected-resource/mcp" => { if !posted { return apps.resource_metadata(req, false)? } }
         _ => {}
     }
-    if req.path().starts_with(networks.HOOK) { return networks.strava_hook(req)? }
-    for end in ["/auth/start/", "/auth/callback/"] {
-        if site.between(req.path(), "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in { return networks.connector_auth(req, c)? } } }
-    }
     if req.path() == "/admin" { return site.moved(302, "/admin/") }
     if req.path().starts_with("/admin/") { return admin.admin(req)? }
-    if posted && req.path().starts_with("/hooks/") {
-        let parts = dtl.sub(req.path(), 7, req.path().len()).split("/")
-        if parts.len() == 2 { return plugins.plugin_hook(req, parts[0].clone(), parts[1].clone())? }
-    }
     if posted {
         if site.between(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
     }

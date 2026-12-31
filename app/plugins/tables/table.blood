@@ -1,0 +1,303 @@
+/// What a plugin's tables are: its plugin.json says which it needs, and what each of their columns holds. The plugin only gives names
+/// and values. No SQL of its own ever runs, because these tables are next to drafts and tokens. docs/design/plugins.md says why, and
+/// what it looks like from the plugin's side.
+namespace plugins
+
+const MOST_TABLES: u64 = 20
+const MOST_COLUMNS: u64 = 40
+/// Of one value.
+const MOST_VALUE: u64 = 200000
+/// JavaScript's whole numbers are exact up to here.
+const MOST_WHOLE: i64 = 9007199254740991
+
+pub enum Holds {
+    Text
+    Whole
+    Number
+    YesNo
+    /// 2026-12-31
+    Day
+    /// A moment, always kept in UTC.
+    Time
+    Json
+    /// The id of a row in another of its tables, by the name in the database.
+    Row { of: str }
+}
+
+pub struct Column {
+    pub name: str
+    pub holds: Holds
+    /// Whether it can be empty, which is null.
+    pub maybe: bool
+}
+
+pub struct Table {
+    pub name: str
+    pub columns: Vec<Column>
+    /// The columns that are looked up together. No two rows have the same in those that are `unique`.
+    pub index: Vec<Vec<str>> = []
+    pub unique: Vec<Vec<str>> = []
+    /// Whether its rows can be read again from where they came. Undoing leaves them out, and has them read again.
+    pub collected: bool = false
+}
+
+/// The table with what posts can be about, and which of its columns say what Ichor has to know of that.
+pub struct Subjects {
+    pub table: str
+    /// What one is called, such as "Project".
+    pub label: str
+    pub name: str
+    pub slug: str
+    pub public: str
+    /// What sorts them, or "".
+    pub place: str
+    /// What comes before and after the slug in the address of its page.
+    pub before: str
+    pub after: str
+}
+
+/// A plugin, as far as its tables go.
+pub struct Plugin {
+    pub name: str
+    pub version: str
+    /// What the owner sees, and what it is for.
+    pub label: str
+    pub about: str
+    /// What of the site it may ask for: `posts` are the ones that everyone sees.
+    pub reads: Vec<str>
+    /// The names that themes know what it shows by.
+    pub shows: Vec<str>
+    /// Whether it has a card on Today.
+    pub today: bool
+    pub tables: Vec<Table>
+    pub subjects: Option<Subjects> = .None
+    /// The pages it has on the site.
+    pub pages: Vec<PluginPage> = []
+    /// What the owner can set, and the Worker's variable that can say it instead.
+    pub settings: Vec<(str, str)> = []
+    /// What it is asked is for the public, so it gets none of the rows that are private, nor any that belong to those.
+    pub for_all: bool = false
+    /// Files that were stored for what is about to be written, by the name they have in it.
+    pub files: Vec<(str, i64)> = []
+    /// Its own work that has to be done again if this is undone, as a JSON list.
+    pub if_undone: str = "[]"
+}
+
+pub struct PluginPage {
+    /// Such as /projects/{slug}/.
+    pub at: str
+    /// The names that its template knows what it shows by.
+    pub shows: Vec<str>
+}
+
+/// What a plugin asked for can't be. `why` is for whoever writes it.
+pub struct BadAsk { why: str }
+
+fn wrong(why: str) -> BadAsk { BadAsk { why: why.clone() } }
+
+// --- What plugin.json says -------------------------------------------------------------------
+
+pub fn member(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    let std.json.Value.Object { keys, values } = v else { return .None }
+    for i in 0..keys.len() { if keys.get(i) == name { return .Some(values.get(i).clone()) } }
+    .None
+}
+
+/// The text of a member, or "" for anything else.
+pub fn text_in(v: std.json.Value, name: str) -> str { (member(v, name) ?? std.json.Value.Null).as_str() ?? "" }
+
+fn names_in(v: std.json.Value, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if member(v, name) is .Some(.List { items }) { for i in 0..items.len() { out.push(items.get(i).as_str() ?? "") } }
+    out
+}
+
+/// Whether something can be the name of a table or column. They go into SQL, so only these letters.
+fn is_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 40 || !(s.byte(0) >= 'a' && s.byte(0) <= 'z') { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false }
+    }
+    true
+}
+
+/// A plugin.json. The tables are in the order that it has them.
+pub fn read_plugin(json: str) -> Plugin fails { BadAsk } {
+    let v = std.json.Value.parse(json) catch { _ => fail wrong("plugin.json isn't JSON.") }
+    let name = text_in(v, "name")
+    let p = Plugin { name: name.clone(), version: text_in(v, "version"), label: text_in(v, "label"), about: text_in(v, "about"), reads: names_in(v, "reads"), shows: names_in(v, "shows"), today: member(v, "today") is .Some(.Bool { value: true }), tables: [] }
+    // Without a _ , so that plugin_a_b_c can only be table b_c of plugin a.
+    if !is_name(name) || name.contains("_") { fail wrong("A plugin's name is lowercase letters and digits.") }
+    if member(v, "settings") is .Some(.Object { keys, values }) { for i in 0..keys.len() { p.settings.push((keys.get(i).clone(), text_in(values.get(i), "worker"))) } }
+    if member(v, "pages") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let at = text_in(items.get(i), "at")
+            if !at.starts_with("/") || !at.ends_with("/") { fail wrong("The address of a page has a / before and after it, like /projects/{slug}/.") }
+            p.pages.push(PluginPage { at, shows: names_in(items.get(i), "shows") })
+        }
+    }
+    let .Some(given) = member(v, "tables") else { return p }
+    let std.json.Value.Object { keys, values } = given else { fail wrong("`tables` has to be an object.") }
+    if keys.len() > MOST_TABLES { fail wrong("A plugin can have $MOST_TABLES tables.") }
+    for i in 0..keys.len() {
+        let t = read_table(p, keys.get(i), values.get(i))?
+        if p.table(t.name).is_some() { fail wrong("${t.name} is there twice.") }
+        p.tables.push(t)
+    }
+    if member(v, "subjects") is .Some(about) {
+        let s = Subjects { table: text_in(about, "table"), label: text_in(about, "label"), name: text_in(about, "name"), slug: text_in(about, "slug"), public: text_in(about, "public"), place: text_in(about, "place"), before: "", after: "" }
+        let .Some(t) = p.table(s.table) else { fail wrong("`subjects` has to name one of its tables.") }
+        let is_known = if t.column(s.public) is .Some(c) { c.holds is .YesNo } else { false }
+        if !is_known { fail wrong("`subjects.public` has to name a yes/no column of ${s.table}.") }
+        for x in [s.name.clone(), s.slug.clone()] { if t.column(x).is_none() { fail wrong("`subjects` has to say which columns are the name and the slug.") } }
+        if s.place.len() > 0 && t.column(s.place).is_none() { fail wrong("${s.table} has no ${s.place}.") }
+        for x in p.pages {
+            let parts = x.at.split("{slug}")
+            if parts.len() == 2 && s.before.len() == 0 {
+                s.before = parts[0].clone()
+                s.after = parts[1].clone()
+            }
+        }
+        p.subjects = .Some(s)
+    }
+    p
+}
+
+fn Plugin.table(p: Plugin, name: str) -> Option<Table> {
+    for t in p.tables { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+/// What the database calls it.
+pub fn Plugin.stored(p: Plugin, table: str) -> str { "plugin_${p.name}_$table" }
+
+fn read_table(p: Plugin, name: str, given: std.json.Value) -> Table fails { BadAsk } {
+    let std.json.Value.Object { keys, values } = given else { fail wrong("$name has to be an object, with its columns.") }
+    if !is_name(name) { fail wrong("\"$name\" can't be a table's name: lowercase letters, digits and _.") }
+    let t = Table { name: name.clone(), columns: [] }
+    for i in 0..keys.len() {
+        let key: str = keys.get(i).clone()
+        let v = values.get(i).clone()
+        if key == "collected" {
+            t.collected = v is .Bool { value: true }
+            continue
+        }
+        if key == "index" || key == "unique" {
+            let std.json.Value.List { items } = v else { fail wrong("$name.$key has to be a list of lists of columns.") }
+            for j in 0..items.len() {
+                let std.json.Value.List { items: names } = items.get(j) else { fail wrong("$name.$key has to be a list of lists of columns.") }
+                let set: Vec<str> = []
+                for k in 0..names.len() { set.push(names.get(k).as_str() ?? "") }
+                if set.len() == 0 { fail wrong("$name.$key has an empty list.") }
+                if key == "index" { t.index.push(set) } else { t.unique.push(set) }
+            }
+            continue
+        }
+        if !is_name(key) || key == "id" || key == "revision" || key == "as" { fail wrong("\"$name.$key\" can't be a column's name.") }
+        if t.column(key).is_some() { fail wrong("$name.$key is there twice.") }
+        let kind = v.as_str() ?? text_in(v, "type")
+        let to = text_in(v, "to")
+        let maybe = "$kind$to".ends_with("?")
+        if maybe { if to.len() > 0 { to = dtl.sub(to, 0, to.len() - 1) } else { kind = dtl.sub(kind, 0, kind.len() - 1) } }
+        let holds = if to == "site.posts" { Holds.Row { of: "posts" } } else if to == "site.files" { Holds.Row { of: "files" } } else if to.len() > 0 {
+            // Those above it, so that rows can always be added in this order. Or itself.
+            if p.table(to).is_none() && to != name { fail wrong("$name.$key goes to $to, which isn't a table above it.") }
+            Holds.Row { of: p.stored(to) }
+        } else {
+            match kind {
+                "text" => Holds.Text,
+                "integer" => Holds.Whole,
+                "number" => Holds.Number,
+                "yes/no" => Holds.YesNo,
+                "day" => Holds.Day,
+                "time" => Holds.Time,
+                "json" => Holds.Json,
+                _ => fail wrong("$name.$key: \"$kind\" isn't a type. There are text, integer, number, yes/no, day, time and json."),
+            }
+        }
+        if member(v, "unique") is .Some(.Bool { value: true }) { t.unique.push([key.clone()]) }
+        // The database looks at every row that goes to one that is deleted.
+        else if holds is .Row { .. } || member(v, "index") is .Some(.Bool { value: true }) { t.index.push([key.clone()]) }
+        t.columns.push(Column { name: key, holds, maybe })
+    }
+    if t.columns.len() == 0 || t.columns.len() > MOST_COLUMNS { fail wrong("$name can have 1 to $MOST_COLUMNS columns.") }
+    for set in t.index { for c in set { if t.column(c).is_none() { fail wrong("$name has no $c to look up by.") } } }
+    for set in t.unique { for c in set { if t.column(c).is_none() { fail wrong("$name has no $c that could be unique.") } } }
+    t
+}
+
+fn Table.column(t: Table, name: str) -> Option<Column> {
+    for c in t.columns { if c.name == name { return .Some(c.clone()) } }
+    .None
+}
+
+// --- Values ----------------------------------------------------------------------------------
+
+/// A value as the database keeps it.
+fn Column.kept(c: Column, table: str, v: std.json.Value) -> cf.Value fails { BadAsk } {
+    let which: str = "$table.${c.name}"
+    if v is .Null && !(c.holds is .Json) {
+        if !c.maybe { fail wrong("$which can't be empty.") }
+        return cf.Value.Null
+    }
+    // As `rows` gave it.
+    if c.is_file() && v is .Object { .. } { return c.kept(table, member(v, "id") ?? std.json.Value.Null)? }
+    match c.holds {
+        .Text => {
+            if v is .Str { value } {
+                if value.len() > MOST_VALUE { fail wrong("$which is too long.") }
+                return core.text(value)
+            }
+        }
+        .Json => {
+            let s: str = "$v"
+            if s.len() > MOST_VALUE { fail wrong("$which is too long.") }
+            return core.text(s)
+        }
+        .Whole | .Row { .. } => { if v.as_i64() is .Some(n) { if n <= MOST_WHOLE && n >= 0 - MOST_WHOLE { return core.int(n) } } }
+        .Number => {
+            if v is .Number { value } { if (try std.num.parse_f64(value.text)).ok() is .Some(x) { if std.f64.is_finite(x) { return cf.Value.Real { value: x } } } }
+        }
+        .YesNo => { if v is .Bool { value } { return core.int(if value { 1 } else { 0 }) } }
+        .Day => { if v is .Str { value } { if core.is_day(value) { return core.text(value) } } }
+        .Time => {
+            if v is .Str { value } {
+                let at = networks.moment_text(value)
+                if at.len() > 0 { return core.text(at) }
+            }
+        }
+    }
+    let wants: str = match c.holds {
+        .Text => "text",
+        .Whole => "a whole number",
+        .Number => "a number",
+        .YesNo => "true or false",
+        .Day => "a day, like 2026-12-31",
+        .Time => "a moment, like 2026-12-31T12:00:00Z",
+        .Row { .. } => "the id of a row",
+        .Json => "JSON",
+    }
+    fail wrong("$which has to be $wants, not ${dtl.truncate_with("$v", 40, "…")}.")
+}
+
+fn Column.is_file(c: Column) -> bool { if c.holds is .Row { of } { of == "files" } else { false } }
+
+/// A value from the database, as JSON.
+fn Column.json(c: Column, v: cf.Value) -> str {
+    match v {
+        .Null | .Blob { .. } => "null",
+        .Int { value } => if c.holds is .YesNo { if value != 0 { "true" } else { "false" } } else { "$value" },
+        .Real { value } => "$value",
+        .Text { value } => if c.holds is .Json || c.is_file() { value.clone() } else { core.quoted(value) },
+    }
+}
+
+fn as_json(v: cf.Value) -> str {
+    match v {
+        .Null | .Blob { .. } => "null",
+        .Int { value } => "$value",
+        .Real { value } => "$value",
+        .Text { value } => core.quoted(value),
+    }
+}

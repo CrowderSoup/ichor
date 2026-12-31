@@ -1,0 +1,78 @@
+/// What pages elsewhere say about themselves, for posts that are about them.
+namespace jobs
+
+/// Asks the page that has waited longest.
+pub struct LinkSteps {
+    url: str = ""
+    tries: i64 = 0
+    at: LinkAt = .Taking
+}
+
+priv enum LinkAt {
+    Taking
+    Asking
+    Written
+}
+
+fn LinkSteps.start() -> (LinkSteps, core.Part<()>) { (LinkSteps {}, .Ask { what: core.ask_all([ask_take("link_targets", "url", NOT_GIVEN_UP)]) }) }
+
+fn LinkSteps.hear(mut s: LinkSteps, mut a: core.Answers) -> core.Part<()> {
+    match std.mem.replace(mut s.at, .Written) {
+        .Taking => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: () } }
+            s.url = rows[0].text("url")
+            s.tries = rows[0].int("tries")
+            s.at = .Asking
+            .Ask { what: ask_page(s.url) }
+        }
+        .Asking => {
+            let page = reply_of(s.url, a.site_or_not())
+            if page.status == 200 { return .Ask { what: core.ask_all([remember(s.url, page)]) } }
+            let why: str = if page.problem.len() > 0 { page.problem.clone() } else { "status ${page.status}" }
+            let stop = page.refused || page.status == 404 || page.status == 410 || s.tries >= MOST_TRIES
+            .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE link_targets SET error = ?, next_try_at = ${if stop { "NULL" } else { in_minutes(60) }} WHERE url = ?", params: [core.text(why), core.text(s.url)] }]) }
+        }
+        .Written => .Done { value: () },
+    }
+}
+
+/// Puts one page in line that nobody has looked at yet.
+fn finds_link() -> cf.Statement {
+    cf.Statement { sql: """
+        INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT url, ${core.NOW} FROM (
+          SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url, p.published_on AS at
+          FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp')
+          -- Replies that came with an old site: nobody asked yet who wrote them.
+          UNION ALL SELECT w.source, w.created_at FROM webmentions w WHERE w.incoming = 1 AND w.status = 'accepted' AND w.kind = 'reply' ORDER BY at DESC)
+        WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1
+        """ }
+}
+
+/// Keeps what a page says about itself.
+pub fn remember(url: str, page: Reply) -> cf.Statement {
+    let data = cf.Value.Null
+    let found = if page.content_type.contains("html") { site_html.about_page(page.body, url, posts.NO_PICTURE) } else { Option<site_html.About>.None }
+    if found is .Some(a) {
+        let o = core.Obj.new()
+        o.text("original_url", a.original_url)
+        o.text("summary_excerpt", a.excerpt)
+        o.bool("summary_truncated", a.truncated)
+        o.text("summary_text", dtl.truncate_with(a.text, 2000, "..."))
+        o.raw("summary_html", "null")
+        if a.title.len() > 0 { o.text("title", a.title) } else { o.raw("title", "null") }
+        if a.author_name.len() > 0 { o.text("author_name", a.author_name) }
+        if a.author_url.len() > 0 { o.text("author_url", a.author_url) }
+        if a.author_photo.len() > 0 { o.text("author_photo", a.author_photo) }
+        data = core.text(o.done())
+    }
+    cf.Statement { sql: "INSERT INTO link_targets (url, data, fetched_at) VALUES (?, ?, ${core.NOW}) ON CONFLICT (url) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at, error = '', next_try_at = NULL", params: [core.text(url), data] }
+}
+
+/// Has pages asked about themselves, if they weren't yet. None when there are none.
+pub fn look_at(urls: Vec<str>) -> Option<cf.Statement> {
+    let new: Vec<str> = []
+    for u in urls { if site_html.is_web(u) && !new.contains(u) { new.push(u.clone()) } }
+    if new.len() == 0 { return .None }
+    .Some(cf.Statement { sql: "INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT value, ${core.NOW} FROM json_each(?)", params: [core.text(core.text_array(new))] })
+}

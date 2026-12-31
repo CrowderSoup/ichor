@@ -10,9 +10,11 @@ priv enum At {
     Machine { machine: Machine }
     /// It is answered by what isn't a state machine yet.
     Bridge { notes: cf.Notes }
-    /// Plugins are made ready, over the bridge too, and then it starts again. What was a part of Ichor until this version has
-    /// to be on this page as well, so the first who looks waits for it once.
-    Settling { notes: cf.Notes }
+    /// Plugins are made ready, and then it starts again. What was a part of Ichor until this version has to be on this page as well, so the
+    /// first who looks waits for it once.
+    Settling { steps: plugins.SettleSteps }
+    /// The clock's.
+    Work { steps: jobs.WorkSteps }
     /// It is answered, and the Worker for jobs is being told to look.
     Waking { step: web.worker.Step }
     Done
@@ -25,8 +27,8 @@ pub struct Running {
     at: At = .Done
     /// A request to another site that is on its way for whatever `at` says.
     away: Option<core.Elsewhere> = .None
-    /// For the clock: how many pieces of work may still follow this one.
-    pieces: Option<i64> = .None
+    /// How many pieces of work the clock did.
+    pieces: i64 = 0
 }
 
 /// How much work one call does, a piece after the other. What is left then waits for the next.
@@ -40,15 +42,13 @@ pub fn start_request(move event: web.worker.FetchEvent) -> (Running, web.worker.
 
 /// The clock, every minute, and what the queue brings (worker.js). A message doesn't say what there is to do, the table `jobs` does.
 pub fn start_scheduled(move event: web.worker.ScheduledEvent) -> (Running, web.worker.Step) {
-    let spare: str = if event.cron == "queue" { "" } else { "?spare=1" }
-    let r = Running { vars: event.env.clone(), req: cf.Request { method: "POST", url: "https://ichor.internal/_ichor/work$spare" }, pieces: .Some(PIECES - 1) }
-    let step = r.begin()
+    let r = Running { vars: event.env.clone(), req: cf.Request { method: "POST", url: "https://ichor.internal/" } }
+    let (steps, part) = jobs.WorkSteps.start(event.cron != "queue")
+    let step = r.works(steps, part)
     (r, step)
 }
 
 priv fn Running.take_in(mut r: Running, event: web.worker.FetchEvent) -> web.worker.Step {
-    // What is under here is only for the clock.
-    if r.req.path().starts_with("/_ichor") { return r.answer(cf.Response.not_found()) }
     if !event.has_body { return r.begin() }
     let most = most_from_anyone(r.req).to_u64()
     if (event.content_length ?? (most + 1)) <= most || !says_who(r.req) { return r.read(most_from_anyone(r.req)) }
@@ -97,9 +97,21 @@ priv fn Running.hear(mut r: Running, move outcome: web.worker.Outcome) -> web.wo
             notes.hear(outcome)
             r.over_bridge(notes)
         }
-        .Settling { notes } => {
-            notes.hear(outcome)
-            r.settle(notes)
+        .Settling { steps } => {
+            let vars = r.vars.clone()
+            let part = provide { cf.Vars.Given(vars) } {
+                let answers = core.Answers.of(outcome, steps.can_be_refused())?
+                steps.hear(mut answers)?
+            } catch { cf.BindingError { binding, reason } => return r.answer(broken("$binding: $reason")) }
+            r.settle(steps, part)
+        }
+        .Work { steps } => {
+            let vars = r.vars.clone()
+            let part = provide { cf.Vars.Given(vars) } {
+                let answers = core.Answers.of(outcome, steps.can_be_refused())?
+                steps.hear(mut answers)?
+            } catch { cf.BindingError { binding, reason } => return r.next_piece(true, "$binding: $reason") }
+            r.works(steps, part)
         }
         // If nobody could be told, the clock still sees it.
         .Waking { step } => if outcome is .BytesResult(.Err(why)) { step.log(.Error, "The jobs weren't woken: $why") } else { step },
@@ -141,7 +153,10 @@ priv fn Running.go_on(mut r: Running, move machine: Machine, move part: core.Par
 priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.worker.Outcome) -> web.worker.Step {
     let vars = r.vars.clone()
     let (next, part) = provide { cf.Vars.Given(vars) } { machine.hear(outcome)? } catch {
-        site.NotSettled {} => return r.settle(cf.Notes.new()),
+        site.NotSettled {} => {
+            let (steps, first) = plugins.SettleSteps.start("")
+            return r.settle(steps, first)
+        }
         dtl.Error { kind, message, template, line } => return r.answer(broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show())),
         cf.BindingError { binding, reason } => return r.answer(broken("$binding: $reason")),
     }
@@ -150,7 +165,7 @@ priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.w
 
 priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
     let (vars, req) = (r.vars.clone(), r.req.clone())
-    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), core.Db.Live, core.Files.Live } { answer_request(req) } }
+    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Any.Noted(shared), cf.Vars.Given(vars), core.Db.Live, core.Files.Live } { answer_request(req) } }
     match got {
         .Asks { what } => {
             r.at = .Bridge { notes }
@@ -160,21 +175,39 @@ priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.
     }
 }
 
-priv fn Running.settle(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
-    let vars = r.vars.clone()
-    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), core.Db.Live } { settled() } }
-    match got {
-        .Asks { what } => {
-            r.at = .Settling { notes }
+priv fn Running.settle(mut r: Running, move steps: plugins.SettleSteps, move part: core.Part<()>) -> web.worker.Step {
+    match part {
+        .Ask { what } => {
+            r.at = .Settling { steps }
             r.ask(what)
         }
-        .Answers { res } => if res.status == 200 { r.begin() } else { r.answer(res) },
+        .Done { .. } => r.begin(),
     }
+}
+
+/// The clock goes on while there is more to do. One piece that fails says nothing about the next.
+priv fn Running.works(mut r: Running, move steps: jobs.WorkSteps, move part: core.Part<bool>) -> web.worker.Step {
+    match part {
+        .Ask { what } => {
+            r.at = .Work { steps }
+            r.ask(what)
+        }
+        .Done { value: more } => r.next_piece(more, ""),
+    }
+}
+
+priv fn Running.next_piece(mut r: Running, more: bool, failed: str) -> web.worker.Step {
+    r.pieces += 1
+    let done = web.worker.Step.reply(web.worker.Reply.done())
+    if !more { return done }
+    if r.pieces >= PIECES { return r.wake(if failed.len() > 0 { done.log(.Error, failed) } else { done }) }
+    let (steps, part) = jobs.WorkSteps.start(false)
+    let step = r.works(steps, part)
+    if failed.len() > 0 { step.log(.Error, failed) } else { step }
 }
 
 /// Sends the answer. Whatever may be work for later is told to the Worker that does it.
 priv fn Running.answer(mut r: Running, move res: cf.Response) -> web.worker.Step {
-    if r.pieces is .Some(left) { return r.next_piece(left, res) }
     let wakes = may_change(r.req, res)
     res.headers.remove("x-ichor-work")
     dress(r.req, mut res)
@@ -184,21 +217,4 @@ priv fn Running.answer(mut r: Running, move res: cf.Response) -> web.worker.Step
 priv fn Running.wake(mut r: Running, move step: web.worker.Step) -> web.worker.Step {
     r.at = .Waking { step }
     web.worker.Step.call(.Custom { name: "wake", payload: [] })
-}
-
-/// The clock goes on while there is more to do. One piece that fails says nothing about the next.
-priv fn Running.next_piece(mut r: Running, left: i64, res: cf.Response) -> web.worker.Step {
-    let done = web.worker.Step.reply(web.worker.Reply.done())
-    if res.status == 200 && res.text_body() != "more" { return done }
-    if left <= 0 { return r.wake(if res.log.len() > 0 { done.log(.Error, res.log) } else { done }) }
-    r.pieces = .Some(left - 1)
-    let step = r.begin()
-    if res.log.len() > 0 { step.log(.Error, res.log) } else { step }
-}
-
-priv fn settled() -> cf.Response needs { core.Db, cf.Vars } {
-    try {
-        plugins.settle_plugins()?
-        cf.Response.text(200, "")
-    } catch { cf.BindingError { binding, reason } => broken("$binding: $reason") }
 }

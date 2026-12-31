@@ -1,0 +1,109 @@
+/// Copies a photo of a post here. One that can't be had stays in the text as a link.
+namespace jobs
+
+const MOST_PHOTO: u64 = 2000000
+
+priv enum PhotoAt {
+    Taking
+    Asking
+    Keeping { steps: posts.KeepSteps }
+    Written
+}
+
+struct PhotoSteps {
+    /// The photo that is waited for.
+    id: i64 = 0
+    post: i64 = 0
+    url: str = ""
+    alt: str = ""
+    tries: i64 = 0
+    at: PhotoAt = .Taking
+}
+
+fn PhotoSteps.start() -> (PhotoSteps, core.Part<()>) { (PhotoSteps {}, .Ask { what: core.ask_all([ask_take("photo_downloads", "id", NOT_GIVEN_UP)]) }) }
+
+fn PhotoSteps.hear(mut s: PhotoSteps, mut a: core.Answers) -> core.Part<()> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Taking => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: () } }
+            let row = rows[0]
+            s = PhotoSteps { id: row.int("id"), post: row.int("post_id"), url: row.text("url"), alt: row.text("alt_text"), tries: row.int("tries"), at: .Asking }
+            .Ask { what: ask_other(cf.Request { method: "GET", url: s.url.clone() }) }
+        }
+        .Asking => {
+            let got = reply_of(s.url, a.site_or_not())
+            let extension = image_extension(got.bytes)
+            if got.status == 200 && extension.len() > 0 && got.bytes.len() < MOST_PHOTO {
+                let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: got.bytes, kind: "image", extension, alt: s.alt.clone() }])
+                return s.after_keeping(steps, part)
+            }
+            if s.tries < MOST_TRIES && !got.refused { return .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE photo_downloads SET next_try_at = ${in_minutes(1)} WHERE id = ?", params: [core.int(s.id)] }]) } }
+            .Ask { what: core.ask_all([
+                cf.Statement { sql: "UPDATE posts SET content = content || char(10) || ? || char(10) WHERE id = ?", params: [core.text("![${if s.alt.len() > 0 { s.alt.clone() } else { "Photo" }}](${s.url})"), core.int(s.post)] },
+                s.is_done(),
+            ]) }
+        }
+        .Keeping { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_keeping(steps, part)
+        }
+        .Written => .Done { value: () },
+    }
+}
+
+priv fn PhotoSteps.is_done(s: PhotoSteps) -> cf.Statement { cf.Statement { sql: "DELETE FROM photo_downloads WHERE id = ?", params: [core.int(s.id)] } }
+
+priv fn PhotoSteps.after_keeping(mut s: PhotoSteps, move steps: posts.KeepSteps, move part: core.Part<Vec<i64>>) -> core.Part<()> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Keeping { steps }
+            .Ask { what }
+        }
+        .Done { value: ids } => .Ask { what: core.ask_all([
+            cf.Statement { sql: "INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'post', ?1, ?2, 'photo', COUNT(*) FROM attachments WHERE owner_type = 'post' AND owner_id = ?1", params: [core.int(s.post), core.int(ids[0])] },
+            s.is_done(),
+        ]) },
+    }
+}
+
+/// The kind of picture some bytes are, by how they begin, or "".
+pub fn image_extension(b: Vec<u8>) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
+    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' {
+        if b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
+        if b[8] == 'h' && b[9] == 'e' || b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1' { return "heic" }
+    }
+    ""
+}
+
+/// What the owner can put among the uploads besides pictures. Nothing here can run a script on the site.
+pub fn file_kind(name: str) -> (str, str) {
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
+    match end {
+        "mp4" | "webm" | "mov" | "m4v" => ("video", end),
+        "pdf" | "txt" | "csv" | "zip" | "gpx" | "epub" | "mp3" | "m4a" | "ogg" | "wav" => ("doc", end),
+        _ => ("", ""),
+    }
+}
+
+// --- Where functions still wait ---
+
+/// Puts a picture with the uploads. Its row's id.
+pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } { store_file(bytes.clone(), "image", extension, alt)? }
+
+/// Phones write where they are into every picture and film. That is between them and their owner, so
+/// it is gone before a file is stored: whatever is stored, anyone can download.
+pub fn store_file(move bytes: Vec<u8>, kind: str, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } {
+    if kind == "image" { let _ = photo.forget_place(mut bytes) }
+    if kind == "video" { let _ = photo.forget_film_place(mut bytes) }
+    let named = core.Db.query("SELECT 'uploads/$kind/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
+    let key: str = "${named[0].text("name")}.$extension"
+    let _ = core.Files.put("media/$key", bytes, site.content_type(".$extension"))?
+    core.Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, ${core.NOW})", [core.text(kind), core.text(key), core.text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
+}

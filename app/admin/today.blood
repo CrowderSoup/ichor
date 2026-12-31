@@ -41,7 +41,7 @@ pub fn today(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails
             kind: x.kind.clone(), title: x.title.clone(), to: x.edit_url(), line: "${x.source_label} · ${c.when(x.published, "D g:i A")?}", shown: posts.placement_label(shown), is_main: shown == "main_feed", removes: "${x.edit_url()}trash/"
         })))
     }
-    for x in plugins.plugins_today()? {
+    for x in plugins.today_in(core.ask_now(plugins.ask_today())?) {
         let place = x.place.clone()
         let here = desk.Here { base: x.place.base.clone(), at: "" }
         if plugins.list_in(x.said, "bars").len() > 0 {

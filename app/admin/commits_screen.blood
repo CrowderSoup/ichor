@@ -1,0 +1,47 @@
+/// /admin/write/commits/: what there is to write about a subject, such as commits. Its plugin knows, for the week asked for or lately.
+namespace admin
+
+pub enum CommitsScreen {
+    First
+    Asking { run: plugins.RunSteps }
+}
+
+fn CommitsScreen.asks(req: cf.Request) -> Vec<cf.Statement> {
+    let id = core.int(std.num.parse_i64(asked(req, "project")) ?? 0)
+    [cf.Statement { sql: "SELECT row_id FROM subjects WHERE id = ?", params: [id.clone()] }, plugins.ask_ready_of(id)]
+}
+
+fn CommitsScreen.hear(move s: CommitsScreen, v: Visit, mut a: core.Answers) -> (CommitsScreen, core.Part<cf.Response>) fails { cf.BindingError } {
+    match move s {
+        .First => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.First, NOT_THERE) }
+            let nothing: core.Part<cf.Response> = .Done { value: private_json(200, "{\"label\":\"\",\"commits\":[]}") }
+            let ready = a.next()
+            if ready.len() == 0 { return (.First, nothing) }
+            let .Some(r) = plugins.ready_in(ready[0]) else { return (.First, nothing) }
+            if !r.has_tables || !plugins.yes_in(r.p.about(), "material") { return (.First, nothing) }
+            let given = core.Obj.new()
+            given.raw("site", r.site(v.c.origin))
+            given.int("about", rows[0].int("row_id"))
+            given.text("week", if week_asked(v.c) is .Some(day) { core.day_text(day) } else { "" })
+            let (run, part) = r.asks("material", given.done())
+            found(run, part)
+        }
+        .Asking { run } => {
+            let part = run.hear(mut a)?
+            found(run, part)
+        }
+    }
+}
+
+priv fn found(move run: plugins.RunSteps, move part: core.Part<script.Said>) -> (CommitsScreen, core.Part<cf.Response>) {
+    let next: core.Part<cf.Response> = match move part {
+        .Ask { what } => .Ask { what },
+        .Done { value: said } => .Done { value: match plugins.returned("material", said) {
+            .Err(t) => private_json(500, "{\"text\":${core.quoted(t.why)}}"),
+            .Ok(x) => private_json(200, "{\"label\":${core.quoted(plugins.text_in(x, "label"))},\"commits\":${plugins.member(x, "lines") ?? plugins.NOTHING}}"),
+        } },
+    }
+    (.Asking { run }, next)
+}

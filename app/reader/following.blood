@@ -77,7 +77,7 @@ priv fn start(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.Bindi
 }
 
 /// Follows a site by its address, or by that of its feed.
-priv fn follow(req: cf.Request) -> cf.Response needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+priv fn follow(req: cf.Request) -> cf.Response needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
     let form = core.form_of(req)
     let url = whole_address(core.field(form, "address"))
     if url.len() == 0 { return admin.cant(req, form, FOLLOWING, "That isn't the address of a site.") }

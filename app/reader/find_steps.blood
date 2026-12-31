@@ -1,0 +1,8 @@
+/// Finding a site's feed.
+namespace reader
+
+pub struct FindSteps { address: str }
+
+pub fn FindSteps.start(address: str) -> (FindSteps, core.Part<Site>) { (FindSteps { address: address.clone() }, .Done { value: Site { problem: "it can't be reached" } }) }
+
+pub fn FindSteps.hear(mut s: FindSteps, mut a: core.Answers) -> core.Part<Site> { .Done { value: Site { problem: "it can't be reached" } } }

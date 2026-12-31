@@ -1,0 +1,244 @@
+/// The work that a plugin does by itself, in small steps. What it finds is saved: posts first, because its rows can refer to them. Doing
+/// a step twice comes to the same. docs/design/projects.md says why it is like this.
+namespace plugins
+
+const MOST_MADE: u64 = 50
+
+priv enum JobAt {
+    First
+    Work { run: RunSteps }
+    Posts { steps: networks.CollectSteps }
+    /// Asked for the ids that new rows go on from.
+    Ids
+    Saving
+}
+
+pub struct JobSteps {
+    job: cf.Row
+    r: Option<Ready> = .None
+    said: std.json.Value = .Null
+    /// The posts that it made, by source and id there, with their ids here.
+    made: Vec<(str, i64)> = []
+    at: JobAt = .First
+}
+
+pub fn JobSteps.start(job: cf.Row) -> (JobSteps, core.Part<jobs.Step>) { (JobSteps { job: job.clone() }, .Ask { what: core.ask_all([ask_ready(job.text("key").split("/")[0])]) }) }
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn JobSteps.can_be_refused(s: JobSteps) -> bool { s.at is .Saving }
+
+pub fn JobSteps.hear(mut s: JobSteps, mut a: core.Answers) -> core.Part<jobs.Step> needs { cf.Vars } fails { cf.BindingError } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => {
+            let .Some(r) = ready_in(a.next()[0]) else { return .Done { value: .Done } }
+            if !r.is_on { return .Done { value: .Done } }
+            if !r.has_tables { return stuck(jobs.Trouble { why: NOT_READY, again: true }) }
+            // What it finds goes to everyone, so what is private isn't there.
+            r.p.for_all = true
+            let (run, part) = r.asks_out("work", "{\"site\":${r.site()},\"job\":${s.job.text("data")},\"id\":${s.job.int("id")},\"so_far\":${s.job.text("progress")}}")
+            s.r = .Some(r)
+            s.after_work(run, part)
+        }
+        .Work { run } => {
+            let part = run.hear(mut a)?
+            s.after_work(run, part)
+        }
+        .Posts { steps } => {
+            match steps.hear(mut a) {
+                .Ask { what } => {
+                    s.at = .Posts { steps }
+                    .Ask { what }
+                }
+                .Done { value: ids } => {
+                    for i in 0..ids.len() { s.made[i].1 = ids[i] }
+                    s.rows()
+                }
+            }
+        }
+        .Ids => s.saves(a.next()),
+        .Saving => {
+            if a.refusal().len() == 0 { return s.ends() }
+            let .Some(r) = s.r.clone() else { return s.ends() }
+            match r.p.refusal(a.refusal())? {
+                .Refused { why } => stuck(jobs.Trouble { why }),
+                // The next try looks again.
+                _ => stuck(jobs.Trouble { why: "Something else changed this at the same time.", again: true, collided: true }),
+            }
+        }
+    }
+}
+
+priv fn stuck(trouble: jobs.Trouble) -> core.Part<jobs.Step> { .Done { value: .Stuck { trouble: trouble.clone() } } }
+
+priv fn JobSteps.after_work(mut s: JobSteps, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<jobs.Step> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Work { run }
+            .Ask { what }
+        }
+        .Done { value: answer } => {
+            let .Some(r) = s.r.clone() else { return s.ends() }
+            match returned("work", answer) { .Err(t) => return stuck(t), .Ok(v) => { s.said = v } }
+            if s.said is .Null { return s.ends() }
+            s.posts(r) catch { BadAsk { why } => stuck(jobs.Trouble { why }) }
+        }
+    }
+}
+
+priv fn JobSteps.posts(mut s: JobSteps, r: Ready) -> core.Part<jobs.Step> fails { BadAsk } {
+    only_these(s.said, "What `work` returns", ["add", "change", "remove", "put", "fill", "posts", "withdraw", "later", "more", "trouble"])?
+    let gone: Vec<(str, str)> = []
+    for x in list_in(s.said, "withdraw") {
+        r.p.may_make(text_in(x, "source"), "")?
+        gone.push((text_in(x, "source"), text_in(x, "id")))
+    }
+    let some = list_in(s.said, "posts")
+    if some.len() > MOST_MADE { fail wrong("That is ${some.len()} posts at once. $MOST_MADE is the most.") }
+    let found: Vec<networks.Found> = []
+    let also: Vec<cf.Statement> = []
+    for x in some {
+        let f = r.post_of(x)?
+        // Facts can change when the words don't.
+        also.push(cf.Statement { sql: "UPDATE collected_posts SET data = ?1 WHERE source = ?2 AND source_id = ?3 AND data <> ?1", params: [core.text(f.data), core.text(f.source), core.text(f.source_id)] })
+        s.made.push(("${f.source}:${f.source_id}", 0))
+        found.push(f)
+    }
+    if found.len() == 0 && gone.len() == 0 { return s.rows() }
+    let (steps, part) = networks.CollectSteps.start(found, gone, also)
+    s.at = .Posts { steps }
+    match part { .Ask { what } => .Ask { what: what.clone() }, .Done { .. } => s.rows() }
+}
+
+priv fn JobSteps.rows(mut s: JobSteps) -> core.Part<jobs.Step> {
+    if member(s.said, "add").is_none() { return s.saves([]) }
+    s.at = .Ids
+    .Ask { what: core.ask_all([ask_last_ids()]) }
+}
+
+priv fn JobSteps.saves(mut s: JobSteps, last: Vec<cf.Row>) -> core.Part<jobs.Step> {
+    let .Some(r) = s.r.clone() else { return s.ends() }
+    let changes = core.Obj.new()
+    for x in ["add", "change", "remove", "put", "fill"] { if member(s.said, x) is .Some(some) { changes.raw(x, with_made(some, s.made)) } }
+    let all = r.p.writes_found(r.clock, std.json.Value.parse(changes.done()) catch { _ => std.json.Value.Null }, last) catch { BadAsk { why } => return stuck(jobs.Trouble { why }) }
+    for x in jobs_of(r.p.name, member(s.said, "later") ?? std.json.Value.Null) { all.push(x.clone()) }
+    if all.len() == 0 { return s.ends() }
+    s.at = .Saving
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn JobSteps.ends(s: JobSteps) -> core.Part<jobs.Step> {
+    if member(s.said, "trouble") is .Some(t) { return stuck(jobs.Trouble { why: text_in(t, "why"), again: yes_in(t, "again") }) }
+    if member(s.said, "more") is .Some(more) { return .Done { value: .More { progress: "$more" } } }
+    .Done { value: .Done }
+}
+
+/// `{ $made: "github:7:v1.0" }` as the id of that post, or null if it was deleted here.
+priv fn with_made(v: std.json.Value, made: Vec<(str, i64)>) -> str {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(with_made(items.get(i), made)) }
+            core.array(out)
+        }
+        .Object { keys, values } => {
+            if member(v, "$$made") is .Some(.Str { value }) {
+                for x in made { if x.0 == value && x.1 > 0 { return "${x.1}" } }
+                return "null"
+            }
+            let o = core.Obj.new()
+            for i in 0..keys.len() { o.raw(keys.get(i), with_made(values.get(i), made)) }
+            o.done()
+        }
+        _ => "$v",
+    }
+}
+
+/// Fails unless plugin.json says that it makes posts of this kind from this source.
+priv fn Plugin.may_make(p: Plugin, source: str, kind: str) fails { BadAsk } {
+    if member(p.about(), "makes") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if kind.len() > 0 && keys.get(i) != kind { continue }
+            if values.get(i) is .List { items } { for j in 0..items.len() { if (items.get(j).as_str() ?? "") == source { return } } }
+        }
+    }
+    fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it makes ${if kind.len() > 0 { "a $kind" } else { "posts" }} from \"$source\".")
+}
+
+priv fn Ready.subject_of(r: Ready, row: std.json.Value) -> i64 {
+    for x in r.subjects { if row.as_i64() == .Some(x.0) { return x.1 } }
+    0
+}
+
+/// A post that a plugin wants to have.
+priv fn Ready.post_of(r: Ready, v: std.json.Value) -> networks.Found fails { BadAsk } {
+    only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "slug", "about", "names", "facts"])?
+    let (source, kind, id) = (text_in(v, "source"), text_in(v, "kind"), text_in(v, "id"))
+    r.p.may_make(source, kind)?
+    let at = networks.moment_text(text_in(v, "at"))
+    if id.len() == 0 || at.len() == 0 { fail wrong("A post needs an `id`, and `at`, which is a moment.") }
+    let about: i64 = 0
+    if member(v, "about") is .Some(row) { if row.as_i64() is .Some(n) {
+        about = r.subject_of(row)
+        if about == 0 { fail wrong("A post can't be about row $n, which isn't there.") }
+    } }
+    let names: Vec<str> = []
+    for x in list_in(v, "names") { if r.subject_of(x) > 0 { names.push("${r.subject_of(x)}") } }
+    let data = core.Obj.new()
+    if names.len() > 0 { data.raw("projects", core.array(names)) }
+    if member(v, "facts") is .Some(facts) { data.raw("facts", "$facts") }
+    networks.Found { source, source_id: id, kind, title: text_in(v, "title"), content: networks.safe_markdown(text_in(v, "text"), 100000), published_on: at, source_url: networks.safe_url(text_in(v, "url")), project: about, slug: text_in(v, "slug"), data: data.done() }
+}
+
+// --- What waits ------------------------------------------------------------------------------------
+
+/// Puts a plugin's work in line. `{ name, key }` starts over when it is there already; without a `key` each is one of its own.
+fn jobs_of(plugin: str, jobs: std.json.Value) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
+    let std.json.Value.List { items } = jobs else { return out }
+    for i in 0..items.len() {
+        let x = items.get(i).clone()
+        let key = plain_text(member(x, "key") ?? std.json.Value.Null)
+        out.push(cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES ('plugin', ? || iif(? = '', lower(hex(randomblob(8))), ?), ?, ${core.NOW})", params: [core.text("$plugin/${text_in(x, "name")}/"), core.text(key), core.text(key), core.text("$x")] })
+    }
+    out
+}
+
+/// `projects/history/7` as `projects-history`.
+pub fn state_of_job(key: str) -> str {
+    let parts = key.split("/")
+    job_state(parts[0].clone(), parts[1].clone())
+}
+
+fn job_state(plugin: str, name: str) -> str { "$plugin-$name" }
+
+/// What a job of a plugin is called for people, and after how many minutes it is tried again.
+pub fn plugin_job(state: str) -> (str, i64) {
+    for name in ichor.builtin.plugins() {
+        if !state.starts_with("$name-") { continue }
+        let .Some(p) = own_plugin(name) else { continue }
+        let its = member(member(p.about(), "jobs") ?? std.json.Value.Null, dtl.sub(state, name.len() + 1, state.len())) ?? std.json.Value.Null
+        return (text_in(its, "label"), (member(its, "wait") ?? std.json.Value.Null).as_i64() ?? 1)
+    }
+    ("", 1)
+}
+
+/// Puts what a plugin does every day in line, once it is that late on the site's clock.
+fn Ready.daily(r: Ready) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
+    let (.Some(at), .Some(.Object { keys, values })) = (dtl.DateTime.parse(r.now), member(r.p.about(), "daily")) else { return out }
+    let here = r.clock.local(at)
+    for i in 0..keys.len() {
+        let time = (values.get(i).as_str() ?? "").split(":")
+        if time.len() != 2 { continue }
+        let from = (std.num.parse_i64(time[0]) ?? 0) * 3600 + (std.num.parse_i64(time[1]) ?? 0) * 60
+        if here.hour.to_i64() * 3600 + here.minute.to_i64() * 60 < from { continue }
+        out.push(cf.Statement {
+            sql: """
+                INSERT OR IGNORE INTO jobs (kind, key, data, next_try_at) SELECT 'plugin', ?, ?, ${core.NOW}
+                WHERE NOT EXISTS (SELECT 1 FROM collector_states WHERE name = ? AND MAX(COALESCE(last_success_at, ''), COALESCE(last_error_at, '')) >= ?)
+                """
+            params: [core.text("${r.p.name}/${keys.get(i)}/daily"), core.text("{\"name\":${core.quoted(keys.get(i))},\"key\":\"daily\"}"), core.text(job_state(r.p.name, keys.get(i))), core.text(core.moment(r.clock, core.day_of(here), from))]
+        })
+    }
+    out
+}

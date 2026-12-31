@@ -44,24 +44,21 @@ export function site(db) {
 			const said = JSON.parse(value);
 			if ("done" in said) return said.done;
 			let answer = [];
+			const writes = said.batch.some(([sql]) => !/^\s*(SELECT|WITH)\b/i.test(sql));
+			if (writes) {
+				// Someone else is quicker.
+				at.before?.();
+				at.before = null;
+			}
+			db.exec("BEGIN");
 			try {
-				if (said.query) {
-					at.sql.push(said.query[0]);
-					answer = db.prepare(said.query[0].replaceAll("'now'", `'${at.now}'`)).all(...said.query[1]);
-				} else {
-					// Someone else is quicker.
-					at.before?.();
-					at.before = null;
-					db.exec("BEGIN");
-					try {
-						for (const [sql, params] of said.batch) db.prepare(sql).all(...params);
-						db.exec("COMMIT");
-					} catch (e) {
-						db.exec("ROLLBACK");
-						throw e;
-					}
+				for (const [sql, params] of said.batch) {
+					if (!writes) at.sql.push(sql);
+					answer.push(db.prepare(sql.replaceAll("'now'", `'${at.now}'`)).all(...params));
 				}
+				db.exec("COMMIT");
 			} catch (e) {
+				db.exec("ROLLBACK");
 				answer = `D1_ERROR: ${e.message}: SQLITE_ERROR`;
 			}
 			child.stdin.write(`${JSON.stringify(answer)}\n`);

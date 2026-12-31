@@ -1,0 +1,100 @@
+/// Copies the next picture that a post is missing. One that can't be had is tried again on later runs.
+namespace networks
+
+const MOST_PICTURE_TRIES: i64 = 5
+const MOST_PICTURE: u64 = 12000000
+
+priv enum PhotosAt {
+    Finding
+    /// That it was tried is noted first.
+    Noted { l: Link, at: u64 }
+    Fetching { l: Link, at: u64 }
+    Keeping { l: Link, at: u64, steps: posts.KeepSteps }
+    Written
+}
+
+struct PhotosSteps { at: PhotosAt = .Finding }
+
+fn PhotosSteps.start(w: Work) -> (PhotosSteps, core.Part<bool>) {
+    (PhotosSteps {}, .Ask { what: core.ask_all([ask_links("s.network = ? AND s.images_pending = 1 AND s.id >= ? AND p.deleted = 0 ORDER BY s.id LIMIT 1", [core.text(w.n.name), core.int(w.p.link)])]) })
+}
+
+priv fn keeps_pictures(l: Link) -> cf.Statement { cf.Statement { sql: "UPDATE social_posts SET images = ? WHERE id = ?", params: [core.text(pictures_json(l.images)), core.int(l.id)] } }
+
+fn PhotosSteps.hear(mut s: PhotosSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Finding => {
+            let found = links_in(a.next())
+            if found.len() == 0 {
+                w.p.stage = "missing"
+                return .Done { value: false }
+            }
+            let l = found[0].clone()
+            if l.id != w.p.link { w.p.place = 0 }
+            w.p.link = l.id
+            let at = w.p.place.to_u64()
+            while at < l.images.len() && (l.images[at].file > 0 || l.images[at].tries >= MOST_PICTURE_TRIES) { at += 1 }
+            if at >= l.images.len() {
+                w.p.link = l.id + 1
+                w.p.place = 0
+                for x in l.images { if x.file == 0 && x.tries < MOST_PICTURE_TRIES { return .Done { value: true } } }
+                return .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE social_posts SET images_pending = 0 WHERE id = ?", params: [core.int(l.id)] }]) }
+            }
+            w.p.place = at.to_i64() + 1
+            l.images[at].tries += 1
+            let what = core.ask_all([keeps_pictures(l)])
+            s.at = .Noted { l, at }
+            .Ask { what }
+        }
+        .Noted { l, at } => {
+            let what = asks_picture(l.images[at].url, MOST_PICTURE)
+            s.at = .Fetching { l, at }
+            .Ask { what }
+        }
+        .Fetching { l, at } => {
+            let .Some(x) = picture_in(l.images[at].url, a, MOST_PICTURE) else { return .Done { value: true } }
+            let words = described(l.images[at].alt)
+            let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: x.0, kind: "image", extension: x.1, alt: words.0, caption: words.1 }])
+            s.at = .Keeping { l, at, steps }
+            match move part { .Ask { what } => .Ask { what }, .Done { .. } => .Done { value: true } }
+        }
+        .Keeping { l, at, steps } => {
+            match steps.hear(mut a)? {
+                .Ask { what } => {
+                    s.at = .Keeping { l, at, steps }
+                    .Ask { what }
+                }
+                .Done { value: ids } => {
+                    l.images[at].file = ids[0]
+                    .Ask { what: core.ask_all([
+                        // In the order of the thread, and then of the pictures in each part.
+                        cf.Statement {
+                            sql: """
+                            INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order)
+                            SELECT 'post', ?1, ?2, 'photo', COUNT(*) * 100 + ?3 FROM social_posts WHERE post_id = ?1 AND role IN ('origin', 'thread') AND published_on < ?4
+                            """
+                            params: [core.int(l.post), core.int(ids[0]), core.int(at.to_i64()), core.text(l.published_on)]
+                        },
+                        keeps_pictures(l),
+                    ]) }
+                }
+            }
+        }
+        .Written => .Done { value: true },
+    }
+}
+
+/// Asks for a picture at an address.
+fn asks_picture(url: str, most: u64) -> web.worker.Call {
+    let req = cf.Request { method: "GET", url: url.clone() }
+    req.headers.set("x-ichor-most", "${most + 1}")
+    jobs.ask_other(req)
+}
+
+/// The picture that came, and what kind it is by its own first bytes.
+fn picture_in(url: str, a: core.Answers, most: u64) -> Option<(Vec<u8>, str)> {
+    let got = jobs.reply_of(url, a.site_or_not())
+    let kind = jobs.image_extension(got.bytes)
+    if got.status != 200 || got.bytes.len() > most || kind.len() == 0 || kind == "heic" { return .None }
+    .Some((got.bytes, kind))
+}

@@ -1,0 +1,69 @@
+/// Makes the tables of a plugin, and adds to them what a later version needs.
+namespace plugins
+
+fn Column.type_of(c: Column) -> str {
+    match c.holds {
+        .Whole | .YesNo | .Row { .. } => "INTEGER",
+        .Number => "REAL",
+        _ => "TEXT",
+    }
+}
+
+/// What it is when nothing was given, as SQL. "" if there is nothing it could be.
+fn Column.without(c: Column) -> str {
+    if c.maybe { return "NULL" }
+    match c.holds {
+        .Text => "''",
+        .Whole | .Number | .YesNo => "0",
+        .Json => "'null'",
+        _ => "",
+    }
+}
+
+fn Column.sql(c: Column) -> str {
+    let without = c.without()
+    let to: str = if c.holds is .Row { of } { " REFERENCES \"$of\"(id) ON DELETE ${if c.maybe { "SET NULL" } else { "CASCADE" }}" } else { "" }
+    "\"${c.name}\" ${c.type_of()}${if c.maybe { "" } else { " NOT NULL" }}${if without.len() > 0 { " DEFAULT $without" } else { "" }}$to"
+}
+
+/// Asks for all that plugins have in the database: a row for each column, and one for each index.
+pub fn ask_made() -> cf.Statement { cf.Statement { sql: "SELECT m.name, COALESCE(c.name, '') AS column_name, COALESCE(c.type, '') AS type, COALESCE(c.\"notnull\", 0) AS needed FROM sqlite_master m LEFT JOIN pragma_table_info(m.name) c WHERE substr(m.name, 1, 7) = 'plugin_'" } }
+
+/// The statements that bring the database to what the plugin needs. They only ever add: what a version doesn't name anymore
+/// stays, so that the one before still works.
+pub fn Plugin.to_make(p: Plugin, made: Vec<cf.Row>) -> Vec<cf.Statement> fails { BadAsk } {
+    let out: Vec<cf.Statement> = []
+    let there: Vec<str> = []
+    for row in made { there.push(row.text("name")) }
+    for t in p.tables {
+        let stored = p.stored(t.name)
+        if !there.contains(stored) {
+            // Without AUTOINCREMENT, a new row could get the id of one that was deleted, and then that can't come back.
+            let all: Vec<str> = ["id INTEGER PRIMARY KEY AUTOINCREMENT", "revision INTEGER NOT NULL DEFAULT 1"]
+            for c in t.columns { all.push(c.sql()) }
+            out.push(cf.Statement { sql: "CREATE TABLE \"$stored\" (${std.text.join(all, ", ")})" })
+        } else {
+            for c in t.columns {
+                let old: Option<cf.Row> = .None
+                for x in made { if x.text("name") == stored && x.text("column_name") == c.name { old = .Some(x.clone()) } }
+                if old is .Some(x) {
+                    if x.text("type") != c.type_of() || x.int("needed") == (if c.maybe { 1 } else { 0 }) { fail wrong("${t.name}.${c.name} can't become something else. Add a new column.") }
+                } else {
+                    if c.without().len() == 0 { fail wrong("${t.name}.${c.name} is new, and rows that are there already have nothing for it. Add a ? to its type.") }
+                    out.push(cf.Statement { sql: "ALTER TABLE \"$stored\" ADD COLUMN ${c.sql()}" })
+                }
+            }
+        }
+        for kind in [("index", "INDEX"), ("unique", "UNIQUE INDEX")] {
+            for set in if kind.0 == "index" { t.index.clone() } else { t.unique.clone() } {
+                let name: str = "$stored:${kind.0}:${std.text.join(set, ",")}"
+                if there.contains(name) { continue }
+                there.push(name.clone())
+                let columns: Vec<str> = []
+                for c in set { columns.push("\"$c\"") }
+                out.push(cf.Statement { sql: "CREATE ${kind.1} \"$name\" ON \"$stored\" (${std.text.join(columns, ", ")})" })
+            }
+        }
+    }
+    out
+}

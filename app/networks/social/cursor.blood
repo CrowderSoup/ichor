@@ -1,0 +1,31 @@
+/// What a collector remembers between runs.
+namespace networks
+
+pub struct Cursor {
+    name: str
+    h: dtl.Heap
+    d: dtl.Value
+}
+
+/// Asks for those of some collectors.
+pub fn ask_cursors(names: Vec<str>) -> cf.Statement { cf.Statement { sql: "SELECT name, cursor FROM collector_states WHERE name IN (SELECT value FROM json_each(?))", params: [core.text(core.text_array(names))] } }
+
+pub fn cursor_in(rows: Vec<cf.Row>, name: str) -> Cursor {
+    let h = dtl.Heap.new()
+    let d = dtl.Value.None
+    for row in rows { if row.text("name") == name { d = core.from_json(mut h, row.text("cursor")) } }
+    if !(d is .Dict(_)) { d = h.dict() }
+    Cursor { name: name.clone(), h, d }
+}
+
+pub fn Cursor.keep(c: Cursor) -> cf.Statement {
+    cf.Statement { sql: "INSERT INTO collector_states (name, cursor) VALUES (?, ?) ON CONFLICT DO UPDATE SET cursor = excluded.cursor", params: [core.text(c.name), core.text(dtl.json_text(c.h, c.d))] }
+}
+
+pub fn Cursor.text(c: Cursor, key: str) -> str { core.text_at(c.h, c.d, key) }
+
+pub fn Cursor.put(mut c: Cursor, key: str, value: str) { core.set_text(mut c.h, c.d, key, value.clone()) }
+
+pub fn Cursor.clear(mut c: Cursor) { c.d = c.h.dict() }
+
+pub fn Cursor.number(c: Cursor, key: str) -> i64 { number_at(c.h, c.d, key) }

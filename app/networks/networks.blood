@@ -116,11 +116,16 @@ pub fn dict_at(h: dtl.Heap, d: dtl.Value, key: str) -> dtl.Value { h.get(d, key)
 
 pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) is .Some(.Int(n)) { n } else { 0 } }
 
-/// One by its key.
-pub fn network(key: str) -> Option<Network> needs { core.Db, cf.Vars } fails { cf.BindingError } {
+/// Asks for one by its key.
+pub fn ask_network(key: str) -> cf.Statement {
+    let parts = key.split(":")
+    ask_account("network = ?1 AND (?2 = 0 OR id = ?2)", [core.text(parts[0]), core.int(if parts.len() > 1 { std.num.parse_i64(parts[1]) ?? -1 } else { 0 })])
+}
+
+pub fn network_in(key: str, rows: Vec<cf.Row>) -> Option<Network> needs { cf.Vars } {
     let name = key.split(":")[0].clone()
     let .Some(by) = connector(name) else { return .None }
-    let .Some(a) = (if by.is_many { account_with("network = ? AND id = ?", [core.text(name), core.int(std.num.parse_i64(dtl.sub(key, std.num.min(name.len() + 1, key.len()), key.len())) ?? 0)])? } else { account(name)? }) else { return .None }
+    let .Some(a) = account_in(rows) else { return .None }
     let label: str = if by.is_many { a.username.clone() } else { by.label.clone() }
     let host = site_html.split_url(a.server).netloc
     let on_server = by.signs_in && host.len() > 0
@@ -138,25 +143,25 @@ pub fn network(key: str) -> Option<Network> needs { core.Db, cf.Vars } fails { c
     })
 }
 
-/// The networks that posts are read from now, by key.
-pub fn connected_networks() -> Vec<str> needs { core.Db, cf.Vars } fails { cf.BindingError } {
-    let out: Vec<str> = []
-    for row in core.Db.query("SELECT id, network FROM accounts WHERE network <> 'strava' ORDER BY id", [])? {
-        let name = row.text("network")
-        if connector(name) is .Some(by) { out.push(if by.is_many { "$name:${row.int("id")}" } else { name }) }
-    }
-    if handle_to_adopt()?.len() > 0 { out.push("bluesky") }
-    out
+/// The networks that posts are read from, in SQL: `key`, and `label` for people.
+pub fn connected() -> str {
+    let names: Vec<str> = []
+    let many: Vec<str> = []
+    for name in ichor.builtin.connectors() { if connector(name) is .Some(by) { if by.is_many { many.push("'$name'") } else { names.push("'$name'") } } }
+    "SELECT network || IIF(network IN (${std.text.join(many, ", ")}), ':' || id, '') AS key, username, network FROM accounts WHERE network IN (${std.text.join(names, ", ")}, ${std.text.join(many, ", ")}) ORDER BY id"
 }
 
 /// The account, for a connector.
 priv fn Network.whose(n: Network) -> str { "{\"id\":${core.quoted(n.id)},\"handle\":${core.quoted(n.username)},\"server\":${core.quoted(n.server)}}" }
 
-/// A page of the owner's posts, newest first, and where the next one is.
-pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), jobs.Trouble> needs { cf.Fetch } {
+/// Asks for a page of the owner's posts.
+pub fn Network.asks_page(n: Network, page: str) -> (plugins.RunSteps, core.Part<script.Said>) { n.by.asks("posts", "{\"account\":${n.whose()},\"page\":${core.quoted(page)}}") }
+
+/// Those, newest first, and where the next page is.
+pub fn Network.page_in(n: Network, said: script.Said, now: str) -> Result<(Vec<Remote>, str), jobs.Trouble> {
     let h = dtl.Heap.new()
     let out: Vec<Remote> = []
-    match n.by.call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${core.quoted(page)}}") {
+    match n.by.returned(mut h, said) {
         .Err(t) => .Err(t),
         .Ok(d) => {
             for x in list_at(h, d, "items") { if remote_of(h, x, now) is .Some(r) { out.push(r) } }
@@ -165,11 +170,14 @@ pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, st
     }
 }
 
-/// Which of these posts are gone, or why that can't be told.
-pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, jobs.Trouble> needs { cf.Fetch } {
+/// Asks which of these posts are gone.
+fn Network.asks_gone(n: Network, ids: Vec<str>) -> (plugins.RunSteps, core.Part<script.Said>) { n.by.asks("gone", "{\"account\":${n.whose()},\"ids\":${core.text_array(ids)}}") }
+
+/// Those, or why that can't be told.
+fn Network.gone_in(n: Network, said: script.Said, ids: Vec<str>) -> Result<Vec<str>, jobs.Trouble> {
     let out: Vec<str> = []
     let h = dtl.Heap.new()
-    match n.by.call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${core.text_array(ids)}}") {
+    match n.by.returned(mut h, said) {
         .Err(t) => .Err(t),
         .Ok(d) => {
             if !(d is .List(_)) { return .Err(jobs.Trouble { why: "The ${n.label} connector answered with something else." }) }
@@ -182,19 +190,20 @@ pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, jobs.Trouble>
     }
 }
 
-/// What there is on one post right now.
-pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, jobs.Trouble> needs { cf.Fetch } {
+/// Asks what there is on one post right now.
+fn Network.asks_reactions(n: Network, remote_id: str) -> (plugins.RunSteps, core.Part<script.Said>) { n.by.asks("reactions", "{\"account\":${n.whose()},\"id\":${core.quoted(remote_id)}}") }
+
+fn Network.reactions_in(n: Network, said: script.Said, now: str) -> Result<Reactions, jobs.Trouble> {
     let h = dtl.Heap.new()
-    match n.by.call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${core.quoted(remote_id)}}") {
-        .Err(t) => .Err(t),
-        .Ok(d) => .Ok(reactions_of(h, d, now)),
-    }
+    match n.by.returned(mut h, said) { .Err(t) => .Err(t), .Ok(d) => .Ok(reactions_of(h, d, now)) }
 }
 
-/// What happened since something that `next` said before, or since now for "".
-pub fn Network.news(n: Network, since: str) -> Result<News, jobs.Trouble> needs { cf.Fetch } {
+/// Asks what happened since something that `next` said before, or since now for "".
+fn Network.asks_news(n: Network, since: str) -> (plugins.RunSteps, core.Part<script.Said>) { n.by.asks("news", "{\"account\":${n.whose()},\"since\":${core.quoted(since)}}") }
+
+fn Network.news_in(n: Network, said: script.Said) -> Result<News, jobs.Trouble> {
     let h = dtl.Heap.new()
-    match n.by.call(mut h, "news", "{\"account\":${n.whose()},\"since\":${core.quoted(since)}}") {
+    match n.by.returned(mut h, said) {
         .Err(t) => .Err(t),
         .Ok(d) => {
             let ids: Vec<str> = []

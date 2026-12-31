@@ -40,7 +40,7 @@ priv fn challenge(req: cf.Request, status: u16, message: str, error: str) -> cf.
     res
 }
 
-pub fn mcp(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } {
+pub fn mcp(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } {
     try { handle(req)? } catch {
         cf.BindingError { binding, reason } => {
             let res = cf.Response.json(500, rpc_error("null", -32603, "Internal error"))
@@ -50,7 +50,7 @@ pub fn mcp(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch
     }
 }
 
-priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     // A page on another site must not reach this through someone's browser.
     let from = req.header("origin") ?? ""
     let origin = site.origin_of(req.url)
@@ -217,7 +217,7 @@ priv fn needed(h: dtl.Heap, its: dtl.Value) -> str {
 priv fn tool_error(id: str, message: str) -> str { rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${core.quoted(message)}}],\"isError\":true}") }
 
 /// Runs a tool. A problem the model can fix comes back as an error result with a message for it.
-priv fn call(req: cf.Request, id: str, mut who: Caller, name: str) -> str needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+priv fn call(req: cf.Request, id: str, mut who: Caller, name: str) -> str needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let all = core.from_json(mut who.h, plugins.all_tools(plugins.plugins_on()?))
     let tool = dtl.Value.None
     for i in 0..who.h.list_len(all) { if core.text_at(who.h, who.h.at(all, i), "name") == name { tool = who.h.at(all, i) } }
@@ -229,7 +229,7 @@ priv fn call(req: cf.Request, id: str, mut who: Caller, name: str) -> str needs 
     validate(who.h, who.args, who.h.get(tool, "inputSchema") ?? dtl.Value.None, "arguments", mut problems)
     if problems.len() > 0 { return tool_error(id, "Invalid arguments: ${std.text.join(problems, "; ")}") }
     let refused: str = ""
-    let data: str = try { if core.text_at(who.h, tool, "plugin").len() > 0 { plugins.plugin_tool(req, who, tool)? } else { run_tool(req, mut who, name)? } } catch {
+    let data: str = try { if core.text_at(who.h, tool, "plugin").len() > 0 { plugins.plugin_tool(who, tool)? } else { run_tool(req, mut who, name)? } } catch {
         themes.Refused { message } => {
             refused = message.clone()
             ""

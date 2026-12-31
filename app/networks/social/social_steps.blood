@@ -1,0 +1,172 @@
+/// The owner's posts on Mastodon and Bluesky, as posts here.
+///
+/// - Posts are written through CollectSteps, so one that was deleted here never returns, and one that
+///   was edited here no longer follows its network. Each part and copy also keeps its row in
+///   social_posts for good, for the same reason.
+/// - A thread by the owner becomes one post: answers to their own post within a day join it. A later one
+///   becomes its own post, so that it isn't missed.
+/// - The same post on both networks is one post here (see runs.blood). The copy only adds its link and
+///   its reactions.
+/// - A post deleted there within two weeks is deleted here too, which can be undone. An older one stays:
+///   old posts mostly disappear because of automatic deletion, and the copy here is the archive.
+///
+/// A run is a job of many small steps, every ten minutes. The first one ever only notes the time.
+namespace networks
+
+/// What every stage of a run gets, and changes.
+struct Work {
+    n: Network
+    now: str
+    /// An hour ago.
+    overlap: str
+    site_url: str
+    /// The site's clock.
+    clock: dtl.Heap
+    p: Progress
+    /// What it remembers, and whether the owner asked for older posts.
+    c: Cursor
+    older: Cursor
+    /// How far it has read what happened lately.
+    news: Cursor
+}
+
+/// Each reads something or writes one post, and says in `p.stage` what comes next. It ends with whether that is for the next step of the
+/// job, because this one did enough.
+priv enum Stage {
+    First
+    Begins { steps: BeginSteps }
+    Pages { steps: PagesSteps }
+    Posts { steps: PostsSteps }
+    Photos { steps: PhotosSteps }
+    Missing { steps: MissingSteps }
+    Notes { steps: NewsSteps }
+    Read { steps: ReactionsSteps }
+    Faces { steps: FacesSteps }
+}
+
+pub struct SocialSteps {
+    job: cf.Row
+    w: Option<Work> = .None
+    at: Stage = .First
+}
+
+pub fn SocialSteps.start(job: cf.Row) -> (SocialSteps, core.Part<jobs.Step>) {
+    let key = job.text("key")
+    (SocialSteps { job: job.clone() }, .Ask { what: core.ask_all([
+        ask_network(key), ask_cursors([key.clone(), "$key-older", "$key-notifications"]),
+        cf.Statement { sql: "SELECT ${core.NOW} AS now, ${jobs.in_minutes(-60)} AS overlap, site_url, clock_changes FROM site" },
+    ]) })
+}
+
+pub fn SocialSteps.hear(mut s: SocialSteps, mut a: core.Answers) -> core.Part<jobs.Step> needs { cf.Vars } fails { cf.BindingError } {
+    if s.at is .First {
+        let key = s.job.text("key")
+        let .Some(n) = network_in(key, a.next()) else { return .Done { value: .Done } }
+        let cursors = a.next()
+        let now = a.next()[0].clone()
+        let clock = dtl.Heap.new()
+        clock.clock = core.clock_of(now.text("clock_changes"))
+        s.w = .Some(Work {
+            n, now: now.text("now"), overlap: now.text("overlap"), site_url: now.text("site_url").trim_bytes({ b => b == '/' || b == ' ' }), clock
+            p: progress_of(s.job.text("progress")), c: cursor_in(cursors, key), older: cursor_in(cursors, "$key-older"), news: cursor_in(cursors, "$key-notifications")
+        })
+        return s.goes_on()
+    }
+    let .Some(w) = std.mem.replace(mut s.w, .None) else { return .Done { value: .Done } }
+    let at: Stage = .First
+    let part: core.Part<bool> = .Done { value: false }
+    match move std.mem.replace(mut s.at, .First) {
+        .Begins { steps } => { part = steps.hear(mut w, mut a); at = .Begins { steps } }
+        .Pages { steps } => { part = steps.hear(mut w, mut a)?; at = .Pages { steps } }
+        .Posts { steps } => { part = steps.hear(mut w, mut a); at = .Posts { steps } }
+        .Photos { steps } => { part = steps.hear(mut w, mut a)?; at = .Photos { steps } }
+        .Missing { steps } => { part = steps.hear(mut w, mut a)?; at = .Missing { steps } }
+        .Notes { steps } => { part = steps.hear(mut w, mut a)?; at = .Notes { steps } }
+        .Read { steps } => { part = steps.hear(mut w, mut a)?; at = .Read { steps } }
+        .Faces { steps } => { part = steps.hear(mut w, mut a)?; at = .Faces { steps } }
+        .First => {}
+    }
+    s.goes(w, at, part)
+}
+
+priv fn SocialSteps.goes(mut s: SocialSteps, move w: Work, move at: Stage, move part: core.Part<bool>) -> core.Part<jobs.Step> {
+    let more = if w.p.stage == "end" { jobs.Step.Done } else { w.p.more() }
+    s.w = .Some(w)
+    match move part {
+        .Ask { what } => {
+            s.at = at
+            .Ask { what }
+        }
+        .Done { value: is_enough } => if is_enough { .Done { value: more } } else { s.goes_on() },
+    }
+}
+
+/// Begins the stage that it is at.
+priv fn SocialSteps.goes_on(mut s: SocialSteps) -> core.Part<jobs.Step> {
+    let .Some(w) = std.mem.replace(mut s.w, .None) else { return .Done { value: .Done } }
+    let stage = w.p.stage.clone()
+    // Nobody reacts to posts on another site of the owner's.
+    if !w.n.has_reactions && (stage == "notes" || stage == "read" || stage == "faces") { return .Done { value: .Done } }
+    let (at, part): (Stage, core.Part<bool>) = match stage {
+        "" => { let x = BeginSteps.start(w); (.Begins { steps: x.0 }, x.1) }
+        "pages" => { let x = PagesSteps.start(mut w); (.Pages { steps: x.0 }, x.1) }
+        "posts" => { let x = PostsSteps.start(w); (.Posts { steps: x.0 }, x.1) }
+        "photos" => { let x = PhotosSteps.start(w); (.Photos { steps: x.0 }, x.1) }
+        "missing" => { let x = MissingSteps.start(mut w); (.Missing { steps: x.0 }, x.1) }
+        "notes" => { let x = NewsSteps.start(mut w); (.Notes { steps: x.0 }, x.1) }
+        "read" => { let x = ReactionsSteps.start(mut w); (.Read { steps: x.0 }, x.1) }
+        "faces" => { let x = FacesSteps.start(mut w); (.Faces { steps: x.0 }, x.1) }
+        _ => return .Done { value: .Done },
+    }
+    s.goes(w, at, part)
+}
+
+/// Has the networks that are connected read again, if that was ten minutes ago.
+pub fn social_when_due() -> cf.Statement {
+    cf.Statement { sql: """
+        INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', n.key, ${core.NOW} FROM (${connected()}) n
+        WHERE NOT EXISTS (SELECT 1 FROM collector_states s WHERE s.name = n.key AND MAX(COALESCE(s.last_success_at, ''), COALESCE(s.last_error_at, '')) > ${jobs.in_minutes(-10)})
+        """ }
+}
+
+// --- Where a run is -------------------------------------------------------------------------------------
+
+/// Where a run is.
+pub struct Progress {
+    stage: str = ""
+    /// The next page of posts, and how many were read.
+    page: str = ""
+    pages: i64 = 0
+    since: str = ""
+    /// Whether it goes back to posts from before the network was connected.
+    older: bool = false
+    /// An hour before the run began. The next one looks at that hour again, for posts that show up late.
+    overlap: str = ""
+    /// The picture to go on from: its post's row and its place.
+    link: i64 = 0
+    place: i64 = 0
+    missing: Vec<str> = []
+    gone: Vec<str> = []
+    failed: str = ""
+    count: i64 = 0
+}
+
+pub fn progress_of(json: str) -> Progress {
+    let h = dtl.Heap.new()
+    let d = core.from_json(mut h, json)
+    let missing: Vec<str> = []
+    let gone: Vec<str> = []
+    for x in list_at(h, d, "missing") { missing.push(h.str_of(x)) }
+    for x in list_at(h, d, "gone") { gone.push(h.str_of(x)) }
+    Progress { stage: core.text_at(h, d, "stage"), page: core.text_at(h, d, "page"), pages: number_at(h, d, "pages"), since: core.text_at(h, d, "since"), older: core.true_at(h, d, "older"), overlap: core.text_at(h, d, "overlap"), link: number_at(h, d, "link"), place: number_at(h, d, "place"), missing, gone, failed: core.text_at(h, d, "failed"), count: number_at(h, d, "count") }
+}
+
+pub fn Progress.more(p: Progress) -> jobs.Step {
+    let o = core.Obj.new()
+    for x in [("stage", p.stage.clone()), ("page", p.page.clone()), ("since", p.since.clone()), ("overlap", p.overlap.clone()), ("failed", p.failed.clone())] { if x.1.len() > 0 { o.text(x.0, x.1) } }
+    for x in [("pages", p.pages), ("link", p.link), ("place", p.place), ("count", p.count)] { if x.1 > 0 { o.int(x.0, x.1) } }
+    if p.older { o.bool("older", true) }
+    if p.missing.len() > 0 { o.raw("missing", core.text_array(p.missing)) }
+    if p.gone.len() > 0 { o.raw("gone", core.text_array(p.gone)) }
+    .More { progress: o.done() }
+}

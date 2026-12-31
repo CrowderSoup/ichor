@@ -205,7 +205,7 @@ priv fn reader_frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk
 /// Whether a reply is told to the site that it is to.
 priv fn sends_webmentions() -> bool needs { core.Db } fails { cf.BindingError } { admin.count("FROM site WHERE sends_webmentions = 1", [])? > 0 }
 
-pub fn reader_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+pub fn reader_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let n = at.len()
     let one: str = if n > 1 { at[1].clone() } else { "" }

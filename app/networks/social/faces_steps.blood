@@ -1,0 +1,89 @@
+/// Tidies people, a few at a time: drops the picture of someone without reactions left, and copies a new one. The copy is there because
+/// showing the original would tell its server about every visitor here.
+namespace networks
+
+const MOST_FACES: i64 = 50
+const MOST_FACE: u64 = 1048576
+
+/// Someone whose picture is new.
+priv struct Face {
+    id: i64
+    url: str
+    /// What it is kept under so far, or "".
+    was: str
+    key: str
+}
+
+priv enum FacesAt {
+    Finding
+    Fetching { f: Face }
+    Storing { f: Face }
+    Written
+    Dropping
+}
+
+struct FacesSteps {
+    at: FacesAt = .Finding
+    /// Pictures that nobody has any more.
+    drop: Vec<str> = []
+}
+
+fn FacesSteps.start(mut w: Work) -> (FacesSteps, core.Part<bool>) {
+    if w.p.count >= MOST_FACES {
+        w.p.stage = "end"
+        return (FacesSteps {}, .Done { value: true })
+    }
+    w.p.count += 1
+    (FacesSteps {}, .Ask { what: core.ask_all([
+        cf.Statement { sql: "DELETE FROM social_authors WHERE id = (SELECT a.id FROM social_authors a WHERE a.network = ? AND NOT EXISTS (SELECT 1 FROM social_responses r WHERE r.author_id = a.id) LIMIT 1) RETURNING avatar_key", params: [core.text(w.n.name)] },
+        cf.Statement {
+            sql: """
+            UPDATE social_authors SET avatar_tried_at = ${core.NOW} WHERE id = (SELECT id FROM social_authors WHERE network = ? AND avatar_url <> '' AND avatar_url <> avatar_source AND (avatar_tried_at IS NULL OR avatar_tried_at < ${jobs.in_minutes(-1440)}) LIMIT 1)
+            RETURNING id, avatar_url, avatar_key, lower(hex(randomblob(16))) AS fresh
+            """
+            params: [core.text(w.n.name)]
+        },
+    ]) })
+}
+
+fn FacesSteps.hear(mut s: FacesSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Dropping) {
+        .Finding => {
+            let gone = a.next()
+            let new = a.next()
+            if gone.len() == 0 && new.len() == 0 { w.p.stage = "end" }
+            for row in gone { s.drop.push(row.text("avatar_key")) }
+            if new.len() == 0 { return s.drops() }
+            let f = Face { id: new[0].int("id"), url: new[0].text("avatar_url"), was: new[0].text("avatar_key"), key: "uploads/avatars/${new[0].text("fresh")}" }
+            let what = asks_picture(f.url, MOST_FACE)
+            s.at = .Fetching { f }
+            .Ask { what }
+        }
+        .Fetching { f } => {
+            let .Some(x) = picture_in(f.url, a, MOST_FACE) else { return s.drops() }
+            f.key = "${f.key}.${x.1}"
+            let what = cf.ask_put("FILES", "media/${f.key}", x.0, site.content_type(".${x.1}"))
+            s.at = .Storing { f }
+            .Ask { what }
+        }
+        .Storing { f } => {
+            let _ = a.info()?
+            s.drop.push(f.was.clone())
+            s.at = .Written
+            .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE social_authors SET avatar_key = ?, avatar_source = avatar_url WHERE id = ?", params: [core.text(f.key), core.int(f.id)] }]) }
+        }
+        .Written => s.drops(),
+        .Dropping => {
+            a.deleted()?
+            .Done { value: true }
+        }
+    }
+}
+
+priv fn FacesSteps.drops(mut s: FacesSteps) -> core.Part<bool> {
+    let keys: Vec<str> = []
+    for k in s.drop { if k.len() > 0 { keys.push("media/$k") } }
+    if keys.len() == 0 { return .Done { value: true } }
+    s.at = .Dropping
+    .Ask { what: cf.ask_delete("FILES", keys) }
+}

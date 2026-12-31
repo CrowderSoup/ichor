@@ -1,0 +1,183 @@
+/// /<connector>/auth/start/ and /<connector>/auth/callback/, only for the owner: signing in on a server that is asked for, where this site
+/// registers itself first.
+namespace networks
+
+/// This site, registered on a server.
+priv struct Registered {
+    server: str
+    id: str
+    secret: str
+}
+
+priv enum SignInAt {
+    First
+    Registering { server: str }
+    /// The answer to the owner waits for the database.
+    Ending { res: cf.Response }
+    /// The code is changed into a token.
+    Code { there: Registered }
+    Whose { server: str, token: str, by: Connector, run: plugins.RunSteps }
+}
+
+pub struct SignInSteps {
+    req: cf.Request
+    by: Connector
+    at: SignInAt = .First
+    /// To seal with, and what nobody can guess.
+    secret: str = ""
+    now: i64 = 0
+    random: str = ""
+}
+
+pub fn SignInSteps.start(req: cf.Request, by: Connector) -> (SignInSteps, core.Part<cf.Response>) {
+    let s = SignInSteps { req: req.clone(), by: by.clone() }
+    if apps.get_cookie(req, "ichor_session").len() == 0 { return (s, .Done { value: apps.to_sign_in(req) }) }
+    (s, .Ask { what: core.ask_all([
+        apps.ask_session(req),
+        cf.Statement { sql: "SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now, lower(hex(randomblob(32))) AS random FROM site" },
+        ask_registered(),
+    ]) })
+}
+
+pub fn SignInSteps.hear(mut s: SignInSteps, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            if !apps.has_session(s.req, a.next()) { return .Done { value: apps.to_sign_in(s.req) } }
+            let about = a.next()[0].clone()
+            s.secret = about.text("secret")
+            s.now = about.int("now")
+            s.random = about.text("random")
+            if s.req.path().ends_with("/start/") { s.begins(a.next()) } else { s.returns(a.next()) }
+        }
+        .Registering { server } => s.registered(server, jobs.reply_of(server, a.site_or_not())),
+        .Ending { res } => .Done { value: res },
+        .Code { there } => s.has_token(there, jobs.reply_of(there.server, a.site_or_not())),
+        .Whose { server, token, by, run } => {
+            let part = run.hear(mut a)?
+            s.after_asking(server, token, by, run, part)
+        }
+    }
+}
+
+priv fn SignInSteps.home(s: SignInSteps) -> str { admin.connector_home(s.by) }
+
+/// Where the server sends the owner back to.
+priv fn SignInSteps.back(s: SignInSteps) -> str { "${site.origin_of(s.req.url)}/${s.by.name}/auth/callback/" }
+
+priv fn SignInSteps.cant(s: SignInSteps, why: str) -> core.Part<cf.Response> { .Done { value: back_with(s.req, s.home(), "error", why) } }
+
+priv fn SignInSteps.ends(mut s: SignInSteps, move res: cf.Response, what: Vec<cf.Statement>) -> core.Part<cf.Response> {
+    s.at = .Ending { res }
+    .Ask { what: core.ask_all(what) }
+}
+
+// --- Going there ----------------------------------------------------------------------------------------
+
+/// The server that was typed, or "". Tokens only ever go over https.
+priv fn server_typed(given: str) -> str {
+    let typed: str = given.trim()
+    if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
+    let u = site_html.split_url("https://$typed")
+    if !site_html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { "" } else { "https://${u.netloc.lower()}" }
+}
+
+priv fn SignInSteps.begins(mut s: SignInSteps, known: Vec<cf.Row>) -> core.Part<cf.Response> needs { cf.Vars } {
+    if s.req.method != "POST" { return .Done { value: site.moved(302, s.home()) } }
+    if !apps.is_own_form(s.req) { return .Done { value: apps.forbidden() } }
+    if !can_connect() { return s.cant(NO_KEY) }
+    let server = server_typed(core.field(core.form_of(s.req), "account"))
+    if server.len() == 0 { return s.cant("Enter the address of your ${s.by.label} server.") }
+    for row in known {
+        if row.text("server") == server && row.text("scopes") == s.by.scopes && row.text("redirect_uri") == s.back() { return .Done { value: s.sends_there(server, row.text("client_id")) } }
+    }
+    let what = jobs.ask_form("$server${s.by.register}", [("client_name", "Ichor"), ("redirect_uris", s.back()), ("scopes", s.by.scopes.clone()), ("website", site.origin_of(s.req.url))])
+    s.at = .Registering { server }
+    .Ask { what }
+}
+
+priv fn SignInSteps.registered(mut s: SignInSteps, server: str, got: jobs.Reply) -> core.Part<cf.Response> needs { cf.Vars } {
+    let h = dtl.Heap.new()
+    let made = core.from_json(mut h, got.body)
+    let id = core.text_at(h, made, "client_id")
+    let secret = core.text_at(h, made, "client_secret")
+    if got.status != 200 || id.len() == 0 || secret.len() == 0 { return s.cant("Couldn't connect to ${site_html.split_url(server).netloc}. ${why_not(got)}") }
+    s.ends(s.sends_there(server, id), [cf.Statement {
+        sql: "INSERT OR REPLACE INTO mastodon_apps (server, client_id, client_secret, scopes, redirect_uri) VALUES (?, ?, ?, ?, ?)"
+        params: [core.text(server), core.text(id), core.text(conceal(secret, s.random)), core.text(s.by.scopes), core.text(s.back())]
+    }])
+}
+
+/// With a text for the server to hand back, so that nobody can finish a sign-in that wasn't begun here.
+priv fn SignInSteps.sends_there(s: SignInSteps, server: str, id: str) -> cf.Response {
+    site.moved(302, apps.with_params("$server${s.by.authorize}", [("response_type", "code"), ("client_id", id.clone()), ("redirect_uri", s.back()), ("scope", s.by.scopes.clone()), ("state", core.seal(s.secret, "connect:${s.by.name} $server", s.now + 600))]))
+}
+
+// --- And back -------------------------------------------------------------------------------------------
+
+priv fn SignInSteps.returns(mut s: SignInSteps, known: Vec<cf.Row>) -> core.Part<cf.Response> needs { cf.Vars } {
+    let refused = s.req.query("error") ?? ""
+    if refused.len() > 0 { return s.cant("${s.by.label} said no: ${dtl.truncate_with(social_clean(refused, 100), 100, "")}") }
+    let begun = core.unseal(s.secret, s.req.query("state") ?? "", s.now) ?? ""
+    let start: str = "connect:${s.by.name} "
+    if !begun.starts_with(start) { return s.cant("That took too long, or didn't start here. Try again.") }
+    let server = dtl.sub(begun, start.len(), begun.len())
+    let code = s.req.query("code") ?? ""
+    for row in known {
+        if row.text("server") != server || code.len() == 0 { continue }
+        let there = Registered { server, id: row.text("client_id"), secret: reveal(row.text("client_secret")) }
+        let what = jobs.ask_form("${there.server}${s.by.token_at}", [("grant_type", "authorization_code"), ("code", code), ("client_id", there.id.clone()), ("client_secret", there.secret.clone()), ("redirect_uri", s.back()), ("scope", s.by.scopes.clone())])
+        s.at = .Code { there }
+        return .Ask { what }
+    }
+    s.cant("${s.by.label} sent nothing to sign in with. Try again.")
+}
+
+priv fn SignInSteps.has_token(mut s: SignInSteps, there: Registered, got: jobs.Reply) -> core.Part<cf.Response> needs { cf.Vars } {
+    let h = dtl.Heap.new()
+    let d = core.from_json(mut h, got.body)
+    let token = core.text_at(h, d, "access_token")
+    if got.status != 200 || token.len() == 0 {
+        // It may have forgotten this app, so the next try registers anew.
+        return s.ends(back_with(s.req, s.home(), "error", "${s.by.label} didn't finish the sign-in. ${why_not(got)}"), [cf.Statement { sql: "DELETE FROM mastodon_apps WHERE server = ?", params: [core.text(there.server)] }])
+    }
+    let by = s.by.clone()
+    by.hosts.push(site_html.split_url(there.server).netloc.clone())
+    by.token = token.clone()
+    let (run, part) = by.asks("account", "{\"server\":${core.quoted(there.server)}}")
+    s.after_asking(there.server, token, by, run, part)
+}
+
+priv fn SignInSteps.after_asking(mut s: SignInSteps, server: str, token: str, by: Connector, move run: plugins.RunSteps, move part: core.Part<script.Said>) -> core.Part<cf.Response> needs { cf.Vars } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Whose { server: server.clone(), token: token.clone(), by: by.clone(), run }
+            .Ask { what }
+        }
+        .Done { value: said } => match by.whose(said) {
+            .Err(why) => s.cant(why),
+            .Ok(who) => {
+                let res = back_with(s.req, s.home(), "success", "Connected to ${by.label} as @${who.username}. New posts show up here from now on.")
+                s.ends(core.with_work(res), by.connects(who, server, conceal(token, s.random)))
+            }
+        }
+    }
+}
+
+/// This site, as it is registered on servers.
+pub fn ask_registered() -> cf.Statement { cf.Statement { sql: "SELECT server, client_id, client_secret, scopes, redirect_uri FROM mastodon_apps" } }
+
+/// Gives the token of an account back, if the owner signed in there.
+pub fn Connector.gives_back(c: Connector, account: Vec<cf.Row>, registered: Vec<cf.Row>) -> Option<web.worker.Call> needs { cf.Vars } {
+    let .Some(a) = account_in(account) else { return .None }
+    for row in registered {
+        if c.signs_in && row.text("server") == a.server { return .Some(jobs.ask_form("${a.server}${c.revoke}", [("client_id", row.text("client_id")), ("client_secret", reveal(row.text("client_secret"))), ("token", a.token.clone())])) }
+    }
+    .None
+}
+
+/// Goes back to a page with something to say.
+pub fn back_with(req: cf.Request, to: str, level: str, text: str) -> cf.Response {
+    let res = site.moved(302, to)
+    admin.say(req, mut res, level, text)
+    res
+}

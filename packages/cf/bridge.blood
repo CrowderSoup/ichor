@@ -14,6 +14,7 @@ priv enum Answer {
     Info { found: Option<ObjectInfo> },
     Site { res: Response },
     Done,
+    Whole { outcome: web.worker.Outcome },
     Failed { error: BindingError },
 }
 
@@ -27,13 +28,15 @@ pub struct Notes {
     priv at: u64 = 0
     /// The question that has no answer yet.
     priv open: Option<web.worker.Call> = .None
+    /// Whether whoever asked reads the answer itself.
+    priv whole: bool = false
     /// Set when a run asked something else than the one before. Then nothing can be believed anymore.
     priv differs: bool = false
 }
 
 const WAITING: str = "still waiting for an answer"
 
-priv fn ask(notes: view std.sync.Shared<std.sync.Mutex<Notes>>, binding: str, move what: web.worker.Call) -> Answer fails { BindingError } {
+priv fn ask(notes: view std.sync.Shared<std.sync.Mutex<Notes>>, binding: str, move what: web.worker.Call, whole: bool = false) -> Answer fails { BindingError } {
     let answer: Answer = std.sync.Shared.with_mutex(notes) { mut n =>
         if n.open.is_some() || n.differs { return .Failed { error: BindingError { binding: binding.clone(), reason: WAITING } } }
         if n.at < n.asked.len() {
@@ -45,6 +48,7 @@ priv fn ask(notes: view std.sync.Shared<std.sync.Mutex<Notes>>, binding: str, mo
             return n.asked[n.at - 1].answer.clone()
         }
         n.open = .Some(move what)
+        n.whole = whole
         .Failed { error: BindingError { binding: binding.clone(), reason: WAITING } }
     }
     if answer is .Failed { error } { fail error.clone() }
@@ -86,10 +90,20 @@ pub layer Fetch.Noted(notes: view std.sync.Shared<std.sync.Mutex<Notes>>): Fetch
     }
 }
 
+/// For a state machine that is run by a handler that isn't one.
+pub service Any { fn ask(what: web.worker.Call) -> web.worker.Outcome fails { BindingError }; }
+
+pub layer Any.Noted(notes: view std.sync.Shared<std.sync.Mutex<Notes>>): Any {
+    fn ask(what: web.worker.Call) -> web.worker.Outcome fails { BindingError } {
+        let .Whole { outcome } = ask(notes, "bridge", what.clone(), true)? else { fail unexpected("bridge") }
+        outcome
+    }
+}
+
 /// Writes down the answer to the open question.
 pub fn Notes.hear(mut n: Notes, outcome: web.worker.Outcome) {
     let .Some(what) = std.mem.replace(mut n.open, .None) else { return }
-    let answer: Answer = try {
+    let answer: Answer = if n.whole { .Whole { outcome: outcome.clone() } } else { try {
         match what {
             .D1Exec { binding, stmt } => if stmt.mode is .Run { .Run { run: run_of(binding, outcome)? } } else { .Rows { rows: rows_of(binding, outcome)? } },
             .D1Batch { binding, .. } => { let _ = batch_of(binding, outcome)?; .Done }
@@ -98,7 +112,7 @@ pub fn Notes.hear(mut n: Notes, outcome: web.worker.Outcome) {
             .R2Delete { binding, .. } => { done_of(binding, outcome)?; .Done }
             _ => .Site { res: answer_of(outcome)? },
         }
-    } catch { e => .Failed { error: e.clone() } }
+    } catch { e => .Failed { error: e.clone() } } }
     n.asked.push(Asked { what, answer })
 }
 

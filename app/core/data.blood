@@ -17,6 +17,9 @@ pub layer Db.Live: Db needs { cf.D1 } {
 /// Asks one question, for what still runs over the bridge.
 pub fn ask_now(s: cf.Statement) -> Vec<cf.Row> needs { Db } fails { cf.BindingError } { Db.query(s.sql, s.params)? }
 
+/// What came of a question of a state machine, for what still runs over the bridge.
+pub fn answers_now(what: web.worker.Call, can_be_refused: bool) -> Answers needs { cf.Any } fails { cf.BindingError } { Answers.of(cf.Any.ask(what)?, can_be_refused)? }
+
 /// Asks some questions one after the other, for what still runs over the bridge.
 pub fn ask_each(all: Vec<cf.Statement>) -> Answers needs { Db } fails { cf.BindingError } {
     let out: Vec<Vec<cf.Row>> = []

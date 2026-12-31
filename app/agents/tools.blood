@@ -25,7 +25,7 @@ priv const SCAFFOLD_BASE: str = r#"<!doctype html>
 </html>
 "#
 
-pub fn run_tool(req: cf.Request, mut who: Caller, name: str) -> str needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, themes.Refused } {
+pub fn run_tool(req: cf.Request, mut who: Caller, name: str) -> str needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, themes.Refused } {
     match name {
         "search_posts" => tool_search_posts(req, who)?,
         "get_post" => tool_get_post(who)?,

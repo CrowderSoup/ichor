@@ -1,0 +1,68 @@
+/// The first stage of a run: from when on posts are read. Once a day a site of the owner's has to say again that it is: a domain can run
+/// out, and be someone else's.
+namespace networks
+
+priv enum BeginAt {
+    Due
+    Home
+    Noted
+}
+
+struct BeginSteps { at: BeginAt = .Noted }
+
+fn BeginSteps.start(w: Work) -> (BeginSteps, core.Part<bool>) {
+    if !w.n.by.is_site { return (BeginSteps {}, .Ask { what: core.ask_all(w.notes_begin()) }) }
+    (BeginSteps { at: .Due }, .Ask { what: core.ask_all([cf.Statement { sql: "SELECT id FROM accounts WHERE network = ? AND account_id = ? AND (checked_at IS NULL OR checked_at < ${jobs.in_minutes(-1440)})", params: [core.text(w.n.name), core.text(w.n.id)] }]) })
+}
+
+fn BeginSteps.hear(mut s: BeginSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> {
+    match std.mem.replace(mut s.at, .Noted) {
+        .Due => {
+            if a.next().len() == 0 { return .Ask { what: core.ask_all(w.notes_begin()) } }
+            s.at = .Home
+            .Ask { what: jobs.ask_page(w.n.id) }
+        }
+        .Home => {
+            if why_not_mine(w.n.id, jobs.reply_of(w.n.id, a.site_or_not()), w.site_url) is .Some(t) {
+                w.p.stage = "end"
+                return .Ask { what: core.ask_all([jobs.went_wrong(w.n.key, t.why)]) }
+            }
+            let all = w.notes_begin()
+            all.push(cf.Statement { sql: "UPDATE accounts SET checked_at = ${core.NOW} WHERE network = ? AND account_id = ?", params: [core.text(w.n.name), core.text(w.n.id)] })
+            .Ask { what: core.ask_all(all) }
+        }
+        .Noted => {
+            if w.p.stage == "end" { return .Done { value: true } }
+            w.begins()
+            .Done { value: false }
+        }
+    }
+}
+
+/// From when on it reads. The first run ever, or with another account, only notes the time.
+priv fn Work.since(w: Work) -> Cursor {
+    let c = w.c.clone()
+    if c.text("account") != w.n.account || c.text("since").len() == 0 {
+        c.put("account", w.n.account)
+        c.put("since", w.now)
+    }
+    c
+}
+
+priv fn Work.notes_begin(w: Work) -> Vec<cf.Statement> {
+    let all = [w.since().keep()]
+    // Posts from before this was written down, or that were loaded from elsewhere.
+    if w.n.mine.len() > 0 { all.push(cf.Statement { sql: "UPDATE social_posts SET account = ?1 WHERE network = ?2 AND account = '' AND substr(remote_id, 1, length(?3)) = ?3", params: [core.text(w.n.account), core.text(w.n.name), core.text(w.n.mine)] }) }
+    all
+}
+
+priv fn Work.begins(mut w: Work) {
+    w.c = w.since()
+    w.p.stage = "pages"
+    w.p.since = moment_text(w.c.text("since"))
+    w.p.overlap = w.overlap.clone()
+    if w.older.text("stage") == "take" {
+        w.p.older = true
+        if w.older.text("since") < w.p.since { w.p.since = w.older.text("since") }
+    }
+}

@@ -1,0 +1,116 @@
+/// The page of a network or another site of the owner's that posts come from: connecting it, and disconnecting it.
+namespace admin
+
+pub fn connector_home(c: networks.Connector) -> str { "$CONNECTIONS${c.name}/" }
+
+priv enum ConnectorAt {
+    First
+    ByName { steps: networks.ConnectSteps }
+    Site { steps: networks.ConnectSiteSteps }
+    /// The server is told that the token isn't used any more.
+    Telling
+    Written { say: str }
+}
+
+pub struct ConnectorScreen {
+    by: networks.Connector
+    /// connect, disconnect, or "" for the page.
+    act: str
+    at: ConnectorAt = .First
+}
+
+/// Which of them the address /admin/connections/<name>/.. is.
+fn connector_screen(at: Vec<str>, posted: bool) -> Option<ConnectorScreen> {
+    let .Some(by) = networks.connector(at[1]) else { return .None }
+    let act: str = if at.len() == 3 { at[2].clone() } else { "" }
+    let is_one = if act.len() == 0 { at.len() == 2 && !posted } else { posted && (act == "connect" && !by.signs_in || act == "disconnect") }
+    if is_one { .Some(ConnectorScreen { by, act }) } else { .None }
+}
+
+fn ConnectorScreen.asks(s: ConnectorScreen) -> Vec<cf.Statement> {
+    match s.act {
+        "disconnect" => [networks.ask_account("network = ?", [core.text(s.by.name)]), networks.ask_registered()],
+        _ => [ask_accounts_on(s.by.name)],
+    }
+}
+
+/// The owner's accounts on a network, without their tokens.
+pub fn ask_accounts_on(network: str) -> cf.Statement { cf.Statement { sql: "SELECT id, name, username, photo_url FROM accounts WHERE network = ? ORDER BY id", params: [core.text(network)] } }
+
+pub fn accounts_in(rows: Vec<cf.Row>) -> Vec<desk.Account> {
+    let out: Vec<desk.Account> = []
+    for row in rows { out.push(desk.Account { id: row.int("id"), name: row.text("name"), username: row.text("username"), photo: row.text("photo_url") }) }
+    out
+}
+
+fn ConnectorScreen.hear(move s: ConnectorScreen, v: Visit, mut a: core.Answers) -> (ConnectorScreen, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError } {
+    let part = s.goes(v, mut a)?
+    (s, part)
+}
+
+priv fn ConnectorScreen.goes(mut s: ConnectorScreen, v: Visit, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    let home = connector_home(s.by)
+    match move std.mem.replace(mut s.at, .First) {
+        .First => match s.act {
+            "connect" => {
+                let typed: str = dtl.truncate_with(core.field(v.form(), "account").trim(), 300, "")
+                if typed.len() == 0 { return v.cant(v.form(), home, "Fill in: ${s.by.asks}.") }
+                if s.by.is_site {
+                    let (steps, part) = networks.ConnectSiteSteps.start(s.by, typed, v.c.setting("site_url"))
+                    return s.after_site(v, steps, part)
+                }
+                let (steps, part) = networks.ConnectSteps.start(s.by, typed)
+                s.after_name(v, steps, part)
+            }
+            "disconnect" => {
+                if !s.by.is_many { if s.by.gives_back(a.next(), a.next()) is .Some(what) {
+                    s.at = .Telling
+                    return .Ask { what }
+                } }
+                s.forgets(v)
+            }
+            _ => v.shows(desk.network_page(v.frame(s.by.label, home), desk.Network {
+                key: s.by.name.clone(), label: s.by.label.clone(), asks: s.by.asks.clone(), example: s.by.example.clone(), is_site: s.by.is_site, signs_in: s.by.signs_in, is_many: s.by.is_many
+                accounts: accounts_in(a.next()), own_address: v.c.setting("site_url")
+            })),
+        }
+        .ByName { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_name(v, steps, part)
+        }
+        .Site { steps } => {
+            let part = steps.hear(mut a)
+            s.after_site(v, steps, part)
+        }
+        // It is forgotten here even if the server can't be told.
+        .Telling => s.forgets(v),
+        .Written { say } => v.says(v.form(), home, Outcome { text: say }),
+    }
+}
+
+priv fn ConnectorScreen.after_name(mut s: ConnectorScreen, v: Visit, move steps: networks.ConnectSteps, move part: core.Part<Option<str>>) -> core.Part<cf.Response> {
+    match move part {
+        .Ask { what } => {
+            s.at = .ByName { steps }
+            .Ask { what }
+        }
+        .Done { value: .Some(why) } => v.cant(v.form(), connector_home(s.by), why),
+        .Done { value: .None } => v.says(v.form(), connector_home(s.by), Outcome { text: "Connected to ${s.by.label}. New posts show up here from now on." }),
+    }
+}
+
+priv fn ConnectorScreen.after_site(mut s: ConnectorScreen, v: Visit, move steps: networks.ConnectSiteSteps, move part: core.Part<Option<str>>) -> core.Part<cf.Response> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Site { steps }
+            .Ask { what }
+        }
+        .Done { value: .Some(why) } => v.cant(v.form(), connector_home(s.by), why),
+        .Done { value: .None } => v.says(v.form(), connector_home(s.by), Outcome { text: "Connected. What you publish there shows up here from now on." }),
+    }
+}
+
+priv fn ConnectorScreen.forgets(mut s: ConnectorScreen, v: Visit) -> core.Part<cf.Response> {
+    s.at = .Written { say: if s.by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${s.by.label}. What was copied stays." } }
+    .Ask { what: core.ask_all(if s.by.is_many { networks.forget_one(s.by.name, std.num.parse_i64(core.field(v.form(), "id")) ?? 0) } else { networks.forget_account(s.by.name) }) }
+}

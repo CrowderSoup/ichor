@@ -1,0 +1,85 @@
+/// Asks the network whether posts that were missing from the first page are gone, and takes those off. Then all posts of this run are done,
+/// and how that went is noted.
+namespace networks
+
+priv enum MissingAt {
+    Asking { run: plugins.RunSteps, some: Vec<str>, rest: Vec<str> }
+    Removing { steps: GoneSteps }
+    Noted
+}
+
+struct MissingSteps { at: MissingAt = .Noted }
+
+fn MissingSteps.start(mut w: Work) -> (MissingSteps, core.Part<bool>) {
+    let s = MissingSteps {}
+    if w.p.missing.len() == 0 {
+        if w.p.gone.len() == 0 {
+            let part = s.notes(mut w, "")
+            return (s, part)
+        }
+        let (steps, part) = GoneSteps.start(w, w.p.gone)
+        let first = s.after_removing(mut w, steps, part)
+        return (s, first)
+    }
+    let some: Vec<str> = []
+    let rest: Vec<str> = []
+    for id in w.p.missing { if some.len() < w.n.batch { some.push(id.clone()) } else { rest.push(id.clone()) } }
+    let (run, part) = w.n.asks_gone(some)
+    let first = s.after_asking(mut w, run, some, rest, part)
+    (s, first)
+}
+
+fn MissingSteps.hear(mut s: MissingSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Noted) {
+        .Asking { run, some, rest } => {
+            let part = run.hear(mut a)?
+            s.after_asking(mut w, run, some, rest, part)
+        }
+        .Removing { steps } => {
+            let part = steps.hear(w, mut a)
+            s.after_removing(mut w, steps, part)
+        }
+        .Noted => .Done { value: false },
+    }
+}
+
+priv fn MissingSteps.after_asking(mut s: MissingSteps, mut w: Work, move run: plugins.RunSteps, some: Vec<str>, rest: Vec<str>, move part: core.Part<script.Said>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Asking { run, some: some.clone(), rest: rest.clone() }
+            .Ask { what }
+        }
+        .Done { value: said } => {
+            match w.n.gone_in(said, some) {
+                .Ok(gone) => {
+                    for id in gone { w.p.gone.push(id.clone()) }
+                    w.p.missing = rest.clone()
+                }
+                .Err(t) => {
+                    w.p.failed = t.why
+                    w.p.missing = []
+                    w.p.gone = []
+                }
+            }
+            .Done { value: true }
+        }
+    }
+}
+
+priv fn MissingSteps.after_removing(mut s: MissingSteps, mut w: Work, move steps: GoneSteps, move part: core.Part<str>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Removing { steps }
+            .Ask { what }
+        }
+        .Done { value: problem } => s.notes(mut w, problem),
+    }
+}
+
+priv fn MissingSteps.notes(mut s: MissingSteps, mut w: Work, problem: str) -> core.Part<bool> {
+    let why: str = if problem.len() > 0 { problem.clone() } else { w.p.failed.clone() }
+    w.p.gone = []
+    w.p.stage = "notes"
+    s.at = .Noted
+    .Ask { what: core.ask_all([if why.len() > 0 { jobs.went_wrong(w.n.key, why) } else { jobs.went_well(w.n.key) }]) }
+}

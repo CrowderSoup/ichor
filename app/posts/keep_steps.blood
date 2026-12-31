@@ -10,6 +10,7 @@ pub struct Upload {
     kind: str
     extension: str
     alt: str = ""
+    caption: str = ""
 }
 
 priv enum KeepAt {
@@ -61,7 +62,7 @@ pub fn KeepSteps.hear(mut s: KeepSteps, mut a: core.Answers) -> core.Part<Vec<i6
         return .Ask { what: cf.ask_put("FILES", "media/${s.keys[s.count]}", bytes, site.content_type(".${s.files[s.count].extension}")) }
     }
     let rows: Vec<cf.Statement> = []
-    for i in 0..s.files.len() { rows.push(cf.Statement { sql: "INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, ${core.NOW}) RETURNING id", params: [core.text(s.files[i].kind), core.text(s.keys[i]), core.text(dtl.truncate_with(s.files[i].alt, 255, ""))] }) }
+    for i in 0..s.files.len() { rows.push(cf.Statement { sql: "INSERT INTO files (kind, key, alt_text, caption, created_at) VALUES (?, ?, ?, ?, ${core.NOW}) RETURNING id", params: [core.text(s.files[i].kind), core.text(s.keys[i]), core.text(dtl.truncate_with(s.files[i].alt, 255, "")), core.text(s.files[i].caption)] }) }
     s.at = .Rows
     .Ask { what: core.ask_all(rows) }
 }

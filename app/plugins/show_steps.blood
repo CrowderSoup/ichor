@@ -1,0 +1,221 @@
+/// Has a plugin say what the site should show, and its card on Today. That is asked when something changed or a new day began, and never
+/// while a visitor waits.
+namespace plugins
+
+const MOST_SHOWN: u64 = 500000
+/// What the details of a subject start with, among all that a plugin shows. They are kept with the subject.
+const ABOUT: str = "#"
+
+priv enum ShowAt {
+    First
+    Show { run: RunSteps }
+    Card { run: RunSteps }
+    Written
+}
+
+pub struct ShowSteps {
+    /// None until the database said how the plugin is.
+    r: Option<Ready> = .None
+    shown: Vec<(str, str)> = []
+    at: ShowAt = .First
+}
+
+pub fn ShowSteps.start(name: str) -> (ShowSteps, core.Part<()>) { (ShowSteps {}, .Ask { what: core.ask_all([ask_ready(name)]) }) }
+
+/// The same for one that is ready.
+pub fn ShowSteps.of(r: Ready) -> (ShowSteps, core.Part<()>) {
+    let s = ShowSteps {}
+    let part = s.shows(r.clone())
+    (s, part)
+}
+
+pub fn ShowSteps.hear(mut s: ShowSteps, mut a: core.Answers) -> core.Part<()> fails { cf.BindingError } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => if ready_in(a.next()[0]) is .Some(r) { s.shows(r) } else { .Done { value: () } },
+        .Show { run } => {
+            let part = run.hear(mut a)?
+            s.after_show(run, part)
+        }
+        .Card { run } => {
+            let part = run.hear(mut a)?
+            s.after_card(run, part)
+        }
+        .Written => .Done { value: () },
+    }
+}
+
+priv fn ShowSteps.shows(mut s: ShowSteps, move r: Ready) -> core.Part<()> {
+    // Its tables are made first.
+    if !r.has_tables { return .Done { value: () } }
+    // What it shows is for the public, so it gets none of what is private.
+    let public = r.clone()
+    public.p.for_all = true
+    let (run, part) = public.asks("show", "{\"site\":${r.site()}}")
+    s.r = .Some(r)
+    s.after_show(run, part)
+}
+
+priv fn ShowSteps.after_show(mut s: ShowSteps, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<()> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Show { run }
+            .Ask { what }
+        }
+        .Done { value: said } => {
+            let .Some(r) = s.r.clone() else { return .Done { value: () } }
+            match returned("show", said) {
+                .Err(t) => return s.fails(t.why),
+                .Ok(v) => match r.p.shown(v) { .Err(why) => return s.fails(why), .Ok(shown) => { s.shown = shown } }
+            }
+            if !r.p.today { return s.keeps("null") }
+            let (card, first) = r.asks("today", "{\"site\":${r.site()},\"shown\":${names_shown(s.shown)}}")
+            s.after_card(card, first)
+        }
+    }
+}
+
+priv fn ShowSteps.after_card(mut s: ShowSteps, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<()> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Card { run }
+            .Ask { what }
+        }
+        .Done { value: said } => match returned("today", said) {
+            .Err(t) => s.fails(t.why),
+            .Ok(card) => if unsafe_part(card) is .Some(why) { s.fails(why) } else { s.keeps("$card") },
+        }
+    }
+}
+
+/// One that fails keeps what it showed, and is asked again after the next change.
+priv fn ShowSteps.fails(mut s: ShowSteps, why: str) -> core.Part<()> {
+    let .Some(r) = s.r.clone() else { return .Done { value: () } }
+    s.at = .Written
+    .Ask { what: core.ask_all([jobs.went_wrong("plugin-${r.p.name}", why), cf.Statement { sql: "UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", params: [core.int(r.changes), core.text(r.today()), core.text(r.p.name)] }]) }
+}
+
+/// Keeps what is different from last time, all at once. Nothing, if what is public changed while the plugin was thinking: something that
+/// just turned private would come back. Then it is asked again in a minute.
+priv fn ShowSteps.keeps(mut s: ShowSteps, card: str) -> core.Part<()> {
+    let .Some(r) = s.r.clone() else { return .Done { value: () } }
+    let name = core.text(r.p.name)
+    let out: Vec<cf.Statement> = []
+    let all: Vec<str> = []
+    let details = core.Obj.new()
+    for x in s.shown {
+        if x.0.starts_with(ABOUT) {
+            details.raw(dtl.sub(x.0, ABOUT.len(), x.0.len()), x.1)
+            continue
+        }
+        all.push(x.0.clone())
+        out.push(cf.Statement {
+            sql: "INSERT INTO plugin_shown (plugin, at, value, print) SELECT p.name, ?, ?, ? FROM plugins p WHERE p.name = ? AND $PUBLIC = ? ON CONFLICT (plugin, at) DO UPDATE SET value = excluded.value, print = excluded.print WHERE print <> excluded.print"
+            params: [core.text(x.0), core.text(x.1), core.text(core.sha256_hex(std.bytes.of_str(x.1))), name.clone(), core.text(r.public)]
+        })
+    }
+    let still: str = "EXISTS (SELECT 1 FROM plugins p WHERE p.name = ?1 AND $PUBLIC = ?2)"
+    let these = [name.clone(), core.text(r.public)]
+    out.push(cf.Statement { sql: "DELETE FROM plugin_shown WHERE plugin = ?1 AND at NOT IN (SELECT value FROM json_each(?3)) AND $still", params: [name.clone(), core.text(r.public), core.text(core.text_array(all))] })
+    out.push(cf.Statement { sql: "UPDATE subjects SET details = j.value FROM json_each(?) j WHERE plugin = ? AND row_id = CAST(j.key AS INTEGER) AND is_public = 1 AND details <> j.value", params: [core.text(details.done()), name.clone()] })
+    out.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = 'plugin-' || ?1 AND $still", params: these.to_vec() })
+    out.push(cf.Statement { sql: "UPDATE plugins SET today = ?3, seen = ?4, shown_day = ?5 WHERE name = ?1 AND $still", params: [name, core.text(r.public), core.text(card), core.int(r.changes), core.text(r.today())] })
+    s.at = .Written
+    .Ask { what: core.ask_all(out) }
+}
+
+// --- What it may say -------------------------------------------------------------------------------
+
+/// What `show` of a plugin says the site should show: for each name that themes know, and for each of its pages by address, what to
+/// keep as JSON.
+pub fn Plugin.shown(p: Plugin, shown: std.json.Value) -> Result<Vec<(str, str)>, str> {
+    let out: Vec<(str, str)> = []
+    try {
+        let names = p.shows.clone()
+        if p.pages.len() > 0 { names.push("pages") }
+        if p.subjects.is_some() { names.push("subjects") }
+        only_these(shown, "What `show` returns", names)?
+        if unsafe_part(shown) is .Some(why) { fail wrong(why) }
+        let written: Map<str, str> = Map.new()
+        for name in p.shows { if member(shown, name) is .Some(v) { out.push((name.clone(), as_shown(v, mut written)?)) } }
+        if member(shown, "pages") is .Some(.Object { keys, values }) {
+            for i in 0..keys.len() {
+                let at: str = keys.get(i).clone()
+                let page = values.get(i).clone()
+                let known = false
+                for x in p.pages { if fits_address(at, x.at) {
+                    known = true
+                    only_these(page, at, ["title", "text", "has"])?
+                    only_these(member(page, "has") ?? std.json.Value.Null, "`has` of $at", x.shows)?
+                } }
+                if !known { fail wrong("$at isn't one of the `pages` in plugin.json.") }
+                out.push((at, as_shown(page, mut written)?))
+            }
+        }
+        // What themes get to know of the subject of a post, by its row.
+        if member(shown, "subjects") is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push(("$ABOUT${keys.get(i)}", as_shown(values.get(i), mut written)?)) } }
+    } catch { BadAsk { why } => return .Err(why) }
+    for x in out { if x.1.len() > MOST_SHOWN { return .Err("`show` returned too much for ${x.0}.") } }
+    .Ok(out)
+}
+
+/// The same JSON, with the owner's text turned into what a page can have: `{ $markdown: text }` into HTML, and `{ $plain: text, most: 200 }`
+/// into the start of it without any. A plugin can't be trusted with HTML, so what isn't Markdown in it is left out.
+priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { BadAsk } {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(as_shown(items.get(i), mut written)?) }
+            core.array(out)
+        }
+        .Object { keys, values } => {
+            for name in ["$$markdown", "$$plain"] {
+                if member(v, name) is .Some(.Str { value }) {
+                    let html: str = written.lookup(value) ?? posts.markdown(networks.safe_markdown(value, MOST_VALUE))
+                    written.insert(value.clone(), html.clone())
+                    if name == "$$markdown" { return "{\"$$safe\":${core.quoted(html)}}" }
+                    let most = (member(v, "most") ?? std.json.Value.Null).as_i64() ?? 200
+                    return core.quoted(dtl.truncate_with(posts.plain(html), std.num.max(most, 1), "…"))
+                }
+            }
+            // What `posts_shown` looks up when the page is made.
+            if member(v, "$$posts") is .Some(which) {
+                only_these(v, "A list with $$posts", ["$$posts", "each", "with"])?
+                only_these(which, "$$posts", ["about", "or", "kinds", "not", "limit", "per", "show"])?
+            }
+            let o = core.Obj.new()
+            for i in 0..keys.len() { o.raw(keys.get(i), as_shown(values.get(i), mut written)?) }
+            o.done()
+        }
+        _ => "$v",
+    }
+}
+
+/// What a plugin shows by a name, as one JSON object. Without its pages.
+pub fn names_shown(all: Vec<(str, str)>) -> str {
+    let o = core.Obj.new()
+    for x in all { if !x.0.starts_with("/") && !x.0.starts_with(ABOUT) { o.raw(x.0, x.1) } }
+    o.done()
+}
+
+/// What a page can't have from a plugin: HTML, and links that run something.
+fn unsafe_part(v: std.json.Value) -> Option<str> {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { if unsafe_part(items.get(i)) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == "$$safe" { return .Some("A plugin can't give a page HTML.") }
+                if keys.get(i).lower().ends_with("url") {
+                    if values.get(i) is .Object { .. } || values.get(i) is .List { .. } { return .Some("${keys.get(i)} has to be one address, as text.") }
+                    let url = values.get(i).as_str() ?? ""
+                    if url.len() > 0 && !site_html.is_web(url) && !(url.starts_with("/") && !url.starts_with("//")) { return .Some("\"${dtl.truncate_with(url, 60, "…")}\" isn't an address a page can link to.") }
+                }
+                if unsafe_part(values.get(i)) is .Some(why) { return .Some(why) }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}

@@ -1,0 +1,315 @@
+/// What a plugin asks of its tables, as questions for the database, and what it hears back.
+namespace plugins
+
+const MOST_ROWS: i64 = 500
+const MOST_GROUPS: u64 = 5000
+
+/// What there is to say to something that a plugin asked.
+pub enum Answering {
+    Known { answer: script.Answer }
+    /// What to ask the database, and how to read what it says.
+    Asks { what: cf.Statement, read: Read }
+}
+
+pub enum Read {
+    Rows { columns: Vec<Column> }
+    One
+    Groups { by: Vec<By> }
+    Posts { has_subjects: bool }
+    Activities
+}
+
+fn known(body: str) -> Answering { .Known { answer: script.Answer { status: 200, body: body.clone() } } }
+
+/// The rows that came, as the plugin gets them.
+pub fn Read.answer(read: Read, clock: dtl.Heap, rows: Vec<cf.Row>) -> script.Answer {
+    try {
+        script.Answer { status: 200, body: match read {
+            .Rows { columns } => rows_json(columns, rows),
+            .One => as_json(rows[0].values[0]),
+            .Groups { by } => groups_json(by, clock, rows)?,
+            .Posts { has_subjects } => posts_json(has_subjects, clock, rows),
+            .Activities => activities_json(clock, rows),
+        } }
+    } catch { BadAsk { why } => script.Answer { status: 0, why } }
+}
+
+fn rows_json(columns: Vec<Column>, rows: Vec<cf.Row>) -> str {
+    let out: Vec<str> = []
+    for row in rows {
+        let o = core.Obj.new()
+        for i in 0..columns.len() { o.raw(columns[i].name, columns[i].json(row.values[i])) }
+        out.push(o.done())
+    }
+    core.array(out)
+}
+
+const ID: Column = Column { name: "id", holds: .Whole, maybe: false }
+
+/// A column that can be searched and sorted by.
+fn Table.sorted(t: Table, name: str) -> Column fails { BadAsk } {
+    if name == "id" { return ID }
+    let .Some(c) = t.column(name) else { fail wrong("${t.name} has no $name.") }
+    if c.holds is .Json { fail wrong("${t.name}.$name is JSON, which can't be searched. Give what you search for a column of its own.") }
+    c
+}
+
+/// Fails for a member that isn't one of `known`, which is most likely misspelled.
+fn only_these(v: std.json.Value, what: str, known: Vec<str>) fails { BadAsk } {
+    let std.json.Value.Object { keys, .. } = v else { fail wrong("$what has to be an object.") }
+    for i in 0..keys.len() { if !known.contains(keys.get(i)) { fail wrong("$what has no `${keys.get(i)}`. There are ${std.text.join(known, ", ")}.") } }
+}
+
+/// What has to be true of a row for the public to know of it: a private subject is left out, and all that refers to one. Ichor's own
+/// `subjects` says which those are. Nothing, when the owner is the one who is asking.
+fn Plugin.seen_by_all(p: Plugin, t: Table) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(about) = p.subjects else { return out }
+    if !p.for_all { return out }
+    if t.name == about.table { out.push("id IN (SELECT row_id FROM subjects WHERE plugin = '${p.name}' AND is_public = 1)") }
+    for c in t.columns {
+        let .Row { of } = c.holds else { continue }
+        if of == p.stored(t.name) { continue }
+        for other in p.tables {
+            if p.stored(other.name) != of { continue }
+            let so = p.seen_by_all(other)
+            if so.len() > 0 { out.push("(${if c.maybe { "\"${c.name}\" IS NULL OR " } else { "" }}\"${c.name}\" IN (SELECT id FROM \"$of\"${where_of(so)}))") }
+        }
+    }
+    out
+}
+
+/// What `where` asks for. A day, where the column has a moment, is all of that day on the site's clock.
+fn Table.conditions(t: Table, clock: dtl.Heap, given: std.json.Value, mut params: Vec<cf.Value>) -> Vec<str> fails { BadAsk } {
+    let out: Vec<str> = []
+    let .Some(where) = member(given, "where") else { return out }
+    let std.json.Value.Object { keys, values } = where else { fail wrong("`where` has to be an object.") }
+    for i in 0..keys.len() {
+        let c = t.sorted(keys.get(i))?
+        match values.get(i) {
+            .Null => out.push("\"${c.name}\" IS NULL"),
+            .List { items } => {
+                let all: Vec<str> = []
+                for j in 0..items.len() { all.push(as_json(c.kept(t.name, items.get(j))?)) }
+                params.push(core.text(core.array(all)))
+                out.push("\"${c.name}\" IN (SELECT value FROM json_each(?))")
+            }
+            .Object { .. } => {
+                only_these(values.get(i), "${t.name}.${c.name}", ["from", "to", "before", "after"])?
+                for x in [("from", ">=", 0i64, ">="), ("to", "<=", 1i64, "<"), ("before", "<", 0i64, "<"), ("after", ">", 1i64, ">=")] {
+                    let .Some(v) = member(values.get(i), x.0) else { continue }
+                    if c.holds is .Time { if v is .Str { value } { if core.is_day(value) {
+                        params.push(core.text(core.moment(clock, core.day_in(value) + x.2, 0)))
+                        out.push("\"${c.name}\" ${x.3} ?")
+                        continue
+                    } } }
+                    params.push(c.kept(t.name, v)?)
+                    out.push("\"${c.name}\" ${x.1} ?")
+                }
+            }
+            _ => {
+                params.push(c.kept(t.name, values.get(i))?)
+                out.push("\"${c.name}\" = ?")
+            }
+        }
+    }
+    out
+}
+
+fn where_of(all: Vec<str>) -> str { if all.len() > 0 { " WHERE ${std.text.join(all, " AND ")}" } else { "" } }
+
+/// What to sort by, and whether from high to low. The id is last, so that there is always one order.
+fn Table.order(t: Table, given: std.json.Value) -> Vec<(Column, bool)> fails { BadAsk } {
+    let names: Vec<str> = []
+    match member(given, "order") ?? std.json.Value.Null {
+        .Null => {}
+        .Str { value } => names.push(value),
+        .List { items } => { for i in 0..items.len() { names.push(items.get(i).as_str() ?? "") } }
+        _ => fail wrong("`order` has to be a column, or a list of them."),
+    }
+    let out: Vec<(Column, bool)> = []
+    for n in names {
+        let down = n.starts_with("-")
+        out.push((t.sorted(if down { dtl.sub(n, 1, n.len()) } else { n.clone() })?, down))
+        if out[out.len() - 1].0.name == "id" { return out }
+    }
+    out.push((ID, if out.len() > 0 { out[out.len() - 1].1 } else { false }))
+    out
+}
+
+/// What is true of rows that come after `last`.
+fn Table.after(t: Table, order: Vec<(Column, bool)>, last: std.json.Value, mut params: Vec<cf.Value>) -> str fails { BadAsk } {
+    let values: Vec<cf.Value> = []
+    for x in order {
+        let .Some(v) = member(last, x.0.name) else { fail wrong("`after` has to be the last row, as `rows` gave it.") }
+        values.push(x.0.kept(t.name, v)?)
+    }
+    let ways: Vec<str> = []
+    for i in 0..order.len() {
+        let name: str = "\"${order[i].0.name}\""
+        let steps: Vec<str> = []
+        for j in 0..i { steps.push("\"${order[j].0.name}\" IS ?") }
+        // Nothing sorts before anything else, in SQLite.
+        if values[i] is .Null {
+            if order[i].1 { continue }
+            steps.push("$name IS NOT NULL")
+        } else { steps.push(if !order[i].1 { "$name > ?" } else if order[i].0.maybe { "($name < ? OR $name IS NULL)" } else { "$name < ?" }) }
+        for j in 0..i { params.push(values[j].clone()) }
+        if !(values[i] is .Null) { params.push(values[i].clone()) }
+        ways.push(std.text.join(steps, " AND "))
+    }
+    let after: str = "(${std.text.join(ways, " OR ")})"
+    if order[0].0.maybe { return after }
+    // Says nothing new, but the database can start from here with an index.
+    params.push(values[0].clone())
+    "$after AND \"${order[0].0.name}\" ${if order[0].1 { "<=" } else { ">=" }} ?"
+}
+
+/// `rows`: those of one table that `given` asks for.
+fn Plugin.ask_rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> Answering fails { BadAsk } {
+    only_these(given, "rows", ["table", "where", "order", "limit", "after"])?
+    let params: Vec<cf.Value> = []
+    let all = t.conditions(clock, given, mut params)?
+    for x in p.seen_by_all(t) { all.push(x.clone()) }
+    let order = t.order(given)?
+    match member(given, "after") ?? std.json.Value.Null {
+        .Null => {}
+        last => all.push(t.after(order, last, mut params)?),
+    }
+    let limit = MOST_ROWS
+    if member(given, "limit") is .Some(v) {
+        let n = v.as_i64() ?? 0
+        if n < 1 || n > MOST_ROWS { fail wrong("`limit` is 1 to $MOST_ROWS. `after` gives the next ones.") }
+        limit = n
+    }
+    params.push(core.int(limit))
+    let by: Vec<str> = []
+    for x in order { by.push("\"${x.0.name}\"${if x.1 { " DESC" } else { "" }}") }
+    let columns: Vec<Column> = [ID, Column { name: "revision", holds: .Whole, maybe: false }]
+    for c in t.columns { columns.push(c.clone()) }
+    let names: Vec<str> = []
+    // A file comes with its address, because the id alone is no use to it.
+    for c in columns { names.push(if c.is_file() { "(SELECT json_object('id', f.id, 'url', '/media/' || f.key) FROM files f WHERE f.id = \"${c.name}\")" } else { "\"${c.name}\"" }) }
+    .Asks { what: cf.Statement { sql: "SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\"${where_of(all)} ORDER BY ${std.text.join(by, ", ")} LIMIT ?", params }, read: .Rows { columns } }
+}
+
+/// What `total` groups by: a column, or the day or week that a moment or a day is in. A week is named by its Monday.
+pub struct By {
+    column: Column
+    /// "", day or week.
+    part: str
+}
+
+fn Table.by(t: Table, v: std.json.Value) -> By fails { BadAsk } {
+    if v is .Object { keys, values } {
+        if keys.len() != 1 { fail wrong("`by` names one column at a time, like { at: \"week\" }.") }
+        let column = t.sorted(keys.get(0))?
+        let part = values.get(0).as_str() ?? ""
+        if !(column.holds is .Time || column.holds is .Day) || part != "day" && part != "week" { fail wrong("${t.name}.${column.name} can't be grouped by \"$part\". A moment or a day can, by day or week.") }
+        return By { column, part }
+    }
+    By { column: t.sorted(v.as_str() ?? "")?, part: "" }
+}
+
+/// What a group is called, from a value in it.
+fn By.name(by: By, clock: dtl.Heap, v: cf.Value) -> str {
+    let .Text { value } = v else { return by.column.json(v) }
+    if by.part == "" { return by.column.json(v) }
+    let day = if by.column.holds is .Day { value.clone() } else { local_day(clock, value) }
+    core.quoted(if by.part == "week" { core.day_text(core.monday(core.day_in(day))) } else { day })
+}
+
+/// `total`: how many rows there are, or the sum of a column. With `by`, for each value of another one, or of two.
+fn Plugin.ask_total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> Answering fails { BadAsk } {
+    only_these(given, "total", ["table", "where", "sum", "by"])?
+    let params: Vec<cf.Value> = []
+    let all = t.conditions(clock, given, mut params)?
+    for x in p.seen_by_all(t) { all.push(x.clone()) }
+    let what: str = "COUNT(*)"
+    if member(given, "sum") is .Some(v) {
+        let c = t.sorted(v.as_str() ?? "")?
+        if !(c.holds is .Whole || c.holds is .Number) { fail wrong("${t.name}.${c.name} isn't a number, so it has no sum.") }
+        what = "COALESCE(SUM(\"${c.name}\"), 0)"
+    }
+    let from: str = "FROM \"${p.stored(t.name)}\"${where_of(all)}"
+    let by: Vec<By> = []
+    match member(given, "by") ?? std.json.Value.Null {
+        .Null => return .Asks { what: cf.Statement { sql: "SELECT $what AS n $from", params }, read: .One },
+        .List { items } => { for i in 0..items.len() { by.push(t.by(items.get(i))?) } }
+        v => by.push(t.by(v)?),
+    }
+    if by.len() == 0 || by.len() > 2 { fail wrong("`by` can have one or two columns.") }
+    let columns: Vec<str> = []
+    let places: Vec<str> = []
+    for x in by {
+        // To the minute, because only here it is known when a day begins on the site's clock.
+        columns.push(if x.part.len() > 0 && x.column.holds is .Time { "substr(\"${x.column.name}\", 1, 16) || ':00+00:00'" } else { "\"${x.column.name}\"" })
+        places.push("${columns.len()}")
+    }
+    .Asks { what: cf.Statement { sql: "SELECT ${std.text.join(columns, ", ")}, $what AS n $from GROUP BY ${std.text.join(places, ", ")} ORDER BY ${std.text.join(places, ", ")}", params }, read: .Groups { by } }
+}
+
+/// The totals of groups that turn out to have the same name, such as the minutes of a day, become one.
+fn groups_json(by: Vec<By>, clock: dtl.Heap, rows: Vec<cf.Row>) -> str fails { BadAsk } {
+    let groups: Vec<(str, cf.Value)> = []
+    let known: Map<str, u64> = Map.new()
+    for row in rows {
+        let names: Vec<str> = []
+        for i in 0..by.len() { names.push(by[i].name(clock, row.values[i])) }
+        let name = if names.len() == 1 { names[0].clone() } else { core.array(names) }
+        let n = row.values[by.len()].clone()
+        if known.lookup(name) is .Some(i) { groups[i] = (name, added_up(groups[i].1, n)) } else {
+            known.insert(name.clone(), groups.len())
+            groups.push((name, n))
+        }
+    }
+    if groups.len() > MOST_GROUPS { fail wrong("That is ${groups.len()} groups. $MOST_GROUPS is the most: ask for some of them with `where`.") }
+    let out: Vec<str> = []
+    for g in groups { out.push("{\"by\":${g.0},\"total\":${as_json(g.1)}}") }
+    core.array(out)
+}
+
+fn added_up(a: cf.Value, b: cf.Value) -> cf.Value {
+    if a is .Int { value: x } { if b is .Int { value: y } { return core.int(x + y) } }
+    cf.Value.Real { value: as_real(a) + as_real(b) }
+}
+
+fn as_real(v: cf.Value) -> f64 { match v { .Int { value } => value.to_f64(), .Real { value } => value, _ => 0.0 } }
+
+/// Answers what a plugin asks of its tables and, with the site's clock, of the site's posts.
+pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> Answering {
+    try {
+        let v = std.json.Value.parse(given) catch { _ => fail wrong("That isn't JSON.") }
+        if what == "posts" || what == "activities" {
+            if !p.reads.contains("posts") { fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it reads posts.") }
+            return if what == "posts" { p.ask_posts(clock, v)? } else { ask_activities(clock, v)? }
+        }
+        if what == "days" {
+            let out: Vec<str> = []
+            if member(v, "moments") is .Some(.List { items }) { for i in 0..items.len() { out.push(core.quoted(local_day(clock, items.get(i).as_str() ?? ""))) } }
+            return known(core.array(out))
+        }
+        if what == "moments" {
+            // `2026-12-31T07:00` on the site's clock, as it is in UTC.
+            let out: Vec<str> = []
+            if member(v, "times") is .Some(.List { items }) { for i in 0..items.len() {
+                let x: str = (items.get(i).as_str() ?? "").clone()
+                if x.len() != 16 || !core.is_day(dtl.sub(x, 0, 10)) { fail wrong("`moments` takes times like 2026-12-31T07:00.") }
+                out.push(core.quoted(core.moment(clock, core.day_in(dtl.sub(x, 0, 10)), (std.num.parse_i64(dtl.sub(x, 11, 13)) ?? 0) * 3600 + (std.num.parse_i64(dtl.sub(x, 14, 16)) ?? 0) * 60)))
+            } }
+            return known(core.array(out))
+        }
+        if what == "escape" || what == "clean" {
+            let out: Vec<str> = []
+            if member(v, "texts") is .Some(.List { items }) { for i in 0..items.len() {
+                let x: str = (items.get(i).as_str() ?? "").clone()
+                out.push(core.quoted(if what == "escape" { networks.escape_markdown(x) } else { networks.safe_markdown(x, 100000) }))
+            } }
+            return known(core.array(out))
+        }
+        if what == "slug" { return known(core.quoted(dtl.slugify(text_in(v, "text")))) }
+        let name = text_in(v, "table")
+        let .Some(t) = p.table(name) else { fail wrong("The ${p.name} plugin has no table \"$name\".") }
+        if what == "total" { p.ask_total(clock, t, v)? } else { p.ask_rows(clock, t, v)? }
+    } catch { BadAsk { why } => .Known { answer: script.Answer { status: 0, why } } }
+}

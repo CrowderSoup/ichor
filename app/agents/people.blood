@@ -49,7 +49,7 @@ priv fn tool_list_mentions(req: cf.Request, who: Caller) -> str needs { core.Db,
     o.done()
 }
 
-priv fn tool_moderate(who: Caller) -> str needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError, themes.Refused } {
+priv fn tool_moderate(who: Caller) -> str needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, themes.Refused } {
     let kind = who.arg("kind")
     let action = who.arg("action")
     let id = who.number("id", 0)
@@ -98,7 +98,7 @@ priv fn tool_moderate(who: Caller) -> str needs { core.Db, cf.Fetch, cf.Vars } f
 /// Files are stored whole in a Worker's memory, so they can't be huge.
 const MOST_IMAGE_BYTES: u64 = 10485760
 
-priv fn tool_upload_media(who: Caller) -> str needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, themes.Refused } {
+priv fn tool_upload_media(who: Caller) -> str needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, themes.Refused } {
     let url: str = who.arg("url").trim()
     let encoded = who.arg("data_base64")
     if (url.len() > 0) == (encoded.len() > 0) { fail themes.Refused { message: "Pass exactly one of url or data_base64." } }

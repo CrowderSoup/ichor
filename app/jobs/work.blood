@@ -1,22 +1,10 @@
-/// Work that doesn't belong in a page: asking other sites, and telling them. worker.js calls this
-/// after a response that asked for it, and every minute.
+/// The work that doesn't belong in a page, a piece at a time: after something that may have made some, and every minute.
 ///
-/// Whatever waits is a row with a `next_try_at`. Taking one moves that on five minutes, so that
-/// nobody else takes it meanwhile and it comes back if this never finishes.
+/// Whatever waits is a row with a `next_try_at`. Taking one moves that on five minutes, so that nobody else takes it meanwhile and it comes
+/// back if this never finishes.
 namespace jobs
 
 const MOST_TRIES: i64 = 4
-const AGENT: str = "Mozilla/5.0 (compatible; Ichor)"
-
-/// Does one piece. Says "more" if there may be others.
-pub fn work(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let spare = req.query("spare") == .Some("1")
-    // First, or they'd wait for all else that does. And last, for what that changed.
-    if spare { plugins.settle_plugins()? }
-    let did = posts.post_gone_live()? || posts.send_one()? || posts.check_one()? || photo_one()? || job_one(spare)? || reader.poll_one()? || reader.look_one()? || ask_one(spare)? || (spare && (reader.forget_entries()? || posts.forget_mentions()?))
-    if !did { plugins.show_plugins("")? }
-    cf.Response.text(200, if did { "more" } else { "done" })
-}
 
 /// A time some minutes from now, in SQL.
 pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '${if n < 0 { "" } else { "+" }}$n minutes')" }
@@ -26,190 +14,117 @@ pub fn in_minutes(n: i64) -> str { "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '
 pub const NOT_GIVEN_UP: str = "tries <= 4"
 
 /// Takes the row of a table that has waited longest.
-pub fn take(table: str, key: str, also: str) -> Option<cf.Row> needs { core.Db } fails { cf.BindingError } {
-    let rows = core.Db.query("UPDATE $table SET tries = tries + 1, next_try_at = ${in_minutes(5)} WHERE $key = (SELECT $key FROM $table WHERE next_try_at <= ${core.NOW} AND $also ORDER BY next_try_at LIMIT 1) RETURNING *", [])?
-    if rows.len() == 0 { return .None }
-    .Some(rows[0].clone())
+pub fn ask_take(table: str, key: str, also: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE $table SET tries = tries + 1, next_try_at = ${in_minutes(5)} WHERE $key = (SELECT $key FROM $table WHERE next_try_at <= ${core.NOW} AND $also ORDER BY next_try_at LIMIT 1) RETURNING *" }
 }
 
-/// An answer from another site, or why there is none.
-pub struct Reply {
-    status: i64
-    body: str
-    bytes: Vec<u8>
-    content_type: str
-    link: str
-    headers: cf.Headers
-    url: str
-    /// Why there is no answer. `refused` is one that asking again won't change.
-    problem: str
-    refused: bool
+/// Whether something waits in a table.
+priv fn waits(table: str, also: str) -> str { "EXISTS (SELECT 1 FROM $table WHERE next_try_at <= ${core.NOW} AND $also)" }
+
+/// Says what is done next, most urgent first.
+priv fn ask_next() -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT CASE WHEN ${posts.IS_LIVE_NOW} THEN 'live'
+          WHEN (SELECT sends_webmentions FROM site) = 1 AND ${waits("webmentions", posts.TO_SEND)} THEN 'send'
+          WHEN ${waits("webmentions", posts.TO_CHECK)} THEN 'check'
+          WHEN ${waits("photo_downloads", NOT_GIVEN_UP)} THEN 'photo'
+          WHEN ${waits("jobs", "1")} THEN 'job'
+          WHEN ${waits("link_targets", NOT_GIVEN_UP)} THEN 'link' ELSE '' END AS next
+        """ }
 }
 
-pub fn ask(req: cf.Request) -> Reply needs { cf.Fetch } { reply_of(req.url, try cf.Fetch.send(as_ichor(req))) }
-
-/// The same as a step, whose answer `reply_of` reads.
-pub fn ask_other(req: cf.Request) -> web.worker.Call { cf.ask_site(as_ichor(req)) }
-
-priv fn as_ichor(req: cf.Request) -> cf.Request {
-    let given = cf.Request { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
-    given.headers.set("user-agent", AGENT)
-    given
+priv enum WorkAt {
+    /// Plugins come first, or they would wait for all else that does. And last, for what that changed.
+    Settling { steps: plugins.SettleSteps }
+    Choosing
+    Live { steps: posts.LiveSteps }
+    Sending { steps: posts.SendSteps }
+    Checking { steps: posts.CheckSteps }
+    Photo { steps: PhotoSteps }
+    Job { steps: RunJobSteps }
+    Link { steps: LinkSteps }
+    Tidying { steps: plugins.SettleSteps }
 }
 
-pub fn reply_of(asked: str, given: Result<cf.Response, cf.BindingError>) -> Reply {
-    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", headers: cf.Headers.new(), url: asked.clone(), problem: "", refused: false }
-    match given {
-        .Ok(res) => {
-            let url = res.headers.get("x-ichor-url") ?? asked.clone()
-            let kind = res.headers.get("content-type") ?? ""
-            Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", headers: res.headers.clone(), url, problem: "", refused: false }
+/// One piece of work.
+pub struct WorkSteps { at: WorkAt = .Choosing }
+
+/// Ends with whether there may be more. With time to `spare`, looks at the clock too.
+pub fn WorkSteps.start(spare: bool) -> (WorkSteps, core.Part<bool>) {
+    let s = WorkSteps {}
+    if !spare { return (s, .Ask { what: core.ask_all([ask_next()]) }) }
+    let (steps, part) = plugins.SettleSteps.start("")
+    let first = s.after_settling(steps, part)
+    (s, first)
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn WorkSteps.can_be_refused(s: WorkSteps) -> bool {
+    match s.at {
+        .Settling { steps } | .Tidying { steps } => steps.can_be_refused(),
+        .Job { steps } => steps.can_be_refused(),
+        _ => false,
+    }
+}
+
+pub fn WorkSteps.hear(mut s: WorkSteps, mut a: core.Answers) -> core.Part<bool> needs { cf.Vars } fails { cf.BindingError } {
+    let part: core.Part<()> = .Done { value: () }
+    match move std.mem.replace(mut s.at, .Choosing) {
+        .Settling { steps } => {
+            let first = steps.hear(mut a)?
+            return s.after_settling(steps, first)
         }
-        .Err(cf.BindingError { reason, .. }) => {
-            none.problem = reason.clone()
-            none.refused = reason.contains("refused")
-            none
+        .Tidying { steps } => {
+            let last = steps.hear(mut a)?
+            return s.after_all(steps, last)
+        }
+        .Choosing => return s.begins(a.last()[0].text("next")),
+        .Live { steps } => { part = steps.hear(mut a); s.at = .Live { steps } }
+        .Sending { steps } => { part = steps.hear(mut a); s.at = .Sending { steps } }
+        .Checking { steps } => { part = steps.hear(mut a); s.at = .Checking { steps } }
+        .Photo { steps } => { part = steps.hear(mut a)?; s.at = .Photo { steps } }
+        .Job { steps } => { part = steps.hear(mut a)?; s.at = .Job { steps } }
+        .Link { steps } => { part = steps.hear(mut a); s.at = .Link { steps } }
+    }
+    more_after(part)
+}
+
+priv fn more_after(move part: core.Part<()>) -> core.Part<bool> { match move part { .Ask { what } => .Ask { what }, .Done { .. } => .Done { value: true } } }
+
+priv fn WorkSteps.begins(mut s: WorkSteps, next: str) -> core.Part<bool> {
+    let (at, part): (WorkAt, core.Part<()>) = match next {
+        "live" => { let x = posts.LiveSteps.start(); (.Live { steps: x.0 }, x.1) }
+        "send" => { let x = posts.SendSteps.next(); (.Sending { steps: x.0 }, x.1) }
+        "check" => { let x = posts.CheckSteps.start(); (.Checking { steps: x.0 }, x.1) }
+        "photo" => { let x = PhotoSteps.start(); (.Photo { steps: x.0 }, x.1) }
+        "job" => { let x = RunJobSteps.start(); (.Job { steps: x.0 }, x.1) }
+        "link" => { let x = LinkSteps.start(); (.Link { steps: x.0 }, x.1) }
+        _ => {
+            let (steps, first) = plugins.SettleSteps.start("")
+            return s.after_all(steps, first)
         }
     }
+    s.at = at
+    more_after(part)
 }
 
-pub fn get_page(url: str) -> Reply needs { cf.Fetch } {
-    let req = cf.Request { method: "GET", url: url.clone() }
-    req.headers.set("accept", "text/html, */*;q=0.5")
-    ask(req)
-}
-
-/// A form, sent.
-pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { cf.Fetch } { ask(form_to(url, fields)) }
-
-pub fn form_to(url: str, fields: Vec<(str, str)>) -> cf.Request {
-    let out: Vec<str> = []
-    for f in fields { out.push("${dtl.quote(f.0, "")}=${dtl.quote(f.1, "")}") }
-    let body: str = std.text.join(out, "&")
-    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
-    bytes.push_str(body)
-    let req = cf.Request { method: "POST", url: url.clone(), body: bytes.view_of().to_vec() }
-    req.headers.set("content-type", "application/x-www-form-urlencoded")
-    req.headers.set("accept", "application/json, */*;q=0.5")
-    req
-}
-
-// --- What pages elsewhere say --------------------------------------------------------------
-
-/// Asks a page about itself. With time to `spare`, pages nobody has looked at yet are asked for too.
-priv fn ask_one(spare: bool) -> bool needs { core.Db, cf.Fetch } fails { cf.BindingError } {
-    if spare {
-        let _ = core.Db.run("""
-            INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT url, ${core.NOW} FROM (
-              SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url, p.published_on AS at
-              FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp')
-              -- Replies that came with an old site: nobody asked yet who wrote them.
-              UNION ALL SELECT w.source, w.created_at FROM webmentions w WHERE w.incoming = 1 AND w.status = 'accepted' AND w.kind = 'reply' ORDER BY at DESC)
-            WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1
-            """, [])?
-    }
-    let .Some(row) = take("link_targets", "url", NOT_GIVEN_UP)? else { return false }
-    let url = row.text("url")
-    let page = get_page(url)
-    if page.status == 200 {
-        remember(url, page)?
-        return true
-    }
-    let why: str = if page.problem.len() > 0 { page.problem } else { "status ${page.status}" }
-    let stop = page.refused || page.status == 404 || page.status == 410 || row.int("tries") >= MOST_TRIES
-    let _ = core.Db.run("UPDATE link_targets SET error = ?, next_try_at = ${if stop { "NULL" } else { in_minutes(60) }} WHERE url = ?", [core.text(why), core.text(url)])?
-    true
-}
-
-/// Keeps what a page says about itself.
-pub fn remember(url: str, page: Reply) needs { core.Db } fails { cf.BindingError } {
-    let data = cf.Value.Null
-    let found = if page.content_type.contains("html") { site_html.about_page(page.body, url, posts.NO_PICTURE) } else { Option<site_html.About>.None }
-    if found is .Some(a) {
-        let o = core.Obj.new()
-        o.text("original_url", a.original_url)
-        o.text("summary_excerpt", a.excerpt)
-        o.bool("summary_truncated", a.truncated)
-        o.text("summary_text", dtl.truncate_with(a.text, 2000, "..."))
-        o.raw("summary_html", "null")
-        if a.title.len() > 0 { o.text("title", a.title) } else { o.raw("title", "null") }
-        if a.author_name.len() > 0 { o.text("author_name", a.author_name) }
-        if a.author_url.len() > 0 { o.text("author_url", a.author_url) }
-        if a.author_photo.len() > 0 { o.text("author_photo", a.author_photo) }
-        data = core.text(o.done())
-    }
-    let _ = core.Db.run("INSERT INTO link_targets (url, data, fetched_at) VALUES (?, ?, ${core.NOW}) ON CONFLICT (url) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at, error = '', next_try_at = NULL", [core.text(url), data])?
-}
-
-/// Has pages asked about themselves, if they weren't yet. None when there are none.
-pub fn look_at(urls: Vec<str>) -> Option<cf.Statement> {
-    let new: Vec<str> = []
-    for u in urls { if site_html.is_web(u) && !new.contains(u) { new.push(u.clone()) } }
-    if new.len() == 0 { return .None }
-    .Some(cf.Statement { sql: "INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT value, ${core.NOW} FROM json_each(?)", params: [core.text(core.text_array(new))] })
-}
-
-// --- Photos ---------------------------------------------------------------------------------
-
-/// Copies a photo of a post here. One that can't be had stays in the text as a link.
-priv fn photo_one() -> bool needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError } {
-    let .Some(row) = take("photo_downloads", "id", NOT_GIVEN_UP)? else { return false }
-    let id = row.int("id")
-    let post_id = row.int("post_id")
-    let alt = row.text("alt_text")
-    let url = row.text("url")
-    let got = ask(cf.Request { method: "GET", url: url.clone() })
-    let extension = image_extension(got.bytes)
-    if got.status == 200 && extension.len() > 0 && got.bytes.len() < 2000000 {
-        let file = store_image(got.bytes, extension, alt)?
-        let _ = core.Db.run("INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'post', ?1, ?2, 'photo', COUNT(*) FROM attachments WHERE owner_type = 'post' AND owner_id = ?1", [core.int(post_id), core.int(file)])?
-        let _ = core.Db.run("DELETE FROM photo_downloads WHERE id = ?", [core.int(id)])?
-        return true
-    }
-    if row.int("tries") < MOST_TRIES && !got.refused {
-        let _ = core.Db.run("UPDATE photo_downloads SET next_try_at = ${in_minutes(1)} WHERE id = ?", [core.int(id)])?
-        return true
-    }
-    let _ = core.Db.run("UPDATE posts SET content = content || char(10) || ? || char(10) WHERE id = ?", [core.text("![${if alt.len() > 0 { alt } else { "Photo" }}]($url)"), core.int(post_id)])?
-    let _ = core.Db.run("DELETE FROM photo_downloads WHERE id = ?", [core.int(id)])?
-    true
-}
-
-/// The kind of picture some bytes are, by how they begin, or "".
-pub fn image_extension(b: Vec<u8>) -> str {
-    if b.len() < 12 { return "" }
-    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
-    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
-    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
-    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
-    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' {
-        if b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
-        if b[8] == 'h' && b[9] == 'e' || b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1' { return "heic" }
-    }
-    ""
-}
-
-/// Puts a picture with the uploads. Its row's id.
-pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } { store_file(bytes.clone(), "image", extension, alt)? }
-
-/// What the owner can put among the uploads besides pictures. Nothing here can run a script on the site.
-pub fn file_kind(name: str) -> (str, str) {
-    let dot = (try name.rfind(".")).ok() ?? name.len()
-    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
-    match end {
-        "mp4" | "webm" | "mov" | "m4v" => ("video", end),
-        "pdf" | "txt" | "csv" | "zip" | "gpx" | "epub" | "mp3" | "m4a" | "ogg" | "wav" => ("doc", end),
-        _ => ("", ""),
+/// Puts what is due by now in line, forgets what is old, and then chooses.
+priv fn WorkSteps.after_settling(mut s: WorkSteps, move steps: plugins.SettleSteps, move part: core.Part<()>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Settling { steps }
+            .Ask { what }
+        }
+        .Done { .. } => .Ask { what: core.ask_all([networks.social_when_due(), finds_link(), posts.forgets_mentions(), ask_next()]) },
     }
 }
 
-/// Phones write where they are into every picture and film. That is between them and their owner, so
-/// it is gone before a file is stored: whatever is stored, anyone can download.
-pub fn store_file(move bytes: Vec<u8>, kind: str, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } {
-    if kind == "image" { let _ = photo.forget_place(mut bytes) }
-    if kind == "video" { let _ = photo.forget_film_place(mut bytes) }
-    let named = core.Db.query("SELECT 'uploads/$kind/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
-    let key: str = "${named[0].text("name")}.$extension"
-    let _ = core.Files.put("media/$key", bytes, site.content_type(".$extension"))?
-    core.Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, ${core.NOW})", [core.text(kind), core.text(key), core.text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
+priv fn WorkSteps.after_all(mut s: WorkSteps, move steps: plugins.SettleSteps, move part: core.Part<()>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Tidying { steps }
+            .Ask { what }
+        }
+        .Done { .. } => .Done { value: false },
+    }
 }

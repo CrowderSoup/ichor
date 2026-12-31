@@ -1,0 +1,102 @@
+/// Posts from before a network was connected. The collector leaves those alone, because there can be thousands: the owner has them counted
+/// first, and then says whether to bring them in.
+///
+/// Counting is a job of its own that only reads, a page at a time. Bringing them in is an ordinary run that begins further back, so
+/// threads, copies and pictures are treated the same. Where it stands is the cursor `<network>-older`.
+namespace networks
+
+priv enum LookAt {
+    First
+    Asking { run: plugins.RunSteps }
+    Counting { page: Vec<Remote>, next: str }
+    Kept { step: jobs.Step }
+}
+
+pub struct LookSteps {
+    job: cf.Row
+    at: LookAt = .First
+    n: Option<Network> = .None
+    c: Cursor
+    p: Progress = Progress {}
+    now: str = ""
+}
+
+pub fn LookSteps.start(job: cf.Row) -> (LookSteps, core.Part<jobs.Step>) {
+    let key = job.text("key")
+    let name: str = "$key-older"
+    (LookSteps { job: job.clone(), c: cursor_in([], name), p: progress_of(job.text("progress")) }, .Ask { what: core.ask_all([ask_network(key), ask_cursors([name]), cf.Statement { sql: "SELECT ${core.NOW} AS now" }]) })
+}
+
+pub fn LookSteps.hear(mut s: LookSteps, mut a: core.Answers) -> core.Part<jobs.Step> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            let .Some(n) = network_in(s.job.text("key"), a.next()) else { return .Done { value: .Done } }
+            s.c = cursor_in(a.next(), s.c.name)
+            s.now = a.next()[0].text("now")
+            if s.c.text("stage") != "look" { return .Done { value: .Done } }
+            let (run, part) = n.asks_page(s.p.page)
+            s.n = .Some(n)
+            s.goes(run, part)
+        }
+        .Asking { run } => {
+            let part = run.hear(mut a)?
+            s.goes(run, part)
+        }
+        .Counting { page, next } => {
+            let new: Vec<str> = []
+            for row in a.next() { new.push(row.text("value")) }
+            s.counts(page, next, new)
+        }
+        .Kept { step } => .Done { value: step },
+    }
+}
+
+priv fn LookSteps.goes(mut s: LookSteps, move run: plugins.RunSteps, move part: core.Part<script.Said>) -> core.Part<jobs.Step> {
+    if part is .Ask { what } {
+        let ask = what.clone()
+        s.at = .Asking { run }
+        return .Ask { what: ask }
+    }
+    let (.Done { value: said }, .Some(n)) = (part, s.n.clone()) else { return .Done { value: .Done } }
+    match n.page_in(said, s.now) {
+        .Err(t) => {
+            if t.again && s.job.int("tries") < 3 { return .Done { value: .Stuck { trouble: jobs.Trouble { why: t.why, again: true } } } }
+            s.c.put("stage", "")
+            s.c.put("problem", t.why)
+            s.keeps(.Done)
+        }
+        .Ok(got) => {
+            let ids: Vec<str> = []
+            for r in got.0 { if r.published_on >= s.c.text("since") && !r.skip { ids.push(r.remote_id.clone()) } }
+            s.at = .Counting { page: got.0, next: got.1 }
+            .Ask { what: core.ask_all([cf.Statement {
+                sql: "SELECT value FROM json_each(?2) WHERE value NOT IN (SELECT remote_id FROM social_posts WHERE network = ?1) AND value NOT IN (SELECT remote_id FROM social_waiting WHERE network = ?3)"
+                params: [core.text(n.name), core.text(core.text_array(ids)), core.text(n.key)]
+            }]) }
+        }
+    }
+}
+
+priv fn LookSteps.counts(mut s: LookSteps, page: Vec<Remote>, next: str, new: Vec<str>) -> core.Part<jobs.Step> {
+    s.c.h.set(s.c.d, "count", dtl.Value.Int(number_at(s.c.h, s.c.d, "count") + new.len().to_i64()))
+    let has_ended = page.len() == 0
+    for r in page {
+        if new.contains(r.remote_id) { s.c.put("oldest", earlier(s.c.text("oldest"), r.published_on)) }
+        if r.published_on < s.c.text("since") { has_ended = true }
+    }
+    s.p.pages += 1
+    if has_ended || next.len() == 0 || s.p.pages >= MOST_OLD_PAGES {
+        s.c.put("stage", "found")
+        return s.keeps(.Done)
+    }
+    s.p.page = next.clone()
+    s.keeps(s.p.more())
+}
+
+priv fn LookSteps.keeps(mut s: LookSteps, move step: jobs.Step) -> core.Part<jobs.Step> {
+    let what = core.ask_all([s.c.keep()])
+    s.at = .Kept { step }
+    .Ask { what }
+}
+
+pub fn forget_older(key: str) -> cf.Statement { cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [core.text("$key-older")] } }

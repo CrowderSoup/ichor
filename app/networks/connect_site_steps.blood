@@ -1,0 +1,85 @@
+/// Connects another site of the owner's: finds its feed, and makes sure that the site is the owner's.
+namespace networks
+
+priv enum ConnectSiteAt {
+    Finding { steps: reader.FindSteps }
+    Home { found: reader.Site }
+    Feed { found: reader.Site }
+    Written
+}
+
+pub struct ConnectSiteSteps {
+    by: Connector
+    /// What was typed, made whole.
+    address: str
+    own: str
+    at: ConnectSiteAt = .Written
+}
+
+/// Ends with why not, if it can't.
+pub fn ConnectSiteSteps.start(by: Connector, typed: str, own: str) -> (ConnectSiteSteps, core.Part<Option<str>>) {
+    let s = ConnectSiteSteps { by: by.clone(), address: reader.whole_address(typed), own: own.clone() }
+    if s.address.len() == 0 { return (s, .Done { value: .Some("Enter the address of a site.") }) }
+    if reader.short_host(s.address) == reader.short_host(own) { return (s, .Done { value: .Some("That is this site.") }) }
+    let (steps, part) = reader.FindSteps.start(s.address)
+    let first = s.after_finding(steps, part)
+    (s, first)
+}
+
+pub fn ConnectSiteSteps.hear(mut s: ConnectSiteSteps, mut a: core.Answers) -> core.Part<Option<str>> {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Finding { steps } => {
+            let part = steps.hear(mut a)
+            s.after_finding(steps, part)
+        }
+        .Home { found } => {
+            if why_not_mine(found.home, jobs.reply_of(found.home, a.site_or_not()), s.own) is .Some(t) { return .Done { value: .Some(t.why) } }
+            let what = jobs.ask_page(found.feed)
+            s.at = .Feed { found }
+            .Ask { what }
+        }
+        .Feed { found } => {
+            let got = jobs.reply_of(found.feed, a.site_or_not())
+            let .Some(feed) = site_html.read_feed(got.body, got.url) else { return s.cant("its feed can't be read") }
+            let whole = feed.posts.len() == 0
+            for p in feed.posts { if !p.is_part { whole = true } }
+            if !whole { return .Done { value: .Some("The feed of ${reader.short_host(s.address)} only has the start of each post, so there is nothing to show in full.") } }
+            .Ask { what: core.ask_all(s.by.keeps_site(found)) }
+        }
+        .Written => .Done { value: .None },
+    }
+}
+
+priv fn ConnectSiteSteps.cant(s: ConnectSiteSteps, why: str) -> core.Part<Option<str>> { .Done { value: .Some("Couldn't connect ${reader.short_host(s.address)}: $why.") } }
+
+priv fn ConnectSiteSteps.after_finding(mut s: ConnectSiteSteps, move steps: reader.FindSteps, move part: core.Part<reader.Site>) -> core.Part<Option<str>> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Finding { steps }
+            .Ask { what }
+        }
+        .Done { value: found } => {
+            if found.problem.len() > 0 { return s.cant(found.problem) }
+            if found.kind != "feed" { return s.cant("it has no feed") }
+            let what = jobs.ask_page(found.home)
+            s.at = .Home { found }
+            .Ask { what }
+        }
+    }
+}
+
+/// Keeps a site, where it is read from, and has it read.
+priv fn Connector.keeps_site(c: Connector, found: reader.Site) -> Vec<cf.Statement> {
+    let its: Vec<cf.Value> = [core.text(c.name), core.text(found.home), core.text(found.feed), core.text(found.name), core.text(social_url(found.photo)), core.text(reader.short_host(found.home))]
+    [
+        cf.Statement { sql: "UPDATE accounts SET server = ?3, name = ?4, photo_url = ?5, checked_at = ${core.NOW} WHERE network = ?1 AND account_id = ?2", params: [its[0].clone(), its[1].clone(), its[2].clone(), its[3].clone(), its[4].clone()] },
+        cf.Statement {
+            sql: """
+            INSERT INTO accounts (network, account_id, server, name, photo_url, username, checked_at, created_at)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ${core.NOW}, ${core.NOW} WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE network = ?1 AND account_id = ?2)
+            """
+            params: its
+        },
+        cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) SELECT 'social', network || ':' || id, '{}', ${core.NOW} FROM accounts WHERE network = ? AND account_id = ?", params: [core.text(c.name), core.text(found.home)] },
+    ]
+}

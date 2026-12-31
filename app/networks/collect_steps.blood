@@ -1,0 +1,90 @@
+/// Has posts follow what was found at their sources, and takes off those of what is gone there.
+namespace networks
+
+priv enum CollectAt {
+    Kept
+    Slugs
+    Written
+}
+
+pub struct CollectSteps {
+    found: Vec<Found>
+    gone: Vec<(str, str)>
+    /// What else is written with it, all or nothing.
+    also: Vec<cf.Statement>
+    /// For each of `found`.
+    all: Vec<Collected> = []
+    writes: Vec<cf.Statement> = []
+    at: CollectAt = .Kept
+}
+
+/// Ends with the id of the post of each of `found`, or 0 for one that was deleted here.
+pub fn CollectSteps.start(move found: Vec<Found>, gone: Vec<(str, str)>, move also: Vec<cf.Statement>) -> (CollectSteps, core.Part<Vec<i64>>) {
+    let which: Vec<(str, str)> = gone.clone()
+    for f in found { which.push((f.source.clone(), f.source_id.clone())) }
+    (CollectSteps { found, gone: gone.clone(), also }, .Ask { what: core.ask_all([ask_kept(which), posts.ask_new()]) })
+}
+
+pub fn CollectSteps.hear(mut s: CollectSteps, mut a: core.Answers) -> core.Part<Vec<i64>> {
+    match s.at {
+        .Kept => {
+            let (rows, new) = (a.next(), a.next())
+            for x in s.gone { if row_of(rows, x.0, x.1) is .Some(row) { if withdrawn(row) is .Some(all) { for y in all { s.writes.push(y.clone()) } } } }
+            let asks: Vec<cf.Statement> = []
+            for f in s.found {
+                let one = collected(f, row_of(rows, f.source, f.source_id), new)
+                if one is .Writes { draft: made, action, summary } {
+                    let draft = made.clone()
+                    for x in draft.asks() { asks.push(x.clone()) }
+                    s.all.push(.Writes { draft, action: action.clone(), summary: summary.clone() })
+                } else { s.all.push(one) }
+            }
+            if asks.len() == 0 { return s.write() }
+            s.at = .Slugs
+            .Ask { what: core.ask_all(asks) }
+        }
+        .Slugs => {
+            let taken: Vec<str> = []
+            for i in 0..s.all.len() {
+                if s.all[i] is .Writes { draft: old, action, summary } {
+                    let draft = old.clone()
+                    // Two in one go can't have the same address either.
+                    draft.also_taken = taken.clone()
+                    draft.takes(mut a)
+                    taken.push(draft.text("slug"))
+                    let (doing, saying) = (action.clone(), summary.clone())
+                    s.all[i] = .Writes { draft, action: doing, summary: saying }
+                }
+            }
+            s.write()
+        }
+        .Written => s.ends(mut a),
+    }
+}
+
+priv fn row_of(rows: Vec<cf.Row>, source: str, id: str) -> Option<cf.Row> {
+    for row in rows { if row.text("source") == source && row.text("source_id") == id { return .Some(row.clone()) } }
+    .None
+}
+
+priv fn CollectSteps.write(mut s: CollectSteps) -> core.Part<Vec<i64>> {
+    s.at = .Written
+    let all = s.writes.clone()
+    for one in s.all { if one is .Writes { draft, action, summary } { for x in draft.writes(COLLECTOR, action, summary) { all.push(x.clone()) } } }
+    for x in s.also { all.push(x.clone()) }
+    if all.len() == 0 {
+        let none = core.Answers.none()
+        return s.ends(mut none)
+    }
+    let which: Vec<str> = []
+    for f in s.found { which.push(core.text_array([f.source.clone(), f.source_id.clone()])) }
+    all.push(cf.Statement { sql: "SELECT j.key, c.post_id FROM json_each(?) j JOIN collected_posts c ON c.source = j.value ->> 0 AND c.source_id = j.value ->> 1", params: [core.text(core.array(which))] })
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn CollectSteps.ends(s: CollectSteps, mut a: core.Answers) -> core.Part<Vec<i64>> {
+    let ids: Vec<i64> = []
+    for one in s.all { ids.push(if one is .Stays { id, .. } { id } else { 0 }) }
+    for row in a.last() { if s.all[row.int("key").to_u64()] is .Writes { .. } { ids[row.int("key").to_u64()] = row.int("post_id") } }
+    .Done { value: ids }
+}

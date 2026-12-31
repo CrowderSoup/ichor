@@ -17,7 +17,7 @@ pub struct Outcome {
 
 pub const ADMIN: posts.Actor = posts.Actor { source: "admin" }
 
-pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
+pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let path = dtl.sub(req.path(), 7, req.path().len())
     if !apps.is_owner(req)? {
@@ -40,13 +40,13 @@ pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fet
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "reader" => reader.reader_section(req, at)?,
-        "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
+        "write" => if posted { .None } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
         "files" => content_files(req, one, two, n)?,
         "site" => site_section(req, at)?,
         "connections" => connections_section(req, at)?,
-        _ => if ichor.builtin.plugins().contains(at[0]) { plugins.plugin_section(req, at[0], at[1..n].to_vec())? } else { .None },
+        _ => .None,
     }
     if found is .Some(res) { return res }
     let c = open_admin(req)?
@@ -191,24 +191,6 @@ priv fn find_anything(req: cf.Request) -> cf.Response needs { core.Db } fails { 
     private_json(200, "{\"results\": ${core.array(out)}}")
 }
 
-/// Turns optional parts of the admin on or off.
-priv fn section_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    if req.method == "POST" {
-        let form = core.form_of(req)
-        for s in sections(plugins.plugins_on()?) {
-            if s.key != core.field(form, "section") { continue }
-            let on = core.field(form, "on") == "1"
-            plugins.turn_plugin(s.key, on)?
-            if on { return done(req, form, first_tab(s.key), Outcome { text: "${s.label} is on. You'll find it in the menu from now on." }) }
-            return done(req, form, "/admin/site/sections/", Outcome { text: "${s.label} is off. Nothing was deleted, and it's all there when you turn it on again." })
-        }
-        return site.not_found(mut c)?
-    }
-    let all: Vec<desk.Extra> = []
-    for x in sections(plugins.plugins_on()?) { all.push(desk.Extra { key: x.key.clone(), label: x.label.clone(), pitch: x.pitch.clone(), icon: admin_icon(x.key), url: first_tab(x.key), is_on: x.is_on }) }
-    admin_page(req, desk.sections_page(frame(req, c, "Sections", "/admin/site/sections/")?, all))
-}
 
 // --- What screens share ---------------------------------------------------------------------
 

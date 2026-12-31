@@ -24,6 +24,8 @@ pub struct Draft {
     site_url: str
     /// The slug that was asked for, until it is known whether another post has it.
     wanted: str = ""
+    /// Slugs that others get at the same time.
+    also_taken: Vec<str> = []
     /// What happens to its photos, in order, once it is known which of them are here.
     photos: Vec<PhotoChange> = []
     /// Photos to copy from elsewhere: (address, description).
@@ -49,7 +51,8 @@ pub fn Draft.status(d: Draft) -> str {
     if at.len() == 0 { "draft" } else if at > d.now { "scheduled" } else { "published" }
 }
 
-const ABOUT_NOW: str = "s.clock_changes, s.site_url, ${core.NOW} AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at"
+/// The site's clock and address, and this moment, next to a post that will be changed.
+pub const ABOUT_NOW: str = "s.clock_changes, s.site_url, ${core.NOW} AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at"
 
 /// Asks what a new post has to know.
 pub fn ask_new() -> cf.Statement { cf.Statement { sql: "SELECT 0 AS id, '' AS state, $ABOUT_NOW FROM site s" } }
@@ -255,6 +258,7 @@ pub fn Draft.asks(mut d: Draft) -> Vec<cf.Statement> {
 pub fn Draft.takes(mut d: Draft, mut a: core.Answers) {
     if d.wanted.len() > 0 {
         let taken: Vec<str> = POST_SCREENS.to_vec()
+        for x in d.also_taken { taken.push(x.clone()) }
         for row in a.next() { taken.push(row.text("slug")) }
         d.put("slug", untaken(d.wanted, taken))
         d.wanted = ""

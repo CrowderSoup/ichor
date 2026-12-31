@@ -1,0 +1,181 @@
+/// Does what a plugin said to someone's action or an agent's call: keeps files, changes rows, and puts work in line. Or puts back what was
+/// there before that. Then it is asked what the site shows now.
+namespace plugins
+
+const MAX_LOGO: u64 = 1048576
+
+priv enum WriteAt {
+    Files { steps: posts.KeepSteps, names: Vec<str> }
+    /// Looks up what an undo puts back.
+    Before { id: str }
+    Looking
+    Writing
+    Showing { steps: ShowSteps }
+}
+
+pub struct WriteSteps {
+    r: Ready
+    /// What it said, and of that what changes.
+    said: std.json.Value
+    what: std.json.Value
+    at: WriteAt
+    /// What it comes to when all went well.
+    done: Wrote = .Done { undo: "", added: "{}" }
+    /// For an undo: what is written once the posts were found that have to go.
+    back: Vec<cf.Statement> = []
+    /// Rows that turn private.
+    hides: Vec<i64> = []
+}
+
+/// `files` are those that came with it, by the name they have in what it said. What it names in `undone` is work for when this is taken
+/// back.
+pub fn WriteSteps.start(r: Ready, said: std.json.Value, files: Vec<(str, i64)>) -> (WriteSteps, core.Part<Wrote>) {
+    let changes = core.Obj.new()
+    for x in ["add", "change", "remove"] { if member(said, x) is .Some(some) { changes.raw(x, "$some") } }
+    let what = std.json.Value.parse(changes.done()) catch { _ => std.json.Value.Null }
+    let s = WriteSteps { r: r.clone(), said: said.clone(), what, at: .Looking }
+    s.r.p.files = files.clone()
+    if member(said, "undone") is .Some(jobs) { s.r.p.if_undone = "$jobs" }
+    s.hides = r.p.turns_private(s.what)
+    // A file that the plugin found somewhere, such as a logo in a repo.
+    let uploads: Vec<posts.Upload> = []
+    let names: Vec<str> = []
+    for x in list_in(said, "files") {
+        let bytes = (try std.enc.base64_decode_vec(text_in(x, "base64").replace("\n", "").replace("\r", ""), .Standard)).ok() ?? []
+        let kind = logo_extension(bytes)
+        if bytes.len() > MAX_LOGO || kind.len() == 0 { return (s, .Done { value: .Refused { why: "That file isn't a picture that this site can keep." } }) }
+        uploads.push(posts.Upload { bytes, kind: "image", extension: kind, alt: text_in(x, "alt") })
+        names.push(text_in(x, "as"))
+    }
+    let (steps, part) = posts.KeepSteps.start(uploads)
+    if part is .Ask { what: ask } {
+        s.at = .Files { steps, names }
+        return (s, .Ask { what: ask.clone() })
+    }
+    let part = s.looks()
+    (s, part)
+}
+
+/// Puts everything back as it was before a write. Not if any of it was changed again since.
+pub fn WriteSteps.undo(r: Ready, id: str) -> (WriteSteps, core.Part<Wrote>) {
+    (WriteSteps { r: r.clone(), said: std.json.Value.Null, what: std.json.Value.Null, at: .Before { id: id.clone() } }, .Ask { what: core.ask_all([ask_before_write(r.p.name, id)]) })
+}
+
+pub fn WriteSteps.hear(mut s: WriteSteps, mut a: core.Answers) -> core.Part<Wrote> needs { cf.Vars } fails { cf.BindingError } {
+    match std.mem.replace(mut s.at, .Looking) {
+        .Files { steps, names } => {
+            match steps.hear(mut a)? {
+                .Ask { what } => {
+                    s.at = .Files { steps, names }
+                    .Ask { what }
+                }
+                .Done { value: ids } => {
+                    for i in 0..ids.len() { s.r.p.files.push((names[i].clone(), ids[i])) }
+                    s.looks()
+                }
+            }
+        }
+        .Before { id } => {
+            let found = a.next()
+            let v = if found.len() > 0 { std.json.Value.parse(found[0].text("data")) catch { _ => std.json.Value.Null } } else { std.json.Value.Null }
+            if v is .Null { return .Done { value: .Refused { why: "That can't be undone anymore." } } }
+            s.back = s.r.p.puts_back(id, v)
+            if s.r.p.subjects is .Some(about) { s.hides = private_in(member(member(v, "was") ?? std.json.Value.Null, about.table) ?? std.json.Value.Null, about.public) }
+            s.looks()
+        }
+        .Looking => s.writes(mut a),
+        .Writing => {
+            if a.refusal().len() > 0 {
+                let why = s.r.p.refusal(a.refusal())?
+                return .Done { value: if s.back.len() > 0 { .Refused { why: "It was changed since, so that can't be undone anymore." } } else { why } }
+            }
+            let (steps, part) = ShowSteps.start(s.r.p.name)
+            s.at = .Showing { steps }
+            if part is .Ask { what } { .Ask { what: what.clone() } } else { .Done { value: s.done.clone() } }
+        }
+        .Showing { steps } => {
+            let part = steps.hear(mut a)?
+            s.at = .Showing { steps }
+            if part is .Ask { what } { .Ask { what: what.clone() } } else { .Done { value: s.done.clone() } }
+        }
+    }
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn WriteSteps.can_be_refused(s: WriteSteps) -> bool { s.at is .Writing }
+
+/// Asks for what has to be known first. Mostly nothing.
+priv fn WriteSteps.looks(mut s: WriteSteps) -> core.Part<Wrote> {
+    s.at = .Looking
+    let asks: Vec<cf.Statement> = []
+    if member(s.what, "add").is_some() { asks.push(ask_last_ids()) }
+    if s.hides.len() > 0 { asks.push(networks.ask_naming(s.r.p.name, s.hides)) }
+    if asks.len() > 0 { return .Ask { what: core.ask_all(asks) } }
+    let none = core.Answers.none()
+    s.writes(mut none)
+}
+
+priv fn WriteSteps.writes(mut s: WriteSteps, mut a: core.Answers) -> core.Part<Wrote> {
+    let p = s.r.p.clone()
+    let last = if member(s.what, "add").is_some() { a.next() } else { [] }
+    // What names something private is gone from the site first.
+    let all = networks.take_off(p.name, s.hides, a.next())
+    let added = p.added(s.what, last)
+    let writes = if s.back.len() > 0 { s.back.clone() } else { p.writes(s.what, last, s.r.random) catch { BadAsk { why } => return .Done { value: .Refused { why } } } }
+    for x in writes { all.push(x.clone()) }
+    if s.back.len() == 0 {
+        if writes.len() > 0 {
+            all.push(forget_undos())
+            s.done = .Done { undo: s.r.random.clone(), added: added.clone() }
+        }
+        if member(s.said, "later") is .Some(jobs) { for x in jobs_of(p.name, with_added(jobs, std.json.Value.parse(added) catch { _ => std.json.Value.Null })) { all.push(x.clone()) } }
+    }
+    if all.len() == 0 { return .Done { value: s.done.clone() } }
+    s.at = .Writing
+    .Ask { what: core.ask_all(all) }
+}
+
+/// The rows of subjects that a write turns private.
+priv fn Plugin.turns_private(p: Plugin, given: std.json.Value) -> Vec<i64> {
+    let .Some(s) = p.subjects else { return [] }
+    private_in(member(member(given, "change") ?? std.json.Value.Null, s.table) ?? std.json.Value.Null, s.public)
+}
+
+/// The ids of rows whose column `public` says no, as a plugin writes it or as the database keeps it.
+priv fn private_in(rows: std.json.Value, public: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let std.json.Value.List { items } = rows else { return out }
+    for i in 0..items.len() {
+        let says = member(items.get(i), public) ?? std.json.Value.Null
+        if !(says is .Bool { value: false } || says.as_i64() == .Some(0)) { continue }
+        if (member(items.get(i), "id") ?? std.json.Value.Null).as_i64() is .Some(n) { out.push(n) }
+    }
+    out
+}
+
+/// `{ $added: "projects" }` as the id of the first row that was added there.
+priv fn with_added(jobs: std.json.Value, added: std.json.Value) -> std.json.Value {
+    let std.json.Value.List { items } = jobs else { return jobs.clone() }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let o = core.Obj.new()
+        if items.get(i) is .Object { keys, values } {
+            for j in 0..keys.len() {
+                let v = values.get(j)
+                let ids = list_in(added, text_in(v, "$$added"))
+                o.raw(keys.get(j), if ids.len() > 0 { "${ids[0]}" } else { "$v" })
+            }
+        }
+        out.push(o.done())
+    }
+    std.json.Value.parse(core.array(out)) catch { _ => std.json.Value.Null }
+}
+
+/// The kind of logo some bytes are, by what is in them, or "". An SVG is text with its element near the start.
+pub fn logo_extension(b: Vec<u8>) -> str {
+    let kind = jobs.image_extension(b)
+    if kind == "png" || kind == "webp" || kind == "jpg" { return kind }
+    if b.len() == 0 || kind.len() > 0 || core.find_bytes(b, "\0", 0).is_some() { return "" }
+    let start: str = core.lossy_text(b[0..std.num.min(b.len(), 4096)].to_vec()).trim()
+    if start.starts_with("<") && start.contains("<svg") && !start.lower().contains("<html") { "svg" } else { "" }
+}

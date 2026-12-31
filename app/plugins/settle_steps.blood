@@ -1,0 +1,143 @@
+/// Has every plugin be as it should: its tables made, its settings where it gets them, what it does every day in line, and the site showing
+/// what it says now. Every minute, and when one is turned on or set.
+///
+/// Off is off: such a plugin isn't in the menu, shows nothing, has no tools and never runs. What it kept stays.
+namespace plugins
+
+priv enum SettleAt {
+    First
+    /// It is known what plugins have in the database.
+    Tables { needed: Vec<Plugin> }
+    /// The tables of the first of these are being made.
+    Making { left: Vec<(str, Vec<cf.Statement>)> }
+    Noting
+    Showing { steps: ShowSteps, left: Vec<Ready> }
+}
+
+pub struct SettleSteps {
+    /// The one that has to say what it shows in any case, or "".
+    now: str
+    /// What went wrong while tables were made, to be noted.
+    wrong: Vec<cf.Statement> = []
+    /// Whether tables were made, so that all of them were asked for again.
+    again: bool = false
+    at: SettleAt = .First
+}
+
+pub fn SettleSteps.start(now: str) -> (SettleSteps, core.Part<()>) { (SettleSteps { now: now.clone() }, .Ask { what: core.ask_all([ask_all_ready()]) }) }
+
+/// Turns a plugin on or off, and then has all be as they should.
+pub fn SettleSteps.turn(name: str, on: bool) -> (SettleSteps, core.Part<()>) {
+    let turns = cf.Statement { sql: "INSERT INTO plugins (name, version, is_on) VALUES (?1, '', ?2) ON CONFLICT DO UPDATE SET is_on = excluded.is_on", params: [core.text(name), core.int(if on { 1 } else { 0 })] }
+    (SettleSteps { now: if on { name.clone() } else { "" } }, .Ask { what: core.ask_all([turns, ask_all_ready()]) })
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn SettleSteps.can_be_refused(s: SettleSteps) -> bool { s.at is .Making { .. } }
+
+pub fn SettleSteps.hear(mut s: SettleSteps, mut a: core.Answers) -> core.Part<()> needs { cf.Vars } fails { cf.BindingError } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => {
+            let rows = a.last()
+            let needed: Vec<Plugin> = []
+            if !s.again { for name in ichor.builtin.plugins() {
+                let known = false
+                let version: Option<str> = .None
+                for row in rows { if row.text("name") == name {
+                    known = true
+                    if row.int("is_on") == 1 { version = .Some(row.text("version")) }
+                } }
+                let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch {
+                    BadAsk { why } => {
+                        s.wrong.push(jobs.went_wrong("plugin-$name", why))
+                        continue
+                    }
+                }
+                if version is .Some(v) { if v != p.version { needed.push(p) } }
+            } }
+            if needed.len() == 0 { return s.notes(rows) }
+            s.at = .Tables { needed }
+            .Ask { what: core.ask_all([ask_made()]) }
+        }
+        .Tables { needed } => {
+            let made = a.last()
+            let left: Vec<(str, Vec<cf.Statement>)> = []
+            for p in needed {
+                match try p.to_make(made) {
+                    .Err(BadAsk { why }) => s.wrong.push(jobs.went_wrong("plugin-${p.name}", why)),
+                    .Ok(some) => {
+                        let all = some.clone()
+                        all.push(cf.Statement { sql: "UPDATE plugins SET version = ?, seen = -1 WHERE name = ?", params: [core.text(p.version), core.text(p.name)] })
+                        all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [core.text("plugin-${p.name}")] })
+                        left.push((p.name.clone(), all))
+                    }
+                }
+            }
+            s.makes(left)
+        }
+        .Making { left } => {
+            let name = left[0].0.clone()
+            left = left[1..left.len()].to_vec()
+            if a.refusal().len() > 0 { s.wrong.push(jobs.went_wrong("plugin-$name", "Its tables couldn't be made. ${a.refusal()}")) }
+            s.makes(left)
+        }
+        .Noting => s.shows(due_in(a.last(), s.now)),
+        .Showing { steps, left } => {
+            let part = steps.hear(mut a)?
+            s.after_show(steps, part, left)
+        }
+    }
+}
+
+/// Each plugin's tables are a batch of their own, so that one that can't be made isn't in the way of others.
+priv fn SettleSteps.makes(mut s: SettleSteps, move left: Vec<(str, Vec<cf.Statement>)>) -> core.Part<()> {
+    if left.len() > 0 {
+        let all = left[0].1.clone()
+        s.at = .Making { left }
+        return .Ask { what: core.ask_all(all) }
+    }
+    s.again = true
+    let all = std.mem.take(mut s.wrong)
+    all.push(ask_all_ready())
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn SettleSteps.notes(mut s: SettleSteps, rows: Vec<cf.Row>) -> core.Part<()> needs { cf.Vars } {
+    let all = std.mem.take(mut s.wrong)
+    for row in rows {
+        if row.int("is_on") != 1 { continue }
+        let .Some(r) = ready_in(row) else { continue }
+        if r.keeps_settings() is .Some(x) { all.push(x) }
+        for x in r.daily() { all.push(x.clone()) }
+    }
+    if all.len() == 0 { return s.shows(due_in(rows, s.now)) }
+    all.push(ask_all_ready())
+    s.at = .Noting
+    .Ask { what: core.ask_all(all) }
+}
+
+/// Those that have something new to show.
+priv fn due_in(rows: Vec<cf.Row>, now: str) -> Vec<Ready> {
+    let out: Vec<Ready> = []
+    for row in rows {
+        if row.int("is_on") != 1 { continue }
+        let .Some(r) = ready_in(row) else { continue }
+        if r.has_tables && (r.p.name == now || r.changes != r.seen || r.shown_day != r.today()) { out.push(r) }
+    }
+    out
+}
+
+priv fn SettleSteps.shows(mut s: SettleSteps, move left: Vec<Ready>) -> core.Part<()> {
+    if left.len() == 0 { return .Done { value: () } }
+    let (steps, part) = ShowSteps.of(left[0])
+    s.after_show(steps, part, left[1..left.len()].to_vec())
+}
+
+priv fn SettleSteps.after_show(mut s: SettleSteps, move steps: ShowSteps, move part: core.Part<()>, move left: Vec<Ready>) -> core.Part<()> {
+    if part is .Ask { what } {
+        let ask = what.clone()
+        s.at = .Showing { steps, left }
+        return .Ask { what: ask }
+    }
+    s.shows(left)
+}

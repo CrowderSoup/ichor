@@ -1,0 +1,325 @@
+/// Likes, reposts and replies on one of the owner's posts elsewhere, as responses here.
+///
+/// Each read of a post gives everything on it, and the rows here are made to match, so an undone like or a deleted reply goes away on the
+/// next read. That is soon after anything changes on a recent post, and within a month on any other. One that a moderator removed keeps its
+/// row, so that reading the post again doesn't bring it back.
+namespace networks
+
+const MOST_READS: i64 = 20
+/// Akismet is asked about at most this many replies in one step. The rest wait for the next.
+const MOST_JUDGED: u64 = 10
+
+/// The post that is read now.
+priv struct Reading {
+    id: i64
+    remote_id: str
+    published_on: str
+    post: i64
+    slug: str
+    /// Whether replies that seem fine show right away.
+    shows: bool
+}
+
+/// A response, with what is known of it.
+priv struct Incoming {
+    r: Reaction
+    status: str = "approved"
+    /// What Akismet said, or "=" for what it said before.
+    class: str = ""
+}
+
+/// All that is on it, while Akismet is asked.
+priv struct Verdicts {
+    of: Reading
+    there: Reactions
+    /// What everything there is kept under.
+    names: Vec<str>
+    all: Vec<Incoming> = []
+    /// Which of `all` Akismet still has to be asked about.
+    ask: Vec<u64> = []
+    /// Whether others have to wait for the next time.
+    more: bool = false
+}
+
+priv enum ReactionsAt {
+    Taking
+    Asking { of: Reading, run: plugins.RunSteps }
+    /// The post isn't there any more.
+    Removing { of: Reading, steps: GoneSteps }
+    Looking { of: Reading, there: Reactions }
+    /// Akismet is asked about the first of `ask`.
+    Judging { v: Verdicts }
+    Written
+}
+
+struct ReactionsSteps { at: ReactionsAt = .Taking }
+
+fn ReactionsSteps.start(mut w: Work) -> (ReactionsSteps, core.Part<bool>) {
+    if w.p.count >= MOST_READS { return (ReactionsSteps { at: .Written }, .Ask { what: w.ends_reading("") }) }
+    (ReactionsSteps {}, .Ask { what: core.ask_all([cf.Statement {
+        sql: """
+        UPDATE social_posts SET next_sync_at = ${jobs.in_minutes(360)} WHERE id = (
+          SELECT s.id FROM social_posts s JOIN posts p ON p.id = s.post_id WHERE s.network = ?1 AND s.gone_at IS NULL AND p.deleted = 0 AND s.next_sync_at <= ${core.NOW} AND s.account = ?2 ORDER BY s.next_sync_at LIMIT 1)
+        RETURNING id, remote_id, published_on, post_id, (SELECT slug FROM posts WHERE id = post_id) AS slug, (SELECT show_social_replies FROM site) AS shows
+        """
+        params: [core.text(w.n.name), core.text(w.n.account)]
+    }]) })
+}
+
+fn ReactionsSteps.hear(mut s: ReactionsSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Taking => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Ask { what: w.ends_reading("") } }
+            w.p.count += 1
+            let of = Reading { id: rows[0].int("id"), remote_id: rows[0].text("remote_id"), published_on: rows[0].text("published_on"), post: rows[0].int("post_id"), slug: rows[0].text("slug"), shows: rows[0].int("shows") == 1 }
+            let (run, part) = w.n.asks_reactions(of.remote_id)
+            s.after_asking(mut w, of, run, part)
+        }
+        .Asking { of, run } => {
+            let part = run.hear(mut a)?
+            s.after_asking(mut w, of, run, part)
+        }
+        .Removing { of, steps } => {
+            let part = steps.hear(w, mut a)
+            s.after_removing(mut w, of, steps, part)
+        }
+        .Looking { of, there } => {
+            let collected: Vec<str> = []
+            for row in a.next() { collected.push(row.text("remote_id")) }
+            s.judges(w, sorted_out(of, there, collected, a.next(), if akismet_key().len() == 0 { 0 } else { MOST_JUDGED }))
+        }
+        .Judging { v } => {
+            let at = v.ask[0]
+            v.ask = v.ask[1..v.ask.len()].to_vec()
+            let said = judged(jobs.reply_of("", a.site_or_not()), v.of.shows)
+            v.all[at].status = said.0
+            v.all[at].class = said.1
+            s.judges(w, v)
+        }
+        .Written => .Done { value: true },
+    }
+}
+
+priv fn ReactionsSteps.after_asking(mut s: ReactionsSteps, mut w: Work, of: Reading, move run: plugins.RunSteps, move part: core.Part<script.Said>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Asking { of: of.clone(), run }
+            .Ask { what }
+        }
+        .Done { value: said } => match w.n.reactions_in(said, w.now) {
+            .Ok(there) => {
+                let what = w.asks_here(of, there)
+                s.at = .Looking { of: of.clone(), there }
+                .Ask { what }
+            }
+            .Err(t) => {
+                if !t.missing { return s.fails(mut w, of, t.why) }
+                let (steps, first) = GoneSteps.start(w, [of.remote_id.clone()])
+                s.after_removing(mut w, of, steps, first)
+            }
+        }
+    }
+}
+
+priv fn ReactionsSteps.after_removing(mut s: ReactionsSteps, mut w: Work, of: Reading, move steps: GoneSteps, move part: core.Part<str>) -> core.Part<bool> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Removing { of: of.clone(), steps }
+            .Ask { what }
+        }
+        .Done { value: problem } => if problem.len() > 0 { s.fails(mut w, of, problem) } else { .Done { value: true } },
+    }
+}
+
+/// It is the first in line again next time.
+priv fn ReactionsSteps.fails(mut s: ReactionsSteps, mut w: Work, of: Reading, why: str) -> core.Part<bool> {
+    s.at = .Written
+    let ends = w.ends(why)
+    ends.push(cf.Statement { sql: "UPDATE social_posts SET next_sync_at = ${core.NOW} WHERE id = ? AND gone_at IS NULL", params: [core.int(of.id)] })
+    .Ask { what: core.ask_all(ends) }
+}
+
+/// Notes how the reading went, and has people looked at next. Those without reactions left and without a picture go right away.
+priv fn Work.ends(mut w: Work, problem: str) -> Vec<cf.Statement> {
+    let state: str = "${w.n.name}-reactions"
+    w.p.stage = "faces"
+    w.p.count = 0
+    [
+        if problem.len() > 0 { jobs.went_wrong(state, problem) } else { jobs.went_well(state) },
+        cf.Statement { sql: "DELETE FROM social_authors WHERE network = ? AND avatar_key = '' AND NOT EXISTS (SELECT 1 FROM social_responses r WHERE r.author_id = social_authors.id)", params: [core.text(w.n.name)] },
+    ]
+}
+
+priv fn Work.ends_reading(mut w: Work, problem: str) -> web.worker.Call { core.ask_all(w.ends(problem)) }
+
+/// Asks which replies are posts that were collected, and which responses are here.
+priv fn Work.asks_here(w: Work, of: Reading, there: Reactions) -> web.worker.Call {
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    for r in there.all { if r.kind == "reply" { ids.push(r.post_id.clone()); names.push(short_id(r.id)) } else { names.push(id_of(of, r)) } }
+    core.ask_all([
+        cf.Statement { sql: "SELECT remote_id FROM social_posts WHERE network = ? AND remote_id IN (SELECT value FROM json_each(?))", params: [core.text(w.n.name), core.text(core.text_array(ids))] },
+        cf.Statement { sql: "SELECT remote_id, status, content FROM social_responses WHERE network = ?1 AND (social_post_id = ?2 OR remote_id IN (SELECT value FROM json_each(?3)))", params: [core.text(w.n.name), core.int(of.id), core.text(core.text_array(names))] },
+    ])
+}
+
+/// What a like or repost is kept under. The network gives those no id.
+priv fn id_of(of: Reading, r: Reaction) -> str { short_id("${r.kind}:${of.id}:${r.who.id}") }
+
+priv fn incoming(of: Reading, there: Reactions, collected: Vec<str>) -> Vec<Reaction> {
+    let out: Vec<Reaction> = []
+    for r in there.all {
+        if r.kind == "reply" { continue }
+        let one = r.clone()
+        one.id = id_of(of, r)
+        out.push(one)
+    }
+    for r in own_replies(there.all, collected) {
+        let one = r.clone()
+        one.id = short_id(r.id)
+        one.parent = short_id(r.parent)
+        out.push(one)
+    }
+    out
+}
+
+/// What each is already, and which of them Akismet has to be asked about, `most` at once. With nobody to ask, new ones wait for the owner.
+priv fn sorted_out(of: Reading, there: Reactions, collected: Vec<str>, here: Vec<cf.Row>, most: u64) -> Verdicts {
+    let before: Map<str, (str, str)> = Map.new()
+    for row in here { let _ = before.insert(row.text("remote_id"), (row.text("status"), row.text("content"))) }
+    let v = Verdicts { of: of.clone(), there: there.clone(), names: [] }
+    for r in incoming(of, there, collected) {
+        v.names.push(r.id.clone())
+        let one = Incoming { r: r.clone() }
+        let is_new = r.kind == "reply"
+        if (try before.get(r.id)).ok() is .Some(b) {
+            if b.0 == "deleted" { continue }
+            one.status = b.0.clone()
+            one.class = "="
+            // One that shows and was changed there is looked at again.
+            is_new = is_new && b.0 == "approved" && b.1 != r.content
+        }
+        if is_new {
+            one.class = ""
+            one.status = if r.mine { "approved" } else { "pending" }
+            if !r.mine && most > 0 {
+                if v.ask.len() >= most {
+                    v.more = true
+                    continue
+                }
+                v.ask.push(v.all.len())
+            }
+        }
+        v.all.push(one)
+    }
+    v
+}
+
+priv fn akismet_key() -> str needs { cf.Vars } { cf.Vars.get("AKISMET_API_KEY") ?? "" }
+
+/// Asks about the next reply that has to be judged. When there is none left, all is written.
+priv fn ReactionsSteps.judges(mut s: ReactionsSteps, w: Work, move v: Verdicts) -> core.Part<bool> needs { cf.Vars } {
+    if v.ask.len() == 0 {
+        s.at = .Written
+        return .Ask { what: core.ask_all(w.writes(v)) }
+    }
+    let r = v.all[v.ask[0]].r.clone()
+    let slug = v.of.slug.clone()
+    s.at = .Judging { v }
+    .Ask { what: jobs.ask_form("https://${akismet_key()}.rest.akismet.com/1.1/comment-check", [
+        ("blog", "${w.site_url}/"), ("user_ip", ""), ("permalink", "${w.site_url}/blog/post/$slug/"), ("comment_type", "reply"), ("comment_author", r.who.name.clone()), ("comment_author_url", r.who.url.clone()), ("comment_content", r.content.clone()), ("comment_date_gmt", r.at.clone()),
+    ]) }
+}
+
+/// Whether a reply may be shown, by what Akismet said: its status, and that. Only a clean bill of health shows one right away, and anything
+/// uncertain waits for the owner.
+priv fn judged(answer: jobs.Reply, shows: bool) -> (str, str) {
+    if answer.status != 200 { return ("pending", "") }
+    let said: str = answer.body.trim().lower()
+    let discard = (answer.headers.get("x-akismet-pro-tip") ?? "").lower() == "discard"
+    if said == "true" { return ("spam", if discard { "discard" } else { "spam" }) }
+    // A wrong key is said with a 200 as well.
+    if said != "false" { return ("pending", "error") }
+    (if shows { "approved" } else { "pending" }, "ham")
+}
+
+priv fn short_id(s: str) -> str { dtl.truncate_with(s, 512, "") }
+
+/// Public replies that belong to a post, each with its nearest public ancestor as its parent. Branches
+/// under the owner's own collected posts belong to those.
+priv fn own_replies(all: Vec<Reaction>, collected: Vec<str>) -> Vec<Reaction> {
+    let dropped: Vec<str> = []
+    // What stands in for each reply as a parent: itself, or for a hidden one what is above it.
+    let stand_in: Map<str, str> = Map.new()
+    let kept: Vec<Reaction> = []
+    for r in all {
+        if r.kind != "reply" { continue }
+        if collected.contains(r.post_id) || r.parent.len() > 0 && dropped.contains(r.parent) {
+            dropped.push(r.id.clone())
+            continue
+        }
+        let above: str = if (try stand_in.get(r.parent)).ok() is .Some(x) { x.clone() } else { "" }
+        if r.hidden {
+            let _ = stand_in.insert(r.id.clone(), above)
+            continue
+        }
+        let _ = stand_in.insert(r.id.clone(), r.id.clone())
+        let one = r.clone()
+        one.parent = above
+        kept.push(one)
+    }
+    kept
+}
+
+/// Makes the responses to the post match those there.
+priv fn Work.writes(w: Work, v: Verdicts) -> Vec<cf.Statement> {
+    let people: Map<str, str> = Map.new()
+    let wanted: Vec<str> = []
+    let parents: Vec<str> = []
+    for x in v.all {
+        let r = x.r.clone()
+        if r.kind == "reply" { parents.push(core.text_array([r.id.clone(), r.parent.clone()])) }
+        let person = short_id(r.who.id)
+        let _ = people.insert(person.clone(), core.text_array([person.clone(), r.who.name.clone(), r.who.handle.clone(), r.who.url.clone(), r.who.photo.clone()]))
+        wanted.push(core.text_array([r.id, r.kind, person, if r.mine { "1" } else { "0" }, r.content, r.url, r.at, x.status.clone(), x.class.clone()]))
+    }
+    let everyone: Vec<str> = []
+    for k in people.keys() { if (try people.get(k)).ok() is .Some(x) { everyone.push(x.clone()) } }
+    // What is gone there goes here. One that was removed leaves an empty row, in case it comes back.
+    let gone: str = "social_post_id = ?1 AND remote_id NOT IN (SELECT value FROM json_each(?2)) AND (kind = 'reply' OR kind = 'like' AND ?3 OR kind = 'repost' AND ?4)"
+    let which: Vec<cf.Value> = [core.int(v.of.id), core.text(core.text_array(v.names)), core.int(if v.there.all_likes { 1 } else { 0 }), core.int(if v.there.all_reposts { 1 } else { 0 })]
+    // New reactions to recent posts are noticed right away by their counts. This is for what doesn't change those.
+    let age = seconds_of(w.now) - seconds_of(v.of.published_on)
+    let wait: i64 = if v.more { 0 } else if age < 172800 { 360 } else if age < 2592000 { 1440 } else { 43200 }
+    [
+        cf.Statement {
+            sql: """
+            INSERT INTO social_authors (network, remote_id, name, handle, url, avatar_url) SELECT ?1, value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 FROM json_each(?2) WHERE 1
+            ON CONFLICT DO UPDATE SET name = excluded.name, handle = excluded.handle, url = excluded.url, avatar_url = excluded.avatar_url
+            """
+            params: [core.text(w.n.name), core.text(core.array(everyone))]
+        },
+        cf.Statement {
+            sql: """
+            INSERT INTO social_responses (post_id, social_post_id, network, remote_id, kind, author_id, is_owner, content, url, published_on, status, akismet_classification, created_at)
+            SELECT ?1, ?2, ?3, j.value ->> 0, j.value ->> 1, a.id, CAST(j.value ->> 3 AS INTEGER), j.value ->> 4, j.value ->> 5, NULLIF(j.value ->> 6, ''), j.value ->> 7, j.value ->> 8, ${core.NOW}
+            FROM json_each(?4) j JOIN social_authors a ON a.network = ?3 AND a.remote_id = j.value ->> 2 WHERE 1 ORDER BY j.key
+            ON CONFLICT (network, remote_id) DO UPDATE SET post_id = excluded.post_id, social_post_id = excluded.social_post_id, author_id = excluded.author_id, is_owner = excluded.is_owner, content = excluded.content, url = excluded.url, published_on = excluded.published_on,
+              status = excluded.status, akismet_classification = CASE excluded.akismet_classification WHEN '=' THEN akismet_classification ELSE excluded.akismet_classification END
+            WHERE status <> 'deleted'
+            """
+            params: [core.int(v.of.post), core.int(v.of.id), core.text(w.n.name), core.text(core.array(wanted))]
+        },
+        cf.Statement {
+            sql: """
+            UPDATE social_responses SET parent_id = (SELECT x.id FROM json_each(?2) j JOIN social_responses x ON x.network = ?1 AND x.remote_id = j.value ->> 1 WHERE j.value ->> 0 = social_responses.remote_id)
+            WHERE network = ?1 AND status <> 'deleted' AND remote_id IN (SELECT value ->> 0 FROM json_each(?2))
+            """
+            params: [core.text(w.n.name), core.text(core.array(parents))]
+        },
+        cf.Statement { sql: "DELETE FROM social_responses WHERE $gone AND status IN ('approved', 'pending')", params: which.clone() },
+        cf.Statement { sql: "UPDATE social_responses SET author_id = NULL, content = '', url = '' WHERE $gone", params: which },
+        cf.Statement { sql: "UPDATE social_posts SET counts = ?, synced_at = ${core.NOW}, next_sync_at = ${jobs.in_minutes(wait)} WHERE id = ?", params: [core.text(v.there.counts), core.int(v.of.id)] },
+    ]
+}

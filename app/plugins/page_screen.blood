@@ -1,0 +1,298 @@
+/// A plugin's pages in the admin: showing one, doing what someone did there, and undoing that.
+namespace plugins
+
+/// How often a plugin is asked again when something was written meanwhile.
+const MOST_AGAIN: i64 = 3
+
+/// What someone did, as a form sent it.
+priv struct Doing {
+    /// The page that it was sent from.
+    page: str
+    act: str
+    sent: Vec<(str, str)>
+    problems: Vec<(str, str)>
+    /// Pictures that came with it and are kept, by the name of their field.
+    files: Vec<(str, i64)> = []
+    /// What the plugin is asked.
+    ask: str = ""
+    said: std.json.Value = .Null
+    tries: i64 = 0
+}
+
+priv enum PageAt {
+    First
+    Pictures { steps: posts.KeepSteps, fields: str, names: Vec<str> }
+    Acting { run: RunSteps }
+    Writing { steps: WriteSteps }
+    Undoing { steps: WriteSteps }
+    Asking { run: RunSteps }
+    Drawing { page: std.json.Value }
+}
+
+pub struct PluginScreen {
+    name: str
+    /// The address after the plugin's own.
+    path: str
+    r: Option<Ready> = .None
+    doing: Option<Doing> = .None
+    at: PageAt = .First
+}
+
+/// None when there is no such plugin.
+pub fn plugin_screen(name: str, rest: Vec<str>, posted: bool) -> Option<PluginScreen> {
+    let path = std.text.join(rest, "/")
+    if ichor.builtin.plugin_file("$name/plugin.js").is_none() || own_plugin(name).is_none() || posted && path != "do" && path != "undo" { return .None }
+    .Some(PluginScreen { name: name.clone(), path })
+}
+
+pub fn PluginScreen.asks(s: PluginScreen, req: cf.Request) -> Vec<cf.Statement> {
+    if req.method == "POST" && s.path == "do" { [ask_ready(s.name), ask_sent_posts(sent_by(core.read_form(req).fields))] } else { [ask_ready(s.name)] }
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn PluginScreen.can_be_refused(s: PluginScreen) -> bool { match s.at { .Writing { steps } | .Undoing { steps } => steps.can_be_refused(), _ => false } }
+
+pub fn PluginScreen.hear(move s: PluginScreen, v: admin.Visit, mut a: core.Answers) -> (PluginScreen, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let part = s.goes(v, mut a)?
+    (s, part)
+}
+
+priv fn PluginScreen.goes(mut s: PluginScreen, v: admin.Visit, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => {
+            let .Some(r) = ready_in(a.next()[0]) else { return admin.NOT_THERE }
+            if !r.is_on { return admin.NOT_THERE }
+            s.r = .Some(r.clone())
+            if !v.is_post() { return s.page(v, r)? }
+            if !r.has_tables { return v.cant([], plugin_home(s.name), NOT_READY) }
+            if s.path == "undo" {
+                let (steps, part) = WriteSteps.undo(r, core.field(v.form(), "undo"))
+                return s.after_undo(v, steps, part)
+            }
+            s.begins(v, r, a.next())?
+        }
+        .Pictures { steps, fields, names } => {
+            match steps.hear(mut a)? {
+                .Ask { what } => {
+                    s.at = .Pictures { steps, fields, names }
+                    .Ask { what }
+                }
+                .Done { value: ids } => s.asks_act(v, fields, names, ids)?,
+            }
+        }
+        .Acting { run } => {
+            let part = run.hear(mut a)?
+            s.after_act(v, run, part)?
+        }
+        .Writing { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_write(v, steps, part)?
+        }
+        .Undoing { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_undo(v, steps, part)
+        }
+        .Asking { run } => {
+            let part = run.hear(mut a)?
+            s.after_page(v, run, part)?
+        }
+        .Drawing { page } => s.draws(v, page, PagePosts { slugs: slugs_in(a.next()), about: a.next() })?,
+    }
+}
+
+priv fn PluginScreen.after_undo(mut s: PluginScreen, v: admin.Visit, move steps: WriteSteps, move part: core.Part<Wrote>) -> core.Part<cf.Response> {
+    let home = plugin_home(s.name)
+    match move part {
+        .Ask { what } => {
+            s.at = .Undoing { steps }
+            .Ask { what }
+        }
+        .Done { value: .Done { .. } } => v.says([], home, admin.Outcome { text: "Put back." }),
+        .Done { value: .Refused { why } } => v.cant([], home, why),
+        .Done { value: .Stale } => v.cant([], home, "It was changed since."),
+    }
+}
+
+// --- What someone did ------------------------------------------------------------------------------
+
+priv fn PluginScreen.begins(mut s: PluginScreen, v: admin.Visit, r: Ready, there: Vec<cf.Row>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let got = core.read_form(v.req)
+    let d = Doing { page: core.field(got.fields, "_page"), act: core.field(got.fields, "_act"), sent: sent_by(got.fields), problems: [] }
+    let fields = fields_json(d.sent, there, mut d.problems)
+    let uploads: Vec<posts.Upload> = []
+    let names: Vec<str> = []
+    for u in got.files {
+        if u.bytes.len() == 0 { continue }
+        let kind = logo_extension(u.bytes)
+        if u.bytes.len() > MAX_LOGO { d.problems.push((u.field.clone(), "This file is larger than 1 MB.")) } else if kind.len() == 0 { d.problems.push((u.field.clone(), "Use an SVG, PNG, WebP or JPEG.")) }
+        else {
+            uploads.push(posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind })
+            names.push(u.field.clone())
+        }
+    }
+    s.doing = .Some(d)
+    let (steps, part) = posts.KeepSteps.start(uploads)
+    match move part {
+        .Ask { what } => {
+            s.at = .Pictures { steps, fields, names }
+            .Ask { what }
+        }
+        .Done { value: ids } => s.asks_act(v, fields, names, ids)?,
+    }
+}
+
+/// Asks the plugin what the action does. Of pictures it only knows that there is one, by a name for it.
+priv fn PluginScreen.asks_act(mut s: PluginScreen, v: admin.Visit, fields: str, names: Vec<str>, ids: Vec<i64>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let (.Some(r), .Some(d)) = (s.r.clone(), s.doing.clone()) else { return admin.NOT_THERE }
+    let all = core.Obj.new()
+    for i in 0..ids.len() {
+        d.files.push((names[i].clone(), ids[i]))
+        all.text(names[i], names[i])
+    }
+    let typed = std.json.Value.parse(fields) catch { _ => NOTHING }
+    if typed is .Object { keys, values } { for i in 0..keys.len() { if !names.contains(keys.get(i)) { all.raw(keys.get(i), "${values.get(i)}") } } }
+    let given = core.Obj.new()
+    given.raw("site", r.site(v.c.origin))
+    given.text("name", d.act)
+    given.raw("id", if (try std.num.parse_i64(core.field(core.read_form(v.req).fields, "_id"))).ok() is .Some(n) { "$n" } else { "null" })
+    given.raw("fields", all.done())
+    d.ask = given.done()
+    s.doing = .Some(d)
+    s.acts(v)?
+}
+
+priv fn PluginScreen.acts(mut s: PluginScreen, v: admin.Visit) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let (.Some(r), .Some(d)) = (s.r.clone(), s.doing.clone()) else { return admin.NOT_THERE }
+    if d.tries == MOST_AGAIN { return v.cant([], s.back(), "Something else changed this at the same time. Try again.") }
+    d.tries += 1
+    let act = d.act.clone()
+    let ask = d.ask.clone()
+    s.doing = .Some(d)
+    // Only what it says in plugin.json may ask its hosts while someone waits.
+    let (run, part) = if names_in(r.p.about(), "asks").contains(act) { r.asks_out("act", ask) } else { r.asks("act", ask) }
+    s.after_act(v, run, part)?
+}
+
+/// Where the page is that the form was sent from.
+priv fn PluginScreen.back(s: PluginScreen) -> str { if s.doing is .Some(d) { address_in(plugin_home(s.name), d.page) } else { plugin_home(s.name) } }
+
+priv fn PluginScreen.after_act(mut s: PluginScreen, v: admin.Visit, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    if part is .Ask { what } {
+        let ask = what.clone()
+        s.at = .Acting { run }
+        return .Ask { what: ask }
+    }
+    let (.Done { value: answer }, .Some(r), .Some(d)) = (part, s.r.clone(), s.doing.clone()) else { return admin.NOT_THERE }
+    let asks_hosts = names_in(r.p.about(), "asks").contains(d.act)
+    match returned("act", answer) {
+        .Err(t) => {
+            if !asks_hosts || admin.wants_json(v.req) || d.sent.len() == 0 { return v.cant([], s.back(), t.why) }
+            d.problems.push(("", t.why))
+        }
+        .Ok(x) => { d.said = x }
+    }
+    if d.said is .Null && d.problems.len() == 0 { return admin.NOT_THERE }
+    for x in pairs_in(d.said, "problems") { d.problems.push((x.0.clone(), x.1.clone())) }
+    s.doing = .Some(d.clone())
+    if d.problems.len() > 0 { return s.shows_problems(v)? }
+    let (steps, first) = WriteSteps.start(r, d.said, d.files)
+    s.after_write(v, steps, first)?
+}
+
+priv fn PluginScreen.shows_problems(mut s: PluginScreen, v: admin.Visit) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let (.Some(r), .Some(d)) = (s.r.clone(), s.doing.clone()) else { return admin.NOT_THERE }
+    if admin.wants_json(v.req) { return v.cant([], s.back(), d.problems[0].1) }
+    s.page(v, r)?
+}
+
+priv fn PluginScreen.after_write(mut s: PluginScreen, v: admin.Visit, move steps: WriteSteps, move part: core.Part<Wrote>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Writing { steps }
+            .Ask { what }
+        }
+        .Done { value: .Stale } => s.acts(v)?,
+        .Done { value: .Refused { why } } => {
+            if s.doing.clone() is .Some(d) {
+                d.problems.push(("", why))
+                s.doing = .Some(d)
+            }
+            s.shows_problems(v)?
+        }
+        .Done { value: .Done { undo, .. } } => {
+            let said = if s.doing is .Some(d) { d.said.clone() } else { NOTHING }
+            let to = if member(said, "to") is .Some(.Str { value }) { address_in(plugin_home(s.name), value) } else { s.back() }
+            let fields: Vec<(str, str)> = if undo.len() > 0 { [("undo", undo.clone())] } else { [] }
+            v.says([], to, admin.Outcome { text: text_in(said, "say"), level: if yes_in(said, "warn") { "warning" } else { "success" }, undo: if undo.len() > 0 { "${plugin_home(s.name)}undo/" } else { "" }, undo_fields: fields })
+        }
+    }
+}
+
+// --- A page ------------------------------------------------------------------------------------------
+
+/// Where on the plugin's pages this is, with its query.
+priv fn PluginScreen.address(s: PluginScreen, v: admin.Visit) -> str {
+    if s.doing is .Some(d) { return d.page.clone() }
+    let query = v.req.query_string()
+    "${s.path}${if query.len() > 0 { "?$query" } else { "" }}"
+}
+
+/// Asks for one of its pages. After something that couldn't be saved, it also shows what the form had, and what is wrong with it.
+priv fn PluginScreen.page(mut s: PluginScreen, v: admin.Visit, r: Ready) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    if !r.has_tables { return s.broken(v, r.p.label, NOT_READY) }
+    let at = s.address(v)
+    let mark = (try at.find("?")).ok() ?? at.len()
+    let path = dtl.sub(at, 0, mark)
+    while path.ends_with("/") { path = dtl.sub(path, 0, path.len() - 1) }
+    let query = core.Obj.new()
+    for x in site.parse_query(if mark < at.len() { dtl.sub(at, mark + 1, at.len()) } else { "" }) { query.text(x.0, x.1) }
+    let given = core.Obj.new()
+    given.raw("site", r.site(v.c.origin))
+    given.text("path", path)
+    given.raw("query", query.done())
+    let (run, part) = r.asks("page", given.done())
+    s.after_page(v, run, part)?
+}
+
+priv fn PluginScreen.after_page(mut s: PluginScreen, v: admin.Visit, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    if part is .Ask { what } {
+        let ask = what.clone()
+        s.at = .Asking { run }
+        return .Ask { what: ask }
+    }
+    let (.Done { value: answer }, .Some(r)) = (part, s.r.clone()) else { return admin.NOT_THERE }
+    match returned("page", answer) {
+        .Err(t) => s.broken(v, WRONG, t.why),
+        .Ok(page) => {
+            // Only a page with a form has a place for problems.
+            if s.doing is .Some(d) { if part_in(page, "form").is_none() { return v.cant([], s.back(), d.problems[0].1) } }
+            if page is .Null { return admin.NOT_THERE }
+            if !(page is .Object { .. }) { return s.broken(v, WRONG, "`page` has to return an object.") }
+            if unsafe_part(page) is .Some(why) { return s.broken(v, WRONG, why) }
+            let asks = r.p.ask_page_posts(page)
+            if asks.len() == 0 { return s.draws(v, page, PagePosts {})? }
+            s.at = .Drawing { page }
+            .Ask { what: core.ask_all(asks) }
+        }
+    }
+}
+
+const WRONG: str = "Something is wrong with this plugin"
+
+priv fn PluginScreen.broken(s: PluginScreen, v: admin.Visit, title: str, why: str) -> core.Part<cf.Response> { s.shown(v, desk.Page { title: title.clone() }, why) }
+
+priv fn PluginScreen.draws(s: PluginScreen, v: admin.Visit, page: std.json.Value, found: PagePosts) -> core.Part<cf.Response> fails { dtl.Error } {
+    let .Some(r) = s.r.clone() else { return admin.NOT_THERE }
+    let sent = if s.doing is .Some(d) { Sent { all: d.sent.clone(), any: d.sent.len() > 0, problems: d.problems.clone() } } else { Sent { all: [], any: false, problems: [] } }
+    s.shown(v, Place { p: r.p, base: plugin_home(s.name), clock: r.clock, found: found.clone() }.page_of(page, sent)?, "")
+}
+
+priv fn PluginScreen.shown(s: PluginScreen, v: admin.Visit, page: desk.Page, broken: str) -> core.Part<cf.Response> {
+    let home = plugin_home(s.name)
+    let where = desk.Here { base: home.clone(), at: s.address(v), has_problems: false, broken: broken.clone() }
+    if s.doing is .Some(d) {
+        where.has_problems = d.problems.len() > 0
+        for x in d.problems { if x.0.len() == 0 { where.general = x.1.clone() } }
+    }
+    v.shows(desk.plugin_page(v.frame(page.title, home), where, page))
+}

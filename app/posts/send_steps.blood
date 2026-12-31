@@ -1,0 +1,204 @@
+/// Telling other sites that a post links to them.
+namespace posts
+
+/// Whether a post has become public that nobody was told of, in SQL.
+pub const IS_LIVE_NOW: str = "EXISTS (SELECT 1 FROM $POSTS WHERE p.went_live_at IS NULL AND $LIVE)"
+
+/// Marks a post that has become public, and puts its mentions in line. That is once ever: a post that goes back to being a draft and out
+/// again was already announced.
+pub struct LiveSteps { is_marked: bool = false }
+
+pub fn LiveSteps.start() -> (LiveSteps, core.Part<()>) {
+    (LiveSteps {}, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE posts SET went_live_at = ${core.NOW} WHERE id = (SELECT p.id FROM $POSTS WHERE p.went_live_at IS NULL AND $LIVE LIMIT 1) RETURNING slug, content, like_of, repost_of, in_reply_to, bookmark_of, (SELECT site_url FROM site) AS site_url" }]) })
+}
+
+pub fn LiveSteps.hear(mut s: LiveSteps, mut a: core.Answers) -> core.Part<()> {
+    let rows = a.next()
+    if s.is_marked || rows.len() == 0 { return .Done { value: () } }
+    s.is_marked = true
+    let p = rows[0]
+    let .Some(told) = tell_others(p.text("slug"), p.text("content"), about_of(p), p.text("site_url").trim_bytes({ b => b == '/' || b == ' ' })) else { return .Done { value: () } }
+    .Ask { what: core.ask_all([told]) }
+}
+
+/// Queues mentions of everything a public post links to and hasn't told yet, if this site does that. None when it links to nothing.
+pub fn tell_others(slug: str, content: str, about: Vec<(str, str)>, site: str) -> Option<cf.Statement> {
+    if !site_html.is_web(site) { return .None }
+    let out: Vec<str> = []
+    for x in told(content, about, site) {
+        let o = core.Obj.new()
+        o.text("kind", x.0)
+        o.text("target", x.1)
+        out.push(o.done())
+    }
+    if out.len() == 0 { return .None }
+    // What a collector brought here was announced where it comes from.
+    .Some(cf.Statement {
+        sql: """
+        INSERT INTO webmentions (source, target, kind, status, incoming, post_id, created_at, updated_at, next_try_at)
+        SELECT ?, j.value ->> 'target', j.value ->> 'kind', 'queued', 0, p.id, ${core.NOW}, ${core.NOW}, ${core.NOW} FROM json_each(?) j, $POSTS
+        WHERE p.slug = ? AND p.source = 'manual' AND p.went_live_at IS NOT NULL AND (SELECT sends_webmentions FROM site) = 1 AND $LIVE
+        ON CONFLICT (source, target) DO UPDATE SET status = 'queued', kind = excluded.kind, error = '', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE status IN ('rejected', 'timed_out')
+        """
+        params: [core.text("$site/blog/post/$slug/"), core.text(core.array(out)), core.text(slug)]
+    })
+}
+
+/// What a post's row says it is about: (kind, address).
+pub fn about_of(p: cf.Row) -> Vec<(str, str)> { [("like", p.text("like_of")), ("repost", p.text("repost_of")), ("reply", p.text("in_reply_to")), ("bookmark", p.text("bookmark_of"))] }
+
+/// The other sites' pages that a post mentions: (kind, address).
+pub fn told(content: str, about: Vec<(str, str)>, site: str) -> Vec<(str, str)> {
+    let host = host_of(site)
+    let out: Vec<(str, str)> = []
+    for x in mentioned(content, about) { if host_of(x.1) != host && site_html.is_web(x.1) { out.push((x.0.clone(), x.1.clone())) } }
+    out
+}
+
+/// What a post is about, and every address in its text: (kind, address), each address once.
+pub fn mentioned(content: str, about: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let seen: Vec<str> = []
+    for a in about {
+        if a.1.len() == 0 || seen.contains(a.1) { continue }
+        seen.push(a.1.clone())
+        out.push((a.0.clone(), a.1.clone()))
+    }
+    let i: u64 = 0
+    while (try content.find_from("http", i)).ok() is .Some(at) {
+        i = at + 4
+        let web = std.text.matches_at(content, at, "http://") || std.text.matches_at(content, at, "https://")
+        if !web { continue }
+        let end = at
+        while end < content.len() {
+            let b = content.byte(end)
+            if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == ')' || b == '<' || b == '>' || b == '"' { break }
+            end += 1
+        }
+        let url: str = dtl.sub(content, at, end)
+        while url.ends_with(".") || url.ends_with(",") || url.ends_with(";") || url.ends_with(":") { url = dtl.sub(url, 0, url.len() - 1) }
+        i = std.num.max(end, i)
+        if !seen.contains(url) {
+            seen.push(url.clone())
+            out.push(("mention", url))
+        }
+    }
+    out
+}
+
+// --- One mention --------------------------------------------------------------------------------------
+
+/// One that goes out and still waits.
+pub const TO_SEND: str = "incoming = 0 AND ${jobs.NOT_GIVEN_UP}"
+
+pub fn ask_sending() -> cf.Statement { cf.Statement { sql: "SELECT 1 AS n FROM site WHERE sends_webmentions = 1" } }
+
+/// What came of telling a site: its status, and why if it didn't take it.
+pub struct Told {
+    status: str
+    error: str = ""
+}
+
+priv enum SendAt {
+    Taking
+    /// The page that it links to says where it takes them.
+    Page
+    First { to: str }
+    /// Some don't take more than they know, so it is told again without what is ours.
+    Again { was: Told }
+    Written { told: Told }
+}
+
+pub struct SendSteps {
+    id: i64 = 0
+    source: str = ""
+    target: str = ""
+    kind: str = ""
+    tries: i64 = 0
+    at: SendAt = .Taking
+}
+
+/// Sends the mention that has waited longest.
+pub fn SendSteps.next() -> (SendSteps, core.Part<()>) { (SendSteps {}, .Ask { what: core.ask_all([jobs.ask_take("webmentions", "id", TO_SEND)]) }) }
+
+pub fn SendSteps.hear(mut s: SendSteps, mut a: core.Answers) -> core.Part<()> {
+    if s.at is .Taking {
+        let rows = a.next()
+        if rows.len() == 0 { return .Done { value: () } }
+        let (steps, part) = SendSteps.of(rows[0])
+        s = steps
+        return match move part { .Ask { what } => .Ask { what }, .Done { .. } => .Done { value: () } }
+    }
+    match move s.tells(mut a) { .Ask { what } => .Ask { what }, .Done { .. } => .Done { value: () } }
+}
+
+/// Sends this one. `tells` goes on with it.
+pub fn SendSteps.of(row: cf.Row) -> (SendSteps, core.Part<Told>) {
+    let s = SendSteps { id: row.int("id"), source: row.text("source"), target: row.text("target"), kind: row.text("kind"), tries: row.int("tries"), at: .Page }
+    (s, .Ask { what: jobs.ask_page(s.target) })
+}
+
+pub fn SendSteps.tells(mut s: SendSteps, mut a: core.Answers) -> core.Part<Told> {
+    match move std.mem.replace(mut s.at, .Taking) {
+        .Page => {
+            let .Some(to) = endpoint_in(jobs.reply_of(s.target, a.site_or_not())) else { return s.keeps(Told { status: "rejected", error: "No webmention endpoint found" }) }
+            let what = jobs.ask_form(to, [("source", s.source.clone()), ("target", s.target.clone()), ("wm-property", s.kind.clone())])
+            s.at = .First { to }
+            .Ask { what }
+        }
+        .First { to } => {
+            let told = told_in(jobs.reply_of(to, a.site_or_not()))
+            if told.status != "rejected" { return s.keeps(told) }
+            s.at = .Again { was: told }
+            .Ask { what: jobs.ask_form(to, [("source", s.source.clone()), ("target", s.target.clone())]) }
+        }
+        .Again { was } => {
+            let told = told_in(jobs.reply_of("", a.site_or_not()))
+            s.keeps(if told.status == "accepted" || told.status == "pending" { told } else { was })
+        }
+        .Written { told } => .Done { value: told },
+        .Taking => .Done { value: Told { status: "rejected" } },
+    }
+}
+
+priv fn SendSteps.keeps(mut s: SendSteps, move told: Told) -> core.Part<Told> {
+    let more = told.status == "timed_out" && s.tries < jobs.MOST_TRIES
+    let what = core.ask_all([cf.Statement {
+        sql: "UPDATE webmentions SET status = ?, error = ?, updated_at = ${core.NOW}, next_try_at = ${if more { jobs.in_minutes(1) } else { "NULL" }} WHERE id = ?"
+        params: [core.text(told.status), core.text(told.error), core.int(s.id)]
+    }])
+    s.at = .Written { told }
+    .Ask { what }
+}
+
+/// Where a page takes webmentions.
+priv fn endpoint_in(page: jobs.Reply) -> Option<str> {
+    if page.status < 200 || page.status >= 400 { return .None }
+    if site_html.link_header(page.link, "webmention") is .Some(u) { return .Some(site_html.join_url(page.url, u)) }
+    if !page.content_type.contains("html") { return .None }
+    let links = site_html.parse(page.body).links("webmention")
+    if links.len() == 0 { return .None }
+    .Some(site_html.join_url(page.url, links[0]))
+}
+
+priv fn told_in(r: jobs.Reply) -> Told {
+    if r.refused { return Told { status: "rejected", error: r.problem.clone() } }
+    if r.problem.len() > 0 { return Told { status: "timed_out", error: r.problem.clone() } }
+    if r.status == 202 { return Told { status: "pending" } }
+    if r.status >= 200 && r.status < 300 { Told { status: "accepted" } } else { Told { status: "rejected", error: "Unexpected status ${r.status}" } }
+}
+
+// --- Where functions still wait ---
+
+pub fn attempt_now(row: cf.Row) -> Told needs { cf.Any } fails { cf.BindingError } {
+    let (s, part) = SendSteps.of(row)
+    loop {
+        match part {
+            .Done { value } => return value.clone(),
+            .Ask { what } => {
+                let a = core.answers_now(what, false)?
+                part = s.tells(mut a)
+            }
+        }
+    }
+}

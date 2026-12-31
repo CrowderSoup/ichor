@@ -18,6 +18,7 @@ pub struct Answers {
     priv all: Vec<Vec<cf.Row>>
     priv at: u64 = 0
     priv other: Option<web.worker.Outcome> = .None
+    priv refused: str = ""
 }
 
 /// For the first time that something is asked to go on, when there are none yet.
@@ -25,9 +26,23 @@ pub fn Answers.none() -> Answers { Answers { all: [] } }
 
 /// Fails when the database did. What storage and other sites say can go wrong, and is for whoever asked them.
 pub fn Answers.from(outcome: web.worker.Outcome) -> Answers fails { cf.BindingError } {
-    if outcome is .D1Batch(_) || outcome is .D1(_) { return Answers { all: cf.batch_of("DB", outcome)? } }
+    if outcome is .D1Batch(_) { return Answers { all: cf.batch_of("DB", outcome)? } }
     Answers { all: [], other: .Some(outcome.clone()) }
 }
+
+/// The same, but whoever can go on when the database doesn't take something gets that as an answer. Then `refusal` says why, and there are
+/// no rows.
+pub fn Answers.of(outcome: web.worker.Outcome, can_be_refused: bool) -> Answers fails { cf.BindingError } {
+    try { Answers.from(outcome)? } catch {
+        cf.BindingError { binding, reason } => {
+            if binding != "DB" || !can_be_refused { fail cf.BindingError { binding, reason } }
+            Answers { all: [], refused: reason }
+        }
+    }
+}
+
+/// Why the database didn't take it, or "".
+pub fn Answers.refusal(a: Answers) -> str { a.refused.clone() }
 
 /// The rows of the next question. None when it wasn't asked.
 pub fn Answers.next(mut a: Answers) -> Vec<cf.Row> {
@@ -54,6 +69,9 @@ pub fn Answers.deleted(a: Answers) fails { cf.BindingError } { cf.done_of("FILES
 
 /// What another site said.
 pub fn Answers.site(a: Answers) -> cf.Response fails { cf.BindingError } { cf.answer_of(a.outcome()?)? }
+
+/// The same for whoever goes on without an answer.
+pub fn Answers.site_or_not(a: Answers) -> Result<cf.Response, cf.BindingError> { try a.site() }
 
 /// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
 pub fn with_work(move res: cf.Response) -> cf.Response {

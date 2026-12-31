@@ -1,0 +1,265 @@
+/// The tools that plugins have for agents. A plugin's tools.json describes them as builtin/tools.json does, with two things more:
+/// `confirm` for one that takes two calls, and `posts`, which names the arguments that are posts. Those are given by address,
+/// and the plugin gets ids.
+///
+/// Its `tool` says what changes, or answers. Its `done` answers once that is saved.
+namespace plugins
+
+/// Ichor's tools and those of these plugins, as JSON. A plugin's says whose it is.
+pub fn all_tools(plugins: Vec<str>) -> str {
+    let all = ichor.builtin.tools()
+    for name in plugins {
+        let .Some(own) = ichor.builtin.plugin_file("$name/tools.json") else { continue }
+        let h = dtl.Heap.new()
+        let theirs = core.from_json(mut h, own)
+        let names: Vec<str> = []
+        let out: Vec<str> = []
+        let before = core.from_json(mut h, all)
+        for i in 0..h.list_len(before) {
+            names.push(core.text_at(h, h.at(before, i), "name"))
+            out.push(dtl.json_text(h, h.at(before, i)))
+        }
+        for i in 0..h.list_len(theirs) {
+            // It can't stand in for one that is there already.
+            if names.contains(core.text_at(h, h.at(theirs, i), "name")) { continue }
+            core.set_text(mut h, h.at(theirs, i), "plugin", name.clone())
+            out.push(dtl.json_text(h, h.at(theirs, i)))
+        }
+        all = core.array(out)
+    }
+    all
+}
+
+priv enum ToolAt {
+    First
+    Tool { run: RunSteps }
+    /// Asked for the addresses of the posts in what it plans.
+    Plan
+    Writing { steps: WriteSteps }
+    Done { run: RunSteps }
+    /// Asked for the addresses of the posts in its answer.
+    Answer { answer: std.json.Value }
+}
+
+pub struct ToolSteps {
+    name: str
+    plugin: str
+    /// Whether it always asks first. Others do so only for what they say.
+    confirms: bool
+    r: Option<Ready> = .None
+    ask: str = ""
+    said: std.json.Value = .Null
+    tries: i64 = 0
+    at: ToolAt = .First
+}
+
+/// Whose tool it is. The scopes and arguments were looked at.
+pub fn ToolSteps.of(who: agents.Caller, tool: dtl.Value) -> ToolSteps { ToolSteps { name: core.text_at(who.h, tool, "name"), plugin: core.text_at(who.h, tool, "plugin"), confirms: core.true_at(who.h, tool, "confirm") } }
+
+/// What it can ask by its arguments alone.
+pub fn ToolSteps.asks(s: ToolSteps, who: agents.Caller, tool: dtl.Value) -> Vec<cf.Statement> {
+    let words: Vec<str> = []
+    for key in post_arguments(who, tool) { for x in who.items(key) { words.push(who.h.str_of(x)) } }
+    [ask_ready(s.plugin), ask_named(words)]
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+pub fn ToolSteps.can_be_refused(s: ToolSteps) -> bool { if s.at is .Writing { steps } { steps.can_be_refused() } else { false } }
+
+/// Ends with its answer, as JSON.
+pub fn ToolSteps.hear(mut s: ToolSteps, who: agents.Caller, tool: dtl.Value, mut a: core.Answers) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => {
+            let r = ready_in(a.next()[0])
+            let .Some(ready) = r else { fail themes.Refused { message: "${s.name} isn't available on this site." } }
+            if !ready.has_tables { fail themes.Refused { message: NOT_READY } }
+            let given = core.Obj.new()
+            given.raw("site", ready.site(who.origin))
+            given.text("name", s.name)
+            given.raw("args", tool_args(who, tool, a.next())?)
+            s.ask = given.done()
+            s.r = .Some(ready)
+            s.runs(who)?
+        }
+        .Tool { run } => {
+            let part = run.hear(mut a)?
+            s.after_tool(who, run, part)?
+        }
+        .Plan => s.plans(who, slugs_in(a.next()))?,
+        .Writing { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_write(who, steps, part)?
+        }
+        .Done { run } => {
+            let part = run.hear(mut a)?
+            s.after_done(run, part)?
+        }
+        .Answer { answer } => .Done { value: with_addresses(answer, slugs_in(a.next())) },
+    }
+}
+
+priv fn ToolSteps.runs(mut s: ToolSteps, who: agents.Caller) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    let .Some(r) = s.r.clone() else { fail themes.Refused { message: NOT_READY } }
+    if s.tries == MOST_AGAIN { fail themes.Refused { message: "Something else changed this at the same time. Try again." } }
+    s.tries += 1
+    let (run, part) = r.asks("tool", s.ask)
+    s.after_tool(who, run, part)?
+}
+
+priv fn ToolSteps.after_tool(mut s: ToolSteps, who: agents.Caller, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Tool { run }
+            .Ask { what }
+        }
+        .Done { value: answer } => {
+            s.said = match returned("tool", answer) { .Ok(v) => v, .Err(t) => fail themes.Refused { message: t.why } }
+            if member(s.said, "refuse").is_some() { fail themes.Refused { message: text_in(s.said, "refuse") } }
+            if member(s.said, "answer") is .Some(its) { return s.answers(its)? }
+            if !s.confirms && !yes_in(s.said, "confirm") { return s.writes(who)? }
+            let ids = addressed(member(s.said, "plan") ?? NOTHING)
+            if ids.len() == 0 { return s.plans(who, [])? }
+            s.at = .Plan
+            .Ask { what: core.ask_all([ask_slugs(ids)]) }
+        }
+    }
+}
+
+/// Says what it would do, and does it when the call says that this was seen. What changes has the revision of each row, so a plan is only
+/// good for what it saw.
+priv fn ToolSteps.plans(mut s: ToolSteps, who: agents.Caller, slugs: Vec<(i64, str)>) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    let changes = core.Obj.new()
+    for x in ["add", "change", "remove"] { if member(s.said, x) is .Some(some) { changes.raw(x, "$some") } }
+    let plan = with_addresses(member(s.said, "plan") ?? NOTHING, slugs)
+    if agents.asking_first(who, s.name, "${changes.done()}$plan", plan, text_in(s.said, "say"))? is .Some(w) { return .Done { value: w } }
+    s.writes(who)?
+}
+
+priv fn ToolSteps.writes(mut s: ToolSteps, who: agents.Caller) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    let .Some(r) = s.r.clone() else { fail themes.Refused { message: NOT_READY } }
+    let (steps, part) = WriteSteps.start(r, s.said, [])
+    s.after_write(who, steps, part)?
+}
+
+priv fn ToolSteps.after_write(mut s: ToolSteps, who: agents.Caller, move steps: WriteSteps, move part: core.Part<Wrote>) -> core.Part<str> needs { cf.Vars } fails { cf.BindingError, themes.Refused } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Writing { steps }
+            .Ask { what }
+        }
+        .Done { value: .Stale } => s.runs(who)?,
+        .Done { value: .Refused { why } } => fail themes.Refused { message: why },
+        .Done { value: .Done { added, .. } } => {
+            let .Some(r) = s.r.clone() else { fail themes.Refused { message: NOT_READY } }
+            let (run, first) = r.asks("done", "{\"site\":${r.site(who.origin)},\"then\":${member(s.said, "then") ?? NOTHING},\"added\":$added}")
+            s.after_done(run, first)?
+        }
+    }
+}
+
+priv fn ToolSteps.after_done(mut s: ToolSteps, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<str> fails { themes.Refused } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Done { run }
+            .Ask { what }
+        }
+        .Done { value: answer } => match returned("done", answer) {
+            .Ok(v) => s.answers(v)?,
+            // It is saved, and doing it again would do it twice.
+            .Err(t) => .Done { value: "{\"message\":${core.quoted("It is saved, but the answer went wrong: ${t.why}")}}" },
+        }
+    }
+}
+
+/// An answer always has a message, which is what the log keeps.
+priv fn ToolSteps.answers(mut s: ToolSteps, answer: std.json.Value) -> core.Part<str> fails { themes.Refused } {
+    if text_in(answer, "message").len() == 0 { fail themes.Refused { message: "The plugin answered without a message." } }
+    let ids = addressed(answer)
+    if ids.len() == 0 { return .Done { value: "$answer" } }
+    s.at = .Answer { answer: answer.clone() }
+    .Ask { what: core.ask_all([ask_slugs(ids)]) }
+}
+
+/// Which of a tool's arguments are posts.
+priv fn post_arguments(who: agents.Caller, tool: dtl.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let named = who.h.get(tool, "posts") ?? dtl.Value.None
+    for i in 0..who.h.list_len(named) { out.push(who.h.str_of(who.h.at(named, i))) }
+    out
+}
+
+/// The arguments as JSON, with ids for posts.
+priv fn tool_args(who: agents.Caller, tool: dtl.Value, there: Vec<cf.Row>) -> str fails { themes.Refused } {
+    let o = core.Obj.new()
+    let .Dict(d) = who.args else { return o.done() }
+    let of_posts = post_arguments(who, tool)
+    for key in who.h.dicts[d].keys() {
+        if key == "confirm_token" { continue }
+        if of_posts.contains(key) {
+            let words: Vec<str> = []
+            for x in who.items(key) { words.push(who.h.str_of(x)) }
+            let found = named_in(words, there)
+            if found.problem.len() > 0 { fail themes.Refused { message: "$key: ${found.problem}" } }
+            o.raw(key, core.array(found.ids))
+        } else {
+            let v = who.h.get(who.args, key) ?? dtl.Value.None
+            if v is .Str(_) {
+                let code = networks.code_problem(who.scopes, "", who.h.str_of(v))
+                if code.len() > 0 { fail themes.Refused { message: code } }
+            }
+            o.raw(key, dtl.json_text(who.h, v))
+        }
+    }
+    o.done()
+}
+
+/// The posts in `{ $posts: [ids] }`, wherever that is.
+priv fn addressed(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        .List { items } => { for i in 0..items.len() { for x in addressed(items.get(i)) { out.push(x.clone()) } } }
+        .Object { values, .. } => {
+            for x in list_in(v, "$$posts") { out.push("$x") }
+            for i in 0..values.len() { for x in addressed(values.get(i)) { out.push(x.clone()) } }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// JSON with those written as their addresses. A plugin only knows drafts by id, but who calls may see them.
+priv fn with_addresses(v: std.json.Value, slugs: Vec<(i64, str)>) -> str {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(with_addresses(items.get(i), slugs)) }
+            core.array(out)
+        }
+        .Object { keys, values } => {
+            if member(v, "$$posts").is_some() {
+                let out: Vec<str> = []
+                for id in list_in(v, "$$posts") { for x in slugs { if id.as_i64() == .Some(x.0) && !out.contains(x.1) { out.push(x.1.clone()) } } }
+                out.sort_by({ a, b => a.cmp(b) })
+                return core.text_array(out)
+            }
+            let o = core.Obj.new()
+            for i in 0..keys.len() { o.raw(keys.get(i), with_addresses(values.get(i), slugs)) }
+            o.done()
+        }
+        _ => "$v",
+    }
+}
+
+// --- Where functions still wait ---
+
+pub fn plugin_tool(who: agents.Caller, tool: dtl.Value) -> str needs { cf.Any, cf.Vars } fails { cf.BindingError, themes.Refused } {
+    let s = ToolSteps.of(who, tool)
+    let what = core.ask_all(s.asks(who, tool))
+    loop {
+        let a = core.answers_now(what, s.can_be_refused())?
+        match s.hear(who, tool, mut a)? {
+            .Done { value } => return value,
+            .Ask { what: next } => { what = next }
+        }
+    }
+}

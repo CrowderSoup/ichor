@@ -1,0 +1,72 @@
+/// Checks that the source of a mention links here. One from a trusted site is then shown, and others wait for the owner.
+namespace posts
+
+/// Still to be checked. One that is shown already stays so meanwhile.
+pub const TO_CHECK: str = "incoming = 1 AND status IN ('pending', 'accepted') AND next_try_at IS NOT NULL AND ${jobs.NOT_GIVEN_UP}"
+
+priv enum CheckAt {
+    Taking
+    Page { row: cf.Row, trusted: Vec<cf.Row> }
+    Written
+}
+
+pub struct CheckSteps { at: CheckAt = .Taking }
+
+pub fn CheckSteps.start() -> (CheckSteps, core.Part<()>) {
+    (CheckSteps {}, .Ask { what: core.ask_all([jobs.ask_take("webmentions", "id", TO_CHECK), cf.Statement { sql: "SELECT lower(j.value) AS name FROM site, json_each(site.trusted_domains) j" }]) })
+}
+
+pub fn CheckSteps.hear(mut s: CheckSteps, mut a: core.Answers) -> core.Part<()> {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Taking => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: () } }
+            s.at = .Page { row: rows[0].clone(), trusted: a.next() }
+            .Ask { what: jobs.ask_page(rows[0].text("source")) }
+        }
+        .Page { row, trusted } => .Ask { what: core.ask_all(checked(row, jobs.reply_of(row.text("source"), a.site_or_not()), trusted)) },
+        .Written => .Done { value: () },
+    }
+}
+
+/// What the page says about the mention, written down. If the owner decided in the meantime, that stands.
+priv fn checked(row: cf.Row, page: jobs.Reply, trusted: Vec<cf.Row>) -> Vec<cf.Statement> {
+    let id = core.int(row.int("id"))
+    let was = row.text("status")
+    let source = row.text("source")
+    let why: str = ""
+    if page.refused { why = page.problem.clone() } else if page.status == 410 { why = "Source is gone (410)" }
+    else if page.problem.len() > 0 || page.status != 200 {
+        why = if page.problem.len() > 0 { page.problem.clone() } else { "Source answered with status ${page.status}" }
+        return [cf.Statement { sql: "UPDATE webmentions SET error = ?, next_try_at = ${if row.int("tries") < jobs.MOST_TRIES { jobs.in_minutes(1) } else { "NULL" }} WHERE id = ? AND status = ?", params: [core.text(why), id, core.text(was)] }]
+    } else if !page.content_type.contains("html") { why = "Source is not HTML" }
+    else if !links_to(page, row.text("target")) { why = "Source does not link to target" }
+    let status: str = if why.len() > 0 { "rejected" } else if was == "accepted" || is_trusted(host_of(source), trusted) { "accepted" } else { "pending" }
+    let out = [cf.Statement { sql: "UPDATE webmentions SET status = ?, error = ?, updated_at = ${core.NOW}, next_try_at = NULL WHERE id = ? AND status = ?", params: [core.text(status), core.text(why), id, core.text(was)] }]
+    if why.len() == 0 { out.push(jobs.remember(source, page)) }
+    out
+}
+
+/// An address without what doesn't tell pages apart.
+priv fn bare(url: str) -> str {
+    let u = site_html.split_url(url)
+    "${u.scheme}://${u.netloc.lower()}${u.path}${if u.path.ends_with("/") { "" } else { "/" }}"
+}
+
+priv fn links_to(page: jobs.Reply, target: str) -> bool {
+    let doc = site_html.parse(page.body)
+    let wanted = bare(target)
+    for i in 0..doc.nodes.len() {
+        if doc.nodes[i].tag != "a" { continue }
+        if doc.attr(i, "href") is .Some(h) { if bare(site_html.join_url(page.url, h)) == wanted { return true } }
+    }
+    false
+}
+
+priv fn is_trusted(host: str, trusted: Vec<cf.Row>) -> bool {
+    for row in trusted { if host == row.text("name") || host.ends_with(".${row.text("name")}") { return true } }
+    false
+}
+
+/// Deletes mentions that turned out not to be any, after a while. What the owner turned down stays, so that it isn't asked again.
+pub fn forgets_mentions() -> cf.Statement { cf.Statement { sql: "DELETE FROM webmentions WHERE id IN (SELECT id FROM webmentions WHERE incoming = 1 AND status = 'rejected' AND error <> '' AND updated_at < ${jobs.in_minutes(-43200)} LIMIT 500)" } }

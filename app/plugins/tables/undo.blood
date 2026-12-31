@@ -1,0 +1,119 @@
+/// What there was before a write, kept for a day, and going back to it.
+namespace plugins
+
+/// `{ "name": value, .. }` in SQL, from the SQL of each value, which has to be JSON. In halves, because D1 only takes an expression that
+/// is so deep.
+fn object_sql(all: Vec<(str, str)>) -> str { if all.len() == 0 { "'{}'" } else { "'{' || ${members_sql(all, 0, all.len())} || '}'" } }
+
+priv fn members_sql(all: Vec<(str, str)>, from: u64, to: u64) -> str {
+    if to - from == 1 { return "'${if from > 0 { "," } else { "" }}\"${all[from].0}\":' || ${all[from].1}" }
+    let half = (from + to) / 2
+    "(${members_sql(all, from, half)}) || (${members_sql(all, half, to)})"
+}
+
+/// Rows of a table as JSON that `insert` and `update` take. `revision` is the one that they are expected to have by then.
+priv fn Plugin.rows_sql(p: Plugin, t: Table, revision: str, where: str) -> str {
+    let all: Vec<(str, str)> = [("revision", revision.clone()), ("id", "id")]
+    for c in t.columns { all.push((c.name.clone(), "json_quote(\"${c.name}\")")) }
+    "(SELECT '[' || COALESCE(group_concat(${object_sql(all)}), '') || ']' FROM (SELECT * FROM \"${p.stored(t.name)}\" WHERE $where ORDER BY id))"
+}
+
+/// Keeps what there is before a write, in the same batch: `gone` are rows that aren't there yet, `was` what others are, and `back` those
+/// that go, with every row that goes along with them.
+fn Plugin.keeps_before(p: Plugin, w: Writing, undo: str) -> cf.Statement {
+    let params: Vec<cf.Value> = [core.text(undo), core.text(p.name), core.text(p.if_undone)]
+    let going: Vec<str> = []
+    // Those of a table that go, as SQL, by what the database calls it. The tables that rows can go along in come after the ones they
+    // refer to.
+    let goes: Vec<(str, str)> = []
+    let (gone, was, back) = (core.Obj.new(), [("", "")].to_vec(), [("", "")].to_vec())
+    was.clear()
+    back.clear()
+    let subjects: str = "'[]'"
+    for i in 0..p.tables.len() {
+        let t = p.tables[i].clone()
+        let (stored, own) = (p.stored(t.name), "going_$i")
+        if w.added[i].len() > 0 { gone.raw(t.name, core.array(id_texts(w.added[i]))) }
+        // Where a row goes along with another, and where it only lets go of it.
+        let along: Vec<str> = []
+        let lets_go: Vec<str> = []
+        let itself: Vec<str> = []
+        // What was read from elsewhere is read again, so it isn't kept.
+        if !t.collected { for c in t.columns { if c.holds is .Row { of } {
+            for g in goes { if g.0 == of { if c.maybe { lets_go.push("\"${c.name}\" IN (SELECT id FROM ${g.1})") } else { along.push("\"${c.name}\" IN (SELECT id FROM ${g.1})") } } }
+            if of == stored { itself.push(c.name.clone()) }
+        } } }
+        if w.removed[i].len() > 0 {
+            params.push(ids_json(w.removed[i]))
+            along.push("id IN (SELECT value FROM json_each(?${params.len()}))")
+            if p.subjects is .Some(s) { if s.table == t.name {
+                subjects = "(SELECT json_group_array(json_object('id', u.id, 'row', u.row_id, 'posts', json((SELECT json_group_array(id) FROM posts WHERE subject_id = u.id)))) FROM subjects u WHERE u.plugin = ?2 AND u.row_id IN (SELECT id FROM $own))"
+            } }
+        }
+        if along.len() > 0 {
+            let more: Vec<str> = []
+            for name in itself {
+                let of_itself = t.column(name) ?? ID
+                if of_itself.maybe { lets_go.push("\"$name\" IN (SELECT id FROM $own)") } else { more.push("t.\"$name\" = g.id") }
+            }
+            going.push("$own(id) AS (SELECT id FROM \"$stored\" WHERE ${std.text.join(along, " OR ")}${if more.len() > 0 { " UNION SELECT t.id FROM \"$stored\" t JOIN $own g ON ${std.text.join(more, " OR ")}" } else { "" }})")
+            goes.push((stored, own.clone()))
+            back.push((t.name.clone(), p.rows_sql(t, "revision", "id IN (SELECT id FROM $own)")))
+        }
+        let revision: str = "revision"
+        if w.changed[i].len() > 0 {
+            params.push(ids_json(w.changed[i]))
+            let changed: str = "id IN (SELECT value FROM json_each(?${params.len()}))"
+            lets_go.push(changed.clone())
+            revision = "(revision + ($changed))"
+        }
+        if lets_go.len() > 0 { was.push((t.name.clone(), p.rows_sql(t, revision, "(${std.text.join(lets_go, " OR ")})${if along.len() > 0 { " AND id NOT IN (SELECT id FROM $own)" } else { "" }}"))) }
+    }
+    params.push(core.text(gone.done()))
+    // Posts let go of what they are about when that is deleted. The history of a post names it by this id.
+    let data = object_sql([("gone", "?${params.len()}"), ("was", "(${object_sql(was)})"), ("back", "(${object_sql(back)})"), ("again", "?3"), ("subjects", subjects)])
+    cf.Statement { sql: "${if going.len() > 0 { "WITH RECURSIVE ${std.text.join(going, ", ")} " } else { "" }}INSERT INTO plugin_undo (id, plugin, data, created_at) SELECT ?1, ?2, $data, ${core.NOW}", params }
+}
+
+/// Forgets what can't be undone anymore.
+pub fn forget_undos() -> cf.Statement { cf.Statement { sql: "DELETE FROM plugin_undo WHERE created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day')" } }
+
+/// Asks for what an undo puts back.
+pub fn ask_before_write(plugin: str, id: str) -> cf.Statement { cf.Statement { sql: "SELECT data FROM plugin_undo WHERE id = ? AND plugin = ?", params: [core.text(id), core.text(plugin)] } }
+
+/// Everything that puts it back as it was before a write, and takes `id` off the list. The guards fail if any of it was changed since.
+pub fn Plugin.puts_back(p: Plugin, id: str, v: std.json.Value) -> Vec<cf.Statement> {
+    let guards: Vec<cf.Statement> = []
+    let out: Vec<cf.Statement> = []
+    for t in p.tables {
+        let new = member(member(v, "gone") ?? std.json.Value.Null, t.name)
+        if new is .Some(.List { items }) {
+            let ids: Vec<i64> = []
+            let rows: Vec<str> = []
+            for i in 0..items.len() { if items.get(i).as_i64() is .Some(n) {
+                ids.push(n)
+                rows.push("{\"id\":$n,\"revision\":1}")
+            } }
+            guards.push(p.guard(t, core.text(core.array(rows)), rows.len()))
+            out.push(p.delete(t, ids))
+        }
+    }
+    for t in p.tables {
+        if member(member(v, "back") ?? std.json.Value.Null, t.name) is .Some(rows) { out.push(p.insert(t, core.text("$rows"), "value ->> 'revision'")) }
+    }
+    for t in p.tables {
+        if member(member(v, "was") ?? std.json.Value.Null, t.name) is .Some(rows) {
+            guards.push(p.guard(t, core.text("$rows"), rows.len()))
+            out.push(p.update(t, core.text("$rows")))
+        }
+    }
+    for x in out { guards.push(x.clone()) }
+    let subjects: str = if member(v, "subjects") is .Some(some) { "$some" } else { "[]" }
+    guards.push(cf.Statement { sql: "INSERT OR IGNORE INTO subjects (id, plugin, row_id, name, slug) SELECT value ->> 'id', ?, value ->> 'row', '', '/' || (value ->> 'id') FROM json_each(?)", params: [core.text(p.name), core.text(subjects)] })
+    for x in p.keep_subjects() { guards.push(x.clone()) }
+    guards.push(cf.Statement { sql: "UPDATE posts SET subject_id = j.id FROM (SELECT s.value ->> 'id' AS id, x.value AS post FROM json_each(?) s, json_each(s.value, '$$.posts') x) j WHERE posts.id = j.post AND posts.subject_id IS NULL", params: [core.text(subjects)] })
+    if member(v, "again") is .Some(jobs) { for x in jobs_of(p.name, jobs) { guards.push(x.clone()) } }
+    guards.push(cf.Statement { sql: "DELETE FROM plugin_undo WHERE id = ?", params: [core.text(id)] })
+    guards.push(p.counts_it())
+    guards
+}

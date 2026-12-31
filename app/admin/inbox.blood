@@ -104,7 +104,7 @@ pub fn inbox(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails
 }
 
 /// Approve, reject, mark as spam, delete, or put back with `action=restore`.
-pub fn moderate(req: cf.Request, kind: str, id: i64) -> cf.Response needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+pub fn moderate(req: cf.Request, kind: str, id: i64) -> cf.Response needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let here: str = "/admin/inbox/"
     let form = core.form_of(req)
     let action = core.field(form, "action")
@@ -145,7 +145,7 @@ pub fn moderate(req: cf.Request, kind: str, id: i64) -> cf.Response needs { core
 }
 
 /// Gives a message another status, and tells Akismet where it was wrong. False when that couldn't be reached.
-pub fn judge(origin: str, kind: str, id: i64, before: str, to: str, restoring: bool) -> bool needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+pub fn judge(origin: str, kind: str, id: i64, before: str, to: str, restoring: bool) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     if to == before { return true }
     if kind == "webmention" {
         let _ = core.Db.run("UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = ${core.NOW} WHERE id = ?", [core.text(if to == "approved" { "accepted" } else { to.clone() }), core.int(id)])?
@@ -178,7 +178,7 @@ priv fn answer_message(req: cf.Request, kind: str, post: i64, source: str, reply
 }
 
 /// Tells Akismet where it was wrong. True too when there is nothing to tell.
-priv fn tell_akismet(root: str, verb: str, kind: str, id: i64) -> bool needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+priv fn tell_akismet(root: str, verb: str, kind: str, id: i64) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let key = cf.Vars.get("AKISMET_API_KEY") ?? ""
     if key.len() == 0 { return true }
     let rows: Vec<cf.Row> = if kind == "comment" {
