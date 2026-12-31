@@ -16,7 +16,7 @@ INSERT INTO posts (id, title, slug, kind, author_id, content, mf2, published_on,
   (3, '', 'a-note', 'note', 1, 'Just a note.', '{}', '2026-12-21T09:30:00.000+00:00', '', '', NULL, 'mastodon', '77', 'https://example.social/77'),
   (4, 'Liked', 'a-like', 'like', 1, 'Liked /blog/post/hello-from-blood/', '{}', '2026-12-19T09:30:00.000+00:00', '/blog/post/hello-from-blood/', '', NULL, 'manual', '', ''),
   (5, 'A reply', 'a-reply', 'reply', 1, 'I agree.', '{}', '2026-12-18T09:30:00.000+00:00', '', 'https://example.org/post', NULL, 'manual', '', ''),
-  (6, 'Morning run', 'morning-run', 'activity', 1, 'Cold.', '{"activity":[{"type":["h-activity"],"properties":{"name":["Morning run"],"activity-type":["Run"],"x-total-time":["31:02"]}}]}', '2026-12-17T07:00:00.000+00:00', '', '', NULL, 'strava', '9', 'https://example.com/9'),
+  (6, 'Morning run', 'morning-run', 'activity', 1, 'Cold.', '{}', '2026-12-17T07:00:00.000+00:00', '', '', NULL, 'strava', '9', 'https://example.com/9'),
   (7, 'Ichor v0.1', 'ichor-v0-1', 'release', 1, '## What''s Changed' || char(10) || '* It runs by @avery in https://example.com/1', '{}', '2026-12-16T07:00:00.000+00:00', '', '', 1, 'forgejo', '1', 'https://example.com/r/1'),
   (8, 'Secret v1', 'secret-v1', 'release', 1, 'Shh.', '{}', '2026-12-16T08:00:00.000+00:00', '', '', 2, 'forgejo', '2', 'https://example.com/r/2'),
   (9, 'Tomorrow', 'from-the-future', 'article', 1, 'Not yet.', '{}', '2199-01-01T00:00:00.000+00:00', '', '', NULL, 'manual', '', ''),
@@ -27,3 +27,6 @@ INSERT INTO post_tags (post_id, tag_id) VALUES (1, 1), (1, 3), (1, 2), (3, 1);
 INSERT INTO redirects (from_path, to_path, permanent) VALUES ('/old', '/page/colophon/', 1);
 -- The token "local-dev-token", for local MCP only.
 INSERT INTO tokens (hash, name, scopes, created_at) VALUES ('0cd48eed49739dfdd99efaef37d251aae5a80866e5954763c6597943fff5ce9b', 'local', 'read themes', '2026-12-22T00:00:00.000+00:00');
+UPDATE posts SET layers = json_object('activity', json(x.column2)) FROM (VALUES
+  (6, '{"name": "Morning run", "sport": "Run"}')
+) x WHERE posts.id = x.column1;

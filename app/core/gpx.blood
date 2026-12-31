@@ -1,4 +1,4 @@
-/// GPX tracks, made safe to show: without their ends, their times, or their exact line.
+/// GPX tracks: made of places, and made safe to show: without their ends, their times, or their exact line.
 namespace core
 
 @derive(Copy)
@@ -31,6 +31,39 @@ struct Change {
 const NOT_XML: str = "That isn't a GPX file this site can read."
 const EARTH: f64 = 6371000.0
 const DEGREE: f64 = 0.017453292519943295
+
+/// Where someone was at one time.
+@derive(Copy)
+pub struct Stop {
+    lat: f64
+    lon: f64
+    height: Option<f64>
+    /// Since it began.
+    second: Option<i64>
+}
+
+/// Places as a track. `began` is a moment.
+pub fn gpx_of(name: str, began: str, places: Vec<Stop>) -> str {
+    let start: i64 = if dtl.DateTime.parse(began) is .Some(at) { at.seconds() } else { 0 }
+    let out: str = "<gpx version=\"1.1\" creator=\"ichor\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk>"
+    if name.len() > 0 { out.push("<name>${dtl.escape_xml(name)}</name>") }
+    out.push("<trkseg>")
+    for p in places {
+        out.push("<trkpt lat=\"${std.text.fmt_f64_fixed(p.lat, 7)}\" lon=\"${std.text.fmt_f64_fixed(p.lon, 7)}\">")
+        if p.height is .Some(h) { out.push("<ele>$h</ele>") }
+        if p.second is .Some(s) { out.push("<time>${utc_text(start + s)}</time>") }
+        out.push("</trkpt>")
+    }
+    out.push("</trkseg></trk></gpx>")
+    out
+}
+
+/// Seconds since 1970 as 2026-01-15T08:00:00Z.
+priv fn utc_text(at: i64) -> str {
+    let days = std.i64.div_floor(at, 86400)
+    let rest = at - days * 86400
+    "${day_text(days)}T${dtl.pad(rest / 3600, 2)}:${dtl.pad(rest % 3600 / 60, 2)}:${dtl.pad(rest % 60, 2)}Z"
+}
 
 /// The track with what should stay private taken out, or why it can't be read. `seed` is for the blur.
 pub fn hide_track(source: str, how: Hiding, seed: i64) -> Result<str, str> {

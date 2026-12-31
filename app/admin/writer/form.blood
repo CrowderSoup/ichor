@@ -95,23 +95,6 @@ priv fn without(mut h: dtl.Heap, d: dtl.Value, gone: Vec<str>) -> dtl.Value {
     out
 }
 
-/// The properties of a post's activity, as microformats have them.
-priv fn activity_properties(h: dtl.Heap, mf2: dtl.Value) -> dtl.Value {
-    let item = h.get(mf2, "activity") ?? dtl.Value.None
-    if item is .List(_) { item = h.at(item, 0) }
-    h.get(item, "properties") ?? dtl.Value.None
-}
-
-priv fn activity_type(h: dtl.Heap, mf2: dtl.Value) -> str {
-    let p = activity_properties(h, mf2)
-    for key in ["activity-type", "name", "category"] {
-        let v = h.get(p, key) ?? dtl.Value.None
-        let s = h.str_of(if v is .List(_) { h.at(v, 0) } else { v })
-        if s.len() > 0 { return s }
-    }
-    ""
-}
-
 /// The form for a post as it is.
 priv fn filled_from(c: site.Ctx, d: posts.Draft) -> Filled {
     let v: Vec<(str, str)> = []
@@ -122,7 +105,7 @@ priv fn filled_from(c: site.Ctx, d: posts.Draft) -> Filled {
     v.push(("project", if d.h.get(d.state, "project") is .Some(.Int(id)) { "$id" } else { "" }))
     v.push(("tags_text", std.text.join(d.tags(), ", ")))
     let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
-    v.push(("activity_type", activity_type(d.h, mf2)))
+    v.push(("activity_type", core.text_at(d.h, posts.layer_at(d.h, d.state, "activity"), "sport")))
     let event = d.h.get(mf2, "event") ?? dtl.Value.None
     for x in ["start", "end"] { v.push(("event_$x", c.for_input(core.text_at(d.h, event, x)))) }
     for x in ["location", "url"] { v.push(("event_$x", core.text_at(d.h, event, x))) }
@@ -192,35 +175,19 @@ priv fn stand_in(f: Filled) -> str {
 }
 
 /// Keeps what a kind of post has of its own: an event's times, a place, an activity.
-priv fn set_details(c: site.Ctx, mut d: posts.Draft, f: Filled, track: str) {
+priv fn set_details(c: site.Ctx, mut d: posts.Draft, f: Filled) {
     let kind = f.of("kind")
     let before = d.h.get(d.state, "mf2") ?? dtl.Value.None
-    let mf2 = without(mut d.h, before, if kind == "activity" { ["event", "rsvp", "checkin"] } else { ["event", "rsvp", "checkin", "activity"] })
+    let mf2 = without(mut d.h, before, ["event", "rsvp", "checkin"])
+    let layers = without(mut d.h, d.h.get(d.state, "layers") ?? dtl.Value.None, if kind == "activity" { [] } else { ["activity"] })
+    d.h.set(d.state, "layers", layers)
     match kind {
         "activity" => {
-            let was = activity_type(d.h, before)
-            let given: str = f.of("activity_type").trim()
             // A collected activity has more than this form does, which stays.
-            let p = without(mut d.h, activity_properties(d.h, before), ["track"])
-            if given.len() > 0 && given != was {
-                for key in ["activity-type", "name"] {
-                    let v = d.h.text(given.clone())
-                    let list = d.h.list([v])
-                    d.h.set(p, key, list)
-                }
-            }
-            if track.len() > 0 {
-                let v = d.h.text(track.clone())
-                let list = d.h.list([v])
-                d.h.set(p, "track", list)
-            }
-            let item = d.h.dict()
-            let type_ = d.h.text("h-activity")
-            let types = d.h.list([type_])
-            d.h.set(item, "type", types)
-            d.h.set(item, "properties", p)
-            let items = d.h.list([item])
-            d.h.set(mf2, "activity", items)
+            let its = without(mut d.h, d.h.get(layers, "activity") ?? dtl.Value.None, [])
+            let given: str = f.of("activity_type").trim()
+            if given.len() > 0 && given != core.text_at(d.h, its, "sport") { for key in ["sport", "name"] { core.set_text(mut d.h, its, key, given.clone()) } }
+            d.h.set(layers, "activity", its)
         }
         "event" => {
             let event = d.h.dict()

@@ -44,7 +44,7 @@ pub fn JobSteps.hear(mut s: JobSteps, mut a: core.Answers) -> core.Part<jobs.Ste
             s.after_work(run, part)
         }
         .Posts { steps } => {
-            match steps.hear(mut a) {
+            match steps.hear(mut a)? {
                 .Ask { what } => {
                     s.at = .Posts { steps }
                     .Ask { what }
@@ -87,10 +87,10 @@ priv fn JobSteps.after_work(mut s: JobSteps, move run: RunSteps, move part: core
 
 priv fn JobSteps.posts(mut s: JobSteps, r: Ready) -> core.Part<jobs.Step> fails { BadAsk } {
     only_these(s.said, "What `work` returns", ["add", "change", "remove", "put", "fill", "posts", "withdraw", "later", "more", "trouble"])?
-    let gone: Vec<(str, str)> = []
+    let gone: Vec<networks.Gone> = []
     for x in list_in(s.said, "withdraw") {
         r.p.may_make(text_in(x, "source"), "")?
-        gone.push((text_in(x, "source"), text_in(x, "id")))
+        gone.push(networks.Gone { source: text_in(x, "source"), id: text_in(x, "id"), anyway: yes_in(x, "anyway") })
     }
     let some = list_in(s.said, "posts")
     if some.len() > MOST_MADE { fail wrong("That is ${some.len()} posts at once. $MOST_MADE is the most.") }
@@ -98,8 +98,8 @@ priv fn JobSteps.posts(mut s: JobSteps, r: Ready) -> core.Part<jobs.Step> fails 
     let also: Vec<cf.Statement> = []
     for x in some {
         let f = r.post_of(x)?
-        // Facts can change when the words don't.
-        also.push(cf.Statement { sql: "UPDATE collected_posts SET data = ?1 WHERE source = ?2 AND source_id = ?3 AND data <> ?1", params: [core.text(f.data), core.text(f.source), core.text(f.source_id)] })
+        // What it names can change when the words don't.
+        if r.p.subjects.is_some() { also.push(cf.Statement { sql: "UPDATE collected_posts SET data = json_set(data, '$$.projects', COALESCE(json(?1 -> '$$.projects'), json('[]'))) WHERE source = ?2 AND source_id = ?3", params: [core.text(f.data), core.text(f.source), core.text(f.source_id)] }) }
         s.made.push(("${f.source}:${f.source_id}", 0))
         found.push(f)
     }
@@ -151,42 +151,6 @@ priv fn with_made(v: std.json.Value, made: Vec<(str, i64)>) -> str {
         }
         _ => "$v",
     }
-}
-
-/// Fails unless plugin.json says that it makes posts of this kind from this source.
-priv fn Plugin.may_make(p: Plugin, source: str, kind: str) fails { BadAsk } {
-    if member(p.about(), "makes") is .Some(.Object { keys, values }) {
-        for i in 0..keys.len() {
-            if kind.len() > 0 && keys.get(i) != kind { continue }
-            if values.get(i) is .List { items } { for j in 0..items.len() { if (items.get(j).as_str() ?? "") == source { return } } }
-        }
-    }
-    fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it makes ${if kind.len() > 0 { "a $kind" } else { "posts" }} from \"$source\".")
-}
-
-priv fn Ready.subject_of(r: Ready, row: std.json.Value) -> i64 {
-    for x in r.subjects { if row.as_i64() == .Some(x.0) { return x.1 } }
-    0
-}
-
-/// A post that a plugin wants to have.
-priv fn Ready.post_of(r: Ready, v: std.json.Value) -> networks.Found fails { BadAsk } {
-    only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "slug", "about", "names", "facts"])?
-    let (source, kind, id) = (text_in(v, "source"), text_in(v, "kind"), text_in(v, "id"))
-    r.p.may_make(source, kind)?
-    let at = networks.moment_text(text_in(v, "at"))
-    if id.len() == 0 || at.len() == 0 { fail wrong("A post needs an `id`, and `at`, which is a moment.") }
-    let about: i64 = 0
-    if member(v, "about") is .Some(row) { if row.as_i64() is .Some(n) {
-        about = r.subject_of(row)
-        if about == 0 { fail wrong("A post can't be about row $n, which isn't there.") }
-    } }
-    let names: Vec<str> = []
-    for x in list_in(v, "names") { if r.subject_of(x) > 0 { names.push("${r.subject_of(x)}") } }
-    let data = core.Obj.new()
-    if names.len() > 0 { data.raw("projects", core.array(names)) }
-    if member(v, "facts") is .Some(facts) { data.raw("facts", "$facts") }
-    networks.Found { source, source_id: id, kind, title: text_in(v, "title"), content: networks.safe_markdown(text_in(v, "text"), 100000), published_on: at, source_url: networks.safe_url(text_in(v, "url")), project: about, slug: text_in(v, "slug"), data: data.done() }
 }
 
 // --- What waits ------------------------------------------------------------------------------------

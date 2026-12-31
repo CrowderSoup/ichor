@@ -43,7 +43,7 @@ function fill(db, d) {
 		run("INSERT INTO posts (id, title, slug, kind, content, deleted, published_on, subject_id) VALUES (?, ?, ?, ?, '', ?, ?, ?)", id, d.one(["", `Post ${id} "é" <b>`]), `post-${id}`, d.one(KINDS), d.chance(0.1) ? 1 : 0, d.chance(0.1) ? null : moment(d), d.one([null, null, 1, 2]));
 		for (const tag of d.some([1, 2])) run("INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)", id, tag);
 		if (d.chance(0.5))
-			run("INSERT INTO activities (post_id, strava_id, activity_type, started_at, distance_m, moving_time_s, elevation_m, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')", id, `s${id}`, d.one(SPORTS), d.chance(0.1) ? null : moment(d), d.one([null, 0, 10250, 5000, 21097.5, d.upto(5e6) / 100]), d.one([null, 0, 3599, 3600, d.upto(40000)]), d.one([null, 0, 0.5, 2.5, d.upto(300000) / 100]));
+			run("UPDATE posts SET layers = json_object('activity', json_patch('{}', json_object('sport', ?, 'began', ?, 'distance', ?, 'moving', ?, 'climb', ?))) WHERE id = ?", d.one(SPORTS), d.chance(0.1) ? null : moment(d), d.one([null, 0, 10250, 5000, 21097.5, d.upto(5e6) / 100]), d.one([null, 0, 3599, 3600, d.upto(40000)]), d.one([null, 0, 0.5, 2.5, d.upto(300000) / 100]), id);
 	}
 	for (let id = 1; id <= 12; id++) {
 		const mode = d.one(["linked_posts", "post_kinds", "items", "strava_best"]);

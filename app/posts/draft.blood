@@ -30,6 +30,8 @@ pub struct Draft {
     photos: Vec<PhotoChange> = []
     /// Photos to copy from elsewhere: (address, description).
     fetch: Vec<(str, str)> = []
+    /// The same for a collected post. One that can't be had is left out, and doesn't become a link in the text.
+    extra: Vec<(str, str)> = []
     /// Descriptions for photos from here that have none.
     described: Vec<(i64, str)> = []
 }
@@ -69,7 +71,7 @@ pub fn ask_drafts(ids: Vec<i64>) -> cf.Statement {
 
 pub fn new_draft(kind: str, rows: Vec<cf.Row>) -> Draft {
     let d = draft_of(rows[0])
-    d.state = core.from_json(mut d.h, "{\"title\":\"\",\"slug\":\"\",\"content\":\"\",\"mf2\":{},\"deleted\":false,\"like_of\":\"\",\"repost_of\":\"\",\"in_reply_to\":\"\",\"bookmark_of\":\"\",\"published_on\":null,\"project\":null,\"tags\":[],\"attachments\":[]}")
+    d.state = core.from_json(mut d.h, "{\"title\":\"\",\"slug\":\"\",\"content\":\"\",\"mf2\":{},\"layers\":{},\"deleted\":false,\"like_of\":\"\",\"repost_of\":\"\",\"in_reply_to\":\"\",\"bookmark_of\":\"\",\"published_on\":null,\"project\":null,\"tags\":[],\"attachments\":[]}")
     d.put("kind", kind)
     d
 }
@@ -302,7 +304,9 @@ pub fn Draft.writes(d: Draft, who: Actor, action: str, summary: str) -> Vec<cf.S
         params: [if d.id > 0 { core.int(d.id) } else { nothing.clone() }, core.text(dtl.json_text(d.h, d.state)), core.text(action), core.text(summary), core.text(who.source), if who.token_id > 0 { core.int(who.token_id) } else { nothing }, core.text(who.client_id)]
     }]
     for x in d.described { if x.1.len() > 0 { out.push(cf.Statement { sql: "UPDATE files SET alt_text = ? WHERE id = ? AND alt_text = ''", params: [core.text(x.1), core.int(x.0)] }) } }
-    for f in d.fetch { out.push(cf.Statement { sql: "INSERT INTO photo_downloads (post_id, url, alt_text, next_try_at) SELECT id, ?, ?, ${core.NOW} FROM posts WHERE slug = ?", params: [core.text(f.0), core.text(f.1), slug.clone()] }) }
+    for all in [(d.fetch.clone(), 0i64), (d.extra.clone(), 1i64)] {
+        for f in all.0 { out.push(cf.Statement { sql: "INSERT INTO photo_downloads (post_id, url, alt_text, next_try_at, is_extra) SELECT id, ?, ?, ${core.NOW}, ? FROM posts WHERE slug = ?", params: [core.text(f.0), core.text(f.1), core.int(all.1), slug.clone()] }) }
+    }
     if d.status() != "deleted" {
         let about: Vec<(str, str)> = [("like", d.text("like_of")), ("repost", d.text("repost_of")), ("reply", d.text("in_reply_to")), ("bookmark", d.text("bookmark_of"))]
         // A post that just became public is found by the background work. One that already was may link to more now.

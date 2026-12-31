@@ -17,6 +17,9 @@ pub fn own_plugin(name: str) -> Option<Plugin> {
     .Some(p)
 }
 
+/// Whether the owner signs in somewhere for it.
+pub fn Plugin.signs_in(p: Plugin) -> bool { member(p.about(), "signs_in").is_some() }
+
 const IS_ON: str = "is_on = 1"
 
 /// Asks for the names of those that are on.

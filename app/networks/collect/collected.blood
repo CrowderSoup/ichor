@@ -27,6 +27,21 @@ pub struct Found {
     /// For a post that is here already: tags to add to its own, and whether a note may become a photo or the other way round.
     more_tags: Vec<str> = []
     follow_kind: bool = false
+    /// Its facts besides the core, checked, as JSON.
+    layers: str = "{}"
+    pictures: Vec<FoundPicture> = []
+    /// Where it went, as GPX that is safe to show. Only for a new post.
+    track: str = ""
+    /// Not public there: it only comes in when the owner picked it, and a post of it goes.
+    is_private: bool = false
+    is_picked: bool = false
+}
+
+/// A picture of something, to copy here. Its `key` stays the same for as long as the picture does.
+pub struct FoundPicture {
+    key: str
+    url: str
+    alt: str
 }
 
 /// Where a post came from, for people.
@@ -34,11 +49,10 @@ pub fn source_label(source: str) -> str {
     match source.split(":")[0] {
         "manual" => "Manual",
         "rss" => "Your other site",
-        "strava" => "Strava",
         "forgejo" => "Forgejo",
         "github" => "GitHub",
         "digest" => "Weekly digest",
-        _ => if connector(source) is .Some(c) { c.label.clone() } else { source.clone() },
+        _ => if connector(source) is .Some(c) { c.label.clone() } else if plugins.own_plugin(source) is .Some(p) { p.label } else { source.clone() },
     }
 }
 
@@ -66,6 +80,22 @@ priv fn kept_json(f: Found, print: str, withdrawn: bool) -> str {
     o.done()
 }
 
+/// What to remember of it: its own data, what its layers were, and which pictures were taken.
+priv fn remembered(mut h: dtl.Heap, f: Found, had: dtl.Value) -> str {
+    let data = core.from_json(mut h, f.data)
+    if f.layers != "{}" { h.set(data, "layers", core.from_json(mut h, f.layers)) }
+    let keys = texts_of(h, had)
+    for p in f.pictures { if !keys.contains(p.key) { keys.push(p.key.clone()) } }
+    if keys.len() > 0 { h.set(data, "pictures", core.from_json(mut h, core.text_array(keys))) }
+    dtl.json_text(h, data)
+}
+
+priv fn texts_of(h: dtl.Heap, list: dtl.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..h.list_len(list) { out.push(h.str_of(h.at(list, i))) }
+    out
+}
+
 /// Posts that a collector wrote, with all that a change to them needs. `rest` picks them.
 fn ask_collected(rest: str, params: Vec<cf.Value>) -> cf.Statement {
     cf.Statement {
@@ -85,7 +115,8 @@ pub fn ask_kept(which: Vec<(str, str)>) -> cf.Statement {
     ask_collected("(c.source, c.source_id) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))", [core.text(core.array(all))])
 }
 
-pub fn is_edited(row: cf.Row) -> bool { fingerprint(row.text("title"), row.text("content"), row.int("project")) != row.text("fingerprint") }
+/// Whether the owner changed its words. Without a fingerprint nobody knows, and it follows.
+pub fn is_edited(row: cf.Row) -> bool { row.text("fingerprint").len() > 0 && fingerprint(row.text("title"), row.text("content"), row.int("project")) != row.text("fingerprint") }
 
 /// What there is to do about something that was found.
 pub enum Collected {
@@ -96,55 +127,82 @@ pub enum Collected {
 
 /// Makes the post, or has it follow its source. `kept` is what `ask_kept` found of it, and `new` what `posts.ask_new` did.
 pub fn collected(f: Found, kept: Option<cf.Row>, new: Vec<cf.Row>) -> Collected {
-    let title: str = dtl.truncate_with(f.title, 512, "")
-    let wanted = fingerprint(title, f.content, f.project)
-    let is_new = if kept is .Some(row) { row.text("fingerprint").len() == 0 && row.is_null("post_id") } else { true }
-    if is_new {
-        let d = posts.new_draft(f.kind, new)
-        d.put("title", title)
-        d.put("content", f.content)
-        d.publish_at(f.published_on)
-        if f.project > 0 { d.h.set(d.state, "project", dtl.Value.Int(f.project)) }
-        d.set_tags(f.tags)
-        d.want_slug(f.slug)
-        let its = core.from_json(mut d.h, kept_json(f, wanted, false))
-        d.h.set(d.state, "collected", its)
-        return .Writes { draft: d, action: "create", summary: "create ${f.kind} as published" }
-    }
+    let is_new = if kept is .Some(row) { row.is_null("post_id") && (f.is_picked || row.text("fingerprint").len() == 0) } else { true }
+    if is_new { return if f.is_private && !f.is_picked { .Stays { how: "private there", id: 0 } } else { made(f, new) } }
     let .Some(row) = kept else { return .Stays { how: "deleted here", id: 0 } }
-    if row.is_null("post_id") { return .Stays { how: "deleted here", id: 0 } }
+    if row.is_null("post_id") { .Stays { how: "deleted here", id: 0 } } else { followed(f, row) }
+}
+
+priv fn made(f: Found, new: Vec<cf.Row>) -> Collected {
+    let d = posts.new_draft(f.kind, new)
+    let title: str = dtl.truncate_with(f.title, 512, "")
+    d.put("title", title)
+    d.put("content", f.content)
+    d.publish_at(f.published_on)
+    if f.project > 0 { d.h.set(d.state, "project", dtl.Value.Int(f.project)) }
+    d.set_tags(f.tags)
+    d.want_slug(f.slug)
+    let layers = core.from_json(mut d.h, f.layers)
+    d.h.set(d.state, "layers", layers)
+    for p in f.pictures { d.extra.push((p.url.clone(), p.alt.clone())) }
+    let data = remembered(mut d.h, f, dtl.Value.None)
+    d.remembers(f, fingerprint(title, f.content, f.project), false, data)
+    .Writes { draft: d, action: "create", summary: "create ${f.kind} as published" }
+}
+
+/// What the owner changed stays: its words together, and each fact by itself.
+priv fn followed(f: Found, row: cf.Row) -> Collected {
     let id = row.int("post_id")
     let gone = row.int("deleted") == 1
     if gone && row.int("withdrawn") == 0 { return .Stays { how: "deleted here", id } }
-    if is_edited(row) { return .Stays { how: "edited here", id } }
-    let turns = f.follow_kind && row.text("kind") != f.kind && (row.text("kind") == "note" || row.text("kind") == "photo")
-    let same = !gone && !turns && wanted == row.text("fingerprint")
-    if same && f.more_tags.len() == 0 { return .Stays { how: "unchanged", id } }
+    let edited = is_edited(row)
     let d = posts.draft_of(row)
-    let tags = d.tags()
-    let had = tags.len()
-    for t in f.more_tags { if !tags.contains(t) { tags.push(t.clone()) } }
-    if same && tags.len() == had { return .Stays { how: "unchanged", id } }
-    d.set_tags(tags)
-    if turns { d.put("kind", f.kind) }
-    d.put("title", title)
-    d.put("content", f.content)
-    d.h.set(d.state, "project", if f.project > 0 { dtl.Value.Int(f.project) } else { dtl.Value.None })
+    let had = core.from_json(mut d.h, row.text("data"))
+    let layers = d.h.get(d.state, "layers") ?? dtl.Value.None
+    let given = core.from_json(mut d.h, f.layers)
+    let is_different = gone || posts.follow_layers(mut d.h, layers, dict_at(d.h, had, "layers"), given)
+    let taken = texts_of(d.h, dict_at(d.h, had, "pictures"))
+    for p in f.pictures { if !taken.contains(p.key) { d.extra.push((p.url.clone(), p.alt.clone())) } }
+    if d.extra.len() > 0 { is_different = true }
+    let print: str = row.text("fingerprint")
+    if !edited {
+        // What has no title there keeps the one that it has here.
+        let title: str = dtl.truncate_with(if f.title.len() > 0 { f.title.clone() } else { row.text("title") }, 512, "")
+        let turns = f.follow_kind && row.text("kind") != f.kind && (row.text("kind") == "note" || row.text("kind") == "photo")
+        let tags = d.tags()
+        let count = tags.len()
+        for t in f.more_tags { if !tags.contains(t) { tags.push(t.clone()) } }
+        print = fingerprint(title, f.content, f.project)
+        if turns || print != row.text("fingerprint") || tags.len() > count { is_different = true }
+        d.set_tags(tags)
+        if turns { d.put("kind", f.kind) }
+        d.put("title", title)
+        d.put("content", f.content)
+        d.h.set(d.state, "project", if f.project > 0 { dtl.Value.Int(f.project) } else { dtl.Value.None })
+    }
+    if !is_different { return .Stays { how: if edited { "edited here" } else { "unchanged" }, id } }
     d.h.set(d.state, "deleted", dtl.Value.Bool(false))
-    let its = core.from_json(mut d.h, kept_json(f, wanted, false))
-    d.h.set(d.state, "collected", its)
+    let data = remembered(mut d.h, f, dict_at(d.h, had, "pictures"))
+    d.remembers(f, print, false, data)
     .Writes { draft: d, action: if gone { "undelete" } else { "update" }, summary: if gone { "undelete" } else { "update from ${f.source}" } }
 }
 
+/// Has collected_posts remember what was written.
+fn posts.Draft.remembers(mut d: posts.Draft, f: Found, print: str, withdrawn: bool, data: str) {
+    let kept = f.clone()
+    kept.data = data.clone()
+    let its = core.from_json(mut d.h, kept_json(kept, print, withdrawn))
+    d.h.set(d.state, "collected", its)
+}
+
 /// Deletes the post of something that is gone at its source. That can be undone, and the post comes back if the source has it again.
-/// None when it was edited here, so that it stays.
-pub fn withdrawn(row: cf.Row) -> Option<Vec<cf.Statement>> {
+/// None when it was edited here, so that it stays, unless it goes `anyway`.
+pub fn withdrawn(row: cf.Row, anyway: bool) -> Option<Vec<cf.Statement>> {
     if row.is_null("post_id") || row.int("deleted") == 1 { return .Some([]) }
-    if is_edited(row) { return .None }
+    if is_edited(row) && !anyway { return .None }
     let f = Found { source: row.text("source"), source_id: row.text("source_id"), kind: "", title: "", content: "", published_on: "", source_url: row.text("source_url"), data: row.text("data") }
     let d = posts.draft_of(row)
-    let its = core.from_json(mut d.h, kept_json(f, row.text("fingerprint"), true))
-    d.h.set(d.state, "collected", its)
+    d.remembers(f, row.text("fingerprint"), true, f.data)
     .Some(d.trash(COLLECTOR, true))
 }
 
@@ -167,7 +225,7 @@ pub fn take_off(plugin: str, rows: Vec<i64>, naming: Vec<cf.Row>) -> Vec<cf.Stat
     for x in rows { ids.push("$x") }
     for row in naming {
         let all: Vec<cf.Statement> = []
-        if withdrawn(row) is .Some(gone) { all = gone } else {
+        if withdrawn(row, false) is .Some(gone) { all = gone } else {
             let d = posts.draft_of(row)
             d.unpublish()
             all = d.writes(COLLECTOR, "status", "to draft: it names something that is private now")

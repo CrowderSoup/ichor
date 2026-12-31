@@ -1,5 +1,6 @@
 /// Runs one function of a plugin's JavaScript, connectors included. It has the language, and what Ichor answers: `get` and
-/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables, `posts` and `activities` for what the site has.
+/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables, `posts` and `activities` for what the site has, and `collected` for
+/// which things of a source are here.
 /// `days` says which days some moments are on, on the site's clock, and `moments` when a time there is. `escape` makes texts
 /// mean only themselves in Markdown, and `clean` takes out what isn't Markdown. `missing` says that something is gone, `date`
 /// makes a day a date for themes, and `slug` makes a name for an address. No clock either: it always says 1970.
@@ -72,7 +73,7 @@ const BEFORE: str = """
       const feed = from(__feed);
       return { get: from(__get), getFeed: async (url) => (await feed(url)).data };
     })();
-    const { rows, row, total, posts, activities, days, moments, escape, clean, slug } = (() => {
+    const { rows, row, total, posts, activities, collected, days, moments, escape, clean, slug } = (() => {
       let left = 200;
       const from = (what) => async (given) => {
         if (!left--) throw new Error(__label + " asked the database too many times.");
@@ -82,7 +83,7 @@ const BEFORE: str = """
       };
       const of = (ask) => (table, more) => ask({ table, ...more });
       const rows = of(from("rows"));
-      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: of(from("total")), posts: from("posts"), activities: from("activities"), days: (moments) => from("days")({ moments }), moments: (times) => from("moments")({ times }), escape: (texts) => from("escape")({ texts }), clean: (texts) => from("clean")({ texts }), slug: (text) => from("slug")({ text }) };
+      return { rows, row: async (table, id) => (await rows(table, { where: { id }, limit: 1 }))[0] ?? null, total: of(from("total")), posts: from("posts"), activities: from("activities"), collected: from("collected"), days: (moments) => from("days")({ moments }), moments: (times) => from("moments")({ times }), escape: (texts) => from("escape")({ texts }), clean: (texts) => from("clean")({ texts }), slug: (text) => from("slug")({ text }) };
     })();
     const date = (day) => (day ? { $$date: day } : null);
     const missing = (why) => { throw Object.assign(new Error(why ?? "It no longer exists."), { missing: true }) };

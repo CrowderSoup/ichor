@@ -15,7 +15,7 @@ fn PostsSteps.start(w: Work) -> (PostsSteps, core.Part<bool>) {
     (PostsSteps {}, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE social_waiting SET tries = tries + 1 WHERE network = ?1 AND remote_id = (SELECT remote_id FROM social_waiting WHERE network = ?1 ORDER BY published_on, remote_id LIMIT 1) RETURNING remote_id, data, tries", params: [core.text(w.n.key)] }]) })
 }
 
-fn PostsSteps.hear(mut s: PostsSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> {
+fn PostsSteps.hear(mut s: PostsSteps, mut w: Work, mut a: core.Answers) -> core.Part<bool> fails { cf.BindingError } {
     match move std.mem.replace(mut s.at, .Taking) {
         .Taking => {
             let rows = a.next()
@@ -43,7 +43,7 @@ fn PostsSteps.hear(mut s: PostsSteps, mut w: Work, mut a: core.Answers) -> core.
             s.writes(found, also)
         }
         .Writing { steps } => {
-            match steps.hear(mut a) {
+            match steps.hear(mut a)? {
                 .Ask { what } => {
                     s.at = .Writing { steps }
                     .Ask { what }

@@ -58,7 +58,7 @@ for slug, kind, title, content, project in (("zephyrine-v7", "release", f"{NAME}
 db.execute(f"INSERT INTO plugin_projects_releases (project, tag, at, post) SELECT ?, ?, {now}, id FROM posts WHERE slug = 'zephyrine-v7'", (ID, TAG))
 db.execute("INSERT INTO tags (tag) VALUES ('umbrellabird')")
 db.execute("INSERT INTO post_tags (post_id, tag_id) SELECT p.id, t.id FROM posts p, tags t WHERE p.slug = 'zephyrine-v7' AND t.tag = 'umbrellabird'")
-db.execute("""INSERT INTO collected_posts (source, source_id, post_id, data) SELECT 'forgejo', 'zz', id, '{"facts": {"tag": "v7.7.7"}}' FROM posts WHERE slug = 'zephyrine-v7'""")
+db.execute("""UPDATE posts SET layers = '{"release": {"tag": "v7.7.7"}}' WHERE slug = 'zephyrine-v7'""")
 plugins_again()
 
 START = ["/", "/blog/", "/blog/feed/", "/sitemap.xml", "/robots.txt", "/writing/", "/writing/?q=zeph", "/stream/", "/stream/?all=1", "/now/", "/about/", "/projects/", "/projects/ichor/", "/projects/ichor/?show=releases", "/projects/ichor/?show=digests",

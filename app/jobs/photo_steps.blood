@@ -1,4 +1,4 @@
-/// Copies a photo of a post here. One that can't be had stays in the text as a link.
+/// Copies a photo of a post here. One that can't be had stays in the text as a link, or is left out when a collector found it.
 namespace jobs
 
 const MOST_PHOTO: u64 = 2000000
@@ -17,6 +17,7 @@ struct PhotoSteps {
     url: str = ""
     alt: str = ""
     tries: i64 = 0
+    is_extra: bool = false
     at: PhotoAt = .Taking
 }
 
@@ -28,7 +29,7 @@ fn PhotoSteps.hear(mut s: PhotoSteps, mut a: core.Answers) -> core.Part<()> fail
             let rows = a.next()
             if rows.len() == 0 { return .Done { value: () } }
             let row = rows[0]
-            s = PhotoSteps { id: row.int("id"), post: row.int("post_id"), url: row.text("url"), alt: row.text("alt_text"), tries: row.int("tries"), at: .Asking }
+            s = PhotoSteps { id: row.int("id"), post: row.int("post_id"), url: row.text("url"), alt: row.text("alt_text"), tries: row.int("tries"), is_extra: row.int("is_extra") == 1, at: .Asking }
             .Ask { what: ask_other(cf.Request { method: "GET", url: s.url.clone() }) }
         }
         .Asking => {
@@ -39,6 +40,7 @@ fn PhotoSteps.hear(mut s: PhotoSteps, mut a: core.Answers) -> core.Part<()> fail
                 return s.after_keeping(steps, part)
             }
             if s.tries < MOST_TRIES && !got.refused { return .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE photo_downloads SET next_try_at = ${in_minutes(1)} WHERE id = ?", params: [core.int(s.id)] }]) } }
+            if s.is_extra { return .Ask { what: core.ask_all([s.is_done()]) } }
             .Ask { what: core.ask_all([
                 cf.Statement { sql: "UPDATE posts SET content = content || char(10) || ? || char(10) WHERE id = ?", params: [core.text("![${if s.alt.len() > 0 { s.alt.clone() } else { "Photo" }}](${s.url})"), core.int(s.post)] },
                 s.is_done(),

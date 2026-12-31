@@ -90,7 +90,7 @@ priv fn StreamPage.asks(p: StreamPage) -> Vec<cf.Statement> {
     [
         cf.Statement {
             sql: """
-            SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
+            SELECT p.id, p.kind, p.published_on, ${posts.BEGAN} AS started_at
             FROM ${posts.POSTS} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
             """
             params: l.1

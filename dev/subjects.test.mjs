@@ -23,7 +23,11 @@ function moved(fill) {
 	db.exec(`INSERT INTO releases (project_id, tag, sha, released_at, prerelease, url, post_id) VALUES (3, 'v1.2-rc1', 'abc', '2026-01-03T00:00:00Z', 1, 'https://a.example/', 3);
 		INSERT INTO collected_posts (source, source_id, post_id, data) VALUES ('github', '7:v1.2-rc1', 3, '{"projects":[3]}');
 		INSERT INTO collector_states (name, last_success_at) VALUES ('forge-digests', '2026-01-01'); INSERT INTO jobs (kind, key, next_try_at) VALUES ('forge-history', '3', '2026-01-01');`);
-	for (const name of migrations.slice(at)) db.exec(readFileSync(join(root, "migrations", name), "utf8"));
+	for (const name of migrations.slice(at)) {
+		// The version before copies projects to the plugin's tables, and the last migration waits for that.
+		if (name.startsWith("0027")) db.exec("UPDATE plugins SET version = '1.0.0' WHERE name = 'projects'");
+		db.exec(readFileSync(join(root, "migrations", name), "utf8"));
+	}
 	const all = (sql, ...params) => db.prepare(sql).all(...params).map((r) => ({ ...r }));
 	const about = () => Object.fromEntries(all("SELECT slug, subject_id FROM posts").map((r) => [r.slug, r.subject_id]));
 	return { db, all, about, state };
@@ -42,13 +46,12 @@ test("projects that are there become subjects, and posts keep theirs", () => {
 
 test("projects become a plugin", () => {
 	const at = moved();
-	assert.deepEqual(at.all("SELECT version, is_on FROM plugins WHERE name = 'projects'"), [{ version: "", is_on: null }]);
-	const { projects, facts } = JSON.parse(at.all("SELECT data FROM collected_posts")[0].data);
-	assert.deepEqual([projects, facts.tag, facts.version, facts.prerelease, facts.released_at], [[3], "v1.2-rc1", "1.2-rc1", true, { $date: "2026-01-03T00:00:00Z" }]);
+	assert.deepEqual(at.all("SELECT version, is_on FROM plugins WHERE name = 'projects'"), [{ version: "1.0.0", is_on: 0 }]);
+	const { projects } = JSON.parse(at.all("SELECT data FROM collected_posts")[0].data);
+	const facts = JSON.parse(at.all("SELECT layers FROM posts WHERE slug = 'three'")[0].layers).release;
+	assert.deepEqual([projects, facts.tag, facts.version, facts.prerelease, facts.released], [[3], "v1.2-rc1", "1.2-rc1", true, "2026-01-03T00:00:00Z"]);
 	assert.deepEqual(at.all("SELECT name FROM collector_states WHERE name LIKE '%digests'"), [{ name: "projects-digests" }]);
 	assert.deepEqual(at.all("SELECT kind, key, data FROM jobs"), [{ kind: "plugin", key: "projects/history/3", data: '{"name":"history","key":3}' }]);
-	// The old table is only there to go back to.
-	at.db.exec("UPDATE projects SET name = 'Pot' WHERE id = 3; DELETE FROM projects WHERE id = 9");
 	assert.deepEqual(at.all("SELECT name FROM subjects ORDER BY id"), [{ name: "Kettle" }, { name: "Attic" }]);
 });
 
@@ -58,8 +61,6 @@ test("what a post is about is changed, remembered and put back", () => {
 	const write = at.db.prepare("INSERT INTO post_writes (post_id, state, action, summary, source, client_id) VALUES (?, ?, 'update', '', 'admin', '')");
 	write.run(id, at.state("two", 9));
 	assert.deepEqual(at.about(), { one: 3, two: 9, three: 3 });
-	// The version before this one reads the old column.
-	assert.deepEqual(at.all("SELECT project_id FROM posts ORDER BY id"), [{ project_id: 3 }, { project_id: 9 }, { project_id: 3 }]);
 	assert.equal(JSON.parse(at.all("SELECT state FROM post_states WHERE slug = 'two'")[0].state).project, 9);
 	const was = at.all("SELECT snapshot FROM post_revisions WHERE post_id = ? AND snapshot IS NOT NULL", id)[0].snapshot;
 	write.run(id, was);

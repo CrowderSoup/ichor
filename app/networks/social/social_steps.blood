@@ -78,7 +78,7 @@ pub fn SocialSteps.hear(mut s: SocialSteps, mut a: core.Answers) -> core.Part<jo
     match move std.mem.replace(mut s.at, .First) {
         .Begins { steps } => { part = steps.hear(mut w, mut a); at = .Begins { steps } }
         .Pages { steps } => { part = steps.hear(mut w, mut a)?; at = .Pages { steps } }
-        .Posts { steps } => { part = steps.hear(mut w, mut a); at = .Posts { steps } }
+        .Posts { steps } => { part = steps.hear(mut w, mut a)?; at = .Posts { steps } }
         .Photos { steps } => { part = steps.hear(mut w, mut a)?; at = .Photos { steps } }
         .Missing { steps } => { part = steps.hear(mut w, mut a)?; at = .Missing { steps } }
         .Notes { steps } => { part = steps.hear(mut w, mut a)?; at = .Notes { steps } }

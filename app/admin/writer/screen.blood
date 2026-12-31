@@ -33,7 +33,7 @@ pub fn WriterScreen.hear(move s: WriterScreen, v: Visit, mut a: core.Answers) ->
             let part = steps.hear(mut a)?
             match part {
                 .Ask { what } => (.Files { pending, steps }, .Ask { what }),
-                .Done { value } => stored(v, move pending, steps, value),
+                .Done { value } => stored(v, move pending, value),
             }
         }
         .Saving { work, steps } => {
@@ -175,7 +175,6 @@ struct Work {
     save_action: str
     summary: str
     also: Vec<cf.Statement>
-    track_url: str
 }
 
 struct Pending {
@@ -267,8 +266,7 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
     let summary: str = if auto { AUTOSAVE } else if is_new { "create in admin" } else if action == "draft" && before != "draft" { "set status to draft" } else { "edit in admin" }
     let also: Vec<cf.Statement> = []
     if photos.words != "[]" { also.push(ask_words(photos.words)) }
-    let track_url = if drop_track { "" } else if fnd.open.track_key.len() > 0 { "/media/${fnd.open.track_key}" } else { "" }
-    let work = Work { filled: f.clone(), before: before.clone(), auto, had_track: track.is_some(), save_action: if is_new { "create" } else if fnd.recent { "" } else { "update" }, summary: if action.len() > 0 && action != "draft" { "$summary ($action)" } else { summary }, also, track_url }
+    let work = Work { filled: f.clone(), before: before.clone(), auto, had_track: track.is_some(), save_action: if is_new { "create" } else if fnd.recent { "" } else { "update" }, summary: if action.len() > 0 && action != "draft" { "$summary ($action)" } else { summary }, also }
     let uploads: Vec<posts.Upload> = []
     for p in more { uploads.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone(), alt: "" }) }
     let photo_count = uploads.len()
@@ -282,21 +280,18 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
     let pending = Pending { draft: d, work, photos: photo_count }
     match part {
         .Ask { what } => (.Files { pending, steps }, .Ask { what }),
-        .Done { value } => stored(v, move pending, steps, value),
+        .Done { value } => stored(v, move pending, value),
     }
 }
 
-priv fn stored(v: Visit, move pending: Pending, steps: posts.KeepSteps, ids: Vec<i64>) -> (WriterScreen, core.Part<cf.Response>) {
+priv fn stored(v: Visit, move pending: Pending, ids: Vec<i64>) -> (WriterScreen, core.Part<cf.Response>) {
     for i in 0..pending.photos { if i < ids.len() { pending.draft.attach(ids[i], "photo") } }
-    if ids.len() > pending.photos {
-        pending.draft.attach(ids[pending.photos], "gpx")
-        if steps.keys.len() > pending.photos { pending.work.track_url = "/media/${steps.keys[pending.photos]}" }
-    }
+    if ids.len() > pending.photos { pending.draft.attach(ids[pending.photos], "gpx") }
     write_post(v, move pending.draft, move pending.work)
 }
 
 priv fn write_post(v: Visit, move d: posts.Draft, move work: Work) -> (WriterScreen, core.Part<cf.Response>) {
-    set_details(v.c, mut d, work.filled.clone(), work.track_url.clone())
+    set_details(v.c, mut d, work.filled.clone())
     let action = work.save_action.clone()
     let summary = work.summary.clone()
     let also = std.mem.take(mut work.also)

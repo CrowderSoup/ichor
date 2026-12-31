@@ -3,13 +3,23 @@ namespace networks
 
 priv enum CollectAt {
     Kept
+    /// The tracks of new posts are being kept.
+    Tracks { steps: posts.KeepSteps }
     Slugs
     Written
 }
 
+/// Something that is gone at its source.
+pub struct Gone {
+    source: str
+    id: str
+    /// Even when its post was changed here.
+    anyway: bool = false
+}
+
 pub struct CollectSteps {
     found: Vec<Found>
-    gone: Vec<(str, str)>
+    gone: Vec<Gone>
     /// What else is written with it, all or nothing.
     also: Vec<cf.Statement>
     /// For each of `found`.
@@ -19,29 +29,33 @@ pub struct CollectSteps {
 }
 
 /// Ends with the id of the post of each of `found`, or 0 for one that was deleted here.
-pub fn CollectSteps.start(move found: Vec<Found>, gone: Vec<(str, str)>, move also: Vec<cf.Statement>) -> (CollectSteps, core.Part<Vec<i64>>) {
-    let which: Vec<(str, str)> = gone.clone()
+pub fn CollectSteps.start(move found: Vec<Found>, move gone: Vec<Gone>, move also: Vec<cf.Statement>) -> (CollectSteps, core.Part<Vec<i64>>) {
+    let which: Vec<(str, str)> = []
+    for g in gone { which.push((g.source.clone(), g.id.clone())) }
     for f in found { which.push((f.source.clone(), f.source_id.clone())) }
-    (CollectSteps { found, gone: gone.clone(), also }, .Ask { what: core.ask_all([ask_kept(which), posts.ask_new()]) })
+    (CollectSteps { found, gone, also }, .Ask { what: core.ask_all([ask_kept(which), posts.ask_new()]) })
 }
 
-pub fn CollectSteps.hear(mut s: CollectSteps, mut a: core.Answers) -> core.Part<Vec<i64>> {
-    match s.at {
+pub fn CollectSteps.hear(mut s: CollectSteps, mut a: core.Answers) -> core.Part<Vec<i64>> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
         .Kept => {
             let (rows, new) = (a.next(), a.next())
-            for x in s.gone { if row_of(rows, x.0, x.1) is .Some(row) { if withdrawn(row) is .Some(all) { for y in all { s.writes.push(y.clone()) } } } }
-            let asks: Vec<cf.Statement> = []
+            for x in s.gone { s.takes_off(row_of(rows, x.source, x.id), x.anyway) }
+            let tracks: Vec<posts.Upload> = []
             for f in s.found {
-                let one = collected(f, row_of(rows, f.source, f.source_id), new)
-                if one is .Writes { draft: made, action, summary } {
-                    let draft = made.clone()
-                    for x in draft.asks() { asks.push(x.clone()) }
-                    s.all.push(.Writes { draft, action: action.clone(), summary: summary.clone() })
-                } else { s.all.push(one) }
+                let row = row_of(rows, f.source, f.source_id)
+                if f.is_private { s.takes_off(row, true) }
+                let has_post = if row is .Some(r) { !r.is_null("post_id") } else { false }
+                let one = if f.is_private && has_post { Collected.Stays { how: "private there", id: 0 } } else { collected(f, row, new) }
+                if one is .Writes { draft, .. } { if draft.id == 0 && f.track.len() > 0 { tracks.push(posts.Upload { bytes: track_bytes(f.track), kind: "doc", extension: "gpx" }) } }
+                s.all.push(one)
             }
-            if asks.len() == 0 { return s.write() }
-            s.at = .Slugs
-            .Ask { what: core.ask_all(asks) }
+            let (steps, part) = posts.KeepSteps.start(tracks)
+            s.after_tracks(steps, part)
+        }
+        .Tracks { steps } => {
+            let part = steps.hear(mut a)?
+            s.after_tracks(steps, part)
         }
         .Slugs => {
             let taken: Vec<str> = []
@@ -62,9 +76,48 @@ pub fn CollectSteps.hear(mut s: CollectSteps, mut a: core.Answers) -> core.Part<
     }
 }
 
+priv fn track_bytes(s: str) -> Vec<u8> {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(s)
+    bytes.view_of().to_vec()
+}
+
+priv fn CollectSteps.takes_off(mut s: CollectSteps, row: Option<cf.Row>, anyway: bool) {
+    let .Some(r) = row else { return }
+    if withdrawn(r, anyway) is .Some(all) { for x in all { s.writes.push(x.clone()) } }
+}
+
 priv fn row_of(rows: Vec<cf.Row>, source: str, id: str) -> Option<cf.Row> {
     for row in rows { if row.text("source") == source && row.text("source_id") == id { return .Some(row.clone()) } }
     .None
+}
+
+priv fn CollectSteps.after_tracks(mut s: CollectSteps, move steps: posts.KeepSteps, move part: core.Part<Vec<i64>>) -> core.Part<Vec<i64>> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Tracks { steps }
+            .Ask { what }
+        }
+        .Done { value: files } => {
+            let asks: Vec<cf.Statement> = []
+            let next: u64 = 0
+            for i in 0..s.all.len() {
+                if s.all[i] is .Writes { draft: old, action, summary } {
+                    let draft = old.clone()
+                    if draft.id == 0 && s.found[i].track.len() > 0 {
+                        draft.attach(files[next], "gpx")
+                        next += 1
+                    }
+                    for x in draft.asks() { asks.push(x.clone()) }
+                    let (doing, saying) = (action.clone(), summary.clone())
+                    s.all[i] = .Writes { draft, action: doing, summary: saying }
+                }
+            }
+            if asks.len() == 0 { return s.write() }
+            s.at = .Slugs
+            .Ask { what: core.ask_all(asks) }
+        }
+    }
 }
 
 priv fn CollectSteps.write(mut s: CollectSteps) -> core.Part<Vec<i64>> {

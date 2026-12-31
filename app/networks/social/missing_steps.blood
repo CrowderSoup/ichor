@@ -36,7 +36,7 @@ fn MissingSteps.hear(mut s: MissingSteps, mut w: Work, mut a: core.Answers) -> c
             s.after_asking(mut w, run, some, rest, part)
         }
         .Removing { steps } => {
-            let part = steps.hear(w, mut a)
+            let part = steps.hear(w, mut a)?
             s.after_removing(mut w, steps, part)
         }
         .Noted => .Done { value: false },

@@ -1,7 +1,7 @@
 /// Runs, rides and the like: their numbers, and totals of them, as text in the site's units.
 namespace posts
 
-/// One activity. A post written by hand has no numbers, only a type.
+/// One activity. One that was written by hand may have only a type.
 pub struct Activity {
     post: dtl.Value
     kind: str
@@ -33,16 +33,17 @@ pub struct Totals {
     longest: Option<u64>
 }
 
+/// When the activity that is post `p` began, or null. There is an index on it.
+pub const BEGAN: str = "p.layers ->> '$$.activity.began'"
+
 /// Reads the activity of a post, from its `stored` numbers.
 pub fn activity_in(h: dtl.Heap, post: dtl.Value) -> Activity {
     let s = h.get(post, "stored") ?? dtl.Value.None
     let at = dtl.DateTime.parse(core.text_at(h, s, "started_at"))
     if at is .Some(utc) { at = .Some(h.local(utc)) }
     if at.is_none() { if h.get(post, "published_on") is .Some(.Date(d)) { at = .Some(d) } }
-    let kind = core.text_at(h, s, "type")
-    if s is .None { kind = core.text_at(h, h.get(post, "activity") ?? dtl.Value.None, "activity_type") }
     Activity {
-        post, kind
+        post, kind: core.text_at(h, s, "type")
         at: at ?? dtl.DateTime { year: 1970, month: 1, day: 1 }
         distance: dtl.number(h, h.get(s, "distance") ?? dtl.Value.None)
         seconds: if h.get(s, "seconds") is .Some(.Int(n)) { n } else { 0 }
@@ -186,10 +187,8 @@ pub fn ask_on_foot(c: site.Ctx) -> cf.Statement {
     cf.Statement {
         sql: """
         SELECT p.title, '/blog/post/' || p.slug || '/' AS get_absolute_url, $STORED
-        FROM activities w JOIN posts p ON p.id = w.post_id LEFT JOIN subjects su ON su.id = p.subject_id
-        WHERE $LIVE AND w.started_at >= ? AND w.started_at < ? AND w.activity_type IN ('Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike', 'Snowshoe')
-        ORDER BY w.started_at DESC, w.id DESC
-        
+        FROM $POSTS WHERE $LIVE AND $BEGAN >= ? AND $BEGAN < ? AND p.layers ->> '$$.activity.sport' IN ('Run', 'TrailRun', 'VirtualRun', 'Walk', 'Hike', 'Snowshoe')
+        ORDER BY $BEGAN DESC, p.id DESC
         """
         params: [c.midnight(start), c.midnight(end + 1)]
     }

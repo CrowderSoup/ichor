@@ -151,10 +151,10 @@ walk = save(NEW, files=[("gpx_file", "home.gpx", track)], gpx_trim="1", gpx_trim
 file = one("SELECT f.* FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx'", post(walk["slug"])["id"])
 kept = http_("/media/" + file["key"])[1]
 check("the track without its ends", "-122.600" not in kept and "-122.609" not in kept and "-122.604" in kept and "<time>" not in kept and "home" not in file["key"], kept)
-check("its details", json.loads(post(walk["slug"])["mf2"])["activity"][0]["properties"] == {"activity-type": ["Hike"], "name": ["Hike"], "track": ["/media/" + file["key"]]}, post(walk["slug"])["mf2"])
+check("its details", json.loads(post(walk["slug"])["layers"]) == {"activity": {"sport": "Hike", "name": "Hike"}}, post(walk["slug"])["layers"])
 save(walk["go"], 400, gpx_remove="1", **hike)
 note2 = save(walk["go"], kind="note", content="Up", publishing_action="save")
-check("another kind drops them", json.loads(post(walk["slug"])["mf2"]) == {})
+check("another kind drops them", json.loads(post(walk["slug"])["layers"]) == {})
 
 # --- Addresses of screens
 newer = auto(title="New", slug="new", content="A")
@@ -219,7 +219,7 @@ check("in the trash", "Put it back" in get("/admin/posts/hist/"))
 check("and back", http_("/admin/posts/hist/trash/", {"restore": "1", "next": "/admin/posts/hist/"}, owner)[2]["Location"] == "/admin/posts/hist/" and not post("hist")["deleted"])
 
 # --- An activity that came without a track, as one from a treadmill does
-db.execute("INSERT INTO posts (title, slug, kind, content, mf2, published_on) VALUES ('Treadmill', 'treadmill', 'activity', '', ?, '2026-12-01T00:00:00.000+00:00')", (json.dumps({"activity": [{"type": ["h-activity"], "properties": {"name": ["Treadmill"], "activity-type": ["Run"]}}]}),))
+db.execute("INSERT INTO posts (title, slug, kind, content, layers, published_on) VALUES ('Treadmill', 'treadmill', 'activity', '', ?, '2026-12-01T00:00:00.000+00:00')", (json.dumps({"activity": {"name": "Treadmill", "sport": "Run"}}),))
 save("/admin/posts/treadmill/", 200, kind="activity", title="Treadmill", slug="treadmill", content="Sweaty", activity_type="Run", published_on="2026-11-30T17:00", publishing_action="save")
 check("it can still be edited", post("treadmill")["content"] == "Sweaty" and post("treadmill")["published_on"].startswith("2026-12-01"), post("treadmill"))
 check("a new one needs a track", "GPX" in str(save(NEW, 400, kind="activity", title="Run", activity_type="Run", publishing_action="publish")))

@@ -1,0 +1,82 @@
+/// A post that a plugin wants to have. Ichor looks at all of it: a plugin can't fill a layer that isn't its own, and can't show where a track
+/// begins and ends.
+namespace plugins
+
+/// Cut from both ends of every track, in meters.
+const HIDDEN_ENDS: f64 = 500.0
+
+/// Fails unless plugin.json says that it makes posts of this kind from this source.
+fn Plugin.may_make(p: Plugin, source: str, kind: str) fails { BadAsk } {
+    if member(p.about(), "makes") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if kind.len() > 0 && keys.get(i) != kind { continue }
+            if values.get(i) is .List { items } { for j in 0..items.len() { if (items.get(j).as_str() ?? "") == source { return } } }
+        }
+    }
+    fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it makes ${if kind.len() > 0 { "a $kind" } else { "posts" }} from \"$source\".")
+}
+
+/// The layers that it may fill: its own, and the shared ones that it names.
+fn Plugin.layers(p: Plugin) -> Vec<posts.Layer> {
+    let about = p.about()
+    let shared = names_in(about, "fills")
+    let out: Vec<posts.Layer> = []
+    for l in posts.shared_layers() { if shared.contains(l.name) { out.push(l.clone()) } }
+    let own = posts.Layer { name: p.name.clone(), facts: [] }
+    if member(about, "layer") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { if posts.fact_kind(values.get(i).as_str() ?? "") is .Some(k) { own.facts.push((keys.get(i).clone(), k)) } }
+        out.push(own)
+    }
+    out
+}
+
+priv fn Ready.subject_of(r: Ready, row: std.json.Value) -> i64 {
+    for x in r.subjects { if row.as_i64() == .Some(x.0) { return x.1 } }
+    0
+}
+
+fn Ready.post_of(r: Ready, v: std.json.Value) -> networks.Found fails { BadAsk } {
+    only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "slug", "about", "names", "layers", "track", "pictures", "private", "picked"])?
+    let (source, kind, id) = (text_in(v, "source"), text_in(v, "kind"), text_in(v, "id"))
+    r.p.may_make(source, kind)?
+    let at = networks.moment_text(text_in(v, "at"))
+    if id.len() == 0 || at.len() == 0 { fail wrong("A post needs an `id`, and `at`, which is a moment.") }
+    let about: i64 = 0
+    if member(v, "about") is .Some(row) { if row.as_i64() is .Some(n) {
+        about = r.subject_of(row)
+        if about == 0 { fail wrong("A post can't be about row $n, which isn't there.") }
+    } }
+    let names: Vec<str> = []
+    for x in list_in(v, "names") { if r.subject_of(x) > 0 { names.push("${r.subject_of(x)}") } }
+    let data = core.Obj.new()
+    if names.len() > 0 { data.raw("projects", core.array(names)) }
+    let f = networks.Found {
+        source, source_id: id, kind, title: text_in(v, "title"), content: networks.safe_markdown(text_in(v, "text"), 100000), published_on: at.clone(), source_url: networks.safe_url(text_in(v, "url")), project: about
+        slug: text_in(v, "slug"), data: data.done(), is_private: yes_in(v, "private"), is_picked: yes_in(v, "picked")
+    }
+    if member(v, "layers") is .Some(layers) { match posts.checked_layers(layers, r.p.layers()) { .Ok(json) => { f.layers = json.clone() }, .Err(why) => fail wrong(why) } }
+    for x in list_in(v, "pictures") {
+        let (key, url) = (text_in(x, "key"), networks.safe_url(text_in(x, "url")))
+        if key.len() > 0 && url.len() > 0 { f.pictures.push(networks.FoundPicture { key, url, alt: networks.social_clean(text_in(x, "alt"), 1000) }) }
+    }
+    if member(v, "track") is .Some(track) { f.track = track_of(track, networks.social_clean(text_in(v, "title"), 1000), at) }
+    f
+}
+
+/// `{ places: [[45.1, -122.1], ..], heights: [..], seconds: [..] }` as GPX without its ends, or "" if they can't be cut off. The seconds are
+/// from when it began.
+priv fn track_of(v: std.json.Value, name: str, at: str) -> str {
+    let (heights, seconds) = (list_in(v, "heights"), list_in(v, "seconds"))
+    let points: Vec<core.Stop> = []
+    let places = list_in(v, "places")
+    for i in 0..places.len() {
+        let .List { items } = places[i] else { continue }
+        if items.len() != 2 { continue }
+        let (.Some(lat), .Some(lon)) = (float_of(items.get(0)), float_of(items.get(1))) else { continue }
+        points.push(core.Stop { lat, lon, height: if i < heights.len() { float_of(heights[i]) } else { .None }, second: if i < seconds.len() { seconds[i].as_i64() } else { .None } })
+    }
+    if points.len() == 0 { return "" }
+    match core.hide_track(core.gpx_of(name, at, points), core.Hiding { trim: HIDDEN_ENDS, blur: false, no_times: false }, 1) { .Ok(s) => s, .Err(_) => "" }
+}
+
+priv fn float_of(v: std.json.Value) -> Option<f64> { if v is .Number { value } { (try std.num.parse_f64(value.text)).ok() } else { .None } }

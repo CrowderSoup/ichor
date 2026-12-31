@@ -21,10 +21,9 @@ pub fn prompt_said(who: Caller, name: str, mut a: core.Answers) -> str fails { R
 
 priv fn ask_week_runs() -> cf.Statement {
     cf.Statement { sql: """
-        SELECT a.strava_id, p.title, p.slug, p.published_on, p.mf2 ->> '$$.activity[0].properties."activity-type"[0]' AS type, p.mf2 ->> '$$.activity[0].properties."x-distance"[0]' AS distance,
-          p.mf2 ->> '$$.activity[0].properties."x-moving-time"[0]' AS moving, p.mf2 ->> '$$.activity[0].properties."x-total-elevation-gain"[0]' AS gain
-        FROM activities a JOIN posts p ON p.id = a.post_id WHERE p.deleted = 0 AND (p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') AND p.published_on <= ${core.NOW} OR p.published_on IS NULL AND a.imported_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days'))
-        ORDER BY p.published_on DESC, a.imported_at DESC, a.id DESC
+        SELECT p.source, p.source_id, p.title, p.slug, p.published_on, p.layers ->> '$$.activity.sport' AS type, p.layers ->> '$$.activity.distance' AS distance, p.layers ->> '$$.activity.moving' AS moving, p.layers ->> '$$.activity.climb' AS gain
+        FROM posts p WHERE p.kind = 'activity' AND p.deleted = 0 AND COALESCE(p.published_on, (SELECT MIN(created_at) FROM post_revisions WHERE post_id = p.id)) BETWEEN strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') AND ${core.NOW}
+        ORDER BY p.published_on DESC, p.id DESC
         """ }
 }
 
@@ -87,14 +86,14 @@ priv fn weekly_recap(who: Caller, since_rows: Vec<cf.Row>, rows: Vec<cf.Row>, ru
             posts.push("\n- ${r.text("title")} (${r.text("kind")}, ${r.text("status")}) ${post_link(who, r.text("slug"))} tags: ${tags_said(r)}\n  ${dtl.truncate_with(r.text("content"), 400, "…")}")
         }
     }
-    let activities: str = "No Strava activities since $since."
+    let activities: str = "No activities since $since."
     if runs.len() > 0 {
-        activities = "${runs.len()} Strava activity(ies) since $since.${if runs.len() > MOST_RECAPPED { "\nShowing $MOST_RECAPPED." } else { "" }}"
+        activities = "${runs.len()} activity(ies) since $since.${if runs.len() > MOST_RECAPPED { "\nShowing $MOST_RECAPPED." } else { "" }}"
         for i in 0..std.num.min(runs.len(), MOST_RECAPPED) {
             let r = runs[i]
             let bits: Vec<str> = []
             for x in [("activity_type", "type"), ("distance", "distance"), ("moving-time", "moving"), ("total-elevation-gain", "gain")] { if !r.is_null(x.1) { bits.push("${x.0}=${admin.shown_text(r, x.1)}") } }
-            activities.push("\n- strava:${r.text("strava_id")} ${r.text("title")} (${if r.is_null("published_on") { "draft" } else { "published, ${r.text("published_on")}" }}) ${post_link(who, r.text("slug"))} ${std.text.join(bits, ", ")}")
+            activities.push("\n- ${if r.text("source_id").len() > 0 { "${r.text("source")}:${r.text("source_id")} " } else { "" }}${r.text("title")} (${if r.is_null("published_on") { "draft" } else { "published, ${r.text("published_on")}" }}) ${post_link(who, r.text("slug"))} ${std.text.join(bits, ", ")}")
         }
     }
     """

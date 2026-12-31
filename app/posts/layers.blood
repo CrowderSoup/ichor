@@ -1,0 +1,108 @@
+/// What is known of a post besides its core, by layer. A shared one, such as `activity`, still means something without whoever filled it. A
+/// plugin can have one of its own, named after it, which is only shown while it is on. docs/design/strava.md says why.
+namespace posts
+
+/// What a fact is: text, a number, yes/no, or a time.
+@derive(Eq)
+pub enum FactKind { Text, Number, YesNo, Time }
+
+pub struct Layer {
+    pub name: str
+    pub facts: Vec<(str, FactKind)>
+}
+
+/// The shared ones. Distances are in meters, and times in seconds.
+pub fn shared_layers() -> Vec<Layer> {
+    [
+        Layer { name: "activity", facts: [("name", .Text), ("sport", .Text), ("began", .Time), ("distance", .Number), ("moving", .Number), ("elapsed", .Number), ("climb", .Number)] },
+        Layer { name: "release", facts: [("tag", .Text), ("version", .Text), ("sha", .Text), ("url", .Text), ("prerelease", .YesNo), ("released", .Time), ("tagged", .Time)] },
+    ]
+}
+
+pub fn fact_kind(name: str) -> Option<FactKind> { match name { "text" => .Some(.Text), "number" => .Some(.Number), "yes/no" => .Some(.YesNo), "time" => .Some(.Time), _ => .None } }
+
+/// Layers as someone gives them, with only what may be in them, as JSON. What is null isn't known, and isn't kept. Or what is wrong.
+pub fn checked_layers(given: std.json.Value, allowed: Vec<Layer>) -> Result<str, str> {
+    let std.json.Value.Object { keys, values } = given else { return .Err("Layers have to be an object.") }
+    let all = core.Obj.new()
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        let layer: Option<Layer> = .None
+        for l in allowed { if l.name == name { layer = .Some(l.clone()) } }
+        let .Some(l) = layer else { return .Err("There is no layer `$name` that it may fill.") }
+        let its = core.Obj.new()
+        if !(values.get(i) is .Object { .. }) { return .Err("The layer `$name` has to be an object.") }
+        if values.get(i) is .Object { keys: facts, values: of } {
+            for j in 0..facts.len() {
+                if of.get(j) is .Null { continue }
+                let kind: Option<FactKind> = .None
+                for x in l.facts { if x.0 == facts.get(j) { kind = .Some(x.1.clone()) } }
+                let .Some(k) = kind else { return .Err("The layer `$name` has no `${facts.get(j)}`.") }
+                let .Some(json) = fact_of(k, of.get(j)) else { return .Err("`$name.${facts.get(j)}` is the wrong kind of value.") }
+                its.raw(facts.get(j), json)
+            }
+        }
+        all.raw(name, its.done())
+    }
+    .Ok(all.done())
+}
+
+priv fn fact_of(kind: FactKind, v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => match kind {
+            .Text => .Some(core.quoted(dtl.truncate_with(value, 1000, ""))),
+            .Time => if networks.moment_text(value).len() > 0 { .Some(core.quoted(networks.moment_text(value))) } else { .None },
+            _ => .None,
+        }
+        .Number { .. } => if kind == .Number { .Some("$v") } else { .None },
+        .Bool { value } => if kind == .YesNo { .Some(if value { "true" } else { "false" }) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Has the layers of a post follow what a collector gives. `last` is what it gave before: a fact that is another one by now was changed
+/// here, and stays. Layers that aren't in `given` aren't the collector's. Whether anything is different.
+pub fn follow_layers(mut h: dtl.Heap, now: dtl.Value, last: dtl.Value, given: dtl.Value) -> bool {
+    let .Dict(layers) = given else { return false }
+    let changed = false
+    for name in h.dicts[layers].keys() {
+        let (its, had) = (h.get(given, name) ?? dtl.Value.None, h.get(last, name) ?? dtl.Value.None)
+        let kept = h.get(now, name) ?? dtl.Value.None
+        let facts: Vec<str> = []
+        for d in [its, kept] { if d is .Dict(id) { for k in h.dicts[id].keys() { if !facts.contains(k) { facts.push(k.clone()) } } } }
+        let out = h.dict()
+        for k in facts {
+            let (is, was, comes) = (h.get(kept, k) ?? dtl.Value.None, h.get(had, k) ?? dtl.Value.None, h.get(its, k) ?? dtl.Value.None)
+            // Without a `last`, nobody knows, and it follows.
+            let is_own = !(had is .None) && dtl.json_text(h, is) != dtl.json_text(h, was)
+            let then = if is_own { is } else { comes }
+            if dtl.json_text(h, then) != dtl.json_text(h, is) { changed = true }
+            if !(then is .None) { h.set(out, k, then) }
+        }
+        h.set(now, name, out)
+    }
+    changed
+}
+
+/// The facts of a layer that a post has, or None.
+pub fn layer_at(h: dtl.Heap, post: dtl.Value, name: str) -> dtl.Value { h.get(h.get(post, "layers") ?? dtl.Value.None, name) ?? dtl.Value.None }
+
+priv fn checked_text(json: str, allowed: Vec<Layer>) -> Result<str, str> { checked_layers(std.json.Value.parse(json) catch { _ => std.json.Value.Null }, allowed) }
+
+test "a layer only has its own facts" {
+    let own = Layer { name: "strava", facts: [("kudos", .Number)] }
+    let allowed = shared_layers()
+    allowed.push(own)
+    assert checked_text("{\"activity\":{\"sport\":\"Run\",\"began\":\"2026-01-15T08:00:00Z\",\"distance\":8368.6,\"climb\":null},\"strava\":{\"kudos\":0}}", allowed) == .Ok("{\"activity\":{\"sport\":\"Run\",\"began\":\"2026-01-15T08:00:00.000+00:00\",\"distance\":8368.6},\"strava\":{\"kudos\":0}}")
+    for bad in ["[]", "{\"release\":3}", "{\"garmin\":{}}", "{\"strava\":{\"place\":\"x\"}}", "{\"strava\":{\"kudos\":\"<b>\"}}", "{\"activity\":{\"began\":\"today\"}}"] { assert checked_text(bad, allowed) is .Err(_) }
+}
+
+test "a fact that was changed here stays, and the others follow" {
+    let h = dtl.Heap.new()
+    let now = core.from_json(mut h, "{\"activity\":{\"distance\":5100,\"climb\":9,\"moving\":60},\"strava\":{\"kudos\":1}}")
+    let last = core.from_json(mut h, "{\"activity\":{\"distance\":5000,\"climb\":9,\"moving\":60}}")
+    let given = core.from_json(mut h, "{\"activity\":{\"distance\":5200,\"climb\":10,\"elapsed\":70}}")
+    assert follow_layers(mut h, now, last, given)
+    assert dtl.json_text(h, now) == "{\"activity\": {\"distance\": 5100, \"climb\": 10, \"elapsed\": 70}, \"strava\": {\"kudos\": 1}}"
+    assert !follow_layers(mut h, now, given, core.from_json(mut h, "{\"activity\":{\"distance\":5100,\"climb\":10,\"elapsed\":70}}"))
+}

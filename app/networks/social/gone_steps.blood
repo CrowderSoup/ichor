@@ -19,7 +19,7 @@ struct GoneSteps {
 /// Ends with why nothing was done, if so.
 fn GoneSteps.start(w: Work, ids: Vec<str>) -> (GoneSteps, core.Part<str>) { (GoneSteps { at: .Looking { ids: ids.clone() } }, .Ask { what: core.ask_all(ask_family(w.n.name, ids)) }) }
 
-fn GoneSteps.hear(mut s: GoneSteps, w: Work, mut a: core.Answers) -> core.Part<str> {
+fn GoneSteps.hear(mut s: GoneSteps, w: Work, mut a: core.Answers) -> core.Part<str> fails { cf.BindingError } {
     match move std.mem.replace(mut s.at, .Looking { ids: [] }) {
         .Looking { ids } => {
             let recent: Vec<Link> = []
@@ -39,7 +39,7 @@ fn GoneSteps.hear(mut s: GoneSteps, w: Work, mut a: core.Answers) -> core.Part<s
             s.goes(steps, part)
         }
         .Writing { steps } => {
-            let part = steps.hear(mut a)
+            let part = steps.hear(mut a)?
             s.goes(steps, part)
         }
     }
@@ -55,12 +55,12 @@ priv fn GoneSteps.goes(mut s: GoneSteps, move steps: CollectSteps, move part: co
     }
 }
 
-/// What becomes of posts here without some of their parts: some are written again, and the rest goes, by (source, id there).
-priv fn Family.without(f: Family, clock: dtl.Heap, lost: Vec<Link>) -> (Vec<Found>, Vec<(str, str)>) {
+/// What becomes of posts here without some of their parts: some are written again, and the rest goes, which is the second.
+priv fn Family.without(f: Family, clock: dtl.Heap, lost: Vec<Link>) -> (Vec<Found>, Vec<Gone>) {
     let ids: Vec<i64> = []
     for l in lost { ids.push(l.id) }
     let found: Vec<Found> = []
-    let gone: Vec<(str, str)> = []
+    let gone: Vec<Gone> = []
     let seen: Vec<i64> = []
     for l in lost {
         if l.post == 0 || l.deleted || l.role == "syndicated" || seen.contains(l.post) || f.is_changed_here(l.post) { continue }
@@ -71,7 +71,7 @@ priv fn Family.without(f: Family, clock: dtl.Heap, lost: Vec<Link>) -> (Vec<Foun
             if x.post != l.post || x.role == "syndicated" { continue }
             if ids.contains(x.id) { if x.is_part() { loses_part = true } } else if !x.is_gone { is_left = true }
         }
-        if !is_left { for p in f.posts { if p.int("id") == l.post { gone.push((p.text("source"), p.text("source_id"))) } } }
+        if !is_left { for p in f.posts { if p.int("id") == l.post { gone.push(Gone { source: p.text("source"), id: p.text("source_id") }) } } }
         else if loses_part { if f.rewritten(clock, l.post, f.parts(l.post, ids), []) is .Some(x) { found.push(x) } }
     }
     (found, gone)

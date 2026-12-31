@@ -81,7 +81,7 @@ fn ReactionsSteps.hear(mut s: ReactionsSteps, mut w: Work, mut a: core.Answers) 
             s.after_asking(mut w, of, run, part)
         }
         .Removing { of, steps } => {
-            let part = steps.hear(w, mut a)
+            let part = steps.hear(w, mut a)?
             s.after_removing(mut w, of, steps, part)
         }
         .Looking { of, there } => {

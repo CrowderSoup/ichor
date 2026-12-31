@@ -34,7 +34,6 @@ fn tool_of(h: dtl.Heap, tool: dtl.Value) -> Option<Tool> {
         "list_mentions" => .People { at: .Mentions },
         "moderate" => .People { at: .Moderate },
         "upload_media" => .People { at: .Media },
-        "strava_recent" => .People { at: .Strava },
         "list_themes" => .Themes { at: .List },
         "get_theme" => .Themes { at: .Get },
         "read_theme_file" => .Themes { at: .Read },

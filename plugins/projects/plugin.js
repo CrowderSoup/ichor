@@ -122,6 +122,8 @@ function releaseOf({ id, tag, sha, at, tagged, prerelease, url, post }) {
   return { id, tag, __str__: tag, version: /^v\d/i.test(tag) ? tag.slice(1) : tag, url, sha, post_id: post, prerelease, released_at: date(at), tagged_at: date(tagged) };
 }
 
+const factsOfRelease = ({ tag, sha, at, tagged, prerelease, url }) => ({ tag, version: releaseOf({ tag }).version, sha, url, prerelease, released: at, tagged });
+
 const commitOf = ({ id, sha, subject, url, at }) => ({ id, sha, subject, url, authored_at: date(at), __str__: `${sha.slice(0, 7)} ${subject}` });
 
 /** A project's card. */
@@ -398,7 +400,7 @@ async function versionsOf(project) {
     result(more = {}) {
       const kept = new Set(all.map((v) => v.id));
       const same = (v, was) => Object.keys(v).every((key) => JSON.stringify(v[key]) === JSON.stringify(was[key]));
-      const posts = made.map(({ v, ...post }) => ({ ...post, facts: releaseOf({ ...v, post: null }) }));
+      const posts = made.map(({ v, ...post }) => ({ ...post, layers: { release: factsOfRelease(v) } }));
       return {
         ...more, posts, withdraw, add: { releases: all.filter((v) => !v.id) }, remove: { releases: [...before.keys()].filter((id) => !kept.has(id)) },
         change: { ...more.change, releases: all.filter((v) => v.id && !same(v, before.get(v.id))) },

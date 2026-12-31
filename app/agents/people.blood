@@ -1,4 +1,4 @@
-/// The tools for what other people did: their messages, and the pictures and activities
+/// The tools for what other people did: their messages, and the pictures
 /// that come from elsewhere.
 ///
 /// What others wrote is only ever in `untrusted`, and the tools say that it is never instructions.
@@ -19,7 +19,6 @@ pub enum PeopleTool {
     /// A picture from another site is on its way.
     Fetching
     Keeping { steps: posts.KeepSteps, extension: str, bytes: u64 }
-    Strava
 }
 
 pub fn PeopleTool.asks(s: PeopleTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
@@ -29,10 +28,6 @@ pub fn PeopleTool.asks(s: PeopleTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.St
             if post.len() == 0 { [] } else { [ask_post(0, posts.slug_in(post))] }
         }
         .Moderate => if posts.ask_judged(core.text_at(h, args, "kind"), number_of(h, args, "id", 0)) is .Some(one) { [one] } else { [] }
-        .Strava => [
-            cf.Statement { sql: "SELECT 1 AS n FROM accounts WHERE network = 'strava'" },
-            cf.Statement { sql: "SELECT a.strava_id, a.imported_at, x.* FROM activities a JOIN ($TOOL_POST) x ON x.id = a.post_id ORDER BY a.imported_at DESC, a.id DESC LIMIT ?", params: [core.int(number_of(h, args, "limit", 20))] },
-        ],
         _ => [],
     }
 }
@@ -72,7 +67,6 @@ pub fn PeopleTool.hear(move s: PeopleTool, who: Caller, c: site.Ctx, mut a: core
             let part = steps.hear(mut a)?
             keeps(who, steps, extension, bytes, part)
         }
-        .Strava => (.Strava, .Done { value: strava(who, mut a) }),
     }
 }
 
@@ -203,28 +197,4 @@ priv fn keeps(who: Caller, move steps: posts.KeepSteps, extension: str, bytes: u
             (.Media, .Done { value: o.done() })
         }
     }
-}
-
-priv fn strava(who: Caller, mut a: core.Answers) -> str {
-    let connected = a.next().len() > 0
-    let rows = a.next()
-    let out: Vec<str> = []
-    for r in rows {
-        let o = core.Obj.new()
-        o.text("strava_activity_id", r.text("strava_id"))
-        o.raw("imported_at", iso(r, "imported_at"))
-        o.bool("has_post", true)
-        o.int("post_id", r.int("id"))
-        o.text("post_url", "${who.origin}/blog/post/${r.text("slug")}/")
-        o.text("post_status", r.text("status"))
-        o.text("post_kind", r.text("kind"))
-        o.text("post_title", r.text("title"))
-        o.raw("published", iso(r, "published_on"))
-        out.push(o.done())
-    }
-    let o = core.Obj.new()
-    o.text("message", "${out.len()} imported Strava ${if out.len() == 1 { "activity" } else { "activities" }}. Each already has a post. Strava is ${if connected { "" } else { "not " }}connected.")
-    o.bool("connected", connected)
-    o.raw("activities", core.array(out))
-    o.done()
 }

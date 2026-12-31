@@ -17,6 +17,7 @@ pub enum Read {
     Groups { by: Vec<By> }
     Posts { has_subjects: bool }
     Activities
+    Collected
 }
 
 fn known(body: str) -> Answering { .Known { answer: script.Answer { status: 200, body: body.clone() } } }
@@ -30,6 +31,7 @@ pub fn Read.answer(read: Read, clock: dtl.Heap, rows: Vec<cf.Row>) -> script.Ans
             .Groups { by } => groups_json(by, clock, rows)?,
             .Posts { has_subjects } => posts_json(has_subjects, clock, rows),
             .Activities => activities_json(clock, rows),
+            .Collected => collected_json(rows),
         } }
     } catch { BadAsk { why } => script.Answer { status: 0, why } }
 }
@@ -284,6 +286,7 @@ pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> Answe
             if !p.reads.contains("posts") { fail wrong("The ${p.name} plugin doesn't say in its plugin.json that it reads posts.") }
             return if what == "posts" { p.ask_posts(clock, v)? } else { ask_activities(clock, v)? }
         }
+        if what == "collected" { return p.ask_collected(v)? }
         if what == "days" {
             let out: Vec<str> = []
             if member(v, "moments") is .Some(.List { items }) { for i in 0..items.len() { out.push(core.quoted(local_day(clock, items.get(i).as_str() ?? ""))) } }
