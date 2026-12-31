@@ -1,6 +1,7 @@
 // Runs the module with blood-web's Worker (blood-worker.js, which stays as blood-web has it). All requests share one instance
 // of it, and here is what follows from that: when it is time for a new one, and what happens to the others when one crashes.
 import { createWorker } from "./blood-worker.js";
+import { isForAnyone } from "./edge.js";
 
 /** An instance keeps the memory it once needed, so after so many bytes at once the next requests get a new one. */
 const MOST_BYTES = 8_000_000;
@@ -47,9 +48,10 @@ export function appOf(module, create = createWorker) {
 		try {
 			return await once(request, env, ctx);
 		} catch (error) {
-			// Another request crashed the instance that this one was in. Reading can be done again; what writes may have done so already.
+			// Another request crashed the instance that this one was in. A page for anyone can be made again. What else there is may have
+			// written something already, and signing in is a GET too, with a code that works only once.
 			const bystander = /retired after trap/.test(error?.message);
-			if (bystander && (request.method === "GET" || request.method === "HEAD")) {
+			if (bystander && isForAnyone(request)) {
 				try {
 					return await once(request, env, ctx);
 				} catch (again) {

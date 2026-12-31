@@ -54,6 +54,15 @@ test("what writes isn't done twice, because it may have been done already", asyn
 	assert.equal(made.length, 1);
 });
 
+test("nor is signing in, whose code works only once, or a page of the owner", async () => {
+	for (const [path, headers] of [["/indieauth/callback?code=x", {}], ["/strava/auth/callback/?code=x", {}], ["/bluesky/auth/callback/?code=x", { cookie: "__Host-ichor_session=x" }], ["/admin/", {}]]) {
+		const { made, app } = pretend();
+		const [stopped] = await Promise.all([ask(app, path, { headers }), ask(app, "/crash")]);
+		assert.equal(stopped.status, 500, path);
+		assert.equal(made.length, 1, path);
+	}
+});
+
 test("a new instance after something large, and after many who went away", async () => {
 	const { made, app } = pretend();
 	await ask(app, "/a");
