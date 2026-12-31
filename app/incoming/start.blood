@@ -63,7 +63,7 @@ pub fn StartSteps.start(wanted: Wanted, storage: Option<cf.Bucket>) -> Result<(S
     if wanted.size > limit { return .Err("${wanted.name} is too large. The most is ${limit / MB} MB.") }
     let token = if wanted.token_id > 0 { core.int(wanted.token_id) } else { cf.Value.Null }
     let ask = core.ask_all([cf.Statement {
-        sql: "INSERT INTO incoming (id, purpose, name, kind, extension, size, token_id, created_at, expires_at) VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ${core.NOW}, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day')) RETURNING id, strftime('%Y%m%dT%H%M%SZ', 'now') AS at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+$PATIENCE seconds') AS until"
+        sql: "INSERT INTO incoming (id, purpose, name, kind, extension, size, token_id, created_at, expires_at) VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ${core.NOW}, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day')) RETURNING id, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') AS at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+$PATIENCE seconds') AS until"
         params: [core.text(wanted.purpose), core.text(dtl.truncate_with(wanted.name, 255, "")), core.text(kind.0), core.text(kind.1), core.int(wanted.size), token]
     }])
     .Ok((StartSteps { wanted: wanted.clone(), storage: bucket.clone(), kind }, .Ask { what: ask }))

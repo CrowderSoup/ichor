@@ -39,7 +39,7 @@ pub fn FilmSteps.start(job: cf.Row) -> (FilmSteps, core.Part<jobs.Step>) {
     let tags = core.text_at(h, before, "tags")
     if tags.len() > 0 { s.tags = tags.split("\n") }
     let ask = cf.Statement {
-        sql: "SELECT size, extension, strftime('%Y%m%dT%H%M%SZ', 'now') AS now, 'uploads/video/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.' || extension AS key FROM incoming WHERE id = ? AND state = 'cleaning'"
+        sql: "SELECT size, extension, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') AS now, 'uploads/video/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.' || extension AS key FROM incoming WHERE id = ? AND state = 'cleaning'"
         params: [core.text(job.text("key"))]
     }
     (s, .Ask { what: core.ask_all([ask]) })

@@ -75,8 +75,8 @@ sudo apt install -y nodejs
 **On both**, install Blood:
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.28/tools/install/install.sh
-sh install.sh --version 0.0.28
+curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.29/tools/install/install.sh
+sh install.sh --version 0.0.29
 ```
 
 Then tell your terminal where Blood is, each time it opens:
@@ -95,7 +95,7 @@ git --version
 node --version        # v24 or higher
 clang --version       # 16 or higher
 wasm-ld --version
-blood --version       # 0.0.28
+blood --version       # 0.0.29
 ```
 
 ### 2. Get Ichor

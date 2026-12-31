@@ -1,5 +1,5 @@
 /// ichor: the site. `npm test` runs its tests natively; `npm run build` makes the Worker.
 Package {
     name: "ichor"
-    deps: [Dep { name: "cf" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }, Dep { name: "desk" }, Dep { name: "dtl" }, Dep { name: "site_html" }, Dep { name: "photo" }, Dep { name: "script" }, Dep { name: "md", source: .Blood }]
+    deps: [Dep { name: "cf" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }, Dep { name: "desk" }, Dep { name: "dtl" }, Dep { name: "site_html" }, Dep { name: "photo" }, Dep { name: "script" }, Dep { name: "md", source: .Blood }]
 }

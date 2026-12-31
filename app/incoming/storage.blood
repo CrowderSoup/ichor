@@ -13,8 +13,9 @@ pub fn storage(origin: str) -> Option<cf.Bucket> needs { cf.Vars } {
     let endpoint = cf.Vars.get("STORAGE_AT") ?? ""
     let key_id = cf.Vars.get("STORAGE_KEY_ID") ?? ""
     let secret = cf.Vars.get("STORAGE_SECRET") ?? ""
-    if name.len() == 0 || endpoint.len() == 0 || key_id.len() == 0 || secret.len() == 0 { return .None }
-    .Some(cf.Bucket { endpoint, name, key_id, secret })
+    let bucket = cf.Bucket { endpoint, name, key_id, secret }
+    if bucket.name.len() == 0 || bucket.sign("GET", "any", [], [], "2026-01-01T00:00:00Z", 60).len() == 0 { return .None }
+    .Some(bucket)
 }
 
 /// Where cf has the storage of this machine.

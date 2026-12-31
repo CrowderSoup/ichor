@@ -87,7 +87,7 @@ pub fn Frame.bare(f: Frame, body: (mut web.View<()>) -> (), after: (mut web.View
             for x in f.files.scripts { script(mut v, x) }
             v.el("script") { v =>
                 v.attr("type", "module")
-                v.attr("src", "${f.islands}blood-boot.min.js")
+                v.attr("src", "${f.islands}blood-boot-prod.min.js")
             }
             after(mut v)
         }

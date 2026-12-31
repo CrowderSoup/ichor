@@ -1,5 +1,5 @@
 /// cf: requests and answers, and what a Cloudflare Worker reaches (D1, R2, variables, fetch), over blood-web's steps.
 Package {
     name: "cf"
-    deps: [Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }]
+    deps: [Dep { name: "crypto", source: .Blood }, Dep { name: "s3.sigv4", source: .Blood }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }]
 }

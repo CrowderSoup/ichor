@@ -1,2 +1,2 @@
 // app/ is the site, packages/ its libraries, and packages/worker what the Worker loads.
-Workspace { members: ["app", "packages/browser", "packages/cf", "packages/desk", "packages/psychoscript", "packages/script", "packages/tables_run", "packages/worker", "packages/dtl", "packages/dtl_run", "packages/site_html", "packages/html_run", "packages/feed_run", "packages/photo", "packages/photo_run"], toolchain: "0.0.28" }
+Workspace { members: ["app", "packages/browser", "packages/cf", "packages/desk", "packages/psychoscript", "packages/script", "packages/tables_run", "packages/worker", "packages/dtl", "packages/dtl_run", "packages/site_html", "packages/html_run", "packages/feed_run", "packages/photo", "packages/photo_run"], toolchain: "0.0.29" }
