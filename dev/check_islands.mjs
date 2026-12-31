@@ -3,7 +3,9 @@
 //     node dev/check_islands.mjs [http://localhost:8787]        (in the folder of a running site)
 //
 // SHOTS=folder keeps pictures.
-import { globSync } from "node:fs";
+import { globSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chrome, nap } from "./chrome.mjs";
 
@@ -226,7 +228,6 @@ const into = async (selector, text) => {
 	await run(`const box = document.querySelector(${JSON.stringify(selector)}); box.focus(); box.select?.()`);
 	await page.type(text);
 };
-const PICTURE = "const canvas = document.createElement('canvas'); canvas.width = canvas.height = 40; const file = new File([await new Promise((done) => canvas.toBlob(done))], 'a.png', { type: 'image/png' });";
 await to("posts/new/");
 await check("a note begins in its text", (await until("return document.activeElement.className.includes('cm-content')")) && !(await shows("#id_title")));
 await click("[data-kind-value=article]");
@@ -262,8 +263,19 @@ await into("#id_title", "Written last");
 await button("Preview");
 await check("also of the last word", (await until("return window.gone?.includes('preview=')")) && (await saved()) && row("written-mine").title === "Written last", row("written-mine").title);
 await click("[data-kind-value=photo]");
-await run(`${PICTURE} const data = new DataTransfer(); data.items.add(file); data.items.add(new File([file], 'b.png', { type: 'image/png' })); const box = document.querySelector('photo-files'); for (const name of ['dragover', 'drop']) box.firstElementChild.dispatchEvent(new DragEvent(name, { dataTransfer: data, bubbles: true, cancelable: true }))`);
+// Chrome's own drag, with files from this machine
+const pictures = ["a", "b"].map((name) => join(tmpdir(), `ichor-${process.pid}-${name}.png`));
+const picture = await run("const canvas = document.createElement('canvas'); canvas.width = canvas.height = 40; return canvas.toDataURL('image/png').split(',')[1]");
+for (const file of pictures) writeFileSync(file, Buffer.from(picture, "base64"));
+const zone = await run("const box = document.querySelector('.wb-drop').getBoundingClientRect(); return [box.left + 20, box.top + 20]");
+const drag = (type) => page.send("Input.dispatchDragEvent", { type, x: zone[0], y: zone[1], data: { items: [], files: pictures, dragOperationsMask: 1 } });
+await drag("dragEnter");
+await drag("dragOver");
+await check("the place for photos lights up", await until("return document.querySelector('.wb-drop').classList.contains('wb-over')"));
+await drag("drop");
 await check("photos can be dropped", await until("return document.querySelectorAll('.wb-photos li').length === 2"));
+for (const file of pictures) rmSync(file);
+await check("and the light goes out", !(await run("return document.querySelector('.wb-drop').classList.contains('wb-over')")));
 await into(".wb-photos li input", "First");
 await button("Later →");
 await check("and put in another order", (await run("return [...document.querySelectorAll('.wb-photos li')].map((one) => one.querySelector('input').value).join('|')")) === "|First", await run("return document.querySelector('.wb-photos').innerHTML"));
@@ -320,7 +332,7 @@ await check("where the browser is", await until("return document.getElementById(
 await to("posts/new/?kind=activity");
 await into("#id_title", "Written on a hike");
 await into("#id_activity_type", "Hike");
-await run(`const points = [...Array(10).keys()].map((n) => '<trkpt lat="45.5" lon="-122.' + (600 + n) + '"></trkpt>').join(''); const data = new DataTransfer(); data.items.add(new File(['<gpx version="1.1"><trk><trkseg>' + points + '</trkseg></trk></gpx>'], 'home.gpx')); const input = document.querySelector('track-file input'); input.files = data.files; input.dispatchEvent(new Event('change', { bubbles: true }))`);
+await run(`const points = [...Array(10).keys()].map((n) => '<trkpt lat="45.5" lon="-122.' + (600 + n) + '"></trkpt>').join(''); const data = new DataTransfer(); data.items.add(new File(['<gpx version="1.1"><trk><trkseg>' + points + '</trkseg></trk></gpx>'], 'home.gpx')); const input = document.querySelector('#gpx-file'); input.files = data.files; input.dispatchEvent(new Event('change', { bubbles: true }))`);
 await nap(200);
 await run("const box = document.querySelector('[name=gpx_trim_distance]'); box.value = '100'; box.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[value=publish]').click()");
 await check("a track goes along", (await until("return document.querySelector('.wb-sheet').innerText.includes('take it off')")) && db.prepare("SELECT 1 FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.role = 'gpx' AND p.title = 'Written on a hike'").get(), await run("return document.querySelector('.wb-problems')?.innerText"));

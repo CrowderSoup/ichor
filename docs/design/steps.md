@@ -60,7 +60,9 @@ An island is a part of a page that Blood keeps drawing in the browser. The Worke
 - They live in `packages/desk`, a folder per area, and `packages/browser` makes one `islands.wasm` of them all. `Frame.island(..)` puts one on a screen.
 - An island is blood-web's `init`, `update` and `view`. It talks to the same addresses that the forms use, with `cmds.fetch`, and shows what they say by drawing `<admin-says>` (`packages/desk/sayings.blood`).
 - Islands on one page tell each other things by broadcast. The reader has one per post, and `reader/news.blood` is what they say.
-- What Blood can't do in a browser is an element that the island draws and that tells it what happened: the text box, choosing files, the map, a tab that opens later, the warning before leaving. They are in `builtin/static/site_admin/js/writer.js`, and each does one thing.
+- What Blood can't do in a browser is an element that the island draws and that tells it what happened: the text box, the map, a tab that opens later, the warning before leaving. They are in `builtin/static/site_admin/js/writer.js`, and each does one thing.
+- Files are read and sent by the island itself (`cmds.read_files`, `web.Multipart`), one after the other. They are in memory meanwhile, so there is a most (`MOST` in `writer/photos.blood`).
+- blood-web's ready-made parts (`web.ui`) aren't used. Our dialogs, menus and suggestions are Blood already, and theirs would lose something: messages have no Undo, and moving a row takes a key more.
 - Small behaviour of forms that have nothing to keep, such as sorting a list, stays in `admin.js`.
 - `tools/build.mjs` puts `islands.wasm` and blood-web's scripts in a folder named after what is in it, so browsers can keep them for good. Cloudflare serves it without asking the Worker, and `ISLANDS` tells the app where it is.
 - Tests with made-up answers are in `packages/desk/tests.blood`. `npm run check -- islands` does the same things in Chrome.

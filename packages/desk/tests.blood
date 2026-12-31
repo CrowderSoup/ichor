@@ -150,10 +150,18 @@ test "without a connection it tries again" {
 test "publishing waits for pictures" {
     let t = writer_app(.Draft, [("kind", "photo"), ("content", "a")])?
     let before = t.fetches().len()
-    t.send(.Photos(.Told("{\"coming\":1}")))
+    t.send(.Photos(.Chosen))
     t.send(.Pictures("waiting"))
     t.send(.Save(.Publish))
-    t.send(.Photos(.Told("{\"coming\":0,\"id\":7,\"url\":\"/media/a.png\"}")))
+    let file = web.FileData { name: "a.png", mime: "image/png", size: 1, last_modified_ms: 0, bytes: [1] }
+    t.send(.Photos(.Read(0, .Ok([file.clone(), web.FileData { name: "a.txt", mime: "text/plain", size: 1, last_modified_ms: 0, bytes: [2] }, file]))))
+    assert t.fetches().len() == before + 1 && t.pending_fetches()[0].1.url == "/admin/posts/upload-photo/"
+    says(mut t, "{\"id\":7,\"url\":\"/media/a.png\"}")
+    // One after the other, and one that fails doesn't stop the rest.
+    assert t.fetches().len() == before + 2
+    t.reply_error(t.pending_fetches()[0].0, .Status(400, "{\"error\":\"It isn't an image.\"}"))
+    assert t.state().sayings.all[0].answer.contains("a.png: It isn't an image.")
+    before += 2
     assert t.fetches().len() == before
     t.send(.Pictures(""))
     assert t.fetches().len() == before + 1
@@ -220,4 +228,15 @@ test "a time counts once it is scheduled" {
     t.send(.Submit(form))
     t.send(.ScheduleGone)
     assert sent_form(t).1.get("published_on") == .Some("2027-01-01T10:00") && sent_form(t).1.get("publishing_action") == .Some("schedule")
+}
+
+test "a track goes along once it is read" {
+    let t = writer_app(.Draft, [("kind", "activity"), ("title", "Hike"), ("content", "")])?
+    t.send(.ChooseTrack)
+    let before = t.fetches().len()
+    t.send(.Save(.Publish))
+    assert t.fetches().len() == before
+    t.send(.Track(.Ok([web.FileData { name: "home.gpx", mime: "", size: 5, last_modified_ms: 0, bytes: std.bytes.of_str("<gpx>") }])))
+    let form = sent_form(t).1
+    assert t.fetches().len() == before + 1 && form.get("gpx_name") == .Some("home.gpx") && form.get("gpx_text") == .Some("<gpx>")
 }

@@ -321,9 +321,9 @@ fn WriterState.activity(s: WriterState, mut v: web.View<WriterMsg>) {
             }
         }
         ask(mut v, "GPX track, for the map", FIELD) { v =>
-            v.el("track-file", key: "track") { v =>
-                v.on(web.CHANGE) { e => .Some(.Track(e.value.clone())) }
-                v.el("input") { v => for x in [("type", "file"), ("name", "gpx_file"), ("accept", ".gpx,application/gpx+xml")] { v.attr(x.0, x.1) } }
+            v.el("input", key: "gpx_file", id: "gpx-file") { v =>
+                for x in [("type", "file"), ("name", "gpx_file"), ("accept", ".gpx,application/gpx+xml")] { v.attr(x.0, x.1) }
+                v.on(web.CHANGE) { _ => .Some(.ChooseTrack) }
             }
         }
     }

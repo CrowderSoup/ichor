@@ -1,6 +1,6 @@
 /// The writer, for posts and pages, as one island. This is what it knows and what happens; how it looks is in sheet.blood. Its parts each have
 /// a file: saving, photos, tags, and what it looks up (around.blood). What an island can't do is in writer.js as elements that it draws:
-/// the text editor, files, the map, and a tab for the preview. Without scripts it is an ordinary form.
+/// the text editor, the map, and a tab for the preview. Without scripts it is an ordinary form.
 namespace desk
 
 /// Something that a post can be about.
@@ -80,8 +80,9 @@ pub struct WriterState {
     pub located: u64 = 0
     /// The time in the dialog before someone opened it.
     pub time_before: Option<str> = .None
-    /// The name of a track to send, a line break, and the track.
-    pub track: str = ""
+    /// A track to send, and its name.
+    pub track: Option<(str, str)> = .None
+    pub is_reading_track: bool = false
     pub sayings: Sayings<bool> = Sayings {}
 }
 
@@ -103,7 +104,8 @@ pub enum WriterMsg {
     Tags(TagsMsg)
     Photos(PhotosMsg)
     Pictures(str)
-    Track(str)
+    ChooseTrack
+    Track(Result<Vec<web.FileData>, web.FileError>)
     Take(Option<u64>)
     /// Latitude, longitude and maybe a name, from the map or a place nearby.
     Place(str, str, str)
@@ -196,9 +198,9 @@ fn WriterState.form(s: WriterState, goal: Goal) -> web.Form {
     s.photos.fill(mut form)
     if goal.is_quiet() { form.set("autosave", "1") } else {
         if s.start.is_post { form.set("publishing_action", goal.action()) }
-        if (try s.track.split_once("\n")).ok() is .Some(track) {
-            form.set("gpx_name", track.before)
-            form.set("gpx_text", track.after)
+        if s.track is .Some(track) {
+            form.set("gpx_name", track.0)
+            form.set("gpx_text", track.1)
         }
     }
     form
@@ -260,17 +262,25 @@ fn WriterState.on(mut s: WriterState, move msg: WriterMsg, mut cmds: web.Cmds<Wr
         }
         .Photos(msg) => {
             let did = s.photos.on(move msg, s.saving.now.is_some(), mut cmds)
-            if did is .Failed(why) { s.sayings.tell(true, why, "error") }
-            if did == .Changed { s.changed() }
-            if s.photos.coming > 0 { s.saving.note = "Uploading…" } else { s.go_on(mut cmds) }
+            s.did_photos(did, mut cmds)
         }
         .Pictures(how) => {
             s.pictures = how
             s.go_on(mut cmds)
         }
-        .Track(text) => {
-            s.track = text
+        .ChooseTrack => {
+            s.is_reading_track = true
+            cmds.read_files("track", .Select("#gpx-file"), web.ReadFilesOptions { max_bytes: 50_000_000, max_files: 1 })
+        }
+        .Track(result) => {
+            s.is_reading_track = false
+            s.track = .None
+            match move result {
+                .Ok(files) => for f in files { s.track = .Some((f.name.clone(), std.text.from_utf8_lossy(f.bytes))) }
+                .Err(_) => s.sayings.tell(true, "That file couldn't be read. Is it a GPX track, up to 50 MB?", "error"),
+            }
             s.changed()
+            s.go_on(mut cmds)
         }
         .Take(one) => {
             let lines = s.material.take(one)
@@ -313,7 +323,7 @@ fn WriterState.save(mut s: WriterState, goal: Goal, mut cmds: web.Cmds<WriterMsg
         if goal is .Preview { s.sayings.tell(true, "Write something first.") }
         return
     }
-    let is_coming = s.photos.coming > 0 || s.pictures == "waiting"
+    let is_coming = s.photos.is_coming() || s.is_reading_track || s.pictures == "waiting"
     if s.saving.now.is_some() || (is_coming && !(goal is .ByItself)) {
         // What someone asked for isn't replaced by what happens by itself.
         if s.saving.next.is_none() || !goal.is_quiet() { s.saving.next = .Some(goal) }
@@ -331,6 +341,15 @@ fn WriterState.save(mut s: WriterState, goal: Goal, mut cmds: web.Cmds<WriterMsg
     }
     let to = if s.saving.edit.len() > 0 { s.saving.edit.clone() } else { s.new_url() }
     s.saving.sent(cmds.fetch(ask_site(to, s.form(goal))), goal)
+}
+
+fn WriterState.did_photos(mut s: WriterState, did: PhotosDid, mut cmds: web.Cmds<WriterMsg>) {
+    if did is .Failed(why) { s.sayings.tell(true, why, "error") }
+    if did == .Changed { s.changed() }
+    if s.photos.is_coming() { s.saving.note = "Uploading…" } else {
+        if s.saving.note == "Uploading…" { s.saving.note = "" }
+        s.go_on(mut cmds)
+    }
 }
 
 /// After something that a save may have waited for.
@@ -352,6 +371,10 @@ fn WriterState.answered(mut s: WriterState, id: web.RequestId, move result: Resu
         s.saving.now = .None
         s.saved(save, move result, mut cmds)
         if !s.saving.is_leaving { s.go_on(mut cmds) }
+        return
+    }
+    if s.photos.hear(id, result, mut cmds) is .Some(did) {
+        s.did_photos(did, mut cmds)
         return
     }
     if s.about.hear(id, result) {
@@ -424,5 +447,7 @@ fn WriterState.listen(s: WriterState, mut subs: web.Subs<WriterMsg>) {
     subs.shortcut("s", .SaveKey, ctrl: true, ignore_inputs: false)
     subs.shortcut("s", .SaveKey, meta: true, ignore_inputs: false)
     s.saving.listen(mut subs, s.is_empty(), .Save(.ByItself))
+    s.photos.listen(mut subs) { move msg => .Photos(msg) }
+    subs.files("track") { move result => .Track(result) }
     if s.start.is_post { s.tags.listen(mut subs, .Tags(.Look)) }
 }

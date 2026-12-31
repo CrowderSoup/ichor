@@ -20,7 +20,7 @@
       const request = new XMLHttpRequest();
       const data = new FormData();
       data.set("photo", file);
-      request.open("POST", document.querySelector("photo-files").getAttribute("to"));
+      request.open("POST", "/admin/posts/upload-photo/");
       request.responseType = "json";
       request.upload.addEventListener("progress", (event) => event.lengthComputable && progress(event.loaded / event.total));
       request.addEventListener("load", () => (request.status === 200 && request.response?.url ? resolve(request.response) : reject(new Error(request.response?.error || "The upload didn't work."))));
@@ -57,7 +57,7 @@
           upload: sendPicture,
           find: findOwn,
           toast,
-          takesFiles: (files) => this.hasAttribute("files-apart") && (document.querySelector("photo-files").add(files), true),
+          takesFiles: (files) => this.hasAttribute("files-apart") && (choosePhotos(files), true),
           pictures: (how) => this.tell(how),
         });
         this.text.hint(this.getAttribute("hint"));
@@ -80,85 +80,18 @@
   }
 
   // --- Files ---
-  // <photo-files to="/address/"> sends the pictures that someone chose or dropped, one by one. For each it says {coming, id, url} or
-  // {coming, error}, where `coming` is how many are still on their way.
-  customElements.define(
-    "photo-files",
-    class extends Teller {
-      constructor() {
-        super();
-        this.coming = 0;
-        this.queue = Promise.resolve();
-        this.addEventListener(
-          "change",
-          (event) => {
-            if (event.target === this) return;
-            event.stopPropagation(); // only files, which mean nothing to the island
-            this.add(event.target.files);
-            event.target.value = "";
-          },
-          true,
-        );
-        const over = (on) => this.firstElementChild.classList.toggle("wb-over", on);
-        this.addEventListener("dragover", (event) => {
-          if (!event.dataTransfer.types.includes("Files")) return;
-          event.preventDefault();
-          over(true);
-        });
-        this.addEventListener("dragleave", () => over(false));
-        this.addEventListener("drop", (event) => {
-          over(false);
-          if (!event.dataTransfer.files.length) return;
-          event.preventDefault();
-          this.add(event.dataTransfer.files);
-        });
-      }
-      add(files) {
-        const pictures = [...files].filter((file) => file.type.startsWith("image/"));
-        if (!pictures.length) return;
-        this.coming += pictures.length;
-        this.say({});
-        for (const file of pictures) {
-          this.queue = this.queue.then(async () => {
-            const said = await this.send(file).catch((error) => ({ error: `${file.name}: ${error.message}` }));
-            this.coming -= 1;
-            this.say(said);
-          });
-        }
-      }
-      async send(file) {
-        const data = new FormData();
-        data.set("photo", file);
-        const response = await fetch(this.getAttribute("to"), { method: "POST", body: data });
-        const answer = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(answer.error || "The upload didn't work. Try again.");
-        return { id: answer.id, url: answer.url };
-      }
-      say(what) {
-        this.tell(JSON.stringify({ coming: this.coming, ...what }));
-      }
-    },
-  );
-
-  // <track-file> says the name of the file in it, and after a line break what is in that.
-  customElements.define(
-    "track-file",
-    class extends Teller {
-      constructor() {
-        super();
-        this.addEventListener(
-          "change",
-          async (event) => {
-            if (event.target === this) return;
-            event.stopPropagation();
-            const [file] = event.target.files;
-            this.tell(file ? `${file.name}\n${await file.text()}` : "");
-          },
-          true,
-        );
-      }
-    },
-  );
+  // The island reads what is in its file input. What is pasted or dropped somewhere else goes in there first.
+  const choosePhotos = (files) => {
+    const input = document.querySelector(".wb-drop-input:not([hidden])");
+    const all = new DataTransfer();
+    for (const file of files) all.items.add(file);
+    input.files = all.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  // Blood doesn't hear of something that is held over the page.
+  const over = (on) => (event) => event.target.matches?.(".wb-drop-input") && event.target.parentElement.classList.toggle("wb-over", on);
+  document.addEventListener("dragenter", over(true));
+  for (const end of ["dragleave", "drop"]) document.addEventListener(end, over(false));
 
   // --- Where a check-in is ---
   // <place-map awake at="45.5 -122.6" locate="1"> says "latitude longitude" when someone clicks it. When `locate` is another number, it

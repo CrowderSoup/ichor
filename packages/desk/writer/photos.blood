@@ -1,5 +1,5 @@
-/// The photos of a post or a page: their order, and what is said about each. The <photo-files> element in writer.js sends the files, since an
-/// island can't, and says what became of each. A part of the writer's island, which passes its messages on.
+/// The photos of a post or a page: the files that go to the site one after the other, their order, and what is said about each. A part of the
+/// writer's island, which passes its messages on.
 namespace desk
 
 /// A photo as the site gives it.
@@ -18,14 +18,27 @@ pub struct Photos {
     pub all: Vec<WriterPhoto> = []
     /// Those that the post still has, and shouldn't.
     pub removed: Vec<i64> = []
-    /// How many files are on their way.
-    pub coming: i64 = 0
+    /// The numbers of the file inputs that are being read. Someone can choose more meanwhile, so each time gets an input of its own.
+    pub reading: Vec<u64> = []
+    pub next: u64 = 0
+    /// The first one is on its way when there is `sending`.
+    pub waiting: Vec<PhotoFile> = []
+    pub sending: Option<web.RequestId> = .None
 }
 
-/// What <photo-files> says: how many files are still on their way, and the one that arrived or why it didn't.
+@derive(Eq, Show, Default, web.Wire)
+pub struct PhotoFile {
+    pub name: str = ""
+    pub mime: str = ""
+    pub bytes: Vec<u8> = []
+}
+
+/// The most that is read at once. All of it is in memory a few times over, and a phone has little: 100 MB of pictures takes about 500.
+const MOST: web.ReadFilesOptions = web.ReadFilesOptions { max_bytes: 100_000_000, max_files: 50 }
+
+/// What the site says of a file that it got.
 @derive(Eq, Show, Default, std.Json)
 struct PhotoNews {
-    coming: i64 = 0
     id: i64 = 0
     url: str = ""
     error: str = ""
@@ -38,7 +51,9 @@ pub enum PhotosMsg {
     /// To a later place, or with -1 an earlier one.
     Move(i64, i64)
     Remove(i64)
-    Told(str)
+    /// Someone chose files, or dropped some.
+    Chosen
+    Read(u64, Result<Vec<web.FileData>, web.FileError>)
 }
 
 /// What the writer has to do about it.
@@ -70,15 +85,61 @@ fn Photos.on<M: std.Storable>(mut p: Photos, move msg: PhotosMsg, is_saving: boo
             }
             p.all.retain({ x => x.id != id })
         }
-        .Told(text) => {
-            let news = (try std.json.decode<PhotoNews>(text)).ok() ?? PhotoNews {}
-            p.coming = news.coming
-            if news.error.len() > 0 { return .Failed(news.error.clone()) }
-            if news.id == 0 { return .Nothing }
-            p.all.push(WriterPhoto { id: news.id, url: news.url.clone() })
+        .Chosen => {
+            cmds.read_files("photos-${p.next}", .Select("#photos-${p.next}"), MOST)
+            p.reading.push(p.next)
+            p.next += 1
+            return .Nothing
+        }
+        .Read(n, result) => {
+            p.reading.retain({ x => x != n })
+            if result is .Err(e) {
+                return .Failed(match e {
+                    .TooLarge { .. } => "That's too much at once. Choose fewer pictures, up to 100 MB.",
+                    .TooMany { .. } => "That's too many at once. Choose up to 50 pictures.",
+                    _ => "Your browser couldn't read those files. Try again.",
+                })
+            }
+            let .Ok(files) = move result else { return .Nothing }
+            for f in move files { if f.mime.starts_with("image/") { p.waiting.push(PhotoFile { name: f.name.clone(), mime: f.mime.clone(), bytes: move f.bytes }) } }
+            p.send(mut cmds)
+            return .Nothing
         }
     }
     .Changed
+}
+
+fn Photos.is_coming(p: Photos) -> bool { p.reading.len() > 0 || p.waiting.len() > 0 }
+
+/// Sends the next file. One at a time: the site keeps each in memory while it stores it.
+fn Photos.send<M: std.Storable>(mut p: Photos, mut cmds: web.Cmds<M>) {
+    if p.sending.is_some() || p.waiting.len() == 0 { return }
+    let file = std.mem.replace(mut p.waiting[0].bytes, [])
+    let form = web.Multipart.new()
+    form.file("photo", p.waiting[0].name, p.waiting[0].mime, move file)
+    p.sending = .Some(cmds.fetch(form.to_request("/admin/posts/upload-photo/")))
+}
+
+/// None when the answer isn't about a file.
+fn Photos.hear<M: std.Storable>(mut p: Photos, id: web.RequestId, result: Result<web.Response, web.NetError>, mut cmds: web.Cmds<M>) -> Option<PhotosDid> {
+    if p.sending != .Some(id) { return .None }
+    p.sending = .None
+    let file = p.waiting.remove(0) catch { _ => return .None }
+    p.send(mut cmds)
+    let (text, why): (str, str) = match result {
+        .Ok(response) => (response.text(), "The upload didn't work. Try again."),
+        .Err(.Status(_, text)) => (text.clone(), "The upload didn't work. Try again."),
+        .Err(_) => ("", "Your site can't be reached."),
+    }
+    let news = (try std.json.decode<PhotoNews>(text)).ok() ?? PhotoNews {}
+    if news.id == 0 { return .Some(.Failed("${file.name}: ${if news.error.len() > 0 { news.error } else { why }}")) }
+    p.all.push(WriterPhoto { id: news.id, url: news.url.clone() })
+    .Some(.Changed)
+}
+
+/// What an island with photos listens to.
+fn Photos.listen<M: std.Storable>(p: Photos, mut subs: web.Subs<M>, tell: (move PhotosMsg) -> M) {
+    for n in p.reading { subs.files("photos-$n") { move result => tell(.Read(n, move result)) } }
 }
 
 fn Photos.at(p: Photos, id: i64) -> Option<u64> { p.all.find_index({ x => x.id == id }) }
@@ -101,23 +162,29 @@ fn Photos.fill(p: Photos, mut form: web.Form) {
 
 fn Photos.draw<M: std.Storable>(p: Photos, mut v: web.View<M>, is_shown: bool, tell: (move PhotosMsg) -> M) {
     v.section(key: "photos", hidden: !is_shown) { v =>
-        v.el("photo-files", key: "files") { v =>
-            v.attr("to", "/admin/posts/upload-photo/")
-            v.on(web.CHANGE) { e => .Some(tell(.Told(e.value.clone()))) }
-            v.label(class: "wb-drop") { v =>
-                put(mut v, "b", "", "Drop photos here")
-                v.span { v =>
-                    v.text("or paste them, or ")
-                    put(mut v, "u", "", "choose files")
-                }
-                put(mut v, "span", "wb-mono", "Describe each one for people who can't see it.")
-                v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", "")] { v.attr(x.0, x.1) } }
+        v.label(class: "wb-drop") { v =>
+            put(mut v, "b", "", "Drop photos here")
+            v.span { v =>
+                v.text("or paste them, or ")
+                put(mut v, "u", "", "choose files")
             }
+            put(mut v, "span", "wb-mono", "Describe each one for people who can't see it.")
+            // The input covers all of it, so files can be dropped on it.
+            for n in p.reading { p.input(n, mut v, tell) }
+            p.input(p.next, mut v, tell)
         }
         v.el("ol", class: "wb-photos") { v =>
             mark(mut v, "data-photo-cards")
             for i in 0..p.all.len() { p.card(i, mut v, tell) }
         }
+    }
+}
+
+fn Photos.input<M: std.Storable>(p: Photos, n: u64, mut v: web.View<M>, tell: (move PhotosMsg) -> M) {
+    let id = "photos-$n"
+    v.el("input", key: id, class: "wb-drop-input", id: id, hidden: n != p.next) { v =>
+        for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", "")] { v.attr(x.0, x.1) }
+        if n == p.next { v.on(web.CHANGE) { _ => .Some(tell(.Chosen)) } }
     }
 }
 
