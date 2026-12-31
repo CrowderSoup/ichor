@@ -49,6 +49,8 @@ export default defineConfig({
 			// Your own app on strava.com/settings/api. Secret: STRAVA_CLIENT_SECRET.
 			...(process.env.STRAVA_CLIENT_ID ? { STRAVA_CLIENT_ID: bindings.text(process.env.STRAVA_CLIENT_ID) } : {}),
 			...Object.fromEntries(secrets.map((name) => [name, bindings.secret()])),
+			// Only for `npm run look`: a server that refuses what would be sent.
+			...(process.env.ICHOR_LOOK ? { PRETEND: bindings.text(process.env.ICHOR_LOOK) } : {}),
 			// Only for checks: a server on this machine that stands in for every other site.
 			...(process.env.ICHOR_PRETEND
 				? {

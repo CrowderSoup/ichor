@@ -14,6 +14,7 @@
 		"online": "node tools/online.mjs",
 		"pretest": "node tools/packages.mjs",
 		"test": "blood test app && blood test packages/cf && blood test packages/dtl && blood test packages/site_html && blood test packages/photo && blood test packages/script && node --test dev/*.test.mjs",
+		"look": "node tools/look.mjs",
 		"check": "node dev/check_all.mjs",
 		"embed": "python3 tools/embed.py",
 		"editor": "node tools/editor.mjs",
