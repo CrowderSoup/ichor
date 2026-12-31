@@ -1,6 +1,6 @@
-# Reader, inbox and numbers
+# Reader and inbox
 
-You will be able to follow other blogs, read a daily edition, keep posts, reply from the reader, use the admin offline, moderate comments and webmentions, and understand Numbers. The reader and inbox are private to your admin.
+You will be able to follow other blogs, read a daily edition, keep posts, reply from the reader, and moderate comments and webmentions. The reader and inbox are private to your admin.
 
 ## Before you start
 
@@ -70,7 +70,7 @@ These create ordinary public posts on your site straight away:
 - The reply button (or `R`) opens a reply box: type, then **Reply** or `Ctrl+Enter` / `Cmd+Enter`. **Full editor** opens the writer with Reply, the URL and your text. Selecting text inside a post body shows **Quote in a reply** for up to 600 characters, quoting with `>` lines.
 - Use the menu item again to take back a repost or bookmark; click the heart again to take back a like. Taking back moves that post to the trash. Liking the same URL again brings the earlier post back if it still exists. Replies with the same URL and words are treated as one, so retries do not duplicate.
 
-These kinds are **Stream only** by default, so they live at `/blog/post/<slug>/` and in the full stream rather than the main feed; change that under **Site** → **What shows where**. With webmention sending on, a reply box says "Goes on your site, and <first> is told if their site listens"; otherwise "<first> isn't told while webmentions are off". Actions show a notice with **Undo** where possible. A sent reply shows as "You replied"; a queued one says "Your reply, waiting to go out".
+These kinds are **Stream only** by default, so they live at `/blog/post/<slug>/` and in the full stream rather than the main feed; change that under **Site** → **What shows where**. With webmention sending on, a reply box says "Goes on your site, and <first> is told if their site listens"; otherwise "<first> isn't told while webmentions are off". Actions show a notice with **Undo** where possible. A sent reply shows as "You replied".
 
 ## OPML in and out
 
@@ -78,27 +78,6 @@ OPML is an XML list of feeds that other readers import and export.
 
 - **Export yours**: on **Following**, once you follow at least one site, **Export yours** downloads `following.opml` with outlines for the groups (**Up front**, **In the edition**, **In passing**, **Paused**). Stopped sites are left out.
 - **Import**: click **Import a list from another reader**, or **Or bring your own**, and choose an `.opml` or `.xml` file. It uploads at once, with no preview, up to 500 feeds. Sites inside an outline named after one of the four groups go into that group; others go into **In the edition**. The notice says "Following <n> more sites. Their posts are on the way." or "You already follow everyone on it." Other messages: "Choose an OPML file. Other readers call it an export." or "There are no feeds in that file." Imported feeds are looked up in the background; problems show on **Following**.
-
-## Outbox and offline
-
-The admin installs as an app and works offline for reading and writing. A service worker saves pages for `/admin/`.
-
-When you open the admin online it saves the newest edition, reader pages you open (keeping the newest 7 dated editions on the device), **Kept**, **On this device**, and the blank new post and page editors, plus their styles and scripts. It saves up to 200 pictures from those reader pages, skipping when the browser asks to save data. Saved copies refresh when you open the admin again online (at most every 30 minutes) and, where allowed, about every 6 hours in the background. Saving ahead does not mark an edition read or trigger **Welcome back**. Older saved editions beyond 7 are removed.
-
-When the site is slow or unreachable, a saved page opens after up to 5 seconds with "This page was saved <time>." and **Get the newest** when online. An unsaved admin page falls back to **On this device** if saved, otherwise "You're offline. Nothing is saved on this device yet." A signed-out login page is not served offline.
-
-Open **On this device** (`/admin/offline/`) or click **See what** in the banner. The banner reports "You're offline.", the saved time, "<n> things go out when your site can be reached." or "<n> didn't go through." The page has:
-
-- **Not sent yet**: queued actions and drafts with what it is (**Like**, **Keep**, **Reply**, **Repost**, **Bookmark**, **See less of them**, **Draft**, **Changes**), the post title, reply text, and "Since <time>" or the stuck reason. **Cancel** drops an action; **Throw away** drops a draft after confirmation; **Open** opens a draft; **Try again** retries a stuck item.
-- **To read**: saved editions and **What you kept** with save times; empty text "Nothing yet. The newest edition is saved a moment after you open the admin."
-- "Write something. It's saved here, and becomes a draft on your site later." with **Write**.
-
-Queued items wait in this browser's IndexedDB until sent. They send when the browser goes online (after about a second), when you return to the tab, when another admin page opens, or with background sync where supported. A 401 stops sending with "Sign in to send <n> things." and a **Sign in** link; items are not marked stuck. A server error retries later. A 4xx refusal marks that item stuck with the server's reason.
-
-- Reader likes, keeps, reposts, bookmarks and replies queue offline. Doing the opposite to a waiting item cancels it ("Cancelled. It hadn't gone out."). Reply text stays in the box until sent.
-- The writer keeps a new unpublished post or changes to a draft or scheduled post on the device. A new draft gets a `?draft=` address and becomes a draft when it reaches the site. Changes to a public post wait for you to save them ("This is public as soon as it's saved, so it waits for you to do that."); next time you open it, a notice offers **Use them** or **Throw them away**.
-- Sharing a photo or link from another app to the installed admin opens the writer as a Photo, Bookmark or Note post; photos wait in the browser cache until the writer uploads them.
-- Logging out clears this device: session cookie, saved pages, cached pictures and unsent items. With items waiting it warns "<n> things you did without a connection haven't gone out. Logging out throws that away."
 
 ## Inbox
 
@@ -160,47 +139,6 @@ A webmention tells another site that one of its pages links to one of yours. Vis
 
 In the Inbox a webmention shows the source host as sender and "Their page replied to your post." or liked, shared, bookmarked or linked to it; **Read it on their site** opens the source. Turn outgoing sending on under **Connections** → **Webmentions** with **Tell sites when you link to them**. While off, nothing is sent and posts published meanwhile are not announced later.
 
-## Numbers
-
-Open **Numbers** (`/admin/numbers/`): "How much your site is read, leaving out what looks like a bot." Range chips are **7 days** (when retention allows), **30 days** (when retention allows) and the longest range, labelled **Year** even when retention is shorter than a year. A new site keeps 90 days, so it shows **7 days**, **30 days** and **Year**, with **30 days** selected first. **Year** means your **Keep visits for (days)** setting, capped at 365 (365 if set to 0 or above 365). Numbers never shows more than 365 days. With retention under 30 days it opens on the longest range; below 8 days that is the only chip.
-
-The report shows total page views and a change pill against the same number of earlier days when those are kept ("up <n>%", "down <n>%" or "no change"); a bar per day, or per week when over 60 days; and a callout for a standout day with 20 or more views, its count and most-read page. Lists show:
-
-- **What they read**: top six pages, titled when found (Home, All posts, post, page or project) or the address.
-- **How they found it**: top six sources. No referrer is **Directly**; search engines group as **Search**; known sites like X, Bluesky, Hacker News, Reddit, Facebook, Instagram, LinkedIn and GitHub get names; others use the host. Links from your own site are omitted.
-- **Where they are**: top six countries from Cloudflare's two-letter code, expanded by your browser.
-- A **Bots** card: how many visits in the range were left out.
-
-### What is counted
-
-Visits are noted in the background after most public responses, never slowing a page. The admin, analytics, MCP, Strava webhook, collect, static, media, theme files, health check and Cloudflare paths are not noted. Preview pages, theme or post preview links, are marked uncounted.
-
-The report counts only recorded visits that are successful page views (status 200, or old rows with no status), not classed as bots, and not on machine paths. It leaves out `/admin`, `/analytics`, `/mcp`, `/strava/webhook`, `/collect`, `/static`, `/media`, `/theme-files`, `/healthz`, `/cdn-cgi`, feeds (`/blog/feed...`), tag endpoints (`/blog/tags/*`), IndieAuth, Micropub, Microsub and Webmention endpoints, `/.well-known`, `robots.txt`, `sitemap`, `favicon`, `llms.txt`, Mastodon and Strava callbacks, other webhooks, and comment and delete form endpoints. Redirects are not visits; the page they lead to is.
-
-Reloads count again, and feed fetches do not add page views. **Today** separately counts distinct visitors today using the same visitor code and excluding bots; it counts people, not views. A 404 is recorded too and helps the missing-page hints below.
-
-### Privacy and retention
-
-There is no analytics cookie and no tracking script. For a visit Ichor stores the path, referrer, whether it looked like a bot, two-letter country code when present, status, time, and a `visitor` code equal to the first 16 hex characters of a SHA-256 hash of `visitor:<site secret>:<IP address>`. The raw IP and what the browser calls itself are not stored in visits; the code lets Today count one person once. Nothing sends visitor data to another site for analytics. Comments are separate and send IP, browser name and referrer to Turnstile and Akismet as above.
-
-Set **Site** → **Advanced** → **How long to keep visits, robots.txt, and parts of this admin** → **Keep visits for (days)**. Default is 90; "Older ones are deleted. 0 keeps them all." It takes a whole number up to 100000, or 0. Old visits are deleted a few thousand at a time in the background, so shorter retention also shortens comparisons and ranges.
-
-### Bots
-
-There is nothing to set up and no list of bots to keep. A visit counts as a person's when:
-
-1. The browser says it opened the page as a page: `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. All major browsers have sent these since March 2023. Most crawlers, feed readers and scripts don't.
-2. Its address asked for no more than 30 pages in a minute. When it asks for more, everything it asked for in that minute counts as a bot's.
-
-Pages a browser fetches ahead of time, before anyone opens them, are not noted at all. Nor is anything past roughly 60 pages a minute from one address.
-
-This only changes your numbers and never keeps anyone off your site. It has limits: a bot that runs a real browser, or sends the same headers, counts as a person if it is slow enough, and someone with a browser from before 2023 counts as a bot. Many people behind one address, such as an office, look like one visitor.
-
-### Where else visits are used
-
-- **Site** → **Redirects** shows **Asked for, not found** from 404 visits in the last 30 days with at least two different visitors, with a suggested target and redirect link. **Site** → **Advanced** summarises it as "Pages people asked for and didn't find, most wanted first." or "Nobody asked for a page that isn't there this month."
-- **Connections** → **Problems** lists pages that returned 500 or above in the last day.
-
 ## If something goes wrong
 
 | Symptom | Cause | Fix |
@@ -210,20 +148,12 @@ This only changes your numbers and never keeps anyone off your site. It has limi
 | A new site's first edition is empty, or says "Nobody you follow posted." | The day's edition time passed before the first fetch; arrivals wait for the next edition. | Wait for the next edition time on Following. Check the feed has posts. |
 | Edition says "<n> sites still to come." for long. | First fetch unfinished or background work stopped. | Wait and reload; check **Connections** for a problem and **Following** for "Not answering". |
 | An old edition address is not found. | Unscheduled day, older than 90 days, or future. | Use the arrows or the schedule. |
-| A reader action says "Saved here. It goes out when your site can be reached." | Offline or site did not answer. | It is in **On this device**; reconnect or return to the tab, or **Cancel** it. |
-| Notice says "Sign in to send <n> things." | Sign-in expired (401). | Sign in again from the link, then open **On this device** or reconnect. Items are not lost. |
-| Banner says "<n> didn't go through." | The site refused an action (4xx). | Open **On this device**, read the reason, fix it, then **Try again** or **Cancel**. |
-| An offline page is missing. | Only saved pages exist, and only after opening the admin online once. | Open online and visit the page; check the browser allows service workers and storage. |
-| Logging out lost saved pages or waiting actions. | Logging out clears this device. | Send pending items before logging out. |
 | Post says "Comments are enabled but spam protection keys are missing." | Comments are on but one of the three keys is missing. | Set `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY` as in [connections.md](connections.md), or turn comments off. |
 | Comments are on and keyed but none arrive. | Turnstile refused, Akismet failed (not saved), or spam sorted directly into **Spam**. | Check **Spam** and **Kept off**; check the message shown on the post. |
 | A genuine comment is in **Spam**. | Akismet called it spam. | Open it, click **Not spam, show it**, add a reply if wanted. |
 | Notice after moderating says "The spam filter couldn't be told." | Status changed but Akismet did not answer. | Check `AKISMET_API_KEY`. The status change stands. |
 | Social replies never show automatically. | No account connected, missing Akismet key, setting off, or judged spam. | Check **Connections** and **Site** → **Comments**. Without a key all wait in **To review**. |
 | A webmention waits with an error, or is kept off with "Source does not link to target". | Source did not answer after retries, or has no link to your page. | Open the source; approve if trusted, otherwise **Not this one**. A missing link means your site is fine. |
-| Numbers shows unexpected traffic. | A bot that runs a real browser, or visits from before you updated, which keep the label they had. | Nothing to change; old visits go once they are older than **Keep visits for (days)**. |
-| Numbers shows fewer views than expected, or zero for a feed. | Only successful, non-bot page views on real paths inside retention count; previews, feeds, tag endpoints and assets are excluded. | Compare with a normal page view in a private window; check retention, and see [Bots](#bots). |
-| Old dates vanished from Numbers. | **Keep visits for (days)** is shorter than those dates. | Increase the number under **Site** → **Advanced** and **Save**. Deleted visits cannot be recovered. |
 | A public project has no page, or goals do not show. | The theme lacks templates for them; the built-in theme has none. | Use a theme that includes them ([themes.md](themes.md)); projects and goals still work in the admin. |
 
 ## Next

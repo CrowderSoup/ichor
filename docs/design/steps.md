@@ -53,68 +53,18 @@ Nothing waits. A machine is a value that says how far it is. It says what it ask
 
 A small area has one file. One that outgrows its file becomes a folder with a file per job, never a row of files with the same beginning.
 
-## The files at the end
+## The files
 
-```text
-worker.js                  the site: blood-web's Worker, and the action for the queue
-jobs.js                    the other Worker: takes from the queue, and has the clock
-host/blood-worker.js       blood-web's own file, never edited
+`README.md` says what each folder of `app/` is for. `worker.js` connects the module to Cloudflare, and `host/blood-worker.js` is blood-web's own file, never edited.
 
-app/
-  app.blood                picks the area for an address, nothing else
-  step.blood               ask, answer or fail: shared by every machine
-  context.blood            what every request knows: site, owner, theme
-  core/                    days, diff, forms, zip, patterns (was base/)
-  posts/                   what a post is, whoever writes it
-    post.blood             the core of a post
-    posts_data.blood
-    save_steps.blood       the one way a post is changed
-    markup.blood  subjects.blood
-    responses.blood  comments_steps.blood  webmentions_steps.blood
-  layers/                  what plugins and Ichor add to a post
-    layers.blood  activity.blood  track.blood  event.blood  checkin.blood  release.blood
-  site/                    the public site
-    page_steps.blood       the way of every public page
-    home_page.blood  post_page.blood  stream_page.blood  own_page.blood
-    site.blood             what every page asks and gets
-  themes/
-  admin/                   one file per screen
-  reader/                  following, feeds, editions
-  networks/                the owner's posts and reactions elsewhere (was collect/)
-  plugins/
-    manifest.blood         what plugin.json says
-    run_steps.blood        runs a plugin, pauses it, continues it
-    tables/                a plugin's own tables
-      table.blood          tables, columns and the values they hold
-      create.blood         making them, and adding to them later
-      read.blood           rows and totals
-      write.blood          adding, changing and removing, all or nothing
-      undo.blood           what was there before, and going back
-    pages_steps.blood  tools_steps.blood  background_steps.blood
-    shown.blood  settings.blood
-  agents/                  MCP and its tools
-  apps/                    sign-in, IndieAuth, Micropub
-  jobs/                    the queue, and which job is next (was background/)
+## Where it stands
 
-plugins/                   bluesky  mastodon  rss  goals  projects  strava
-packages/
-  worker/                  the one export that blood-web calls
-  cf/                      requests, answers, D1, R2 and fetch as steps
-  desk/                    all of the admin's HTML
-  script/  psychoscript/   the plugin runtime
-  dtl/  site_html/  photo/
-```
+| | |
+|---|---|
+| The foundation, two Workers and the queue, safe requests in Blood | done |
+| Public pages, plugins and jobs, the admin, Micropub, sign-in and MCP as machines | done; the bridge, `read_ahead.js` and the memory of queries are gone |
+| Layers, and Strava as a plugin | done, see [strava.md](strava.md) |
+| What goes away | gone, with `migrations/0027_only_blood_web.sql` |
+| Islands | not yet. The admin's scripts are still JavaScript, in `builtin/static/site_admin/js/` |
 
-At the end the bridge, `read_ahead.js`, `collect/strava.blood` and `plugins/moved.blood` are gone. Files move when their area is converted, not all at once.
-
-## The order
-
-1. **The foundation**, and the post page as the first machine. Done.
-2. **What goes away goes first**, so that nobody converts it.
-3. **Two Workers and the queue.** Safe requests to other sites in Blood.
-4. **Public pages.** Every page is compared with what the live code makes of the same data.
-5. **Plugins and jobs.** A plugin that waits is paused, and goes on with the answer.
-6. **Layers, and Strava as a plugin.**
-7. **The admin, Micropub, sign-in and MCP**, one at a time, each into its own namespace.
-8. **The bridge goes**, with `read_ahead.js` and what is in `host/` besides blood-web's own file.
-9. **Islands**, one screen at a time.
+`npm run look` shows all of it with a copy of what is online.

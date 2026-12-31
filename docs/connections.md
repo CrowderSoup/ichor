@@ -10,7 +10,7 @@ Ichor can copy Mastodon and Bluesky posts, show what you write on another site o
 | [Mastodon](#mastodon) | none | `CONNECTION_KEY` | Yes for the key; admin connects take effect at once |
 | [Bluesky](#bluesky) | none | none | No |
 | [Your other sites](#your-other-sites) | none | none | No |
-| [Strava](#strava) | `STRAVA_CLIENT_ID` | `STRAVA_CLIENT_SECRET`, `CONNECTION_KEY` | Yes for variable and secrets; admin takes effect at once |
+| [Strava](#strava) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin |
 | [GitHub](#github-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on GitHub |
 | [Forgejo](#forgejo-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on Forgejo |
 | [Comments](#comments-turnstile-and-akismet) | `TURNSTILE_SITE_KEY` | `TURNSTILE_SECRET_KEY`, `AKISMET_API_KEY` | Yes for variable and secrets; Site switch is at once |
@@ -141,30 +141,32 @@ Open **Connections → Your other sites** and click **Disconnect** next to it. P
 
 **What you get**
 
-Strava activities become activity posts with a map from the GPX track, photos and numbers. New ones come from Strava's webhook, an hourly check when auto-post is on, or your imports.
+Strava activities become activity posts with a map from the GPX track, photos and numbers. New ones come from Strava's webhook, a look once an hour, or your picking them. Strava is a [plugin](design/plugins.md): turned off, nothing is read, and your activities, maps and photos stay.
 
 **What you need**
 
 - Your own API application at `https://www.strava.com/settings/api`, with **Authorization Callback Domain** set to your host, such as `example.com` (no `https://`, no path). See Strava's [Getting Started](https://developers.strava.com/docs/getting-started/).
-- Callback `https://<your-domain>/strava/auth/callback/`, webhook `https://<your-domain>/strava/webhook/<a secret word>/`, scope `activity:read_all`.
+- The callback is `https://<your-domain>/strava/auth/callback/` and the scope `activity:read_all`. You don't have to fill those in anywhere.
 
 **Steps**
 
 1. **You, not your agent:** At `https://www.strava.com/settings/api`, create an API application if needed, set **Authorization Callback Domain**, and copy **Client ID** and **Client Secret**.
-2. Make a `CONNECTION_KEY` if needed; keep Mastodon's if you have one. In `deploy.env`, set `STRAVA_CLIENT_ID` and name `STRAVA_CLIENT_SECRET` and `CONNECTION_KEY` in `ICHOR_SECRETS`; add both values to `secrets.json`. Run `npm run deploy`.
-3. Open **Connections → More you can connect → Connect** next to Strava, then **Connect Strava**.
-4. **You, not your agent:** Approve access on Strava. It returns to the callback and says "Connected to Strava as <name>."
-5. **Post new activities by themselves** is off by default. Turn it on to post new public activities automatically. Private ones never post automatically; bring them in by hand.
-6. Optional webhook: under **Your site checks once an hour**, click **Turn on**; it should change to **Strava tells your site right away**. Strava allows one webhook per API application, so turn off an old site's webhook for the same app first.
+2. Make a `CONNECTION_KEY` if needed; keep Mastodon's if you have one. Name it in `ICHOR_SECRETS`, add its value to `secrets.json` and run `npm run deploy`.
+3. Open **Connections → Strava**, fill in **Client ID** and **Client secret**, and click **Save**. If the Worker has `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, those are used instead.
+4. Click **Connect Strava**. **You, not your agent:** Approve access on Strava. It says "Connected to Strava as <name>." and turns the plugin on.
+5. **Post new activities by themselves** is off by default. Turn it on to post new public activities. Private ones never post by themselves.
+6. Optional webhook: next to **Your site checks once an hour**, click **Turn on**; it should change to **Strava tells your site right away**. Strava allows one webhook per API application, so turn off an old site's webhook for the same app first.
 7. Optional older activities: click **Bring in older ones**, choose **After** and **Before**, click **Show**, tick activities, then **Bring them in**. Private ones only come in this way.
+
+500 meters at both ends of a track are cut off before it is stored, and where an activity began and ended isn't kept.
 
 **How to tell it worked**
 
-The Strava page shows your name, `@username`, picture and controls; **Connections → Coming in** lists Strava with your name and last activity. With auto-post on, **Check now** asks Strava right away; otherwise it checks hourly. A new activity appears as an activity post with its map and numbers. The page says **Strava tells your site right away** when the webhook is on; errors are under **Problems**.
+The Strava page shows your name, `@username`, picture and controls; **Connections → Coming in** lists Strava with your name. **Check now** asks Strava right away. A new activity appears as an activity post with its map and numbers. Errors are under **Problems**.
 
-**Disconnect**
+**Turning it off, and disconnecting**
 
-Open **Connections → Strava** and click **Disconnect**. Confirm "Disconnect Strava? What was copied stays." The site tries to delete its webhook subscription and deauthorize its token, forgets the account and says "Disconnected Strava. What was copied stays." Posts already copied stay. If you no longer use Strava, **You, not your agent:** remove the API application, then remove its variables and secrets from the deploy files and run `npm run deploy`.
+**Site → Sections** turns the plugin off and on, and keeps the connection. To end that, open **Connections → Strava** and click **Disconnect**. The site ends its webhook and its access at Strava, forgets the account and says "Disconnected Strava. What was copied stays." If you no longer use Strava, **You, not your agent:** remove the API application.
 
 ## GitHub webhooks and projects from repos
 

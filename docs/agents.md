@@ -153,7 +153,6 @@ These descriptions are what MCP consent checkboxes show; a non-MCP page lists on
 | `delete` | Delete posts | Only when needed. `delete_post` asks for a confirming call and is a soft delete. |
 | `undelete` | Restore deleted posts | Pair with `delete` so mistakes can be undone. Does nothing else. |
 | `media` | Upload images | For agents that upload or attach images. `create` also allows uploads. |
-| `analytics` | Read visit counts | Only for questions about visits. Read-only; bots excluded by default; ranges clamp at 90 days. |
 | `site` | Edit pages, menus, redirects, projects, site settings, and what your plugins keep, such as goals | Only when changing those; also covers projects. Pages and settings go public after confirmation. Broad. |
 | `moderate` | Approve, reject, spam, or delete comments, and accept or reject webmentions | Only for inbox triage. Changes public comments and may report to Akismet. |
 | `themes` | Edit theme drafts, and publish or activate a theme after a dry run | For theme work. Edits stay in drafts; publishing or activating takes a second confirming call. A theme can run scripts on your site, so with this an app could do anything you can: grant it only to one you trust that far. |
@@ -202,7 +201,7 @@ Everything else applies on the first call if you have the scope. That includes `
 
 ## Preview links
 
-A draft or scheduled post has a `preview_url` like `https://<your-domain>/blog/post/<slug>/?preview=...`. Theme previews are `https://<your-domain>/?theme_preview=...`. They work logged out for 7 days, show a preview banner, send `noindex, nofollow`, and are not counted in analytics. Anyone with the link can open it. A theme preview shows one revision; after a new save, use the newest `preview_url`.
+A draft or scheduled post has a `preview_url` like `https://<your-domain>/blog/post/<slug>/?preview=...`. Theme previews are `https://<your-domain>/?theme_preview=...`. They work logged out for 7 days, show a preview banner, send `noindex, nofollow`. Anyone with the link can open it. A theme preview shows one revision; after a new save, use the newest `preview_url`.
 
 ## Rate limit and the agent log
 
@@ -248,7 +247,6 @@ That revokes the token but does not delete a remembered approval.
 - "Upload this picture with alt text ... and add it to a draft photo post." Needs `draft` and `media`.
 - "Summarize comments waiting for review. Do not change anything." Needs `read`.
 - "Design a quiet autumn theme as a draft and give me the preview link." Needs `read` and `themes`.
-- "Show visits for the last 30 days by referrer, without bots." Needs `analytics`.
 - "Use the new-post-from-notes prompt on these notes: ..." Needs `read` and `draft` (or `create`).
 
 ## Micropub apps
@@ -365,15 +363,14 @@ The 37 tools below come from `builtin/tools.json`, and four more from the Goals 
 | `add_goal_item` | Add a hand-logged item to an `items` goal; applies on first call | `site` |
 | `remove_goal_item` | Delete a hand-logged item from a goal **(two steps)** | `site` |
 
-### Images, inbox, and numbers
+### Images, inbox and Strava
 
 | Tool | What it does | Scope |
 | --- | --- | --- |
 | `upload_media` | Upload a JPEG, PNG, GIF or WebP from URL or base64; `alt` required | `media` or `create` |
 | `list_mentions` | Comments, webmentions and social responses; other people's text is in `untrusted` | `read` |
 | `moderate` | Approve, reject, spam or delete a mention, or accept/reject a webmention | `moderate` |
-| `analytics` | Visit counts by path, referrer, country or day; max 90 days | `analytics` |
-| `strava_recent` | Imported Strava activities and their posts | `read` |
+| `strava_recent` | Imported Strava activities and their posts, while Strava is on | `read` |
 
 ### Themes
 

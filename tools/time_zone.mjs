@@ -25,7 +25,7 @@ function offset(half) {
 	return Math.round(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 60_000 - half * 30);
 }
 
-// The same as clock_changes in export_webstead.py: [[seconds since 1970, minutes east of UTC from then on], ..]
+// When a zone's clocks change: [[seconds since 1970, minutes east of UTC from then on], ..]
 let changes = [[-(2 ** 40), offset(0)]];
 for (let start = 0; start < 130 * 366 * 48; start += WEEK) {
 	let low = start;

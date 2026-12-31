@@ -94,7 +94,7 @@ Leave the rest empty. A new site needs no secrets.
 npm run deploy
 ```
 
-It makes the tables, builds Ichor and puts it online. If you are asked to choose a `workers.dev` name, pick one: it becomes part of the address.
+It makes the tables and a queue, builds Ichor and puts it online as [two Workers](configuration.md#two-workers): one for your site, and one that does work in the background. If you are asked to choose a `workers.dev` name, pick one: it becomes part of the address.
 
 **Check:** near the end is an address like `https://ichor.<your-name>.workers.dev`. A new address can take five minutes to work everywhere, and may say 404 until then.
 
@@ -132,8 +132,6 @@ Skip this if the `workers.dev` address is enough.
 3. In `deploy.env`, set `ICHOR_DOMAINS=example.com`, with your domain.
 4. Run `npm run deploy` again.
 5. In the admin, under **Site**, set **Address** to `https://example.com` and save.
-
-From now on a deploy puts a second, small Worker online, `ichor-front`, which answers near your readers. [Configuration](configuration.md#the-worker-in-front) says what it does and how to go without it.
 
 **Check:** `https://example.com` shows your site. The `workers.dev` address stops working, which is meant to happen. Apps and agents you had connected have to be connected again.
 

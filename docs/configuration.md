@@ -23,28 +23,21 @@ These are read when the Worker is built and deployed.
 | `ICHOR_D1_ID` | The ID of the D1 database bound as `DB`, used by `npm run deploy`, `npm run online ...` and loading. | Yes for an online site. | empty (local uses all zeros) | `ICHOR_D1_ID=6f1c2d3e-4b5a-4c6d-8e7f-901234567890` |
 | `ICHOR_DOMAINS` | Space- or comma-separated domains. While empty the site answers only at its `workers.dev` address; when set it is served only on these domains and `workers.dev` is turned off. | Optional. Keep empty until you move the domain. | empty | `ICHOR_DOMAINS=example.com www.example.com` |
 | `ICHOR_PLACEMENT` | Where the Worker runs, near the D1 database. See [Choosing `ICHOR_PLACEMENT`](#choosing-ichor_placement). | Optional. | `gcp:us-west2` (Los Angeles) | `ICHOR_PLACEMENT=gcp:europe-west1` |
-| `ICHOR_FRONT` | `off` leaves out the second Worker that answers near your readers. See [The Worker in front](#the-worker-in-front). | Optional. Only matters with `ICHOR_DOMAINS`. | on | `ICHOR_FRONT=off` |
 | `ICHOR_SECRETS` | Space- or comma-separated names of secrets to bind from `secrets.json`. | Optional. New sites need none. | empty | `ICHOR_SECRETS="CONNECTION_KEY AKISMET_API_KEY"` |
 | `ICHOR_PRETEND` | For checks only: a local server that stands in for every other site and dummy values for keys. `npm run dev:pretend` sets it. Deploy stops while it is set. | Optional. Never set on a live site. | empty | `ICHOR_PRETEND=http://127.0.0.1:8799` |
 | `TURNSTILE_SITE_KEY` | Public key for the Cloudflare Turnstile comment challenge. Comments need this, `TURNSTILE_SECRET_KEY` and `AKISMET_API_KEY`. | Optional. | empty | `TURNSTILE_SITE_KEY=0x4AAAAAAAexample` |
 | `FORGEJO_URL` | Address of a Forgejo server for projects and starting projects from repos. The admin has a field for it too, and this wins. | Optional. | empty | `FORGEJO_URL=https://git.example.com` |
 | `FORGEJO_MIRROR_URL` | Where visitors see your code, when your Forgejo mirrors its repos under the same owner and names. Pages and the feed then link there; the admin and your apps keep the Forgejo's addresses. Mirrors carry commits and tags but not a release's files. Needs `FORGEJO_URL`. | Optional. | empty | `FORGEJO_MIRROR_URL=https://github.com` |
 | `MCP_RATE_LIMIT` | MCP tool calls allowed per token per minute. | Optional. | `60` | `MCP_RATE_LIMIT=120` |
-| `STRAVA_CLIENT_ID` | Client ID of your Strava API app. Needs `STRAVA_CLIENT_SECRET`. | Optional. | empty | `STRAVA_CLIENT_ID=123456` |
+| `STRAVA_CLIENT_ID` | Client ID of your Strava API app. Needs `STRAVA_CLIENT_SECRET`. The admin has a field for both too, and these win. | Optional. | empty | `STRAVA_CLIENT_ID=123456` |
 
 Empty text settings are not added to the Worker. Changing one in `deploy.env` has no effect until you deploy.
 
-### The Worker in front
+### Two Workers
 
-With a domain, `npm run deploy` puts two Workers online. `<ICHOR_NAME>` is the site and runs near its database. `<ICHOR_NAME>-front` is small, runs near each reader, and has a [route](https://developers.cloudflare.com/workers/configuration/routing/routes/) for every domain in `ICHOR_DOMAINS`. For someone who isn't signed in, it lets Cloudflare answer from [its cache](https://developers.cloudflare.com/workers/cache/) when the page is there.
+`npm run deploy` puts two Workers online, made of the same program. `<ICHOR_NAME>` answers your site. `<ICHOR_NAME>-jobs` has no address: it collects posts, runs plugins and sends webmentions, from a [queue](https://developers.cloudflare.com/queues/) with the same name and once a minute. A job that goes wrong can't slow or stop your site.
 
-- **What is kept:** pages for ten minutes, files for thirty days, "not found" for one minute. Pages can be shown for up to a day after that while a new copy is made.
-- **What never is:** the admin, MCP, Micropub, sign-ins, previews, and any page for someone who is signed in or has just commented.
-- **When something changes:** all of it is forgotten, usually within seconds. If Cloudflare refuses that, a page can be ten minutes behind, plus one more visit.
-- **Visits** are still all counted.
-- **Cost:** a page view counts as two Worker requests instead of one.
-
-To go without it, set `ICHOR_FRONT=off`, deploy, and delete the one in front: `npx wrangler delete --name <ICHOR_NAME>-front`. The site then answers at its domain by itself. A site at a `workers.dev` address has only the one Worker.
+For someone who isn't signed in, Cloudflare answers from [its cache](https://developers.cloudflare.com/workers/cache/) when the page is there. The admin, MCP, Micropub, sign-ins, previews, and any page for someone who is signed in are never kept. When something changes you see it at once, and a visitor within about a minute.
 
 ### Choosing `ICHOR_PLACEMENT`
 
@@ -72,7 +65,7 @@ The app reads these eight secret names. Put values in `secrets.json` and their n
 | `CONNECTION_KEY` | 32 characters or more; encrypts Mastodon and Strava tokens. Make one with `openssl rand -base64 32`. Changing it only means reconnecting those accounts. | For Mastodon and Strava. | `k7Yw...` (long random text) |
 | `TURNSTILE_SECRET_KEY` | Secret key of your Cloudflare Turnstile widget, used to verify comment answers. Needed with `TURNSTILE_SITE_KEY` and `AKISMET_API_KEY`. | For comments. | `0x4AAAAAAAexample-secret` |
 | `AKISMET_API_KEY` | Your Akismet key for checking comments and social replies for spam and receiving moderation decisions. | For comments. | `example1234567890` |
-| `STRAVA_CLIENT_SECRET` | Secret of your Strava API app (strava.com/settings/api). Needs `STRAVA_CLIENT_ID`. | For Strava. | `replace-with-strava-secret` |
+| `STRAVA_CLIENT_SECRET` | Secret of your Strava API app (strava.com/settings/api). Needs `STRAVA_CLIENT_ID`. The admin has a field for it too, and this wins. | Optional. | `replace-with-strava-secret` |
 | `GITHUB_WEBHOOK_SECRET` | Verifies GitHub's webhook signatures. The admin has a field for it too, and this wins. | Optional. | `replace-with-random-text` |
 | `FORGEJO_WEBHOOK_SECRET` | Verifies Forgejo's and Gitea's webhook signatures. The admin has a field for it too, and this wins. | Optional. | `replace-with-random-text` |
 | `GITHUB_TOKEN` | GitHub API token for private repositories and higher rate limits. | Optional. | `ghp_replace_with_token` |
@@ -86,8 +79,9 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 
 | Binding | Kind and name | Set by | Purpose |
 | --- | --- | --- | --- |
-| `DB` | D1 database, `<ICHOR_NAME>` | `ICHOR_D1_ID` | All data: posts, pages, settings, tokens, visits, logs. Required. |
+| `DB` | D1 database, `<ICHOR_NAME>` | `ICHOR_D1_ID` | All data: posts, pages, settings, tokens, logs. Required. |
 | `FILES` | R2 bucket, `<ICHOR_NAME>-files` | `ICHOR_NAME` | Uploads under `media/`; theme files and bundles under `themes/`. Required. |
+| `JOBS` | Queue, `<ICHOR_NAME>-jobs` | `ICHOR_NAME` | Tells the second Worker that there is work. Required; the first deploy makes it. |
 | `TURNSTILE_SITE_KEY`, `FORGEJO_URL`, `FORGEJO_MIRROR_URL`, `MCP_RATE_LIMIT`, `STRAVA_CLIENT_ID` | Text | Same names in `deploy.env` | Read by the app for those features. |
 | `PRETEND` | Text | `ICHOR_PRETEND`, checks only | Sends every outbound request to a local test server. |
 | Names in `ICHOR_SECRETS` | Secret | `secrets.json` at deploy | The eight secrets above. |
@@ -96,8 +90,8 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 
 | Name | Read by | What it does | Default | Example |
 | --- | --- | --- | --- | --- |
-| `CHROME` | `dev/check_offline.mjs` | Chrome executable for the offline check. | `google-chrome-stable` | `CHROME=/usr/bin/chromium` |
-| `SHOTS` | `dev/check_offline.mjs` | Existing folder for screenshots during the offline check. | empty | `SHOTS=/tmp/ichor-shots` |
+| `CHROME` | `dev/check_editor.mjs`, `dev/check_screens.mjs` | Chrome executable for those checks. | `google-chrome-stable` | `CHROME=/usr/bin/chromium` |
+| `SHOTS` | `dev/check_editor.mjs`, `dev/check_screens.mjs` | Existing folder for screenshots. | empty | `SHOTS=/tmp/ichor-shots` |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare tools, noticed by `npm run deploy` | If set, used instead of your Cloudflare sign-in and may not be allowed to deploy. Unset it first. | unset | `unset CLOUDFLARE_API_TOKEN` |
 
 ## If something goes wrong

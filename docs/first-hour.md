@@ -13,7 +13,7 @@ This takes you from an empty Ichor site to one that looks like yours: your name,
 1. Open `https://<your-domain>/admin/` (or `http://localhost:8787/admin/`).
 2. **You, not your agent:** Type your key in `Owner key` and select `Sign in`.
 
-You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, `Content`, `Numbers`, `Connections` and `Site`. `Projects` stays hidden until something uses it, and `Goals` until you turn it on, under `Site` > `Advanced`.
+You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, `Content`, `Connections` and `Site`. `Projects` stays hidden until something uses it, and `Goals` until you turn it on, under `Site` > `Advanced`.
 
 ## Set your time zone
 
@@ -89,7 +89,7 @@ You should see `Saved.` A new browser tab shows the icon, and `/favicon.ico` lea
 
 ## Set robots.txt
 
-Under `Site` > `Advanced`, open `How long to keep visits, robots.txt, and parts of this admin`. The `robots.txt` field starts empty, and `/robots.txt` is served as an empty file until you fill it. For example:
+Under `Site` > `Advanced`, open `robots.txt, and parts of this admin`. The `robots.txt` field starts empty, and `/robots.txt` is served as an empty file until you fill it. For example:
 
 ```
 User-agent: *
@@ -106,7 +106,7 @@ Select `Save`, and `/robots.txt` returns the rules you typed. [configuration.md]
    - On iPhone or iPad in Safari, select Share, then Add to Home Screen, and turn on Open as Web App if offered. See Apple's [Bookmark a website in Safari on iPhone](https://support.apple.com/guide/iphone/bookmark-a-website-iph42ab2f3a7/ios).
 3. **You, not your agent:** Confirm the install on your device.
 
-An `Ichor` icon opens `/admin/` in its own window. After the admin loads once, the newest reader edition, kept items and a blank page for writing are saved for offline use; work written offline goes out when you reconnect unless you sign out.
+An `Ichor` icon opens `/admin/` in its own window. On Android it is also in the list when you share a photo or a link from another app: that opens the writer with it. The admin needs a connection.
 
 ## Checklist
 

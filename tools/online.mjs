@@ -3,9 +3,8 @@
 //     npm run deploy                                   new tables, then the program
 //     npm run online owner-key                         a new key to sign in with, shown once
 //     npm run online time-zone America/Denver
-//     npm run online load <export folder>              replaces its content; it asks first
 //
-// `-- --dry-run` after any of them but load shows what would be run, and changes nothing.
+// `-- --dry-run` after any of them shows what would be run, and changes nothing.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +20,7 @@ function stop(message) {
 	process.exit(1);
 }
 
-if (!["deploy", "owner-key", "time-zone", "load"].includes(what)) stop("Usage: npm run deploy, npm run online owner-key, npm run online time-zone <zone>, or npm run online load <folder>");
+if (!["deploy", "owner-key", "time-zone"].includes(what)) stop("Usage: npm run deploy, npm run online owner-key, or npm run online time-zone <zone>");
 if (!existsSync(join(root, "deploy.env"))) stop("There is no deploy.env yet. Make it with: cp deploy.env.sample deploy.env");
 // What the file says wins over the shell, so that one site's settings can't end up in another's.
 const env = { ...process.env, ...parseEnv(readFileSync(join(root, "deploy.env"), "utf8")) };
@@ -75,9 +74,6 @@ if (what === "deploy") {
 	const [text, told] = sql("owner_key.mjs");
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);
 	if (!dry) console.log(told);
-} else if (what === "load") {
-	if (dry) stop("Loading has no dry run. It shows what is there and asks before it replaces anything.");
-	process.exitCode = spawnSync(process.execPath, [join(root, "tools/load.mjs"), ...args, "--remote"], { env, stdio: "inherit" }).status ?? 1;
 } else {
 	const [text] = sql("time_zone.mjs", args);
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);

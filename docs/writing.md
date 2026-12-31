@@ -5,7 +5,7 @@ You will be able to publish each kind of post, add photos and GPX tracks, undo c
 ## Before you start
 
 - Sign in at `https://<your-domain>/admin/`. Replace `<your-domain>` with your site's address, such as `example.com`. For a local site see [quickstart.md](quickstart.md); for Cloudflare see [deploy.md](deploy.md).
-- The sidebar lists **Today**, **Inbox**, **Reader**, **Content**, **Projects**, **Goals**, **Numbers**, **Connections** and **Site**. **Projects** appears once you have one, and it and **Goals** after you turn them on under **Site** → **Sections**. No terminal is needed.
+- The sidebar lists **Today**, **Inbox**, **Reader**, **Content**, **Projects**, **Goals**, **Connections** and **Site**. **Projects** appears once you have one, and it and **Goals** after you turn them on under **Site** → **Sections**. No terminal is needed.
 
 ## Choose a kind of post
 
@@ -45,7 +45,7 @@ The writer has kind controls and status at the top, title, toolbar and body in t
 
 A post nobody can see yet saves itself while you type. After about one and a half seconds idle the status reads **Saving…**, then **Saved just now**. This covers new, draft and scheduled posts; an empty new post waits until you add something. The first autosave makes it a draft at `/admin/posts/<slug>/`.
 
-Drafts may be incomplete. **Publish** and **Schedule it** check required fields and list anything missing at the top. A published post does not autosave: the status says **Not saved yet**; click **Save changes** (or `Ctrl+S` / `Cmd+S`). A live post refuses autosave with "People can see this, so it saves when you say so." A scheduled post autosaves and keeps its schedule. Offline the editor says **Saved on this device**; see [Outbox and offline](reader-and-inbox.md#outbox-and-offline).
+Drafts may be incomplete. **Publish** and **Schedule it** check required fields and list anything missing at the top. A published post does not autosave: the status says **Not saved yet**; click **Save changes** (or `Ctrl+S` / `Cmd+S`). A live post refuses autosave with "People can see this, so it saves when you say so." A scheduled post autosaves and keeps its schedule. Without a connection it says **Not saved** and tries again; keep the page open until it says it is saved.
 
 **Address** is the last part of `/blog/post/<address>/`. It follows the title until you edit it; clear it and it follows the title again. A public post says "Changing it breaks links people already have." Use letters, numbers, underscores and hyphens, up to 255 characters. A clash gives "Another post has that address." An empty address is made from the title, or the kind and a timestamp.
 
@@ -54,7 +54,7 @@ Drafts may be incomplete. **Publish** and **Schedule it** check required fields 
 - **Publish** makes the post public now. The notice says "Published to the main feed.", "Published. It's in the stream, not the main feed." or "Published. Only people with the link will find it." Status becomes **Published** and **View** appears.
 - **Schedule** (or **Change time**) opens **When should it go out?**. Pick a future **Date and time** in the site's time zone and click **Schedule it**. Status becomes **Goes out <date and time>**, with **Change time** and **Publish now**; it goes out then automatically.
 - **History and more** → **Take it off the site and make it a draft** removes a public post (scheduled: **Don't send it, make it a draft**). It returns to draft and history stays.
-- A draft or scheduled post has **Private link, works for 7 days** under **History and more**. **Preview** saves first and opens it. Anyone with the link can read that post; it is `noindex`, not cached and not counted in Numbers. Reopening the writer gives a fresh link once it expires. Public and trashed posts have no preview link.
+- A draft or scheduled post has **Private link, works for 7 days** under **History and more**. **Preview** saves first and opens it. Anyone with the link can read that post; it is `noindex` and not cached. Reopening the writer gives a fresh link once it expires. Public and trashed posts have no preview link.
 
 The tray's **Project** links the post to a project; articles can show on its public page, and a private project's link is hidden while the post stays public. With a project chosen, **Commits you can pull in as notes** offers the last 7 days' commits (or latest): click **＋** or **Add all of them** to append Markdown list items; noise commits are left out.
 
@@ -196,7 +196,7 @@ Admin cards show count, target, progress bar, what counted and **Done!** at targ
 | "Another post has that address." or page clash. | The slug is taken. | Choose another Address, or change the other item first. |
 | Photo or Media file refused. | Unsupported content or extension. | Convert to JPEG, PNG, GIF, WebP, AVIF or HEIC for pictures, or an accepted video or document. Remove a refused file from the batch and retry. |
 | "A picture in the text didn't arrive." | The upload failed. | Click **Try again** on the picture, or **Remove**, then save or publish. |
-| **Not saved yet**, "This changed somewhere else", or **Not saved**. | It is public, another tab saved it, or you are offline. | Click **Save changes** (`Ctrl+S`). Save again keeps yours; reload gets the other. Offline text stays on this device; a new draft returns from `?draft=`. See [Outbox and offline](reader-and-inbox.md#outbox-and-offline). |
+| **Not saved yet**, "This changed somewhere else", or **Not saved**. | It is public, another tab saved it, or there is no connection. | Click **Save changes** (`Ctrl+S`). Save again keeps yours; reload gets the other. Without a connection, keep the page open. |
 | GPX or Activity refused. | Missing type or track, wrong name, unreadable GPX, or negative trim. | Add the type, export a `.gpx`, or use trim of 0 or more meters. |
 | History revert fails. | Another post has the old address, or photos were deleted. | Change that address and retry; re-upload missing photos. |
 | **Delete for good** refused, or a file will not delete. | Post is not in the trash, or the file is still used (the message names where). | Trash the post first. Remove the file from the place under **Used in**, then delete it. |
@@ -204,7 +204,7 @@ Admin cards show count, target, progress bar, what counted and **Done!** at targ
 
 ## Next
 
-- [Reader and inbox](reader-and-inbox.md): follow blogs, reply from the reader, moderate comments and webmentions, and read Numbers.
+- [Reader and inbox](reader-and-inbox.md): follow blogs, reply from the reader, and moderate comments and webmentions.
 - [Connections](connections.md): connect Mastodon, Bluesky, Strava and repositories, and set up comments and webmentions.
 - [Themes](themes.md): add project pages, goal lists, a stream and the other pages the built-in theme leaves out.
 - [Agents](agents.md) and [Configuration](configuration.md): let an agent work on posts, and change site settings.

@@ -27,7 +27,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Themes: `packages/dtl` is Django's template language. A theme has a draft and a published
   revision; drafts have preview links, publishing is one pointer change, and any revision can come
   back. The built-in theme takes over when a stored one can't be read.
-- MCP at `/mcp`: 37 tools and those of plugins, for posts, pages, menus, settings, projects, goals, messages, uploads, numbers
+- MCP at `/mcp`: 32 tools and those of plugins, for posts, pages, menus, settings, projects, goals, messages, uploads
   and themes, with its three prompts and guides. What everyone sees at once takes two calls: a plan with a token, then
   the change. A token can use sixty tools a minute (`MCP_RATE_LIMIT`), and what agents did is kept for 90 days without its secrets.
 - Pages: home, posts and their listing, pages, `/stream/`, `/projects/`, `/writing/`, `/now/`,
@@ -37,7 +37,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Signing in at `/admin/login/` with the owner's key. IndieAuth gives apps and MCP clients their
   tokens, and visitors can sign in with their own site.
 - Plugins, in JavaScript: tables, pages in the admin, tools for agents, and something for themes to show, without ever running
-  while a visitor waits (`docs/design/plugins.md`). Goals and projects are two, and so is what reads Bluesky, Mastodon and your other sites.
+  while a visitor waits (`docs/design/plugins.md`). Goals, projects and Strava are three, and so is what reads Bluesky, Mastodon and your other sites.
 - Micropub, with uploads. Every change to a post keeps what was there before.
 - Webmentions, both ways. **Sending is off** until it is turned on under Connections.
 - Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set a secret under
@@ -46,16 +46,12 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   post, and so does a post that is on both. Edits and deletions there are followed. Nothing is ever posted there.
   Posts from before that are counted first, and brought in if you say so.
   Connect them in the admin.
-- The admin is an app you can install. The newest editions, what you kept and an empty page to write on open without a
-  connection; likes, replies and drafts go out later (`sw.js`, `js/outbox.js`). `node dev/check_offline.mjs` tries it in Chrome.
+- The admin is an app you can install, and a phone can share photos and links to it.
 - Pictures and films lose the place they were taken before they are stored (`packages/photo`). Everything else in
   the file stays.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
-  strava.com/settings/api, set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET`, and connect it in the admin. Tracks lose
+  strava.com/settings/api, and connect it in the admin. Tracks lose
   500 meters at both ends, and where an activity began and ended isn't kept or shown.
-- Numbers: what people read and how they found it, without the bots. Visits are noted once a page is out. There
-  is no cookie and no script, and an address is only kept as a number made from it with the site's secret. Countries
-  come from Cloudflare. No other site is asked anything about a visitor.
 - Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, connections, and the writer,
@@ -93,18 +89,19 @@ It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-la
     npm run dev:db      # makes a local database with a small site in it
     npm run dev         # http://localhost:8787
 
-In the local database, `local-dev-token` is an MCP token with `read` and `themes`, which allow 20 of the 41 tools, and `local-owner-key` the owner's key. A real key is long and random
+In the local database, `local-dev-token` is an MCP token with `read` and `themes`, which allow 20 of them, and `local-owner-key` the owner's key. A real key is long and random
 because a Worker has no time to hash a password slowly.
 
 Ichor never waits inside the module: it answers a request with a step, such as a question for D1, and is called again with
 the answer. `host/blood-worker.js` does what the steps say. It is [blood-web](https://github.com/anomalyco/blood-web)'s own file,
 never edited here. `packages/cf` has requests, answers, D1 and R2 as steps, and began as a part of [Artery](https://github.com/matthewp/artery).
-All requests share one instance of the module, and `host/app.js` looks after that. What isn't written in steps yet runs over
-`packages/cf/bridge.blood`; docs/design/steps.md has the plan.
+`docs/design/steps.md` says how an area is built.
 
-`worker.js` wraps that Worker. It runs background work after a response and once a minute, and
-every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`
-doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
+`worker.js` only connects the two to Cloudflare. A deploy makes two Workers of it: one answers the site, the other does the jobs, from a
+queue and once a minute. On this machine one does both. Every request to another site goes through `app/core/elsewhere.blood`: public
+addresses only, ten seconds, 2 MB. `cf dev` doesn't run the minutely part by itself; `curl localhost:8787/cdn-cgi/local/scheduled` does.
+
+To see this version with a copy of what is online, run `npm run look`. It reads what is online, changes nothing there, and sends nothing to anyone.
 
 Markdown is CommonMark, which differs a little from Python-Markdown: lists nest at two spaces, a list can follow a line
 of text directly, and `#tag` is not a heading.
@@ -114,7 +111,7 @@ of text directly, and `#tag` is not a heading.
     npm test                 # the parts that need no database
     npm run check            # everything else in dev/check_*.py, each with its own site and database
     npm run check -- reader  # only that one
-    npm run check -- editor  # the editor and `offline` need Chrome, and run when they are named
+    npm run check -- editor  # `editor` and `screens` need Chrome, and run when they are named
 
 `npm run check` builds the app once, starts what it needs and cleans up after itself, so `npm run dev` can stay open. To
 look around in a site that a check talks to, run `npm run dev:pretend`, which sends every request for another site to
@@ -122,18 +119,20 @@ the check, and then for example `python3 dev/check_sign_in.py`. That needs a fre
 
 ## Where things are
 
-- `app/`: the site. `app.blood` sends each request to its screen. The folders are only for finding things: all of it is
-  one namespace, so a file can move without changing any other.
-  - `site/`: what visitors see. `site.blood` is what every page gets, `pages.blood` and `stream.blood` the pages.
-  - `admin/`: the owner's screens, one file for each: `today.blood`, `writer.blood`, `reader.blood`, ...
-  - `agents/`: the MCP server (`mcp.blood`) and its tools, by what they work on.
-  - `apps/`: signing in with other apps, and what those may do: IndieAuth and Micropub.
-  - `collect/`: what comes from other sites: forges, Strava, social networks and feeds.
+- `app/`: the site. `app.blood` says which area an address belongs to. Each folder is an area with a namespace of its own, and `pub` is what other areas use.
+  - `posts/`: what a post is and how one is changed, whoever does it, with its comments and webmentions.
+  - `site/`: what visitors see. `site.blood` is what every page gets, and `pages/` has the pages.
+  - `admin/`: the owner's screens, a file or a folder for each.
+  - `reader/`: following other people's blogs.
+  - `networks/`: the owner's accounts elsewhere, and what comes from them.
+  - `plugins/`: runs plugins, and keeps their tables, pages and tools.
+  - `agents/`: the MCP server and its tools, by what they work on.
+  - `apps/`: signing in, and what other apps may do: IndieAuth and Micropub.
   - `themes/`: rendering a theme, and keeping its revisions.
-  - `background/`: work that waits its turn, and webmentions.
-  - `base/`: dates, forms, database rows, GPX and other things that know nothing about pages.
-  - `app_tests.blood`: the tests that need no database.
-- `packages/`: the template language, HTML parsing and photos, which know nothing about Ichor.
+  - `jobs/`: work that waits its turn.
+  - `core/`: steps, dates, forms, GPX and other things that know nothing about pages.
+- `plugins/`: the plugins that come with Ichor, in JavaScript.
+- `packages/`: the template language, HTML parsing and photos, which know nothing about Ichor, and `desk`, which draws the admin.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `editor/`: what posts and pages are written in, on top of [CodeMirror](https://codemirror.net). `npm run editor` makes
