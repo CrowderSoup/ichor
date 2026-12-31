@@ -315,10 +315,12 @@ pub fn set_other_targets(mut c: site.Ctx, posts: Vec<dtl.Value>, said: Vec<cf.Ro
 // --- Which kinds are listed where ---------------------------------------------------------
 
 /// "main_feed", "stream_only" or "hidden", from the site's choices or else the defaults.
-pub fn placement(c: site.Ctx, kind: str) -> str {
+pub fn placement(c: site.Ctx, kind: str) -> str { placed(c.setting("feed_placement"), kind) }
+
+/// The same for those choices as the database has them.
+pub fn placed(choices: str, kind: str) -> str {
     let h = dtl.Heap.new()
-    let stored = core.from_json(mut h, c.setting("feed_placement"))
-    let chosen = core.text_at(h, stored, kind)
+    let chosen = core.text_at(h, core.from_json(mut h, choices), kind)
     if chosen == "main_feed" || chosen == "stream_only" || chosen == "hidden" { return chosen }
     match kind {
         "article" | "note" | "photo" | "release" => "main_feed",

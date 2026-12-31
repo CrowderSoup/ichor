@@ -182,18 +182,3 @@ pub fn ask_touch(raw: str) -> cf.Statement {
         params: [core.text(core.sha256_hex(raw))]
     }
 }
-
-// --- Where functions still wait -----------------------------------------------------------------
-
-pub fn random_text() -> str needs { core.Db } fails { cf.BindingError } { random_in(core.ask_now(ask_random())?) }
-
-pub fn is_owner(req: cf.Request) -> bool needs { core.Db } fails { cf.BindingError } {
-    if get_cookie(req, "ichor_session").len() == 0 { return false }
-    has_session(req, core.ask_now(ask_session(req))?)
-}
-
-/// A token's row, if it still works.
-pub fn token_row(raw: str) -> Option<cf.Row> needs { core.Db } fails { cf.BindingError } {
-    if raw.len() == 0 { return .None }
-    token_in(core.ask_now(ask_token(raw))?)
-}

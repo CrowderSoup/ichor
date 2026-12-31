@@ -57,12 +57,12 @@ pub fn ask_refusal(req: cf.Request, res: cf.Response) -> Option<cf.Statement> {
     if kind.contains("json") {
         let given = core.from_json(mut h, req.text())
         // What can't be read can't be cleaned either.
-        sent = if given is .None { "(${req.body.len()} bytes that aren't JSON)" } else { pretty(h, redacted(mut h, given, FORM_SECRETS.to_vec(), ""), 0) }
+        sent = if given is .None { "(${req.body.len()} bytes that aren't JSON)" } else { core.pretty(h, redacted(mut h, given, FORM_SECRETS.to_vec(), ""), 0) }
     } else if req.body.len() > 0 {
         let form = core.read_form(req)
         let d = listed_pairs(mut h, form.fields)
         for f in form.files { core.set_text(mut h, d, f.field, "a file, ${f.name}, of ${f.bytes.len()} bytes") }
-        sent = pretty(h, d, 0)
+        sent = core.pretty(h, d, 0)
     }
     let headers = h.dict()
     for name in ["accept", "content-type", "content-length", "origin", "referer", "user-agent", "cf-ipcountry"] { if req.header(name) is .Some(v) { core.set_text(mut h, headers, name, dtl.truncate_with(v, 500, "…")) } }
@@ -83,11 +83,4 @@ pub fn ask_refusal(req: cf.Request, res: cf.Response) -> Option<cf.Statement> {
             core.text(if answered.starts_with("<!") { "" } else { dtl.truncate_with(answered, 2000, "…") }), core.text(dtl.truncate_with(req.header("cf-connecting-ip") ?? "", 45, "")), core.text(dtl.truncate_with(req.header("user-agent") ?? "", 500, "…")),
         ]
     })
-}
-
-// --- Where functions still wait -----------------------------------------------------------------
-
-/// Writes down a request to post or sign in that was turned away.
-pub fn note_refusal(req: cf.Request, res: cf.Response) needs { core.Db } fails { cf.BindingError } {
-    if ask_refusal(req, res) is .Some(s) { let _ = core.Db.run(s.sql, s.params)? }
 }

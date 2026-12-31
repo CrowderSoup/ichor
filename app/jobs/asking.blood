@@ -65,11 +65,3 @@ pub fn form_to(url: str, fields: Vec<(str, str)>) -> cf.Request {
     req.headers.set("accept", "application/json, */*;q=0.5")
     req
 }
-
-// --- Where functions still wait ---
-
-pub fn ask(req: cf.Request) -> Reply needs { cf.Any, cf.Fetch } { reply_of(req.url, try cf.Fetch.send(as_ichor(req))) }
-
-pub fn get_page(url: str) -> Reply needs { cf.Any, cf.Fetch } { ask(page_at(url)) }
-
-pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { cf.Any, cf.Fetch } { ask(form_to(url, fields)) }

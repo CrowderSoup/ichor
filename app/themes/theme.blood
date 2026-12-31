@@ -38,13 +38,6 @@ pub fn bundle_key(sha: str) -> str { "themes/bundles/$sha.json" }
 
 pub fn blob_key(sha: str) -> str { "themes/files/$sha" }
 
-/// A revision's text files: every template, and theme.json. None when storage doesn't have them
-/// or they don't match their checksum.
-pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { core.Files } {
-    let object = core.Files.get(bundle_key(sha)) catch { _ => return .None }
-    bundle_in(object, sha)
-}
-
 /// The texts in a bundle, when storage has it and it matches its checksum.
 pub fn bundle_in(object: Option<cf.Object>, sha: str) -> Option<Map<str, str>> {
     let .Some(o) = object else { return .None }
@@ -74,32 +67,9 @@ pub fn theme_in(row: cf.Row) -> Option<Theme> {
     .Some(Theme { slug: row.text("slug"), label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), bundle: row.text("bundle"), paths })
 }
 
-/// The same, where functions can still wait. It also looks whether the templates are there.
-pub fn load_theme(row: cf.Row) -> Option<Theme> needs { core.Files } {
-    if row.is_null("revision_id") { return .None }
-    let bundle = row.text("bundle")
-    let paths: Vec<str> = []
-    if compiled_before(bundle) is .Some(list) { paths = core.lossy_text(list).split("\n") } else {
-        let .Some(templates) = read_bundle(bundle) else { return .None }
-        paths = templates.keys()
-        keep_compiled(bundle, std.bytes.of_str(std.text.join(paths, "\n")))
-    }
-    let slug = row.text("slug")
-    let metadata = row.text("metadata")
-    let id = row.int("revision_id")
-    .Some(Theme { slug, label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), bundle, paths })
-}
-
 // What was made of a theme stays in the Worker's memory for the next request (read_ahead.js sees to that, by this
 // start of the key). A bundle is named after what is in it, so what was made of one is never out of date.
 const COMPILED: str = "compiled/"
-
-priv fn compiled_before(key: str) -> Option<Vec<u8>> needs { core.Files } {
-    let object = core.Files.get("$COMPILED$key") catch { _ => return .None }
-    if object is .Some(o) { .Some(o.body.clone()) } else { .None }
-}
-
-priv fn keep_compiled(key: str, bytes: Vec<u8>) needs { core.Files } { let _ = core.Files.put("$COMPILED$key", bytes.clone(), "application/octet-stream") catch { _ => return } }
 
 /// Where the site's own templates are among the layers: before the built-in theme's when another
 /// theme is active, and after them when it is the active one.
@@ -128,35 +98,8 @@ pub struct Loaded {
 
 pub fn Loaded.new() -> Loaded { Loaded { first: "", program: .None } }
 
-/// Gets a template and everything it names ready. False when there is no such template.
-pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { core.Files } fails { dtl.Error } {
-    if l.first.len() == 0 { l.first = name.clone() }
-    let wanted: Vec<str> = [name.clone()]
-    let key = program_key(t, l.first)
-    if l.program.is_none() { if compiled_before(key) is .Some(bytes) { l.program = dtl.Program.from_bytes(bytes) } }
-    let queue: Vec<str> = wanted.clone()
-    if l.program is .Some(p) {
-        if has_all(p, wanted) { return true }
-        // Only the page's data gave this name, as in {% include name %}. From now on it is part of the page.
-        for x in p.templates() { queue.push(x.clone()) }
-    }
-    let templates: Map<str, str> = Map.new()
-    let whole = true
-    if t.bundle.len() > 0 { if read_bundle(t.bundle) is .Some(found) { templates = found } else { whole = false } }
-    let made = compiled(t, templates, move queue)?
-    let found = has_all(made, wanted)
-    if whole && found { keep_compiled(key, made.to_bytes()) }
-    l.program = .Some(move made)
-    found
-}
-
 /// What the program of a page is kept under, by the first template that it was asked for.
 priv fn program_key(t: Theme, first: str) -> str { "${if t.is_builtin() { "built-in" } else { t.bundle.clone() }}/$first" }
-
-priv fn has_all(p: dtl.Program, names: Vec<str>) -> bool {
-    for n in names { if !p.has(n) { return false } }
-    true
-}
 
 /// Compiles templates and everything they name.
 priv fn compiled(t: Theme, templates: Map<str, str>, move queue: Vec<str>) -> dtl.Program fails { dtl.Error } {

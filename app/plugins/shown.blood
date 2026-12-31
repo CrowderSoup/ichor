@@ -29,16 +29,6 @@ pub fn shown_in(c: site.Ctx, rows: Vec<cf.Row>, names: Vec<str>) -> Vec<FromPlug
     out
 }
 
-/// Sets those of `names` that this theme uses, as plugins last said it. For where functions can still wait.
-pub fn plugins_shown(mut c: site.Ctx, names: Vec<str>) needs { core.Db } fails { cf.BindingError } {
-    let wanted: Vec<str> = []
-    for name in names { if FROM_PLUGINS.to_vec().contains(name) && c.loaded.uses(name) { wanted.push(name.clone()) } }
-    if wanted.len() == 0 { return }
-    let all = shown_in(c, core.ask_now(ask_shown(wanted))?, wanted)
-    let answers = core.ask_each(ask_shown_posts(c, all))?
-    set_shown_by(mut c, all, mut answers)
-}
-
 /// Asks for the page that a plugin has at an address.
 pub fn ask_page(plugin: str, at: str) -> cf.Statement {
     cf.Statement { sql: "SELECT s.value FROM plugin_shown s JOIN plugins p ON p.name = s.plugin WHERE $IS_ON AND s.plugin = ? AND s.at = ?", params: [core.text(plugin), core.text(at)] }

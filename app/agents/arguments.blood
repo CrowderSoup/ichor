@@ -1,0 +1,60 @@
+/// Checks the arguments of a tool against what tools.json says they are.
+namespace agents
+
+priv fn is_type(v: dtl.Value, name: str) -> bool {
+    match name {
+        "object" => v is .Dict(_),
+        "array" => v is .List(_),
+        "string" => v.is_text(),
+        "boolean" => v is .Bool(_),
+        "null" => v is .None,
+        "integer" => v is .Int(_),
+        "number" => v is .Int(_) || v is .Float(_),
+        _ => false,
+    }
+}
+
+/// Checks a value against the part of JSON Schema that the tools use. The errors are written for
+/// the model to read and fix.
+pub fn validate(h: dtl.Heap, v: dtl.Value, schema: dtl.Value, path: str, mut out: Vec<str>) {
+    let expected = h.get(schema, "type") ?? dtl.Value.None
+    let names: Vec<str> = []
+    if expected.is_text() { names.push(h.str_of(expected)) }
+    for i in 0..h.list_len(expected) { names.push(h.str_of(h.at(expected, i))) }
+    if names.len() > 0 {
+        let fits = false
+        for n in names { if is_type(v, n) { fits = true } }
+        if !fits {
+            out.push("$path must be ${std.text.join(names, " or ")}")
+            return
+        }
+    }
+    let choices = h.get(schema, "enum") ?? dtl.Value.None
+    if choices is .List(_) {
+        let shown: Vec<str> = []
+        for i in 0..h.list_len(choices) { shown.push(h.show(h.at(choices, i))) }
+        if !shown.contains(h.show(v)) { out.push("$path must be one of: ${std.text.join(shown, ", ")}") }
+    }
+    if v.is_text() && h.str_of(v).len() == 0 && h.truthy(h.get(schema, "minLength") ?? dtl.Value.None) { out.push("$path must not be empty") }
+    if v is .Int(n) {
+        if h.get(schema, "minimum") is .Some(.Int(least)) { if n < least { out.push("$path must be at least $least") } }
+        if h.get(schema, "maximum") is .Some(.Int(most)) { if n > most { out.push("$path must be at most $most") } }
+    }
+    if v is .Dict(id) {
+        let known = h.get(schema, "properties") ?? dtl.Value.None
+        let required = h.get(schema, "required") ?? dtl.Value.None
+        for i in 0..h.list_len(required) {
+            let key = h.str_of(h.at(required, i))
+            if h.get(v, key).is_none() { out.push("$path.$key is required") }
+        }
+        for key in h.dicts[id].keys() {
+            if h.get(known, key) is .Some(inner) { validate(h, h.get(v, key) ?? dtl.Value.None, inner, "$path.$key", mut out) }
+            else if h.get(schema, "additionalProperties") is .Some(.Bool(false)) {
+                let allowed: str = "none"
+                if known is .Dict(k) { if h.dicts[k].len() > 0 { allowed = std.text.join(h.dicts[k].keys(), ", ") } }
+                out.push("$path.$key is not a known argument (allowed: $allowed)")
+            }
+        }
+    }
+    if h.get(schema, "items") is .Some(each) { for i in 0..h.list_len(v) { validate(h, h.at(v, i), each, "$path[$i]", mut out) } }
+}

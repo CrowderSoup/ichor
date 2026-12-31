@@ -2,7 +2,7 @@
 /// function reads every path here instead of a pattern for each.
 namespace ichor
 
-/// What answers a request step by step. For what isn't written that way yet there is none, and it goes over the bridge.
+/// What answers a request, step by step.
 pub enum Machine {
     Page { steps: site.PageSteps }
     Comment { steps: posts.CommentSteps }
@@ -11,54 +11,71 @@ pub enum Machine {
     Hook { steps: plugins.HookSteps }
     SignIn { steps: networks.SignInSteps }
     Door { steps: apps.Steps }
+    Agent { steps: agents.McpSteps }
+    Upload { steps: agents.UploadSteps }
+    /// Answered already.
+    Nothing
 }
 
-/// An answer that takes no steps at all.
-priv fn done(req: cf.Request, move res: cf.Response) -> Option<(Machine, core.Part<cf.Response>)> { .Some((.Page { steps: site.PageSteps.start(req, .Missing).0 }, .Done { value: res })) }
+priv fn done(move res: cf.Response) -> (Machine, core.Part<cf.Response>) { (.Nothing, .Done { value: res }) }
 
-pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)> {
-    if req.method != "GET" && req.method != "HEAD" && req.method != "POST" { return .None }
-    if apps.Steps.open(req) is .Some((steps, part)) { return .Some((.Door { steps }, part)) }
+priv fn not_allowed(but: str) -> cf.Response {
+    let res = cf.Response.text(405, "Method Not Allowed\n")
+    if but.len() > 0 { res.headers.set("allow", but) }
+    res
+}
+
+pub fn machine_for(req: cf.Request) -> (Machine, core.Part<cf.Response>) {
     let path = req.path()
-    if path == "/admin" { return done(req, site.moved(302, "/admin/")) }
+    if req.method != "GET" && req.method != "HEAD" && req.method != "POST" {
+        let signed = site.between(path, "/mcp/uploads/", "")
+        if req.method == "PUT" && signed is .Some(s) {
+            let (steps, part) = agents.UploadSteps.start(req, cf.url_decode(s, false))
+            return (.Upload { steps }, part)
+        }
+        return done(not_allowed(if signed.is_some() { "GET, HEAD, POST, PUT" } else { "GET, HEAD, POST" }))
+    }
+    if path == "/mcp" {
+        let (steps, part) = agents.McpSteps.start(req)
+        return (.Agent { steps }, part)
+    }
+    if apps.Steps.open(req) is .Some((steps, part)) { return (.Door { steps }, part) }
+    if path == "/admin" { return done(site.moved(302, "/admin/")) }
     if path.starts_with("/admin/") {
         let (steps, part) = admin.AdminSteps.start(req, admin.screen_at(req))
-        return .Some((.Admin { steps }, part))
+        return (.Admin { steps }, part)
     }
     for end in ["/auth/start/", "/auth/callback/"] {
         if site.between(path, "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in {
             let (steps, part) = networks.SignInSteps.start(req, c)
-            return .Some((.SignIn { steps }, part))
+            return (.SignIn { steps }, part)
         } } }
     }
     if req.method == "POST" { if hook_at(path) is .Some(which) {
         let (steps, part) = plugins.HookSteps.start(req, which.0, which.1)
-        return .Some((.Hook { steps }, part))
+        return (.Hook { steps }, part)
     } }
     if req.method == "GET" || req.method == "HEAD" {
-        if site.FileSteps.start(req) is .Some((steps, part)) { return .Some((.File { steps }, part)) }
-        // Over the bridge until it has its steps.
-        if path == "/mcp" { return .None }
-        if path == "/healthz" { return done(req, cf.Response.text(200, "ok")) }
-        if path == "/microsub" || path.starts_with("/microsub/") { return done(req, cf.Response.text(410, "Microsub is no longer available on this site.\n")) }
-        if path == "/collect/forge" || path.starts_with("/hooks/") { return done(req, cf.Response.text(405, "Method Not Allowed\n")) }
+        if site.FileSteps.start(req) is .Some((steps, part)) { return (.File { steps }, part) }
+        if path == "/healthz" { return done(cf.Response.text(200, "ok")) }
+        if path == "/microsub" || path.starts_with("/microsub/") { return done(cf.Response.text(410, "Microsub is no longer available on this site.\n")) }
+        if path == "/collect/forge" || path.starts_with("/hooks/") { return done(not_allowed("")) }
         let (steps, part) = site.PageSteps.start(req, site.page_at(path))
-        return .Some((.Page { steps }, part))
+        return (.Page { steps }, part)
     }
     if req.method == "POST" && site.between(path, "/blog/post/", "/comment/") is .Some(slug) {
         let (steps, part) = posts.CommentSteps.start(req, slug)
-        return .Some((.Comment { steps }, part))
+        return (.Comment { steps }, part)
     }
     if req.method == "POST" && site.between(path, "/blog/post/", "/delete/") is .Some(slug) {
         let (steps, part) = admin.AdminSteps.start(req, .Posts { at: .OnTheSite { slug } })
-        return .Some((.Admin { steps }, part))
+        return (.Admin { steps }, part)
     }
     if req.method == "POST" && path == "/blog/tags/suggest-for-content/" {
         let (steps, part) = admin.AdminSteps.start(req, .Tags)
-        return .Some((.Admin { steps }, part))
+        return (.Admin { steps }, part)
     }
-    if path == "/mcp" { return .None }
-    done(req, cf.Response.text(405, "Method Not Allowed\n"))
+    done(not_allowed(""))
 }
 
 pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
@@ -93,6 +110,15 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
             let part = steps.hear(outcome)?
             (.Door { steps }, part)
         }
+        .Agent { steps } => {
+            let part = steps.hear(outcome)
+            (.Agent { steps }, part)
+        }
+        .Upload { steps } => {
+            let part = steps.hear(outcome)
+            (.Upload { steps }, part)
+        }
+        .Nothing => (.Nothing, .Done { value: cf.Response.text(500, "Internal Server Error\n") }),
     }
 }
 
@@ -102,21 +128,6 @@ priv fn hook_at(path: str) -> Option<(str, str)> {
     if !path.starts_with("/hooks/") { return .None }
     let parts = dtl.sub(path, 7, path.len()).split("/")
     if parts.len() == 2 { .Some((parts[0].clone(), parts[1].clone())) } else { .None }
-}
-
-/// Answers what goes over the bridge.
-pub fn answer_request(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } {
-    let path = req.path()
-    match req.method {
-        "GET" | "HEAD" | "POST" => agents.mcp(req),
-        _ => {
-            let signed = site.between(path, "/mcp/uploads/", "")
-            if req.method == "PUT" && signed is .Some(s) { return agents.upload(req, cf.url_decode(s, false)) }
-            let res = cf.Response.text(405, "Method Not Allowed\n")
-            res.headers.set("allow", if signed.is_some() { "GET, HEAD, POST, PUT" } else { "GET, HEAD, POST" })
-            res
-        }
-    }
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.

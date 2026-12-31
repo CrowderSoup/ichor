@@ -187,18 +187,3 @@ priv fn told_in(r: jobs.Reply) -> Told {
     if r.status == 202 { return Told { status: "pending" } }
     if r.status >= 200 && r.status < 300 { Told { status: "accepted" } } else { Told { status: "rejected", error: "Unexpected status ${r.status}" } }
 }
-
-// --- Where functions still wait ---
-
-pub fn attempt_now(row: cf.Row) -> Told needs { cf.Any } fails { cf.BindingError } {
-    let (s, part) = SendSteps.of(row)
-    loop {
-        match part {
-            .Done { value } => return value.clone(),
-            .Ask { what } => {
-                let a = core.answers_now(what, false)?
-                part = s.tells(mut a)
-            }
-        }
-    }
-}

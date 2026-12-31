@@ -8,8 +8,6 @@ priv enum At {
     /// Its body is still coming in.
     Body
     Machine { machine: Machine }
-    /// It is answered by what isn't a state machine yet.
-    Bridge { notes: cf.Notes }
     /// Plugins are made ready, and then it starts again. What was a part of Ichor until this version has to be on this page as well, so the
     /// first who looks waits for it once.
     Settling { steps: plugins.SettleSteps }
@@ -93,10 +91,6 @@ priv fn Running.hear(mut r: Running, move outcome: web.worker.Outcome) -> web.wo
             _ => r.answer(cf.Response.text(400, "Bad Request\n")),
         }
         .Machine { machine } => r.to_machine(machine, outcome),
-        .Bridge { notes } => {
-            notes.hear(outcome)
-            r.over_bridge(notes)
-        }
         .Settling { steps } => {
             let vars = r.vars.clone()
             let part = provide { cf.Vars.Given(vars) } {
@@ -135,7 +129,7 @@ priv fn Running.ask(mut r: Running, move what: web.worker.Call) -> web.worker.St
 }
 
 priv fn Running.begin(mut r: Running) -> web.worker.Step {
-    let .Some((machine, part)) = machine_for(r.req) else { return r.over_bridge(cf.Notes.new()) }
+    let (machine, part) = machine_for(r.req)
     r.go_on(machine, part)
 }
 
@@ -161,18 +155,6 @@ priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.w
         cf.BindingError { binding, reason } => return r.answer(broken("$binding: $reason")),
     }
     r.go_on(next, part)
-}
-
-priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
-    let (vars, req) = (r.vars.clone(), r.req.clone())
-    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Any.Noted(shared), cf.Vars.Given(vars), core.Db.Live, core.Files.Live } { answer_request(req) } }
-    match got {
-        .Asks { what } => {
-            r.at = .Bridge { notes }
-            r.ask(what)
-        }
-        .Answers { res } => r.answer(res),
-    }
 }
 
 priv fn Running.settle(mut r: Running, move steps: plugins.SettleSteps, move part: core.Part<()>) -> web.worker.Step {

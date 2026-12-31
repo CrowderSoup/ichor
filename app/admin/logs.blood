@@ -41,7 +41,7 @@ priv fn source_asked(req: cf.Request) -> str {
 priv fn pretty_text(json: str) -> str {
     let h = dtl.Heap.new()
     let v = core.from_json(mut h, json)
-    if h.truthy(v) { agents.pretty(h, v, 0) } else { "" }
+    if h.truthy(v) { core.pretty(h, v, 0) } else { "" }
 }
 
 priv fn agent_log(v: Visit, rows: Vec<cf.Row>, turn: desk.Turn) -> Vec<u8> fails { dtl.Error } {

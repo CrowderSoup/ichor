@@ -1,0 +1,76 @@
+/// Which tool a call is for. What each is called, takes and says about itself is in builtin/tools.json, or in a plugin's.
+namespace agents
+
+pub enum Tool {
+    Posts { at: PostTool }
+    Site { at: SiteTool }
+    People { at: PeopleTool }
+    Themes { at: ThemeTool }
+    Plugin { steps: plugins.ToolSteps }
+}
+
+/// `tool` is its description. None when nothing does it.
+fn tool_of(h: dtl.Heap, tool: dtl.Value) -> Option<Tool> {
+    if core.text_at(h, tool, "plugin").len() > 0 { return .Some(.Plugin { steps: plugins.ToolSteps.of(h, tool) }) }
+    .Some(match core.text_at(h, tool, "name") {
+        "search_posts" => .Posts { at: .Search },
+        "get_post" => .Posts { at: .Get },
+        "create_post" => .Posts { at: .Create },
+        "update_post" => .Posts { at: .Update },
+        "publish_post" => .Posts { at: .Publish },
+        "unpublish_post" => .Posts { at: .Unpublish },
+        "delete_post" => .Posts { at: .Delete },
+        "undelete_post" => .Posts { at: .Undelete },
+        "list_revisions" => .Posts { at: .Revisions },
+        "revert_post" => .Posts { at: .Revert },
+        "get_site" => .Site { at: .Site },
+        "list_pages" => .Site { at: .Pages },
+        "upsert_page" => .Site { at: .Page },
+        "get_menus" => .Site { at: .Menus },
+        "update_menu" => .Site { at: .Menu },
+        "list_redirects" => .Site { at: .Redirects },
+        "upsert_redirect" => .Site { at: .Redirect },
+        "update_settings" => .Site { at: .Settings },
+        "list_mentions" => .People { at: .Mentions },
+        "moderate" => .People { at: .Moderate },
+        "upload_media" => .People { at: .Media },
+        "strava_recent" => .People { at: .Strava },
+        "list_themes" => .Themes { at: .List },
+        "get_theme" => .Themes { at: .Get },
+        "read_theme_file" => .Themes { at: .Read },
+        "get_theme_contract" => .Themes { at: .Contract },
+        "create_theme_upload" => .Themes { at: .Upload },
+        "create_theme" => .Themes { at: .Create },
+        "save_theme_draft" => .Themes { at: .Save },
+        "discard_theme_draft" => .Themes { at: .Discard },
+        "publish_theme" => .Themes { at: .Publish },
+        "activate_theme" => .Themes { at: .Activate },
+        "revert_theme" => .Themes { at: .Revert },
+        _ => return .None,
+    })
+}
+
+/// What it can ask by its arguments alone. Only reads: who is calling is found out in the same trip.
+fn Tool.asks(t: Tool, h: dtl.Heap, args: dtl.Value, tool: dtl.Value) -> Vec<cf.Statement> {
+    match t {
+        .Posts { at } => at.asks(h, args),
+        .Site { at } => at.asks(h, args),
+        .People { at } => at.asks(h, args),
+        .Themes { at } => at.asks(h, args),
+        .Plugin { steps } => steps.asks(h, args, tool),
+    }
+}
+
+/// Whether a refusal by the database is an answer now, and no fault.
+fn Tool.can_be_refused(t: Tool) -> bool { if t is .Plugin { steps } { steps.can_be_refused() } else { false } }
+
+/// Ends with its answer, as JSON.
+fn Tool.hear(move t: Tool, mut who: Caller, c: site.Ctx, mut a: core.Answers) -> (Tool, core.Part<str>) needs { cf.Vars } fails { cf.BindingError, Refused } {
+    match move t {
+        .Posts { at } => { let x = at.hear(mut who, c, mut a)?; (.Posts { at: x.0 }, x.1) }
+        .Site { at } => { let x = at.hear(who, c, mut a)?; (.Site { at: x.0 }, x.1) }
+        .People { at } => { let x = at.hear(who, c, mut a)?; (.People { at: x.0 }, x.1) }
+        .Themes { at } => { let x = at.hear(who, mut a)?; (.Themes { at: x.0 }, x.1) }
+        .Plugin { steps } => { let part = steps.hear(who, mut a)?; (.Plugin { steps }, part) }
+    }
+}

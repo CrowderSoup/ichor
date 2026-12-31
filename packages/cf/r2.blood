@@ -25,18 +25,9 @@ pub struct Object {
 /// The body as text.
 pub fn Object.text(o: Object) -> str { std.text.from_utf8_lossy(o.body) }
 
-pub service R2 {
-    fn get(binding: str, key: str) -> Option<Object> fails { BindingError };
-    fn put(binding: str, key: str, body: [u8], content_type: str) -> ObjectInfo fails { BindingError };
-    fn head(binding: str, key: str) -> Option<ObjectInfo> fails { BindingError };
-    fn delete(binding: str, key: str) fails { BindingError };
-}
-
 /// Answers with an object, which goes from R2 to the reader without passing through here. blood-web does ranges and
 /// If-None-Match too. Other headers are kept.
 pub fn serve(binding: str, key: str) -> Response { Response { stored: .Some(Stored { binding: binding.clone(), key: key.clone() }) } }
-
-// --- As steps ----------------------------------------------------------------------------------
 
 /// The most that is read of one object.
 const MOST: u32 = 100_000_000u32

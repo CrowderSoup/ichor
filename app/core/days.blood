@@ -35,14 +35,6 @@ pub fn clock_of(changes: str) -> Vec<(i64, i32)> {
     clock
 }
 
-/// A heap that knows the site's clock, for work without a page, and this moment.
-pub fn site_clock() -> (dtl.Heap, str) needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT clock_changes, $NOW AS now FROM site", [])?
-    let h = dtl.Heap.new()
-    h.clock = clock_of(rows[0].text("clock_changes"))
-    (h, rows[0].text("now"))
-}
-
 /// Whether a field has a date in it and nothing more.
 pub fn is_day(s: str) -> bool { s.len() == 10 && dtl.DateTime.parse(s).is_some() }
 

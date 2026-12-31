@@ -351,27 +351,3 @@ pub fn Draft.go_back(mut d: Draft, rows: Vec<cf.Row>) -> Result<i64, str> {
     if rows[0].int("is_taken") == 1 { return .Err("another post now uses the address ${d.text("slug")}") }
     .Ok(rows[0].int("gone"))
 }
-
-// --- Where functions still wait -----------------------------------------------------------------
-
-pub fn new_post(kind: str) -> Draft needs { core.Db } fails { cf.BindingError } { new_draft(kind, core.ask_now(ask_new())?) }
-
-pub fn post_to_change(slug: str) -> Option<Draft> needs { core.Db } fails { cf.BindingError } { draft_in(core.ask_now(ask_draft(slug))?) }
-
-pub fn Draft.save(mut d: Draft, who: Actor, action: str, summary: str) needs { core.Db } fails { cf.BindingError } {
-    let answers = core.ask_each(d.asks())?
-    d.takes(mut answers)
-    core.Db.batch(d.writes(who, action, summary))?
-    d.id = core.Db.query("SELECT id FROM posts WHERE slug = ?", [core.text(d.text("slug"))])?[0].int("id")
-}
-
-pub fn Draft.revert(mut d: Draft, who: Actor, revision: i64) -> Result<i64, str> needs { core.Db } fails { cf.BindingError } {
-    let was = d.go_back(core.ask_now(ask_before(d.text("slug"), revision))?)
-    if was is .Ok(_) { d.save(who, "revert", "revert to before revision $revision")? }
-    was
-}
-
-pub fn Draft.set_deleted(mut d: Draft, who: Actor, deleted: bool) needs { core.Db } fails { cf.BindingError } {
-    let all = d.trash(who, deleted)
-    if all.len() > 0 { core.Db.batch(all)? }
-}

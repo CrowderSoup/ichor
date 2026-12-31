@@ -5,8 +5,6 @@ namespace cf
 /// Text variables and secrets.
 pub service Vars { fn get(name: str) -> Option<str>; }
 
-pub service Fetch { fn send(req: Request) -> Response fails { BindingError }; }
-
 /// The variables that came with a request.
 pub layer Vars.Given(all: Vec<(str, str)>): Vars {
     fn get(name: str) -> Option<str> {
@@ -15,9 +13,7 @@ pub layer Vars.Given(all: Vec<(str, str)>): Vars {
     }
 }
 
-// --- As steps ----------------------------------------------------------------------------------
-
-/// The most that is read of an answer. worker.js stops much earlier, unless `x-ichor-most` asks for more.
+/// The most that is read of an answer. Whoever asks can stop much earlier.
 const MOST_ANSWER: u32 = 100_000_000u32
 
 pub fn ask_site(r: Request) -> web.worker.Call { .Fetch(web.worker.FetchOptions { method: r.method.clone(), url: r.url.clone(), headers: r.headers.items.clone(), body: r.body.clone(), max_bytes: MOST_ANSWER }) }

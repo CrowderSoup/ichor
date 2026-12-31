@@ -6,41 +6,96 @@ namespace agents
 
 const COMMENT_STATUSES: [str; 5] = ["approved", "deleted", "pending", "rejected", "spam"]
 const MENTION_STATUSES: [str; 5] = ["accepted", "pending", "queued", "rejected", "timed_out"]
+/// Files are stored whole in a Worker's memory, so they can't be huge.
+const MOST_IMAGE_BYTES: u64 = 10485760
 
-priv fn tool_list_mentions(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
+pub enum PeopleTool {
+    Mentions
+    /// The list, now that the clock and the post are known.
+    Listed
+    Moderate
+    Judging { m: posts.Judged, to: str, steps: posts.JudgeSteps }
+    Media
+    /// A picture from another site is on its way.
+    Fetching
+    Keeping { steps: posts.KeepSteps, extension: str, bytes: u64 }
+    Strava
+}
+
+pub fn PeopleTool.asks(s: PeopleTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    match s {
+        .Mentions => {
+            let post = core.text_at(h, args, "post")
+            if post.len() == 0 { [] } else { [ask_post(0, posts.slug_in(post))] }
+        }
+        .Moderate => if posts.ask_judged(core.text_at(h, args, "kind"), number_of(h, args, "id", 0)) is .Some(one) { [one] } else { [] }
+        .Strava => [
+            cf.Statement { sql: "SELECT 1 AS n FROM accounts WHERE network = 'strava'" },
+            cf.Statement { sql: "SELECT a.strava_id, a.imported_at, x.* FROM activities a JOIN ($TOOL_POST) x ON x.id = a.post_id ORDER BY a.imported_at DESC, a.id DESC LIMIT ?", params: [core.int(number_of(h, args, "limit", 20))] },
+        ],
+        _ => [],
+    }
+}
+
+const MENTIONS: str = """
+    SELECT kind, id, at, row FROM (
+      SELECT 'comment' AS kind, k.id, k.created_at AS at, json_object('kind', 'comment', 'id', k.id, 'status', k.status, 'post_id', k.post_id, 'post_url', ?1 || '/blog/post/' || p.slug || '/',
+          'source_url', COALESCE(NULLIF(k.author_url, ''), ?1 || '/blog/post/' || p.slug || '/'), 'created_at', replace(k.created_at, '.000+', '+'),
+          'untrusted', json_object('content', k.content, 'excerpt', substr(k.content, 1, 160), 'author_name', k.author_name, 'author_url', k.author_url)) AS row
+        FROM comments k JOIN posts p ON p.id = k.post_id WHERE ?2 IN ('comment', 'all') AND (?3 = '' OR k.status = ?3) AND (?4 = 0 OR k.post_id = ?4) AND (?5 = '' OR k.created_at >= ?5)
+      UNION ALL
+      SELECT 'webmention', w.id, w.created_at, json_object('kind', 'webmention', 'id', w.id, 'status', w.status, 'mention_type', w.kind, 'incoming', json(iif(w.incoming, 'true', 'false')), 'source_url', w.source,
+          'target', w.target, 'post_id', w.post_id, 'post_url', COALESCE(?1 || '/blog/post/' || p.slug || '/', ''), 'created_at', replace(w.created_at, '.000+', '+'), 'untrusted', NULL)
+        FROM webmentions w LEFT JOIN posts p ON p.id = w.post_id
+        WHERE ?2 IN ('webmention', 'all') AND (?3 = '' OR w.status = ?3) AND (?4 = 0 OR w.post_id = ?4 OR substr(w.target, -length(?6)) = ?6) AND (?5 = '' OR w.created_at >= ?5)
+      UNION ALL
+      SELECT 'social', r.id, r.created_at, json_object('kind', 'social', 'id', r.id, 'status', r.status, 'network', r.network, 'response_type', r.kind, 'by_owner', json(iif(r.is_owner, 'true', 'false')), 'post_id', r.post_id,
+          'post_url', ?1 || '/blog/post/' || p.slug || '/', 'source_url', COALESCE(NULLIF(r.url, ''), a.url, ''), 'created_at', replace(COALESCE(r.published_on, r.created_at), '.000+', '+'),
+          'untrusted', json_object('content', r.content, 'author_name', COALESCE(a.name, ''), 'author_handle', COALESCE(a.handle, '')))
+        FROM social_responses r JOIN posts p ON p.id = r.post_id LEFT JOIN social_authors a ON a.id = r.author_id
+        WHERE (?2 = 'social' OR ?2 = 'all' AND r.kind = 'reply') AND (?3 = '' OR r.status = ?3) AND (?4 = 0 OR r.post_id = ?4) AND (?5 = '' OR r.created_at >= ?5))
+    ORDER BY at DESC, kind DESC, id DESC LIMIT ?7
+    """
+
+pub fn PeopleTool.hear(move s: PeopleTool, who: Caller, c: site.Ctx, mut a: core.Answers) -> (PeopleTool, core.Part<str>) needs { cf.Vars } fails { cf.BindingError, Refused } {
+    match move s {
+        .Mentions => list_mentions(who, c, mut a)?,
+        .Listed => (.Listed, .Done { value: mentions_page(a.next()) }),
+        .Moderate => moderate(who, a.next())?,
+        .Judging { m, to, steps } => {
+            let part = steps.hear(mut a)
+            judges(m, to, steps, part)
+        }
+        .Media => media(who)?,
+        .Fetching => fetched(who, jobs.reply_of("", a.site_or_not()))?,
+        .Keeping { steps, extension, bytes } => {
+            let part = steps.hear(mut a)?
+            keeps(who, steps, extension, bytes, part)
+        }
+        .Strava => (.Strava, .Done { value: strava(who, mut a) }),
+    }
+}
+
+priv fn list_mentions(who: Caller, c: site.Ctx, mut a: core.Answers) -> (PeopleTool, core.Part<str>) fails { Refused } {
     let kind: str = if who.arg("kind").len() > 0 { who.arg("kind") } else { "all" }
     let status = who.arg("status")
     let allowed: Vec<str> = if kind == "webmention" { [] } else { COMMENT_STATUSES.to_vec() }
     if kind == "webmention" || kind == "all" { for s in MENTION_STATUSES { if !allowed.contains(s) { allowed.push(s.clone()) } } }
     allowed.sort()
-    if status.len() > 0 && !allowed.contains(status) { fail themes.Refused { message: "status must be one of: ${std.text.join(allowed, ", ")}." } }
-    let post: i64 = 0
+    if status.len() > 0 && !allowed.contains(status) { fail Refused { message: "status must be one of: ${std.text.join(allowed, ", ")}." } }
+    let post: i64 = who.number("post", 0)
     let path: str = ""
-    if who.has("post") {
-        let row = which_post(who.number("post", 0), who.arg("post"))?
-        post = row.int("id")
-        path = "/blog/post/${row.text("slug")}/"
+    if who.has("post") && post == 0 {
+        let found = a.next()
+        if found.len() == 0 { fail Refused { message: "${who.arg("post")} isn't a post on this site. Use search_posts to find it." } }
+        post = found[0].int("id")
+        path = "/blog/post/${found[0].text("slug")}/"
     }
-    let since = who.when(site.open_site(req)?, "since")?
-    let rows = core.Db.query("""
-        SELECT kind, id, at, row FROM (
-          SELECT 'comment' AS kind, k.id, k.created_at AS at, json_object('kind', 'comment', 'id', k.id, 'status', k.status, 'post_id', k.post_id, 'post_url', ?1 || '/blog/post/' || p.slug || '/',
-              'source_url', COALESCE(NULLIF(k.author_url, ''), ?1 || '/blog/post/' || p.slug || '/'), 'created_at', replace(k.created_at, '.000+', '+'),
-              'untrusted', json_object('content', k.content, 'excerpt', substr(k.content, 1, 160), 'author_name', k.author_name, 'author_url', k.author_url)) AS row
-            FROM comments k JOIN posts p ON p.id = k.post_id WHERE ?2 IN ('comment', 'all') AND (?3 = '' OR k.status = ?3) AND (?4 = 0 OR k.post_id = ?4) AND (?5 = '' OR k.created_at >= ?5)
-          UNION ALL
-          SELECT 'webmention', w.id, w.created_at, json_object('kind', 'webmention', 'id', w.id, 'status', w.status, 'mention_type', w.kind, 'incoming', json(iif(w.incoming, 'true', 'false')), 'source_url', w.source,
-              'target', w.target, 'post_id', w.post_id, 'post_url', COALESCE(?1 || '/blog/post/' || p.slug || '/', ''), 'created_at', replace(w.created_at, '.000+', '+'), 'untrusted', NULL)
-            FROM webmentions w LEFT JOIN posts p ON p.id = w.post_id
-            WHERE ?2 IN ('webmention', 'all') AND (?3 = '' OR w.status = ?3) AND (?4 = 0 OR w.post_id = ?4 OR substr(w.target, -length(?6)) = ?6) AND (?5 = '' OR w.created_at >= ?5)
-          UNION ALL
-          SELECT 'social', r.id, r.created_at, json_object('kind', 'social', 'id', r.id, 'status', r.status, 'network', r.network, 'response_type', r.kind, 'by_owner', json(iif(r.is_owner, 'true', 'false')), 'post_id', r.post_id,
-              'post_url', ?1 || '/blog/post/' || p.slug || '/', 'source_url', COALESCE(NULLIF(r.url, ''), a.url, ''), 'created_at', replace(COALESCE(r.published_on, r.created_at), '.000+', '+'),
-              'untrusted', json_object('content', r.content, 'author_name', COALESCE(a.name, ''), 'author_handle', COALESCE(a.handle, '')))
-            FROM social_responses r JOIN posts p ON p.id = r.post_id LEFT JOIN social_authors a ON a.id = r.author_id
-            WHERE (?2 = 'social' OR ?2 = 'all' AND r.kind = 'reply') AND (?3 = '' OR r.status = ?3) AND (?4 = 0 OR r.post_id = ?4) AND (?5 = '' OR r.created_at >= ?5))
-        ORDER BY at DESC, kind DESC, id DESC LIMIT ?7
-        """, [core.text(who.origin), core.text(kind), core.text(status), core.int(post), core.text(since), core.text(path), core.int(who.number("limit", 20))])?
+    let since = who.when(c, "since")?
+    (.Listed, .Ask { what: core.ask_all([cf.Statement { sql: MENTIONS, params: [core.text(who.origin), core.text(kind), core.text(status), core.int(post), core.text(since), core.text(path), core.int(who.number("limit", 20))] }]) })
+}
+
+priv fn mentions_page(rows: Vec<cf.Row>) -> str {
     let out: Vec<str> = []
     for r in rows { out.push(r.text("row")) }
     let o = core.Obj.new()
@@ -49,95 +104,110 @@ priv fn tool_list_mentions(req: cf.Request, who: Caller) -> str needs { core.Db,
     o.done()
 }
 
-priv fn tool_moderate(who: Caller) -> str needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, themes.Refused } {
+priv fn moderate(who: Caller, rows: Vec<cf.Row>) -> (PeopleTool, core.Part<str>) needs { cf.Vars } fails { Refused } {
     let kind = who.arg("kind")
     let action = who.arg("action")
     let id = who.number("id", 0)
-    if kind == "webmention" {
-        if action != "accept" && action != "reject" { fail themes.Refused { message: "Webmentions take accept or reject. spam, delete, and approve are for comments." } }
-    } else if action == "accept" { fail themes.Refused { message: "${if kind == "comment" { "Comments" } else { "Social responses" }} take approve, reject, spam, or delete. accept is for webmentions." } }
-    let table: str = match kind { "comment" => "comments", "social" => "social_responses", _ => "webmentions" }
-    let mention = kind == "webmention"
-    let rows = core.Db.query("SELECT status, ${if mention { "source, incoming" } else { "'' AS source, 1 AS incoming" }}, ${if kind == "social" { "kind = 'reply'" } else { "1" }} AS is_text FROM $table WHERE id = ?", [core.int(id)])?
-    if rows.len() == 0 { fail themes.Refused { message: "No ${if kind == "social" { "social response" } else { kind.clone() }} with id $id." } }
-    let before = rows[0].text("status")
-    let o = core.Obj.new()
-    if mention {
+    let is_mention = kind == "webmention"
+    if is_mention && action != "accept" && action != "reject" { fail Refused { message: "Webmentions take accept or reject. spam, delete, and approve are for comments." } }
+    if !is_mention && action == "accept" { fail Refused { message: "${if kind == "comment" { "Comments" } else { "Social responses" }} take approve, reject, spam, or delete. accept is for webmentions." } }
+    let .Some(m) = posts.judged_in(kind, id, rows) else { fail Refused { message: "No ${if kind == "social" { "social response" } else { kind.clone() }} with id $id." } }
+    let to: str = match action { "approve" | "accept" => "approved", "reject" => "rejected", "spam" => "spam", _ => "deleted" }
+    if is_mention {
         let verb: str = if action == "accept" { "accepted" } else { "rejected" }
-        if rows[0].int("incoming") == 0 { fail themes.Refused { message: "Only incoming webmentions can be $verb." } }
-        if before != "pending" { fail themes.Refused { message: "Only pending webmentions can be $verb." } }
-        let _ = judge(who.origin, kind, id, before, if action == "accept" { "approved" } else { "rejected" }, false)?
-        o.text("message", "${dtl.title(verb)} webmention $id from ${rows[0].text("source")}.")
-        o.text("kind", kind)
-        o.int("id", id)
-        o.text("status", verb)
-        o.text("source_url", rows[0].text("source"))
+        if !m.is_incoming { fail Refused { message: "Only incoming webmentions can be $verb." } }
+        if m.status != "pending" { fail Refused { message: "Only pending webmentions can be $verb." } }
+    } else if m.status == "deleted" && to != "deleted" { fail Refused { message: "That ${called(kind)} is deleted, so it can't be approved, rejected, or marked as spam." } }
+    let (steps, part) = posts.JudgeSteps.start(m, to, false, who.origin, [])
+    judges(m, to, steps, part)
+}
+
+priv fn called(kind: str) -> str { if kind == "social" { "response" } else { kind.clone() } }
+
+priv fn judges(m: posts.Judged, to: str, move steps: posts.JudgeSteps, move part: core.Part<posts.SpamTold>) -> (PeopleTool, core.Part<str>) {
+    match move part {
+        .Ask { what } => (.Judging { m: m.clone(), to: to.clone(), steps }, .Ask { what }),
+        .Done { value } => (.Moderate, .Done { value: judged(m, to, value) }),
+    }
+}
+
+priv fn judged(m: posts.Judged, to: str, spam: posts.SpamTold) -> str {
+    let o = core.Obj.new()
+    if m.kind == "webmention" {
+        let now: str = if to == "approved" { "accepted" } else { "rejected" }
+        o.text("message", "${dtl.title(now)} webmention ${m.id} from ${m.source}.")
+        o.text("kind", m.kind)
+        o.int("id", m.id)
+        o.text("status", now)
+        o.text("source_url", m.source)
         return o.done()
     }
-    let to: str = match action { "approve" => "approved", "reject" => "rejected", "spam" => "spam", _ => "deleted" }
-    let what: str = if kind == "comment" { "comment" } else { "response" }
-    if before == "deleted" && to != "deleted" { fail themes.Refused { message: "That $what is deleted, so it can't be approved, rejected, or marked as spam." } }
-    let told: str = ""
-    if to != before {
-        let reached = judge(who.origin, kind, id, before, to, false)?
-        // A like has no words that could be spam.
-        if (to == "approved" || to == "spam") && rows[0].int("is_text") == 1 { told = if (cf.Vars.get("AKISMET_API_KEY") ?? "").len() == 0 { "skipped" } else if reached { "notified" } else { "failed" } }
+    let did: str = match to { "approved" => "Approved", "rejected" => "Rejected", "spam" => "Marked as spam", _ => "Deleted" }
+    let (akismet, also): (str, str) = match spam {
+        .Yes => ("notified", " Akismet was notified."),
+        .No => ("failed", " Akismet could not be notified."),
+        .NoKey => ("skipped", " Akismet is not configured, so it was not notified."),
+        .NotNeeded => ("", ""),
     }
-    let after: str = match told { "notified" => " Akismet was notified.", "failed" => " Akismet could not be notified.", "skipped" => " Akismet is not configured, so it was not notified.", _ => "" }
-    let done: str = match to { "approved" => "Approved", "rejected" => "Rejected", "spam" => "Marked as spam", _ => "Deleted" }
-    o.text("message", if to == before { "${dtl.title(what)} $id is already $to." } else { "$done: $what $id.$after" })
-    o.text("kind", kind)
-    o.int("id", id)
+    o.text("message", if to == m.status { "${dtl.title(called(m.kind))} ${m.id} is already $to." } else { "$did: ${called(m.kind)} ${m.id}.$also" })
+    o.text("kind", m.kind)
+    o.int("id", m.id)
     o.text("status", to)
-    if told.len() > 0 { o.text("akismet", told) }
+    if akismet.len() > 0 { o.text("akismet", akismet) }
     o.done()
 }
 
-// --- Pictures --------------------------------------------------------------------------------
-
-/// Files are stored whole in a Worker's memory, so they can't be huge.
-const MOST_IMAGE_BYTES: u64 = 10485760
-
-priv fn tool_upload_media(who: Caller) -> str needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, themes.Refused } {
+priv fn media(who: Caller) -> (PeopleTool, core.Part<str>) fails { Refused } {
     let url: str = who.arg("url").trim()
     let encoded = who.arg("data_base64")
-    if (url.len() > 0) == (encoded.len() > 0) { fail themes.Refused { message: "Pass exactly one of url or data_base64." } }
-    let alt: str = who.arg("alt").trim()
-    if alt.len() == 0 { fail themes.Refused { message: "alt must not be empty. Describe the image for someone who can't see it." } }
-    let bytes: Vec<u8> = []
-    if encoded.len() > 0 {
-        if encoded.len() > MOST_IMAGE_BYTES * 4 / 3 + 4 { fail themes.Refused { message: "That image is over the 10 MB limit." } }
-        bytes = std.enc.base64_decode_vec(encoded, .Standard) catch { _ => fail themes.Refused { message: "data_base64 isn't valid base64." } }
-    } else {
-        if !site_html.is_web(url) { fail themes.Refused { message: "url must be a public http(s) URL." } }
-        let got = jobs.ask(cf.Request { method: "GET", url: url.clone() })
-        if got.refused { fail themes.Refused { message: "url must be a public http(s) URL." } }
-        if got.status == 0 { fail themes.Refused { message: "Couldn't fetch that URL: ${got.problem}." } }
-        if got.status != 200 { fail themes.Refused { message: "Fetching that URL returned HTTP ${got.status}." } }
-        // What is read from another site stops there.
-        if got.bytes.len() >= 2000000 { fail themes.Refused { message: "An image from a URL can be at most 2 MB. Send a larger one as data_base64." } }
-        bytes = got.bytes.clone()
+    if (url.len() > 0) == (encoded.len() > 0) { fail Refused { message: "Pass exactly one of url or data_base64." } }
+    if who.arg("alt").trim().len() == 0 { fail Refused { message: "alt must not be empty. Describe the image for someone who can't see it." } }
+    if encoded.len() == 0 {
+        if !site_html.is_web(url) { fail Refused { message: "url must be a public http(s) URL." } }
+        return (.Fetching, .Ask { what: jobs.ask_other(cf.Request { method: "GET", url }) })
     }
-    if bytes.len() == 0 { fail themes.Refused { message: "The image is empty." } }
-    if bytes.len() > MOST_IMAGE_BYTES { fail themes.Refused { message: "That image is over the 10 MB limit." } }
-    let extension = jobs.image_extension(bytes)
-    if !["jpg", "png", "gif", "webp"].to_vec().contains(extension) { fail themes.Refused { message: "Only JPEG, PNG, GIF, and WebP images can be uploaded." } }
-    let size = bytes.len().to_i64()
-    let id = jobs.store_image(bytes, extension, alt)?
-    let row = core.Db.query("SELECT key, alt_text FROM files WHERE id = ?", [core.int(id)])?
-    let o = core.Obj.new()
-    o.text("message", "Uploaded. Pass url in create_post or update_post photos.")
-    o.int("id", id)
-    o.text("url", "${who.origin}/media/${row[0].text("key")}")
-    o.text("alt", row[0].text("alt_text"))
-    o.text("mime_type", "image/${if extension == "jpg" { "jpeg" } else { extension }}")
-    o.int("bytes", size)
-    o.done()
+    if encoded.len() > MOST_IMAGE_BYTES * 4 / 3 + 4 { fail Refused { message: "That image is over the 10 MB limit." } }
+    let bytes = std.enc.base64_decode_vec(encoded, .Standard) catch { _ => fail Refused { message: "data_base64 isn't valid base64." } }
+    keep(who, bytes)?
 }
 
-priv fn tool_strava_recent(who: Caller) -> str needs { core.Db } fails { cf.BindingError } {
-    let connected = core.Db.query("SELECT 1 AS n FROM accounts WHERE network = 'strava'", [])?.len() > 0
-    let rows = core.Db.query("SELECT a.strava_id, a.imported_at, x.* FROM activities a JOIN ($TOOL_POST) x ON x.id = a.post_id ORDER BY a.imported_at DESC, a.id DESC LIMIT ?", [core.int(who.number("limit", 20))])?
+priv fn fetched(who: Caller, got: jobs.Reply) -> (PeopleTool, core.Part<str>) fails { Refused } {
+    if got.refused { fail Refused { message: "url must be a public http(s) URL." } }
+    if got.status == 0 { fail Refused { message: "Couldn't fetch that URL: ${got.problem}." } }
+    if got.status != 200 { fail Refused { message: "Fetching that URL returned HTTP ${got.status}." } }
+    // What is read from another site stops there.
+    if got.bytes.len() >= 2000000 { fail Refused { message: "An image from a URL can be at most 2 MB. Send a larger one as data_base64." } }
+    keep(who, got.bytes)?
+}
+
+priv fn keep(who: Caller, bytes: Vec<u8>) -> (PeopleTool, core.Part<str>) fails { Refused } {
+    if bytes.len() == 0 { fail Refused { message: "The image is empty." } }
+    if bytes.len() > MOST_IMAGE_BYTES { fail Refused { message: "That image is over the 10 MB limit." } }
+    let extension = jobs.image_extension(bytes)
+    if !["jpg", "png", "gif", "webp"].to_vec().contains(extension) { fail Refused { message: "Only JPEG, PNG, GIF, and WebP images can be uploaded." } }
+    let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: bytes.clone(), kind: "image", extension: extension.clone(), alt: who.arg("alt").trim() }])
+    keeps(who, steps, extension, bytes.len(), part)
+}
+
+priv fn keeps(who: Caller, move steps: posts.KeepSteps, extension: str, bytes: u64, move part: core.Part<Vec<i64>>) -> (PeopleTool, core.Part<str>) {
+    match move part {
+        .Ask { what } => (.Keeping { steps, extension: extension.clone(), bytes }, .Ask { what }),
+        .Done { value } => {
+            let o = core.Obj.new()
+            o.text("message", "Uploaded. Pass url in create_post or update_post photos.")
+            o.int("id", value[0])
+            o.text("url", "${who.origin}/media/${steps.keys[0]}")
+            o.text("alt", steps.files[0].alt)
+            o.text("mime_type", "image/${if extension == "jpg" { "jpeg" } else { extension.clone() }}")
+            o.int("bytes", bytes.to_i64())
+            (.Media, .Done { value: o.done() })
+        }
+    }
+}
+
+priv fn strava(who: Caller, mut a: core.Answers) -> str {
+    let connected = a.next().len() > 0
+    let rows = a.next()
     let out: Vec<str> = []
     for r in rows {
         let o = core.Obj.new()
@@ -145,7 +215,7 @@ priv fn tool_strava_recent(who: Caller) -> str needs { core.Db } fails { cf.Bind
         o.raw("imported_at", iso(r, "imported_at"))
         o.bool("has_post", true)
         o.int("post_id", r.int("id"))
-        o.text("post_url", post_link(who, r.text("slug")))
+        o.text("post_url", "${who.origin}/blog/post/${r.text("slug")}/")
         o.text("post_status", r.text("status"))
         o.text("post_kind", r.text("kind"))
         o.text("post_title", r.text("title"))
@@ -157,36 +227,4 @@ priv fn tool_strava_recent(who: Caller) -> str needs { core.Db } fails { cf.Bind
     o.bool("connected", connected)
     o.raw("activities", core.array(out))
     o.done()
-}
-
-/// Gives a message another status, and tells Akismet where it was wrong. False when that couldn't be reached.
-priv fn judge(origin: str, kind: str, id: i64, before: str, to: str, restoring: bool) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    if to == before { return true }
-    if kind == "webmention" {
-        let _ = core.Db.run("UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = ${core.NOW} WHERE id = ?", [core.text(if to == "approved" { "accepted" } else { to.clone() }), core.int(id)])?
-        return true
-    }
-    // What was decided is what the spam check should have said. Rejecting says nothing about spam.
-    let class: str = if restoring { "" } else { match to { "approved" => "ham", "spam" => "spam", "deleted" => "deleted", _ => "" } }
-    let _ = core.Db.run("UPDATE ${if kind == "comment" { "comments" } else { "social_responses" }} SET status = ?1, akismet_classification = iif(?2 = '', akismet_classification, ?2) WHERE id = ?3", [core.text(to), core.text(class), core.int(id)])?
-    let verb: str = if to == "approved" && !restoring || restoring && before == "spam" { "submit-ham" } else if to == "spam" { "submit-spam" } else { "" }
-    verb.len() == 0 || tell_akismet(origin, verb, kind, id)?
-}
-
-/// Tells Akismet where it was wrong. True too when there is nothing to tell.
-priv fn tell_akismet(root: str, verb: str, kind: str, id: i64) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let key = cf.Vars.get("AKISMET_API_KEY") ?? ""
-    if key.len() == 0 { return true }
-    let rows: Vec<cf.Row> = if kind == "comment" {
-        core.Db.query("SELECT k.author_name, k.author_email, k.author_url, k.content, k.created_at, k.ip_address, k.user_agent, k.referrer, p.slug FROM comments k JOIN posts p ON p.id = k.post_id WHERE k.id = ?", [core.int(id)])?
-    } else {
-        core.Db.query("SELECT a.name AS author_name, '' AS author_email, a.url AS author_url, r.content, r.created_at, '' AS ip_address, '' AS user_agent, '' AS referrer, p.slug FROM social_responses r JOIN social_authors a ON a.id = r.author_id JOIN posts p ON p.id = r.post_id WHERE r.id = ? AND r.kind = 'reply'", [core.int(id)])?
-    }
-    if rows.len() == 0 { return true }
-    let r = rows[0]
-    let answer = jobs.post_form("https://$key.rest.akismet.com/1.1/$verb", [
-        ("blog", "$root/"), ("user_ip", r.text("ip_address")), ("user_agent", r.text("user_agent")), ("referrer", r.text("referrer")), ("permalink", "$root/blog/post/${r.text("slug")}/"), ("comment_type", "comment"),
-        ("comment_author", r.text("author_name")), ("comment_author_email", r.text("author_email")), ("comment_author_url", r.text("author_url")), ("comment_content", r.text("content")), ("comment_date_gmt", r.text("created_at")),
-    ])
-    answer.status == 200
 }

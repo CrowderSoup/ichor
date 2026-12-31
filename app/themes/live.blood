@@ -1,0 +1,95 @@
+/// What the public sees: publishing a draft, going back, and which theme is the live one.
+namespace themes
+
+pub enum Went {
+    /// The theme as it is now.
+    Yes { theme: Stored }
+    /// Something else changed it. `latest` is the revision that there is now.
+    Meanwhile { latest: i64 }
+    /// Storage doesn't have its templates.
+    Lost
+    Invalid { issues: Vec<Issue> }
+}
+
+/// Reads the templates once more before they go live: Ichor's own may have changed since they were saved. It also proves that storage has
+/// them. Then all of it is written in one go.
+pub struct LiveSteps {
+    sha: str
+    /// A missing include may be in a template that is never reached.
+    allow_missing: bool
+    /// The first gives a row only if nothing has changed meanwhile, and the last is `ask_themes`.
+    writes: Vec<cf.Statement>
+    is_checked: bool = false
+}
+
+/// Makes a draft the published revision, and with `is_on` the theme the live one.
+pub fn LiveSteps.publish(theme: Stored, draft: Revision, note: str, is_on: bool) -> (LiveSteps, core.Part<Went>) {
+    let all: Vec<cf.Statement> = [cf.Statement {
+        sql: "UPDATE themes SET published_revision_id = draft_revision_id, draft_revision_id = NULL, label = ?, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id = ? RETURNING id"
+        params: [core.text(label_of(theme.slug, draft.metadata)), core.int(theme.id), core.int(draft.id)]
+    }]
+    if note.len() > 0 { all.push(cf.Statement { sql: "UPDATE theme_revisions SET note = substr(?1, 1, 500) WHERE id = ?2 AND EXISTS (SELECT 1 FROM themes WHERE published_revision_id = ?2)", params: [core.text(note), core.int(draft.id)] }) }
+    if is_on { all.push(ask_on(theme.slug, draft.id)) }
+    goes(theme.slug, draft, false, all)
+}
+
+/// Makes a theme the live one. One that was never published has its draft published first.
+pub fn LiveSteps.turn_on(theme: Stored) -> (LiveSteps, core.Part<Went>) {
+    if theme.published is .Some(p) { return goes(theme.slug, p, true, [ask_on(theme.slug, p.id)]) }
+    LiveSteps.publish(theme, theme.latest(), "", true)
+}
+
+/// Publishes the files of an older revision again, as a new one. The history only ever grows, so going back can be taken back.
+pub fn LiveSteps.go_back(theme: Stored, published: Revision, target: Revision, note: str) -> (LiveSteps, core.Part<Went>) {
+    let why: str = if note.len() > 0 { note.clone() } else { "Revert to revision ${target.number}" }
+    let now: str = "id = ?3 AND published_revision_id = ?4"
+    goes(theme.slug, target, true, [
+        cf.Statement {
+            sql: "INSERT INTO theme_revisions (theme_id, files, metadata, bundle, note, created_at) SELECT theme_id, files, metadata, bundle, substr(?1, 1, 500), ${core.NOW} FROM theme_revisions WHERE id = ?2 AND EXISTS (SELECT 1 FROM themes WHERE $now) RETURNING id"
+            params: [core.text(why), core.int(target.id), core.int(theme.id), core.int(published.id)]
+        }
+        cf.Statement { sql: "UPDATE themes SET published_revision_id = last_insert_rowid(), label = ?, updated_at = ${core.NOW} WHERE id = ? AND published_revision_id = ?", params: [core.text(label_of(theme.slug, target.metadata)), core.int(theme.id), core.int(published.id)] },
+    ])
+}
+
+/// Makes the built-in theme the live one.
+pub fn ask_builtin_on() -> cf.Statement { cf.Statement { sql: "UPDATE site SET active_theme = ? WHERE id = 1", params: [core.text(BUILTIN)] } }
+
+/// Drops the draft of a theme. The first gives a row if it was still there. A theme that was never published is gone with it.
+pub fn drops_draft(theme: Stored, draft: Revision) -> Vec<cf.Statement> {
+    let which: Vec<cf.Value> = [core.int(theme.id), core.int(draft.id)]
+    if theme.published.is_none() { return [cf.Statement { sql: "DELETE FROM themes WHERE id = ? AND published_revision_id IS NULL AND draft_revision_id = ? RETURNING id", params: which }] }
+    [cf.Statement { sql: "UPDATE themes SET draft_revision_id = NULL, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id = ? RETURNING id", params: which }, drops(draft.id)]
+}
+
+priv fn ask_on(slug: str, revision: i64) -> cf.Statement {
+    cf.Statement { sql: "UPDATE site SET active_theme = ?1 WHERE id = 1 AND EXISTS (SELECT 1 FROM themes WHERE slug = ?1 AND published_revision_id = ?2) RETURNING id", params: [core.text(slug), core.int(revision)] }
+}
+
+priv fn goes(slug: str, r: Revision, allow_missing: bool, all: Vec<cf.Statement>) -> (LiveSteps, core.Part<Went>) {
+    let writes = all.clone()
+    writes.push(ask_themes(slug))
+    let s = LiveSteps { sha: r.bundle.clone(), allow_missing, writes }
+    let part: core.Part<Went> = if r.bundle.len() == 0 { s.checks(Map.new()) } else { .Ask { what: cf.ask_object("FILES", bundle_key(r.bundle)) } }
+    (s, part)
+}
+
+priv fn LiveSteps.checks(mut s: LiveSteps, texts: Map<str, str>) -> core.Part<Went> {
+    let bad: Vec<Issue> = []
+    for i in template_issues(texts) { if !s.allow_missing || i.code != "missing_template" { bad.push(i.clone()) } }
+    if bad.len() > 0 { return .Done { value: .Invalid { issues: bad } } }
+    s.is_checked = true
+    .Ask { what: core.ask_all(s.writes) }
+}
+
+pub fn LiveSteps.hear(mut s: LiveSteps, mut a: core.Answers) -> core.Part<Went> fails { cf.BindingError } {
+    if !s.is_checked {
+        let texts = bundle_in(a.object()?, s.sha)
+        let .Some(found) = texts else { return .Done { value: .Lost } }
+        return s.checks(found)
+    }
+    let stuck = a.next().len() > 0
+    let now = themes_in(a.last())
+    if now.len() == 0 { return .Done { value: .Meanwhile { latest: 0 } } }
+    .Done { value: if stuck { .Yes { theme: now[0].clone() } } else { .Meanwhile { latest: now[0].latest().id } } }
+}

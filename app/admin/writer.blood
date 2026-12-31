@@ -74,13 +74,6 @@ priv fn changed_elsewhere(version: str, text: str) -> cf.Response {
     private_json(409, out.done())
 }
 
-priv fn page_version(id: i64) -> str needs { core.Db } fails { cf.BindingError } {
-    let rows = core.Db.query("SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE id = ?", [core.int(id)])?
-    if rows.len() == 0 { return "" }
-    let s: str = rows[0].text("state")
-    core.sha256_hex(std.bytes.of_str(s))
-}
-
 /// The list to go back to, with its filters if that is where they came from.
 priv fn back_url(req: cf.Request, c: site.Ctx, home: str) -> str { back_to(req, c.param("next"), home) }
 
@@ -331,13 +324,6 @@ pub fn Filled.lines(f: Filled) -> Vec<str> {
         for x in f.errors(p.0) { out.push(x.clone()) }
     }
     out
-}
-
-/// What is around the writer, with the scripts that it needs.
-priv fn writer_frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
-    let f = frame(req, c, title, tab)?
-    for x in ["js/text.js", "js/editor.js"] { f.files.scripts.push(ichor.builtin.asset(x)) }
-    f
 }
 
 /// What the first look at a post brought back, besides the post itself.

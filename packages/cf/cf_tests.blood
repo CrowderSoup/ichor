@@ -40,19 +40,16 @@ priv fn refused(why: str) -> web.worker.D1Result { web.worker.D1Result { ok: fal
 
 test "values go to D1 as they are, and rows come back with theirs" {
     let s = Statement { sql: "SELECT ?", params: [.Null, .Int { value: -5 }, .Real { value: 1.5 }, .Text { value: "é" }, .Blob { value: [0, 255] }] }
-    let .D1Exec { binding, stmt } = ask_rows("DB", s) else { assert false; return }
-    assert binding == "DB" && stmt.params == [web.worker.D1Value.Null, .Int(-5), .Float(1.5), .Text("é"), .Blob([0, 255])]
-    let found = rows_of("DB", .D1(rows("[{\"a\":null,\"b\":-5,\"c\":1.5,\"d\":\"é\\n\",\"e\":[0,255]}]")))?
+    let .D1Batch { binding, stmts } = ask_batch("DB", [s]) else { assert false; return }
+    assert binding == "DB" && stmts[0].params == [web.worker.D1Value.Null, .Int(-5), .Float(1.5), .Text("é"), .Blob([0, 255])]
+    let found = batch_of("DB", .D1Batch([rows("[{\"a\":null,\"b\":-5,\"c\":1.5,\"d\":\"é\\n\",\"e\":[0,255]}]")]))?[0]
     assert found.len() == 1 && found[0].columns == ["a", "b", "c", "d", "e"]
     assert found[0].values == [Value.Null, .Int { value: -5 }, .Real { value: 1.5 }, .Text { value: "é\n" }, .Blob { value: [0, 255] }]
-    assert rows_of("DB", .D1(rows("[]")))?.len() == 0
 }
 
-test "what D1 refused fails, in a batch too" {
-    assert (try rows_of("DB", .D1(refused("no such table")))) is .Err(BindingError { reason: "no such table", .. })
-    assert (try run_of("DB", .D1(refused("no")))) is .Err(_)
-    assert (try batch_of("DB", .D1Batch([rows("[]"), refused("no")]))) is .Err(_)
-    assert (try rows_of("DB", .Now(1))) is .Err(_)
+test "one question that D1 refused fails them all" {
+    assert (try batch_of("DB", .D1Batch([rows("[]"), refused("no such table")]))) is .Err(BindingError { reason: "no such table", .. })
+    assert (try batch_of("DB", .Now(1))) is .Err(_)
 }
 
 test "a site that can't be reached is a failure and not an answer" {
@@ -60,48 +57,4 @@ test "a site that can't be reached is a failure and not an answer" {
     assert (try answer_of(.Fetch(none))) is .Err(BindingError { reason: "refused: not a public address", .. })
     let some = answer_of(.Fetch(web.worker.FetchReply { status: 404, headers: [web.worker.Header.new("link", "<a>")], body: [65], error: "" }))?
     assert some.status == 404 && some.headers.get("link") == .Some("<a>") && some.text_body() == "A"
-}
-
-// --- The bridge --------------------------------------------------------------------------------
-
-/// Asks for a name, writes it down, and says how it went. A failure is caught, as some handlers do.
-priv fn greet(who: str) -> Response needs { D1, Fetch } {
-    try {
-        let name = D1.query("DB", "SELECT name", [.Text { value: who.clone() }])?[0].text("name")
-        let n = D1.run("DB", "INSERT", [])?.changes
-        let site = Fetch.send(Request { url: "https://b.test/" })?
-        Response.text(200, "$name $n ${site.text_body()}")
-    } catch { BindingError { reason, .. } => Response.text(500, reason) }
-}
-
-priv fn over(mut n: Notes, who: str) -> web.worker.StepKind {
-    match n.go_on({ shared => provide { D1.Noted(shared), Fetch.Noted(shared) } { greet(who) } }) {
-        .Asks { what } => .Call(what.clone()),
-        .Answers { res } => res.step().kind,
-    }
-}
-
-test "a handler gets every answer once, in the order that it asked" {
-    let n = Notes {}
-    assert over(mut n, "a") == .Call(ask_rows("DB", Statement { sql: "SELECT name", params: [.Text { value: "a" }] }))
-    n.hear(.D1(rows("[{\"name\":\"Ann\"}]")))
-    assert over(mut n, "a") == .Call(ask_run("DB", Statement { sql: "INSERT" }))
-    n.hear(.D1(web.worker.D1Result { ok: true, changes: 1, last_row_id: 7, rows_json: "", error: "" }))
-    assert over(mut n, "a") is .Call(.Fetch(_))
-    n.hear(.Fetch(web.worker.FetchReply { status: 200, headers: [], body: [72, 105], error: "" }))
-    assert over(mut n, "a") == Response.text(200, "Ann 1 Hi").step().kind
-}
-
-test "what a handler makes of still having to wait is never its answer, but a real failure is" {
-    let n = Notes {}
-    assert over(mut n, "a") is .Call(_)
-    n.hear(.D1(refused("no such table")))
-    assert over(mut n, "a") == Response.text(500, "no such table").step().kind
-}
-
-test "a run that asks something else than the one before is stopped" {
-    let n = Notes {}
-    assert over(mut n, "a") is .Call(_)
-    n.hear(.D1(rows("[{\"name\":\"Ann\"}]")))
-    assert over(mut n, "b") is .Reply(.Http { status: 500, .. })
 }

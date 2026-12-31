@@ -11,11 +11,6 @@ pub fn admin_files() -> desk.Files {
     }
 }
 
-/// The same, where functions still wait.
-pub fn frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
-    Visit { req: req.clone(), c: c.clone(), owner: site.owner_of(c)?, on: plugins.plugins_on()?, waiting: core.ask_now(ask_waiting())?[0].int("n") }.frame(title, tab)
-}
-
 /// What is around a screen that is part of a tab, by that tab's address.
 pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
     let c = v.c
@@ -144,11 +139,6 @@ pub struct OwnPost {
 pub fn OwnPost.edit_url(p: OwnPost) -> str { "/admin/posts/${p.slug}/" }
 pub fn OwnPost.url(p: OwnPost) -> str { "/blog/post/${p.slug}/" }
 
-/// The same as `own_posts_in`, where functions still wait. `rest` is the end of the query, from its WHERE on.
-pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { core.Db } fails { cf.BindingError } {
-    own_posts_in(core.Db.query("$OWN_POST $rest", params)?)
-}
-
 /// Rows of OWN_POST as posts.
 pub fn own_posts_in(rows: Vec<cf.Row>) -> Vec<OwnPost> {
     let out: Vec<OwnPost> = []
@@ -194,9 +184,6 @@ pub fn other_query(c: site.Ctx) -> str {
 
 /// Where to go afterwards: the list they came from with its filters, or the plain list.
 pub fn back_to(req: cf.Request, given: str, home: str) -> str { if given.starts_with(home) && apps.safe_next(req, given) == given { given.clone() } else { home.clone() } }
-
-/// How many rows `sql` has, from its FROM on. Where functions still wait.
-pub fn count(sql: str, params: Vec<cf.Value>) -> i64 needs { core.Db } fails { cf.BindingError } { core.Db.query("SELECT COUNT(*) AS n $sql", params)?[0].int("n") }
 
 /// Where a page is shown.
 pub fn site.Ctx.page_url(c: site.Ctx, slug: str) -> str { if c.has_moved(slug) { "/$slug/" } else { "/page/$slug/" } }

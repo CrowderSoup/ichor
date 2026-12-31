@@ -1,0 +1,344 @@
+/// Makes a theme, and changes one. Both end in a draft, which never affects the live site, even when the theme is the live one.
+namespace themes
+
+/// The theme would not be valid. Nothing was stored.
+pub struct Invalid { issues: Vec<Issue> }
+
+pub struct Edit {
+    path: str
+    find: str
+    replace: str
+    /// Everywhere, or else it has to be there once.
+    all: bool
+}
+
+pub enum Change {
+    /// A new theme. `from` is one to copy, or "".
+    New { label: str, from: str }
+    /// `expected` is the revision that the changes were made from. None does them on whatever is latest.
+    Edits { edits: Vec<Edit>, delete: Vec<str>, expected: Option<i64> }
+    /// The files are the whole theme.
+    Whole { expected: Option<i64> }
+}
+
+pub enum Drafted {
+    /// `base` is what it was made on top of. None for a new theme.
+    Done { theme: Stored, base: Option<Revision> }
+    Refused { why: str }
+    Invalid { issues: Vec<Issue> }
+}
+
+priv enum DraftAt {
+    Looking
+    /// The templates of what it is made from are on their way.
+    Texts
+    /// A file that is edited is on its way.
+    File { path: str }
+    /// A new theme gets its row.
+    Naming { planned: Planned }
+    Keeping { keep: KeepRevision }
+    Pointing
+}
+
+pub struct DraftSteps {
+    slug: str
+    change: Change
+    written: Vec<Written>
+    note: str
+    tries: i64 = 1
+    theme_id: i64 = 0
+    base: Revision
+    texts: Map<str, str> = Map.new()
+    /// The files that are edited and aren't templates.
+    files: Map<str, Vec<u8>> = Map.new()
+    at: DraftAt = .Looking
+}
+
+/// Two saves at once both survive: the second is redone on top of the first, this many times.
+const MOST_TRIES: i64 = 4
+
+pub fn DraftSteps.start(slug: str, change: Change, written: Vec<Written>, note: str) -> (DraftSteps, core.Part<Drafted>) {
+    let s = DraftSteps { slug: slug.clone(), change: change.clone(), written: written.clone(), note: note.clone(), base: nothing(0) }
+    if change is .New { .. } {
+        if !valid_slug(slug) { return (s, .Done { value: .Invalid { issues: [Issue { code: "invalid_slug", message: "slug must be lowercase letters, numbers and single hyphens, 64 characters or fewer.", field: "slug" }] } }) }
+        if slug == BUILTIN { return (s, refuses("$slug is the built-in theme. Pick another slug.")) }
+    }
+    let part = s.looks()
+    (s, part)
+}
+
+priv fn refuses(why: str) -> core.Part<Drafted> { .Done { value: .Refused { why: why.clone() } } }
+
+priv fn DraftSteps.looks(mut s: DraftSteps) -> core.Part<Drafted> {
+    s.at = .Looking
+    .Ask { what: core.ask_all([ask_themes(s.slug), ask_themes(if s.change is .New { from, .. } { if from.len() > 0 { from } else { "-" } } else { "-" })]) }
+}
+
+pub fn DraftSteps.hear(mut s: DraftSteps, mut a: core.Answers) -> core.Part<Drafted> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Pointing) {
+        .Looking => {
+            let found = themes_in(a.next())
+            match s.change {
+                .New { from, .. } => {
+                    if found.len() > 0 { return s.is_taken() }
+                    if from.len() == 0 || from == BUILTIN { return s.plans() }
+                    let source = themes_in(a.next())
+                    if source.len() == 0 { return refuses(no_theme(from)) }
+                    s.base = if source[0].published is .Some(p) { p.clone() } else { source[0].latest() }
+                }
+                .Edits { delete, expected, .. } => {
+                    if found.len() == 0 { return refuses(no_theme(s.slug)) }
+                    s.theme_id = found[0].id
+                    s.base = found[0].latest()
+                    if expected is .Some(id) { if id != s.base.id { return refuses(has_changed(id, s.base.id)) } }
+                    let missing: Vec<str> = []
+                    for p in delete { if s.base.file(p).is_none() { missing.push(p.clone()) } }
+                    missing.sort()
+                    if missing.len() > 0 { return refuses("${std.text.join(missing, ", ")} isn't in ${s.slug}, so it can't be deleted.") }
+                }
+                .Whole { expected } => {
+                    if found.len() == 0 { return refuses(no_theme(s.slug)) }
+                    s.theme_id = found[0].id
+                    s.base = found[0].latest()
+                    if expected is .Some(id) { if id != s.base.id { return refuses(has_changed(id, s.base.id)) } }
+                    return s.plans()
+                }
+            }
+            if s.base.bundle.len() == 0 { return s.reads() }
+            s.at = .Texts
+            .Ask { what: cf.ask_object("FILES", bundle_key(s.base.bundle)) }
+        }
+        .Texts => {
+            let texts = bundle_in(a.object()?, s.base.bundle)
+            let .Some(found) = texts else { return refuses("The theme's templates $LOST") }
+            s.texts = found
+            s.reads()
+        }
+        .File { path } => {
+            let .Some(o) = a.object()? else { return refuses("$path $LOST") }
+            if s.base.file(path) is .Some(f) { if core.sha256_hex(o.body) != f.sha256 { return refuses("$path in storage doesn't match its checksum.") } }
+            s.files.insert(path, o.body)
+            s.reads()
+        }
+        .Naming { planned } => {
+            let rows = a.last()
+            // A row left empty by an earlier failure is used again.
+            if rows.len() == 0 || !rows[0].is_null("draft_revision_id") || !rows[0].is_null("published_revision_id") { return s.is_taken() }
+            s.theme_id = rows[0].int("id")
+            let (keep, part) = KeepRevision.start(s.theme_id, planned)
+            s.keeps(keep, part)
+        }
+        .Keeping { keep } => {
+            let part = keep.hear(mut a)?
+            s.keeps(keep, part)
+        }
+        .Pointing => {
+            if a.next().len() == 0 {
+                if s.change is .New { .. } { return s.is_taken() }
+                if s.tries == MOST_TRIES { return refuses("${s.slug} keeps changing. Read it again and retry.") }
+                s.tries += 1
+                return s.looks()
+            }
+            let theme = themes_in(a.last())
+            if theme.len() == 0 { return refuses(no_theme(s.slug)) }
+            .Done { value: .Done { theme: theme[0].clone(), base: if s.change is .New { .. } { .None } else { .Some(s.base.clone()) } } }
+        }
+    }
+}
+
+/// Follows what can't be.
+pub const LOST: str = "can't be read from storage. Trying again later may work."
+
+pub fn no_theme(slug: str) -> str { "No theme named $slug. list_themes shows what is installed." }
+
+fn has_changed(expected: i64, latest: i64) -> str { "The theme changed since revision id $expected; the latest is $latest. Read it again and retry." }
+
+priv fn DraftSteps.is_taken(s: DraftSteps) -> core.Part<Drafted> { refuses("A theme named ${s.slug} already exists.") }
+
+/// Reads what is edited and isn't a template, one file after the other.
+priv fn DraftSteps.reads(mut s: DraftSteps) -> core.Part<Drafted> {
+    if s.change is .Edits { edits, .. } {
+        for e in edits {
+            if is_bundled(e.path) || s.files.contains(e.path) { continue }
+            let .Some(f) = s.base.file(e.path) else { return refuses("${e.path} isn't in this revision.") }
+            s.at = .File { path: e.path.clone() }
+            return .Ask { what: cf.ask_object("FILES", blob_key(f.sha256)) }
+        }
+    }
+    s.plans()
+}
+
+priv fn DraftSteps.plans(mut s: DraftSteps) -> core.Part<Drafted> {
+    let kept: Vec<FileEntry> = []
+    let written: Vec<Written> = []
+    match s.change {
+        .New { label, from } => {
+            let mine = false
+            for w in s.written { if w.path == META { mine = true } }
+            let metadata = s.texts.lookup(META) ?? ""
+            for f in s.base.files { kept.push(f.clone()) }
+            if from == BUILTIN {
+                // Its files are only in the program until now.
+                for f in files_of(ichor.builtin.manifest()) { written.push(Written { path: f.path.clone(), bytes: std.bytes.of_str(ichor.builtin.theme_file(f.path) ?? "") }) }
+                metadata = ichor.builtin.theme_file(META) ?? ""
+            }
+            if !mine { written.push(Written { path: META, bytes: std.bytes.of_str("${named(metadata, s.slug, label)}\n") }) }
+        }
+        .Edits { edits, delete, .. } => {
+            for f in s.base.files { if !delete.contains(f.path) { kept.push(f.clone()) } }
+            match s.edited(edits) {
+                .Ok(all) => { for w in all { written.push(w.clone()) } }
+                .Err(why) => return refuses(why),
+            }
+        }
+        .Whole { .. } => {}
+    }
+    for w in s.written { written.push(w.clone()) }
+    let planned = plan_revision(s.slug, kept, s.texts, written, s.note) catch { Invalid { issues } => return .Done { value: .Invalid { issues } } }
+    let .New { label, .. } = s.change else {
+        let (keep, part) = KeepRevision.start(s.theme_id, planned)
+        return s.keeps(keep, part)
+    }
+    s.at = .Naming { planned }
+    .Ask { what: core.ask_all([
+        cf.Statement { sql: "INSERT INTO themes (slug, label, created_at, updated_at) VALUES (?, ?, ${core.NOW}, ${core.NOW}) ON CONFLICT (slug) DO NOTHING", params: [core.text(s.slug), core.text(label)] },
+        cf.Statement { sql: "SELECT id, draft_revision_id, published_revision_id FROM themes WHERE slug = ?", params: [core.text(s.slug)] },
+    ]) }
+}
+
+/// Once it is stored, the theme points at it, unless something else changed the theme meanwhile.
+priv fn DraftSteps.keeps(mut s: DraftSteps, move keep: KeepRevision, move part: core.Part<i64>) -> core.Part<Drafted> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Keeping { keep }
+            .Ask { what }
+        }
+        .Done { value: id } => {
+            let theme = core.int(s.theme_id)
+            let points = match s.change {
+                .New { label, .. } => cf.Statement { sql: "UPDATE themes SET draft_revision_id = ?, label = ?, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id IS NULL AND published_revision_id IS NULL RETURNING id", params: [core.int(id), core.text(label), theme] },
+                _ => cf.Statement { sql: "UPDATE themes SET draft_revision_id = ?, updated_at = ${core.NOW} WHERE id = ? AND COALESCE(draft_revision_id, published_revision_id) = ? RETURNING id", params: [core.int(id), theme, core.int(s.base.id)] },
+            }
+            s.at = .Pointing
+            .Ask { what: core.ask_all([
+                points, drops(id), drops(s.base.id),
+                // What an interrupted save left behind.
+                cf.Statement { sql: "DELETE FROM theme_revisions WHERE theme_id = ? AND created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 hour') AND $IS_LOOSE", params: [core.int(s.theme_id)] },
+                ask_themes(s.slug),
+            ]) }
+        }
+    }
+}
+
+/// The files that are edited, with that done. Each edit has to find what it replaces.
+priv fn DraftSteps.edited(s: DraftSteps, edits: Vec<Edit>) -> Result<Vec<Written>, str> {
+    let done: Map<str, str> = Map.new()
+    let order: Vec<str> = []
+    for e in edits {
+        if !done.contains(e.path) {
+            if s.base.file(e.path).is_none() { return .Err("${e.path} isn't in this revision.") }
+            let now: Option<str> = if is_bundled(e.path) { s.texts.lookup(e.path) } else { as_text(s.files.lookup(e.path) ?? []) }
+            let .Some(text) = now else { return .Err("${e.path} isn't text, so it can't be edited. Send the whole file.") }
+            done.insert(e.path.clone(), text)
+            order.push(e.path.clone())
+        }
+        let text = done.lookup(e.path) ?? ""
+        let n = text.count(e.find)
+        let letters = dtl.chars(e.find)
+        let shown = core.quoted(dtl.from_chars(letters, 0, std.num.min(letters.len(), 200)))
+        if n == 0 { return .Err("${e.path} doesn't contain $shown. Read the file and copy the text exactly.") }
+        if n > 1 && !e.all { return .Err("${e.path} contains $shown $n times. Include more of the text around it, or pass replace_all.") }
+        done.insert(e.path.clone(), text.replace(e.find, e.replace))
+    }
+    let out: Vec<Written> = []
+    for p in order { out.push(Written { path: p.clone(), bytes: std.bytes.of_str(done.lookup(p) ?? "") }) }
+    .Ok(out)
+}
+
+priv fn valid_slug(slug: str) -> bool {
+    if slug.len() == 0 || slug.len() > 64 || slug.starts_with("-") || slug.ends_with("-") || slug.contains("--") { return false }
+    for c in slug.chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    true
+}
+
+/// theme.json with another label and slug, or a new one.
+priv fn named(metadata: str, slug: str, label: str) -> str {
+    let h = dtl.Heap.new()
+    let m = core.from_json(mut h, metadata)
+    if !(m is .Dict(_)) { m = core.from_json(mut h, "{\"slug\":\"\",\"label\":\"\",\"version\":\"0.1.0\"}") }
+    core.set_text(mut h, m, "label", label.clone())
+    core.set_text(mut h, m, "slug", slug.clone())
+    core.pretty(h, m, 0)
+}
+
+// --- What a revision is made of ------------------------------------------------------------------
+
+/// A revision that is ready to store: its files, the bundle that holds the text, and the blobs that go in storage first.
+pub struct Planned {
+    files: Vec<FileEntry>
+    metadata: str
+    bundle: str
+    sha: str
+    blobs: Vec<Written>
+    note: str
+}
+
+/// Checks a theme and says what storing it writes. Nothing is stored here.
+pub fn plan_revision(slug: str, kept: Vec<FileEntry>, texts: Map<str, str>, written: Vec<Written>, note: str) -> Planned fails { Invalid } {
+    let issues: Vec<Issue> = []
+    for w in written { if path_issue(w.path) is .Some(i) { issues.push(move i) } }
+    if issues.len() > 0 { fail Invalid { issues } }
+    let entries: Map<str, FileEntry> = Map.new()
+    for f in kept { entries.insert(f.path.clone(), f.clone()) }
+    let blobs: Vec<Written> = []
+    for w in written {
+        entries.insert(w.path.clone(), FileEntry { path: w.path.clone(), sha256: core.sha256_hex(w.bytes), size: w.bytes.len() })
+        if !is_bundled(w.path) { blobs.push(w.clone()) }
+    }
+    let paths: Vec<str> = []
+    for p in entries.keys() { paths.push(p.clone()) }
+    paths.sort()
+    let files: Vec<FileEntry> = []
+    for p in paths { if entries.lookup(p) is .Some(f) { files.push(f) } }
+    issues = structure_issues(files)
+    for i in size_issues(files) { issues.push(i.clone()) }
+    if issues.len() > 0 { fail Invalid { issues } }
+    let all: Map<str, str> = Map.new()
+    for p in paths { if is_bundled(p) { if texts.lookup(p) is .Some(s) { all.insert(p.clone(), s) } } }
+    for w in written {
+        if !is_bundled(w.path) { continue }
+        if as_text(w.bytes) is .Some(s) { all.insert(w.path.clone(), s) }
+        else { issues.push(Issue { code: "not_text", message: "${w.path} is not UTF-8 text.", field: w.path.clone() }) }
+    }
+    let metadata = all.lookup(META) ?? ""
+    for i in metadata_issues(metadata, slug) { issues.push(i.clone()) }
+    for i in template_issues(all) { issues.push(i.clone()) }
+    if issues.len() > 0 { fail Invalid { issues } }
+    let bundle = core.Obj.new()
+    for p in paths { if all.lookup(p) is .Some(s) { bundle.text(p, s) } }
+    let packed = bundle.done()
+    let letters = dtl.chars(note)
+    Planned { files, metadata, sha: core.sha256_hex(packed), blobs, note: dtl.from_chars(letters, 0, std.num.min(letters.len(), 500)), bundle: packed }
+}
+
+/// The row that names a planned revision. Storage already has its files.
+pub fn ask_insert_revision(theme_id: i64, planned: Planned) -> cf.Statement {
+    cf.Statement {
+        sql: "INSERT INTO theme_revisions (theme_id, files, metadata, bundle, note, created_at) VALUES (?, ?, ?, ?, ?, ${core.NOW}) RETURNING id"
+        params: [core.int(theme_id), core.text(files_json(planned.files)), core.text(planned.metadata), core.text(planned.sha), core.text(planned.note)]
+    }
+}
+
+/// The text of a file, when it is text.
+priv fn as_text(bytes: Vec<u8>) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+
+pub fn files_json(files: Vec<FileEntry>) -> str {
+    let o = core.Obj.new()
+    for f in files {
+        let e = core.Obj.new()
+        e.text("sha256", f.sha256)
+        e.int("size", f.size.to_i64())
+        o.raw(f.path, e.done())
+    }
+    o.done()
+}

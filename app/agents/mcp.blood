@@ -1,4 +1,7 @@
 /// The MCP server at /mcp: one JSON-RPC message per POST, one JSON reply, no session.
+///
+/// Who is calling comes in one trip with everything that the call can ask by its arguments. A tool then goes on by itself. What it did
+/// is written in the log at the end.
 namespace agents
 
 /// Protocol versions with the initialize handshake that clients speak, newest first.
@@ -13,21 +16,6 @@ priv const DOCS: [(str, str, str); 3] = [
     ("theme-author-guide", "Theme author guide", "How to build an Ichor theme. Presentation only, not application logic."),
 ]
 
-/// Who is calling, and what a tool needs to know about the request.
-pub struct Caller {
-    token_id: i64
-    client_id: str
-    scopes: Vec<str>
-    secret: str
-    /// Seconds since 1970.
-    now: i64
-    origin: str
-    /// Random text, for an upload's name.
-    nonce: str
-    h: dtl.Heap
-    args: dtl.Value
-}
-
 priv fn rpc_error(id: str, code: i64, message: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${core.quoted(message)}}}" }
 
 priv fn rpc_result(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
@@ -40,79 +28,160 @@ priv fn challenge(req: cf.Request, status: u16, message: str, error: str) -> cf.
     res
 }
 
-pub fn mcp(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } {
-    try { handle(req)? } catch {
+// --- A call -------------------------------------------------------------------------------------
+
+priv enum Message {
+    /// It can't be read, or it wants no answer. Whoever may call at all gets this.
+    Other { res: cf.Response }
+    Call { h: dtl.Heap, id: str, method: str, params: dtl.Value, args: dtl.Value, tool: dtl.Value }
+}
+
+priv enum McpAt {
+    First
+    Tool { who: Caller, c: site.Ctx, id: str, tool: Tool }
+    /// The last thing is being written. Then this goes out.
+    Ending { res: cf.Response }
+}
+
+pub struct McpSteps {
+    req: cf.Request
+    message: Message
+    at: McpAt = .First
+}
+
+pub fn McpSteps.start(req: cf.Request) -> (McpSteps, core.Part<cf.Response>) {
+    let s = McpSteps { req: req.clone(), message: .Other { res: cf.Response.json(400, rpc_error("null", -32700, "Parse error")) } }
+    // A page on another site must not reach this through someone's browser.
+    let from = req.header("origin") ?? ""
+    if from.len() > 0 && from != site.origin_of(req.url) { return (s, .Done { value: cf.Response.json(403, rpc_error("null", -32600, "Origin not allowed")) }) }
+    if req.method != "POST" {
+        let res = cf.Response.text(405, "")
+        res.headers.set("allow", "POST")
+        return (s, .Done { value: res })
+    }
+    let raw = apps.bearer(req)
+    if raw.len() == 0 { return (s, .Done { value: challenge(req, 401, "Missing bearer token", "") }) }
+    if (try std.json.Value.parse(req.text())).ok() is .Some(parsed) { s.message = message_in(parsed) }
+    let all: Vec<cf.Statement> = [
+        apps.ask_token(raw), apps.ask_touch(raw), site.ask_site_row(), plugins.ask_on(),
+        cf.Statement { sql: "SELECT COUNT(*) AS n, 60 - CAST(strftime('%S', 'now') AS INTEGER) AS wait FROM agent_log WHERE token_id = (SELECT id FROM tokens WHERE hash = ?) AND created_at >= strftime('%Y-%m-%dT%H:%M', 'now')", params: [core.text(core.sha256_hex(raw))] },
+    ]
+    if s.message is .Call { h, method, params, args, tool, .. } {
+        if method == "prompts/get" { for x in prompt_asks(core.text_at(h, params, "name")) { all.push(x.clone()) } }
+        if method == "tools/call" && problems_of(h, args, tool).len() == 0 { if tool_of(h, tool) is .Some(t) { for x in t.asks(h, args, tool) { all.push(x.clone()) } } }
+    }
+    (s, .Ask { what: core.ask_all(all) })
+}
+
+priv fn message_in(parsed: std.json.Value) -> Message {
+    let h = dtl.Heap.new()
+    let message = h.from_json(parsed)
+    let method = core.text_at(h, message, "method")
+    if method.len() == 0 { return .Other { res: cf.Response.json(400, rpc_error("null", -32600, "Send one JSON-RPC request")) } }
+    // Without an id nobody waits for an answer.
+    let .Some(id) = h.get(message, "id") else { return .Other { res: cf.Response.text(202, "") } }
+    let params = h.get(message, "params") ?? dtl.Value.None
+    let args = h.get(params, "arguments") ?? h.dict()
+    let tool = dtl.Value.None
+    if method == "tools/call" {
+        let every: Vec<str> = []
+        for p in ichor.builtin.plugins() { every.push(p.clone()) }
+        tool = named_in(mut h, plugins.all_tools(every), core.text_at(h, params, "name"))
+    }
+    let id_text = dtl.json_text(h, id)
+    .Call { h, id: id_text, method, params, args, tool }
+}
+
+/// The one with a name in a list of tools or prompts, or none.
+priv fn named_in(mut h: dtl.Heap, list: str, name: str) -> dtl.Value {
+    let all = core.from_json(mut h, list)
+    for i in 0..h.list_len(all) { if core.text_at(h, h.at(all, i), "name") == name { return h.at(all, i) } }
+    dtl.Value.None
+}
+
+priv fn problems_of(h: dtl.Heap, args: dtl.Value, tool: dtl.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    validate(h, args, h.get(tool, "inputSchema") ?? dtl.Value.None, "arguments", mut out)
+    out
+}
+
+/// What fails is in the Worker's log, and only that it failed in the answer.
+pub fn McpSteps.hear(mut s: McpSteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } {
+    try { s.goes_on(outcome)? } catch {
         cf.BindingError { binding, reason } => {
             let res = cf.Response.json(500, rpc_error("null", -32603, "Internal error"))
             res.log = "mcp: $binding: $reason"
-            res
+            .Done { value: res }
         }
     }
 }
 
-priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    // A page on another site must not reach this through someone's browser.
-    let from = req.header("origin") ?? ""
-    let origin = site.origin_of(req.url)
-    if from.len() > 0 && from != origin { return cf.Response.json(403, rpc_error("null", -32600, "Origin not allowed")) }
-    if req.method != "POST" {
-        let res = cf.Response.text(405, "")
-        res.headers.set("allow", "POST")
-        return res
+priv fn McpSteps.goes_on(mut s: McpSteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            let a = core.Answers.from(outcome)?
+            s.opens(mut a)?
+        }
+        .Tool { who, c, id, tool } => {
+            let a = core.Answers.of(outcome, tool.can_be_refused())?
+            s.runs(who, c, id, tool, mut a)?
+        }
+        .Ending { res } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: res }
+        }
     }
-    let raw = apps.bearer(req)
-    if raw.len() == 0 { return challenge(req, 401, "Missing bearer token", "") }
-    let .Some(token) = apps.token_row(raw)? else { return challenge(req, 401, "Invalid, expired, or revoked token", "invalid_token") }
+}
+
+priv fn McpSteps.opens(mut s: McpSteps, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    let .Some(token) = apps.token_in(a.next()) else { return .Done { value: challenge(s.req, 401, "Invalid, expired, or revoked token", "invalid_token") } }
+    let _touched = a.next()
     // Tokens that apps got have to be for this endpoint. Personal ones are made for it.
-    if token.int("personal") == 0 && !apps.is_mcp(req, token.text("resource")) { return challenge(req, 401, "Token was issued for something else", "invalid_token") }
+    if token.int("personal") == 0 && !apps.is_mcp(s.req, token.text("resource")) { return .Done { value: challenge(s.req, 401, "Token was issued for something else", "invalid_token") } }
     let scopes = dtl.words_of(token.text("scopes"))
     let any = false
-    for s in apps.SCOPES { if scopes.contains(s.0) { any = true } }
-    if !any { return challenge(req, 403, "Token has no MCP scopes", "insufficient_scope") }
-    let _ = core.ask_now(apps.ask_touch(raw))?
-    let site = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now, lower(hex(randomblob(16))) AS nonce FROM site", [])?
-
-    let parsed = std.json.Value.parse(req.text()) catch { _ => return cf.Response.json(400, rpc_error("null", -32700, "Parse error")) }
-    let h = dtl.Heap.new()
-    let message = h.from_json(parsed)
-    let method = core.text_at(h, message, "method")
-    if method.len() == 0 { return cf.Response.json(400, rpc_error("null", -32600, "Send one JSON-RPC request")) }
-    let .Some(id_value) = h.get(message, "id") else { return cf.Response.text(202, "") }
-    let id = dtl.json_text(h, id_value)
-    let params = h.get(message, "params") ?? dtl.Value.None
-    let works = false
+    for x in apps.SCOPES { if scopes.contains(x.0) { any = true } }
+    if !any { return .Done { value: challenge(s.req, 403, "Token has no MCP scopes", "insufficient_scope") } }
+    let row = site.first_row(a.next())?
+    let on = plugins.names_on(a.next())
+    let rate = a.next()[0]
+    let (h, id, method, params, args, tool) = match s.message {
+        .Other { res } => return .Done { value: res.clone() },
+        .Call { h, id, method, params, args, tool } => (h.clone(), id.clone(), method.clone(), params, args, tool),
+    }
+    let c = site.site_of(s.req, row, .None, false)
+    let who = Caller { token_id: token.int("id"), client_id: token.text("client_id"), scopes, secret: row.text("secret"), now: c.r.now.seconds(), origin: site.origin_of(s.req.url), h, args, tool }
     let answer: str = match method {
         "initialize" => {
-            // It says what it is only now, and the log of what it does wants to know.
-            let called = networks.clean_text(core.text_at(h, h.get(params, "clientInfo") ?? dtl.Value.None, "name"), 255)
-            if called.len() > 0 && called != token.text("client_name") { let _ = core.Db.run("UPDATE tokens SET client_name = ? WHERE id = ?", [core.text(called), core.int(token.int("id"))])? }
-            let asked = core.text_at(h, params, "protocolVersion")
+            let asked = core.text_at(who.h, params, "protocolVersion")
             let version: str = VERSIONS[0].clone()
             for v in VERSIONS { if v == asked { version = v.clone() } }
-            rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"prompts\":{\"listChanged\":false},\"resources\":{}},\"serverInfo\":{\"name\":\"ichor\",\"title\":\"Ichor\",\"version\":\"${ichor.builtin.version()}\"},\"instructions\":${core.quoted(INSTRUCTIONS)}}")
-        }
-        "ping" => rpc_result(id, "{}"),
-        "tools/list" => rpc_result(id, "{\"tools\":${tool_list(scopes, plugins.plugins_on()?)}}"),
-        "tools/call" => {
-            let name = core.text_at(h, params, "name")
-            let args = h.get(params, "arguments") ?? h.dict()
-            let kept = dtl.json_text(h, redacted(mut h, args, AGENT_SECRETS.to_vec(), ""))
-            let who = Caller { token_id: token.int("id"), client_id: token.text("client_id"), scopes: scopes.clone(), secret: site[0].text("secret"), now: site[0].int("now"), origin, nonce: site[0].text("nonce"), h, args }
-            let most = std.num.parse_i64(cf.Vars.get("MCP_RATE_LIMIT") ?? "") ?? 60
-            let lately = core.Db.query("SELECT COUNT(*) AS n, 60 - CAST(strftime('%S', 'now') AS INTEGER) AS wait FROM agent_log WHERE token_id = ? AND created_at >= strftime('%Y-%m-%dT%H:%M', 'now')", [core.int(token.int("id"))])?
-            let said = if lately[0].int("n") >= most { tool_error(id, "Rate limit: $most tool calls a minute for this token. Try again in ${lately[0].int("wait")} seconds.") } else { call(req, id, mut who, name)? }
-            let how = outcome_of(said)
-            let _ = core.Db.run("INSERT INTO agent_log (created_at, tool, arguments, status, message, client_name, token_id) VALUES (${core.NOW}, ?, ?, ?, ?, (SELECT client_name FROM tokens WHERE id = ?5), ?5)", [core.text(dtl.truncate_with(name, 128, "")), core.text(kept), core.text(how.0), core.text(dtl.truncate_with(how.1, 2000, "")), core.int(token.int("id"))])?
-            // What it changed may have something to tell or fetch.
-            works = how.0 == "ok"
+            let said = rpc_result(id, "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{\"listChanged\":false},\"prompts\":{\"listChanged\":false},\"resources\":{}},\"serverInfo\":{\"name\":\"ichor\",\"title\":\"Ichor\",\"version\":\"${ichor.builtin.version()}\"},\"instructions\":${core.quoted(INSTRUCTIONS)}}")
+            // It says what it is only now, and the log of what it does wants to know.
+            let called = networks.clean_text(core.text_at(who.h, who.h.get(params, "clientInfo") ?? dtl.Value.None, "name"), 255)
+            if called.len() > 0 && called != token.text("client_name") { return s.ends(said, cf.Statement { sql: "UPDATE tokens SET client_name = ? WHERE id = ?", params: [core.text(called), core.int(who.token_id)] }) }
             said
         }
-        "prompts/list" => rpc_result(id, "{\"prompts\":${shown_to(ichor.builtin.prompts(), scopes, ["name", "title", "description", "arguments"])}}"),
-        "prompts/get" => {
-            let args = h.get(params, "arguments") ?? h.dict()
-            let who = Caller { token_id: token.int("id"), client_id: token.text("client_id"), scopes: scopes.clone(), secret: site[0].text("secret"), now: site[0].int("now"), origin, nonce: "", h: h.clone(), args }
-            get_prompt(req, id, mut who, core.text_at(h, params, "name"))?
+        "ping" => rpc_result(id, "{}"),
+        "tools/list" => rpc_result(id, "{\"tools\":${tool_list(who.scopes, on)}}"),
+        "tools/call" => {
+            let name = core.text_at(who.h, params, "name")
+            let most = std.num.parse_i64(cf.Vars.get("MCP_RATE_LIMIT") ?? "") ?? 60
+            if rate.int("n") >= most { return s.refuses(who, id, name, "Rate limit: $most tool calls a minute for this token. Try again in ${rate.int("wait")} seconds.") }
+            let of_plugin = core.text_at(who.h, tool, "plugin")
+            let is_known = of_plugin.len() == 0 || on.contains(of_plugin)
+            let found: Option<Tool> = if is_known { tool_of(who.h, tool) } else { .None }
+            let .Some(t) = found else {
+                let why = "Unknown tool: $name"
+                return s.ends(rpc_error(id, -32602, why), logs(who, name, "error", why))
+            }
+            if !may_use(who.h, tool, who.scopes) { return s.refuses(who, id, name, "This token can't use $name: it needs the ${needed(who.h, tool)} scope.") }
+            let problems = problems_of(who.h, args, tool)
+            if problems.len() > 0 { return s.refuses(who, id, name, "Invalid arguments: ${std.text.join(problems, "; ")}") }
+            return s.runs(who, c, id, t, mut a)?
         }
+        "prompts/list" => rpc_result(id, "{\"prompts\":${shown_to(ichor.builtin.prompts(), who.scopes, ["name", "title", "description", "arguments"])}}"),
+        "prompts/get" => prompt_answer(who, id, core.text_at(who.h, params, "name"), mut a),
         "resources/list" => {
             let rows: Vec<str> = []
             for d in DOCS { rows.push("{\"uri\":\"ichor://docs/${d.0}\",\"name\":\"${d.0}\",\"title\":${core.quoted(d.1)},\"description\":${core.quoted(d.2)},\"mimeType\":\"text/markdown\"}") }
@@ -120,41 +189,63 @@ priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.A
         }
         "resources/templates/list" => rpc_result(id, "{\"resourceTemplates\":[]}"),
         "resources/read" => {
-            let uri = core.text_at(h, params, "uri")
+            let uri = core.text_at(who.h, params, "uri")
             let found: Option<str> = if uri.starts_with("ichor://docs/") { ichor.builtin.guide("${dtl.sub(uri, 13, uri.len())}.md") } else { .None }
             if found is .Some(doc) { rpc_result(id, "{\"contents\":[{\"uri\":${core.quoted(uri)},\"mimeType\":\"text/markdown\",\"text\":${core.quoted(doc)}}]}") } else { rpc_error(id, -32002, "Unknown resource: $uri") }
         }
         _ => rpc_error(id, -32601, "Method not found: $method"),
     }
-    let res = cf.Response.json(200, answer)
-    if works { core.with_work(res) } else { res }
+    .Done { value: cf.Response.json(200, answer) }
 }
 
-/// Whether a tool call worked, and what it said.
-priv fn outcome_of(answer: str) -> (str, str) {
-    let h = dtl.Heap.new()
-    if answer.ends_with("\"isError\":true}}") {
-        let v = core.from_json(mut h, answer)
-        return ("tool_error", core.text_at(h, h.at(h.get(h.get(v, "result") ?? dtl.Value.None, "content") ?? dtl.Value.None, 0), "text"))
+// --- A tool -------------------------------------------------------------------------------------
+
+priv fn McpSteps.runs(mut s: McpSteps, move who: Caller, move c: site.Ctx, move id: str, move tool: Tool, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    let name = core.text_at(who.h, who.tool, "name")
+    let refused: str = ""
+    let went: Option<(Tool, core.Part<str>)> = try { .Some(tool.hear(mut who, c, mut a)?) } catch {
+        Refused { message } => {
+            refused = message
+            .None
+        }
+        cf.BindingError { binding, reason } => fail cf.BindingError { binding, reason: "$name: $reason" },
     }
-    if !answer.ends_with("\"isError\":false}}") {
-        let v = core.from_json(mut h, answer)
-        return ("error", core.text_at(h, h.get(v, "error") ?? dtl.Value.None, "message"))
+    let .Some((next, part)) = went else { return s.refuses(who, id, name, refused) }
+    match part {
+        .Ask { what } => {
+            s.at = .Tool { who, c, id, tool: next }
+            .Ask { what }
+        }
+        .Done { value: data } => {
+            let h = dtl.Heap.new()
+            let message = core.text_at(h, core.from_json(mut h, data), "message")
+            s.ends(rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${core.quoted(data)}}],\"structuredContent\":$data,\"isError\":false}"), logs(who, name, "ok", message))
+        }
     }
-    // The message mostly comes first in what a tool gives, which can be long.
-    let start: str = "\"structuredContent\":{\"message\":"
-    let .Some(at) = (try answer.rfind(start)).ok() else {
-        let v = core.from_json(mut h, answer)
-        return ("ok", core.text_at(h, h.get(h.get(v, "result") ?? dtl.Value.None, "structuredContent") ?? dtl.Value.None, "message"))
-    }
-    let from = at + start.len()
-    let end = from + 1
-    while end < answer.len() && answer.byte(end) != '"' { end += if answer.byte(end) == '\\' { 2 } else { 1 } }
-    let said = core.from_json(mut h, dtl.sub(answer, from, std.num.min(end + 1, answer.len())))
-    ("ok", h.str_of(said))
 }
 
-priv fn may_use(mut h: dtl.Heap, tool: dtl.Value, scopes: Vec<str>) -> bool {
+/// A problem that the model can fix is a result, with a message for it.
+priv fn McpSteps.refuses(mut s: McpSteps, who: Caller, id: str, name: str, why: str) -> core.Part<cf.Response> {
+    s.ends(rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${core.quoted(why)}}],\"isError\":true}"), logs(who, name, "tool_error", why))
+}
+
+priv fn McpSteps.ends(mut s: McpSteps, answer: str, move write: cf.Statement) -> core.Part<cf.Response> {
+    s.at = .Ending { res: cf.Response.json(200, answer) }
+    .Ask { what: core.ask_all([write]) }
+}
+
+priv fn logs(who: Caller, name: str, status: str, message: str) -> cf.Statement {
+    let h = who.h.clone()
+    let kept = redacted(mut h, who.args, AGENT_SECRETS.to_vec(), "")
+    cf.Statement {
+        sql: "INSERT INTO agent_log (created_at, tool, arguments, status, message, client_name, token_id) VALUES (${core.NOW}, ?1, ?2, ?3, ?4, (SELECT client_name FROM tokens WHERE id = ?5), ?5)"
+        params: [core.text(dtl.truncate_with(name, 128, "")), core.text(dtl.json_text(h, kept)), core.text(status), core.text(dtl.truncate_with(message, 2000, "")), core.int(who.token_id)]
+    }
+}
+
+// --- Lists, and prompts ---------------------------------------------------------------------------
+
+priv fn may_use(h: dtl.Heap, tool: dtl.Value, scopes: Vec<str>) -> bool {
     let any = h.get(tool, "scopes") ?? dtl.Value.None
     // One that names none is for every token.
     if h.list_len(any) == 0 { return true }
@@ -172,39 +263,12 @@ priv fn shown_to(list: str, scopes: Vec<str>, keys: Vec<str>) -> str {
     let out: Vec<str> = []
     for i in 0..h.list_len(all) {
         let t = h.at(all, i)
-        if !may_use(mut h, t, scopes) { continue }
+        if !may_use(h, t, scopes) { continue }
         let o = core.Obj.new()
         for key in keys { if h.get(t, key) is .Some(v) { o.raw(key, dtl.json_text(h, v)) } }
         out.push(o.done())
     }
     core.array(out)
-}
-
-/// A prompt, filled in. What is wrong with asking for it is an error of the protocol, not of a tool.
-priv fn get_prompt(req: cf.Request, id: str, mut who: Caller, name: str) -> str needs { core.Db } fails { cf.BindingError } {
-    let all = core.from_json(mut who.h, ichor.builtin.prompts())
-    let its = dtl.Value.None
-    for i in 0..who.h.list_len(all) { if core.text_at(who.h, who.h.at(all, i), "name") == name { its = who.h.at(all, i) } }
-    if its is .None { return rpc_error(id, -32602, "Unknown prompt: $name") }
-    if !may_use(mut who.h, its, who.scopes) { return rpc_error(id, -32602, "This token can't use $name: it needs the ${needed(who.h, its)} scope.") }
-    let taken = who.h.get(its, "arguments") ?? dtl.Value.None
-    let known: Vec<str> = []
-    for i in 0..who.h.list_len(taken) {
-        let key = core.text_at(who.h, who.h.at(taken, i), "name")
-        if who.arg(key).len() == 0 { return rpc_error(id, -32602, "Invalid arguments: arguments.$key is required") }
-        known.push(key)
-    }
-    if who.args is .Dict(d) { for k in who.h.dicts[d].keys() { if !known.contains(k) { return rpc_error(id, -32602, "Invalid arguments: arguments.$k is not a known argument") } } }
-    let refused: str = ""
-    let said: str = prompt_text(req, who, name) catch {
-        themes.Refused { message } => {
-            refused = message.clone()
-            ""
-        }
-        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: "$name: $reason" },
-    }
-    if refused.len() > 0 { return rpc_error(id, -32602, refused) }
-    rpc_result(id, "{\"description\":${core.quoted(core.text_at(who.h, its, "description"))},\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${core.quoted(said)}}}]}")
 }
 
 priv fn needed(h: dtl.Heap, its: dtl.Value) -> str {
@@ -214,123 +278,19 @@ priv fn needed(h: dtl.Heap, its: dtl.Value) -> str {
     std.text.join(out, " or ")
 }
 
-priv fn tool_error(id: str, message: str) -> str { rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${core.quoted(message)}}],\"isError\":true}") }
-
-/// Runs a tool. A problem the model can fix comes back as an error result with a message for it.
-priv fn call(req: cf.Request, id: str, mut who: Caller, name: str) -> str needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let all = core.from_json(mut who.h, plugins.all_tools(plugins.plugins_on()?))
-    let tool = dtl.Value.None
-    for i in 0..who.h.list_len(all) { if core.text_at(who.h, who.h.at(all, i), "name") == name { tool = who.h.at(all, i) } }
-    if tool is .None { return rpc_error(id, -32602, "Unknown tool: $name") }
-    if !may_use(mut who.h, tool, who.scopes) {
-        return tool_error(id, "This token can't use $name: it needs the ${needed(who.h, tool)} scope.")
+/// A prompt, filled in. What is wrong with asking for it is an error of the protocol, not of a tool.
+priv fn prompt_answer(who: Caller, id: str, name: str, mut a: core.Answers) -> str {
+    let h = dtl.Heap.new()
+    let its = named_in(mut h, ichor.builtin.prompts(), name)
+    if its is .None { return rpc_error(id, -32602, "Unknown prompt: $name") }
+    if !may_use(h, its, who.scopes) { return rpc_error(id, -32602, "This token can't use $name: it needs the ${needed(h, its)} scope.") }
+    let known: Vec<str> = []
+    for x in items_of(h, its, "arguments") {
+        let key = core.text_at(h, x, "name")
+        if who.arg(key).len() == 0 { return rpc_error(id, -32602, "Invalid arguments: arguments.$key is required") }
+        known.push(key)
     }
-    let problems: Vec<str> = []
-    validate(who.h, who.args, who.h.get(tool, "inputSchema") ?? dtl.Value.None, "arguments", mut problems)
-    if problems.len() > 0 { return tool_error(id, "Invalid arguments: ${std.text.join(problems, "; ")}") }
-    let refused: str = ""
-    let data: str = try { if core.text_at(who.h, tool, "plugin").len() > 0 { plugins.plugin_tool(who, tool)? } else { run_tool(req, mut who, name)? } } catch {
-        themes.Refused { message } => {
-            refused = message.clone()
-            ""
-        }
-        cf.BindingError { binding, reason } => fail cf.BindingError { binding: binding.clone(), reason: "$name: $reason" },
-    }
-    if refused.len() > 0 { return tool_error(id, refused) }
-    rpc_result(id, "{\"content\":[{\"type\":\"text\",\"text\":${core.quoted(data)}}],\"structuredContent\":$data,\"isError\":false}")
-}
-
-priv fn is_type(v: dtl.Value, name: str) -> bool {
-    match name {
-        "object" => v is .Dict(_),
-        "array" => v is .List(_),
-        "string" => v.is_text(),
-        "boolean" => v is .Bool(_),
-        "null" => v is .None,
-        "integer" => v is .Int(_),
-        "number" => v is .Int(_) || v is .Float(_),
-        _ => false,
-    }
-}
-
-/// Checks a value against the part of JSON Schema that the tools use. The errors are written for
-/// the model to read and fix.
-pub fn validate(h: dtl.Heap, v: dtl.Value, schema: dtl.Value, path: str, mut out: Vec<str>) {
-    let expected = h.get(schema, "type") ?? dtl.Value.None
-    let names: Vec<str> = []
-    if expected.is_text() { names.push(h.str_of(expected)) }
-    for i in 0..h.list_len(expected) { names.push(h.str_of(h.at(expected, i))) }
-    if names.len() > 0 {
-        let fits = false
-        for n in names { if is_type(v, n) { fits = true } }
-        if !fits {
-            out.push("$path must be ${std.text.join(names, " or ")}")
-            return
-        }
-    }
-    let choices = h.get(schema, "enum") ?? dtl.Value.None
-    if choices is .List(_) {
-        let shown: Vec<str> = []
-        for i in 0..h.list_len(choices) { shown.push(h.show(h.at(choices, i))) }
-        if !shown.contains(h.show(v)) { out.push("$path must be one of: ${std.text.join(shown, ", ")}") }
-    }
-    if v.is_text() && h.str_of(v).len() == 0 && h.truthy(h.get(schema, "minLength") ?? dtl.Value.None) { out.push("$path must not be empty") }
-    if v is .Int(n) {
-        if h.get(schema, "minimum") is .Some(.Int(least)) { if n < least { out.push("$path must be at least $least") } }
-        if h.get(schema, "maximum") is .Some(.Int(most)) { if n > most { out.push("$path must be at most $most") } }
-    }
-    if v is .Dict(id) {
-        let known = h.get(schema, "properties") ?? dtl.Value.None
-        let required = h.get(schema, "required") ?? dtl.Value.None
-        for i in 0..h.list_len(required) {
-            let key = h.str_of(h.at(required, i))
-            if h.get(v, key).is_none() { out.push("$path.$key is required") }
-        }
-        for key in h.dicts[id].keys() {
-            if h.get(known, key) is .Some(inner) { validate(h, h.get(v, key) ?? dtl.Value.None, inner, "$path.$key", mut out) }
-            else if h.get(schema, "additionalProperties") is .Some(.Bool(false)) {
-                let allowed: str = "none"
-                if known is .Dict(k) { if h.dicts[k].len() > 0 { allowed = std.text.join(h.dicts[k].keys(), ", ") } }
-                out.push("$path.$key is not a known argument (allowed: $allowed)")
-            }
-        }
-    }
-    if h.get(schema, "items") is .Some(each) { for i in 0..h.list_len(v) { validate(h, h.at(v, i), each, "$path[$i]", mut out) } }
-}
-
-// --- Uploads ------------------------------------------------------------------------------
-
-/// PUT /mcp/uploads/<signed id>: a theme file sent straight to the site, so that its bytes never
-/// pass through a model. The signature in the address is the only credential.
-pub fn upload(req: cf.Request, signed: str) -> cf.Response needs { core.Db, core.Files } {
-    let res = try { receive(req, signed)? } catch {
-        cf.BindingError { binding, reason } => {
-            let bad = cf.Response.json(500, "{\"error\":\"The file couldn't be stored. Try again later.\"}")
-            bad.log = "upload: $binding: $reason"
-            bad
-        }
-    }
-    res.headers.set("cache-control", "no-store")
-    res
-}
-
-priv fn receive(req: cf.Request, signed: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    let site = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now, (SELECT COALESCE(SUM(size), 0) FROM uploads WHERE expires_at > ${core.NOW}) AS waiting FROM site", [])?
-    let what = core.unseal(site[0].text("secret"), signed, site[0].int("now")) ?? ""
-    let bad: str = "{\"error\":\"This upload URL is invalid, expired or already used. Ask create_theme_upload for another.\"}"
-    if !what.starts_with("upload:") { return cf.Response.json(403, bad) }
-    let id = dtl.sub(what, 7, what.len())
-    if req.body.len() > themes.MAX_FILE_BYTES { return cf.Response.json(413, "{\"error\":\"The file is too large. The limit is ${themes.MAX_FILE_BYTES} bytes.\"}") }
-    if site[0].int("waiting") + req.body.len().to_i64() > themes.MAX_TOTAL_BYTES.to_i64() { return cf.Response.json(413, "{\"error\":\"Too much is waiting to be saved. Save the uploads you have into a draft first.\"}") }
-    let live = core.Db.query("SELECT u.id FROM uploads u JOIN tokens t ON t.id = u.token_id WHERE u.id = ? AND u.expires_at > ${core.NOW} AND t.revoked = 0 AND (t.expires_at IS NULL OR t.expires_at > ${core.NOW})", [core.text(id)])?
-    if live.len() == 0 { return cf.Response.json(403, bad) }
-    let _ = core.Files.put("uploads/$id", req.body, "application/octet-stream")?
-    let r = core.Db.run("UPDATE uploads SET size = ?, expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 hour') WHERE id = ? AND expires_at > ${core.NOW}", [core.int(req.body.len().to_i64()), core.text(id)])?
-    if r.changes == 0 { return cf.Response.json(403, bad) }
-    let o = core.Obj.new()
-    o.text("message", "Received. Pass upload_id to save_theme_draft or create_theme.")
-    o.text("upload_id", id)
-    o.int("bytes", req.body.len().to_i64())
-    o.text("sha256", core.sha256_hex(req.body))
-    cf.Response.json(200, o.done())
+    if who.args is .Dict(d) { for k in who.h.dicts[d].keys() { if !known.contains(k) { return rpc_error(id, -32602, "Invalid arguments: arguments.$k is not a known argument") } } }
+    let said = prompt_said(who, name, mut a) catch { Refused { message } => return rpc_error(id, -32602, message) }
+    rpc_result(id, "{\"description\":${core.quoted(core.text_at(h, its, "description"))},\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":${core.quoted(said)}}}]}")
 }

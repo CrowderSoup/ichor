@@ -91,19 +91,3 @@ pub fn file_kind(name: str) -> (str, str) {
         _ => ("", ""),
     }
 }
-
-// --- Where functions still wait ---
-
-/// Puts a picture with the uploads. Its row's id.
-pub fn store_image(bytes: Vec<u8>, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } { store_file(bytes.clone(), "image", extension, alt)? }
-
-/// Phones write where they are into every picture and film. That is between them and their owner, so
-/// it is gone before a file is stored: whatever is stored, anyone can download.
-pub fn store_file(move bytes: Vec<u8>, kind: str, extension: str, alt: str) -> i64 needs { core.Db, core.Files } fails { cf.BindingError } {
-    if kind == "image" { let _ = photo.forget_place(mut bytes) }
-    if kind == "video" { let _ = photo.forget_film_place(mut bytes) }
-    let named = core.Db.query("SELECT 'uploads/$kind/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) AS name", [])?
-    let key: str = "${named[0].text("name")}.$extension"
-    let _ = core.Files.put("media/$key", bytes, site.content_type(".$extension"))?
-    core.Db.run("INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, ${core.NOW})", [core.text(kind), core.text(key), core.text(dtl.truncate_with(alt, 255, ""))])?.last_row_id
-}

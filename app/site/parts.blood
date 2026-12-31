@@ -78,21 +78,3 @@ pub fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, t
     if number < last { c.r.heap.set(page, "next_page_number", dtl.Value.Int(number + 1)) }
     page
 }
-
-// --- Where functions still wait -----------------------------------------------------------------
-
-/// Renders a page, and marks it when it is a theme preview.
-pub fn finish(mut c: Ctx, name: str, status: u16) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
-    let body = c.mirror.shown(c.render(name)?)
-    if c.previewing { return as_preview(status, body, theme_banner(c)) }
-    let res = html(status, body)
-    res.log = c.problem.clone()
-    res
-}
-
-pub fn not_found(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
-    c.loaded = themes.Loaded.new()
-    c.prepare("404.html")?
-    c.set_text("request_path", c.path.clone())
-    finish(mut c, "404.html", 404)?
-}

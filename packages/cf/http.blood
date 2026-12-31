@@ -197,21 +197,3 @@ pub fn cookie_value(header: str, name: str) -> Option<str> {
     }
     .None
 }
-
-/// `s` with everything but letters, digits and `-._~/` as `%XX`.
-pub fn url_encode(s: str) -> str {
-    let digits: str = "0123456789ABCDEF"
-    let out: str = ""
-    for i in 0..s.len() {
-        let c: u8 = s.byte(i)
-        let plain: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' || c == '/'
-        if plain { out.push(s[i..i + 1]) } else {
-            let hi: u64 = (c >> 4).to_u64()
-            let lo: u64 = (c & 15).to_u64()
-            out.push("%")
-            out.push(digits[hi..hi + 1])
-            out.push(digits[lo..lo + 1])
-        }
-    }
-    out
-}

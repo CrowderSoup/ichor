@@ -5,13 +5,7 @@ namespace agents
 const CHANGEABLE: [str; 6] = ["content", "name", "category", "location", "photo", "post-status"]
 /// Those that hold several values, which can come and go one by one. A post always has the others.
 const LISTS: [str; 2] = ["category", "photo"]
-
-/// The id of what a post is about, by its slug.
-priv fn project_id(slug: str) -> i64 needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let id = posts.subject_id(slug)?
-    if id == 0 { fail themes.Refused { message: "No project with slug ${core.quoted(slug)}. Use list_projects to find it." } }
-    id
-}
+const RESPONDS_TO: [(str, str); 4] = [("reply", "in_reply_to"), ("like", "like_of"), ("repost", "repost_of"), ("bookmark", "bookmark_of")]
 
 /// A post as other tools' results name it, before `iso` and the links.
 const TOOL_POST: str = """
@@ -26,37 +20,7 @@ const TOOL_POST: str = """
 /// A time as the tools give it, or null. The database keeps thousandths, which are nearly always none.
 pub fn iso(row: cf.Row, name: str) -> str { if row.is_null(name) || row.text(name).len() == 0 { "null" } else { core.quoted(row.text(name).replace(".000+", "+")) } }
 
-pub fn Caller.has(who: Caller, name: str) -> bool { who.h.get(who.args, name).is_some() }
-
-/// A whole number, or `otherwise` when it wasn't given.
-pub fn Caller.number(who: Caller, name: str, otherwise: i64) -> i64 { if who.h.get(who.args, name) is .Some(.Int(n)) { n } else { otherwise } }
-
-pub fn Caller.actor(who: Caller) -> posts.Actor { posts.Actor { source: "mcp", token_id: who.token_id, client_id: who.client_id.clone() } }
-
-/// Refuses what no scope of this token allows.
-pub fn Caller.require(who: Caller, any: Vec<str>, action: str) fails { themes.Refused } {
-    let names: Vec<str> = []
-    for s in any {
-        if who.scopes.contains(s) { return }
-        names.push("`$s`")
-    }
-    fail themes.Refused { message: "This token can't $action: that needs the ${std.text.join(names, " or ")} scope. Ask the site owner to do it, or to use a token with that scope." }
-}
-
-/// A date or time that was given, as the database writes it. One without a zone is the site's.
-pub fn Caller.when(who: Caller, c: site.Ctx, name: str) -> str fails { themes.Refused } {
-    let given: str = who.arg(name).trim()
-    if given.len() == 0 { return "" }
-    let .Some(at) = dtl.DateTime.parse(given) else { fail themes.Refused { message: "$name must be an ISO 8601 date or datetime, e.g. 2026-10-08T09:00:00-06:00" } }
-    if at.has_time { c.to_store(given, "") } else { core.moment(c.r.heap, core.day_of(at), 0) }
-}
-
-/// The same for what can't be looked at beforehand.
-pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str) -> Option<str> fails { themes.Refused } { waiting(who, name, state, plan, message, "")? }
-
-// --- Which post ------------------------------------------------------------------------------
-
-priv fn post_link(who: Caller, slug: str) -> str { "${who.origin}/blog/post/$slug/" }
+fn post_link(who: Caller, slug: str) -> str { "${who.origin}/blog/post/$slug/" }
 
 pub fn post_row(who: Caller, row: cf.Row) -> core.Obj {
     let o = core.Obj.new()
@@ -76,58 +40,214 @@ pub fn post_row(who: Caller, row: cf.Row) -> core.Obj {
     o
 }
 
-/// The post with an id, or with 0 for that the one at an address on this site.
-pub fn which_post(id: i64, url: str) -> cf.Row needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let rows = if id != 0 { core.Db.query("$TOOL_POST WHERE p.id = ?", [core.int(id)])? } else { core.Db.query("$TOOL_POST WHERE p.slug = ? AND p.slug <> ''", [core.text(posts.slug_in(url))])? }
-    if rows.len() == 0 { fail themes.Refused { message: if id != 0 { "No post with id $id. Use search_posts to find it." } else { "$url isn't a post on this site. Use search_posts to find it." } } }
-    rows[0].clone()
+// --- Which post ------------------------------------------------------------------------------
+
+/// The id and slug a call names, or why it doesn't name one post.
+priv fn named(h: dtl.Heap, args: dtl.Value) -> Result<(i64, str), str> {
+    let has_id = h.get(args, "id").is_some()
+    let url = core.text_at(h, args, "url")
+    if has_id == (url.len() > 0) { return .Err("Pass exactly one of id or url.") }
+    if has_id {
+        let id: i64 = number_of(h, args, "id", 0)
+        if id == 0 { return .Err("No post with id 0. Use search_posts to find it.") }
+        return .Ok((id, ""))
+    }
+    .Ok((0, posts.slug_in(url)))
 }
 
-priv fn asked_post(who: Caller) -> cf.Row needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    if who.has("id") == (who.arg("url").len() > 0) { fail themes.Refused { message: "Pass exactly one of id or url." } }
-    if who.has("id") && who.number("id", 0) == 0 { fail themes.Refused { message: "No post with id 0. Use search_posts to find it." } }
-    which_post(who.number("id", 0), who.arg("url"))?
+/// The post that a call names, by its id or its slug.
+const THAT_POST: str = "(SELECT p.id FROM posts p WHERE (?1 != 0 AND p.id = ?1) OR (?1 = 0 AND p.slug = ?2 AND p.slug <> ''))"
+
+fn ask_post(id: i64, slug: str) -> cf.Statement {
+    cf.Statement { sql: "$TOOL_POST WHERE p.id = $THAT_POST", params: [core.int(id), core.text(slug)] }
 }
 
-priv fn draft_of(row: cf.Row) -> posts.Draft needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let .Some(d) = posts.post_to_change(row.text("slug"))? else { fail themes.Refused { message: "That post is gone." } }
-    d
+fn ask_one(id: i64) -> cf.Statement { cf.Statement { sql: "$TOOL_POST WHERE p.id = ?", params: [core.int(id)] } }
+
+priv fn missing(id: i64, url: str) -> str { if id != 0 { "No post with id $id. Use search_posts to find it." } else { "$url isn't a post on this site. Use search_posts to find it." } }
+
+priv fn project_asked(h: dtl.Heap, args: dtl.Value) -> bool { core.text_at(h, args, "project").len() > 0 }
+
+priv fn take_project(h: dtl.Heap, args: dtl.Value, mut a: core.Answers) -> i64 fails { Refused } {
+    if !project_asked(h, args) { return 0 }
+    let id = posts.subject_in(a.next())
+    if id == 0 { fail Refused { message: "No project with slug ${core.quoted(core.text_at(h, args, "project"))}. Use list_projects to find it." } }
+    id
 }
 
-priv fn not_deleted(row: cf.Row) fails { themes.Refused } { if row.text("status") == "deleted" { fail themes.Refused { message: "That post is deleted. Restore it with undelete_post first." } } }
+priv fn not_deleted(row: cf.Row) fails { Refused } { if row.text("status") == "deleted" { fail Refused { message: "That post is deleted. Restore it with undelete_post first." } } }
 
-/// A post again after a change, with the entry in its history that undoes it.
-priv fn now_as(who: Caller, id: i64) -> (cf.Row, core.Obj) needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = which_post(id, "")?
+priv fn answered(who: Caller, row: cf.Row) -> core.Obj {
     let o = post_row(who, row)
     o.int("revision_id", row.int("revision_id"))
-    (row, o)
+    o
 }
 
-/// Whom a post tells when it goes live, and whether this site tells anyone at all.
-priv fn on_going_live(row: cf.Row) -> str needs { core.Db } fails { cf.BindingError } {
-    let site = core.Db.query("SELECT site_url, sends_webmentions FROM site", [])?
+priv fn going_live(c: site.Ctx, row: cf.Row) -> str {
     let out: Vec<str> = []
-    for x in posts.told(row.text("content"), posts.about_of(row), site[0].text("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
+    for x in posts.told(row.text("content"), posts.about_of(row), c.setting("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
     out.sort()
-    "{\"webmention_targets\":${core.text_array(out)},\"sends_webmentions\":${if site[0].int("sends_webmentions") == 1 { "true" } else { "false" }}}"
+    let sends = core.true_at(c.r.heap, c.settings, "sends_webmentions")
+    "{\"webmention_targets\":${core.text_array(out)},\"sends_webmentions\":${if sends { "true" } else { "false" }}}"
 }
 
-// --- Reading ---------------------------------------------------------------------------------
+// --- The tools -------------------------------------------------------------------------------
 
-priv fn tool_search_posts(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
-    let c = site.open_site(req)?
-    if who.arg("project").len() > 0 { let _ = project_id(who.arg("project"))? }
-    let limit = who.number("limit", 20)
-    let cursor = who.arg("cursor")
-    if cursor.len() > 0 && !is_digits(cursor) { fail themes.Refused { message: "cursor must be the next_cursor value from a previous search_posts call." } }
-    let offset = std.num.parse_i64(cursor) ?? 0
-    // instr and not LIKE: D1 takes at most 50 bytes in a pattern.
-    let rows = core.Db.query("""
+/// What is done with a post once it has been written.
+pub enum PostAfter {
+    Made
+    Changed { names: str }
+    Live { before: str, went: bool, dated: bool }
+    Hidden
+    Gone
+    Back { revision: i64, missing: i64 }
+}
+
+pub enum PostTool {
+    Search
+    /// The dates needed the site's clock, so the search is the next trip.
+    Dated
+    Get
+    Revisions
+    Create
+    Update
+    Publish
+    Unpublish
+    Delete
+    Undelete
+    Revert
+    Saving { steps: posts.SaveSteps, after: PostAfter }
+    /// The post, read back after it was written.
+    Again { id: i64, after: PostAfter }
+}
+
+priv fn has_when(h: dtl.Heap, args: dtl.Value) -> bool { core.text_at(h, args, "since").trim().len() > 0 || core.text_at(h, args, "until").trim().len() > 0 }
+
+priv fn cursor_ok(h: dtl.Heap, args: dtl.Value) -> bool {
+    let cursor = core.text_at(h, args, "cursor")
+    cursor.len() == 0 || is_digits(cursor)
+}
+
+priv fn search_sql(h: dtl.Heap, args: dtl.Value, since: str, until: str) -> cf.Statement {
+    let limit = number_of(h, args, "limit", 20)
+    let offset = std.num.parse_i64(core.text_at(h, args, "cursor")) ?? 0
+    let tag = core.text_at(h, args, "tag")
+    cf.Statement {
+        sql: """
         SELECT * FROM ($TOOL_POST) WHERE iif(?1 = '', status <> 'deleted', status = ?1) AND (?2 = '' OR instr(lower(title), lower(?2)) OR instr(lower(content), lower(?2))) AND (?3 = '' OR kind = ?3)
           AND (?4 = '' OR EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?4)) AND (?5 = '' OR project ->> 'slug' = ?5) AND (?6 = '' OR published_on >= ?6) AND (?7 = '' OR published_on < ?7)
         ORDER BY published_on DESC NULLS FIRST, id DESC LIMIT ?8 OFFSET ?9
-        """, [core.text(who.arg("status")), core.text(who.arg("query")), core.text(who.arg("kind")), core.text(if who.arg("tag").len() > 0 { dtl.slugify(who.arg("tag")) } else { "" }), core.text(who.arg("project")), core.text(who.when(c, "since")?), core.text(who.when(c, "until")?), core.int(limit + 1), core.int(offset)])?
+        """
+        params: [core.text(core.text_at(h, args, "status")), core.text(core.text_at(h, args, "query")), core.text(core.text_at(h, args, "kind")), core.text(if tag.len() > 0 { dtl.slugify(tag) } else { "" }), core.text(core.text_at(h, args, "project")), core.text(since), core.text(until), core.int(limit + 1), core.int(offset)]
+    }
+}
+
+priv fn with_post(h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    let .Ok((id, slug)) = named(h, args) else { return [] }
+    [ask_post(id, slug), posts.ask_drafts_where("x.id = $THAT_POST", [core.int(id), core.text(slug)])]
+}
+
+pub fn PostTool.asks(s: PostTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    match s {
+        .Search => {
+            let out: Vec<cf.Statement> = []
+            if project_asked(h, args) { out.push(posts.ask_subject(core.text_at(h, args, "project"))) }
+            if cursor_ok(h, args) && !has_when(h, args) { out.push(search_sql(h, args, "", "")) }
+            out
+        }
+        .Get => {
+            let .Ok((id, slug)) = named(h, args) else { return [] }
+            let out = [ask_post(id, slug), posts.ask_drafts_where("x.id = $THAT_POST", [core.int(id), core.text(slug)]), ask_files(id, slug), ask_toot(id, slug)]
+            if core.true_at(h, args, "include_revisions") { out.push(ask_revisions_of(id, slug, 20)) }
+            out
+        }
+        .Revisions => {
+            let .Ok((id, slug)) = named(h, args) else { return [] }
+            let most = number_of(h, args, "limit", 20)
+            [ask_post(id, slug), ask_revisions_of(id, slug, most)]
+        }
+        .Create => {
+            let out = [posts.ask_new()]
+            if project_asked(h, args) { out.push(posts.ask_subject(core.text_at(h, args, "project"))) }
+            out
+        }
+        .Update => {
+            let out = with_post(h, args)
+            if project_asked(h, args) { out.push(posts.ask_subject(core.text_at(h, args, "project"))) }
+            out
+        }
+        .Publish | .Unpublish | .Delete | .Undelete => with_post(h, args),
+        .Revert => {
+            let .Ok((id, slug)) = named(h, args) else { return [] }
+            let revision = number_of(h, args, "revision_id", 0)
+            [ask_post(id, slug), posts.ask_drafts_where("x.id = $THAT_POST", [core.int(id), core.text(slug)]), ask_before_at(id, slug, revision)]
+        }
+        .Dated | .Saving { .. } | .Again { .. } => [],
+    }
+}
+
+priv fn ask_files(id: i64, slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT a.file_id, a.role, f.key, f.alt_text, f.kind FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = $THAT_POST ORDER BY a.sort_order, a.id", params: [core.int(id), core.text(slug)] }
+}
+
+priv fn ask_toot(id: i64, slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT url FROM social_posts WHERE post_id = $THAT_POST AND network = 'mastodon' AND url <> '' ORDER BY id LIMIT 1", params: [core.int(id), core.text(slug)] }
+}
+
+priv fn ask_revisions_of(id: i64, slug: str, most: i64) -> cf.Statement {
+    cf.Statement { sql: "SELECT id, created_at, action, summary, source, client_id, snapshot IS NOT NULL AS can_revert FROM post_revisions WHERE post_id = $THAT_POST ORDER BY id DESC LIMIT ?3", params: [core.int(id), core.text(slug), core.int(most)] }
+}
+
+priv fn ask_before_at(id: i64, slug: str, revision: i64) -> cf.Statement {
+    cf.Statement {
+        sql: """
+        SELECT r.snapshot, EXISTS (SELECT 1 FROM posts o WHERE o.slug = r.snapshot ->> 'slug' AND o.id <> r.post_id) AS is_taken,
+          (SELECT COUNT(*) FROM json_each(r.snapshot, '$$.attachments') j WHERE j.value ->> 'asset_id' NOT IN (SELECT id FROM files)) AS gone
+        FROM post_revisions r JOIN posts p ON p.id = r.post_id
+        WHERE r.id = ?3 AND p.id = $THAT_POST
+        """
+        params: [core.int(id), core.text(slug), core.int(revision)]
+    }
+}
+
+pub fn PostTool.hear(move s: PostTool, mut who: Caller, c: site.Ctx, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { cf.BindingError, Refused } {
+    match move s {
+        .Search => search(who, c, mut a)?,
+        .Dated => (.Dated, .Done { value: search_page(who, a.next()) }),
+        .Get => got(who, mut a)?,
+        .Revisions => revisions(who, mut a)?,
+        .Create => create(who, c, mut a)?,
+        .Update => update(mut who, mut a)?,
+        .Publish => publish(who, c, mut a)?,
+        .Unpublish => unpublish(who, mut a)?,
+        .Delete => delete(who, mut a)?,
+        .Undelete => undelete(who, mut a)?,
+        .Revert => revert(who, mut a)?,
+        .Saving { steps, after } => {
+            let going = steps
+            match going.hear(mut a) {
+                .Ask { what } => (.Saving { steps: going, after }, .Ask { what }),
+                .Done { value } => (.Again { id: value.id, after }, .Ask { what: core.ask_all([ask_one(value.id)]) }),
+            }
+        }
+        .Again { id, after } => (.Again { id, after: after.clone() }, .Done { value: after_save(who, c, a.next(), after)? }),
+    }
+}
+
+priv fn search(who: Caller, c: site.Ctx, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let _ = take_project(who.h, who.args, mut a)?
+    if !cursor_ok(who.h, who.args) { fail Refused { message: "cursor must be the next_cursor value from a previous search_posts call." } }
+    if has_when(who.h, who.args) {
+        let since = who.when(c, "since")?
+        let until = who.when(c, "until")?
+        return (.Dated, .Ask { what: core.ask_all([search_sql(who.h, who.args, since, until)]) })
+    }
+    (.Search, .Done { value: search_page(who, a.next()) })
+}
+
+priv fn search_page(who: Caller, rows: Vec<cf.Row>) -> str {
+    let limit = who.number("limit", 20)
+    let offset = std.num.parse_i64(who.arg("cursor")) ?? 0
     let out: Vec<str> = []
     for r in rows { if out.len().to_i64() < limit { out.push(post_row(who, r).done()) } }
     let o = core.Obj.new()
@@ -137,9 +257,76 @@ priv fn tool_search_posts(req: cf.Request, who: Caller) -> str needs { core.Db, 
     o.done()
 }
 
-priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { core.Db } fails { cf.BindingError } {
+priv fn one_post(who: Caller, mut a: core.Answers) -> cf.Row fails { Refused } {
+    let (id, _) = match named(who.h, who.args) { .Ok(found) => found, .Err(why) => fail Refused { message: why } }
+    let rows = a.next()
+    if rows.len() == 0 { fail Refused { message: missing(id, who.arg("url")) } }
+    rows[0].clone()
+}
+
+priv fn one_draft(who: Caller, mut a: core.Answers) -> posts.Draft fails { Refused } {
+    let .Some(d) = posts.draft_in(a.next()) else { fail Refused { message: "That post is gone." } }
+    d
+}
+
+priv fn got(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
+    let .Some(d) = posts.draft_in(a.next()) else { fail Refused { message: "That post is gone." } }
+    let files = a.next()
+    let toots = a.next()
+    let o = post_row(who, row)
+    let its = core.Obj.new()
+    for p in properties_of(d, who.origin, files) { its.raw(p.0, p.1) }
+    o.raw("properties", its.done())
+    o.raw("author", nullable(row.text("author")))
+    o.raw("went_live_at", iso(row, "went_live_at"))
+    let attached: Vec<str> = []
+    for f in files {
+        let one = core.Obj.new()
+        one.int("id", f.int("file_id"))
+        one.text("role", f.text("role"))
+        one.text("url", "${who.origin}/media/${f.text("key")}")
+        one.text("alt", f.text("alt_text"))
+        attached.push(one.done())
+    }
+    o.raw("attachments", core.array(attached))
+    let toot: str = if toots.len() > 0 { toots[0].text("url") } else { "" }
+    o.raw("mastodon", "{\"tooted\":${nullable(toot)}}")
+    if core.true_at(who.h, who.args, "include_revisions") { o.raw("revisions", core.array(revision_json(a.next()))) }
+    o.text("message", "${row.text("kind")} ${row.int("id")} (${row.text("status")}).")
+    (.Get, .Done { value: o.done() })
+}
+
+/// The properties of a post as Micropub has them, each a list as JSON.
+priv fn properties_of(d: posts.Draft, origin: str, files: Vec<cf.Row>) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
+    for i in 0..words.len() {
+        let v = d.text(words[i].1)
+        if words[i].0 == "published" { v = v.replace(".000+", "+") }
+        if v.len() > 0 || i < 3 { all.push((words[i].0.clone(), if v.len() > 0 { core.text_array([v]) } else { "[]" })) }
+    }
+    if d.text("bookmark_of").len() > 0 { all.push(("bookmark-of", core.text_array([d.text("bookmark_of")]))) }
+    all.push(("category", core.text_array(d.tags())))
+    if d.status() == "draft" { all.push(("post-status", "[\"draft\"]")) }
+    let checkin = d.h.get(d.h.get(d.state, "mf2") ?? dtl.Value.None, "checkin") ?? dtl.Value.None
+    if d.h.get(checkin, "latitude") is .Some(lat) { if d.h.get(checkin, "longitude") is .Some(long) { all.push(("location", core.text_array(["geo:${d.h.show(lat)},${d.h.show(long)}"]))) } }
+    let photos: Vec<str> = []
+    for row in files {
+        if row.text("kind") != "image" { continue }
+        let at = "$origin/media/${row.text("key")}"
+        let o = core.Obj.new()
+        o.text("value", at)
+        o.text("alt", row.text("alt_text"))
+        photos.push(if row.text("alt_text").len() > 0 { o.done() } else { core.quoted(at) })
+    }
+    if photos.len() > 0 { all.push(("photo", core.array(photos))) }
+    all
+}
+
+priv fn revision_json(rows: Vec<cf.Row>) -> Vec<str> {
     let out: Vec<str> = []
-    for r in core.Db.query("SELECT id, created_at, action, summary, source, client_id, snapshot IS NOT NULL AS can_revert FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT ?", [core.int(id), core.int(most)])? {
+    for r in rows {
         let o = core.Obj.new()
         o.int("id", r.int("id"))
         o.raw("created_at", iso(r, "created_at"))
@@ -153,71 +340,52 @@ priv fn revision_rows(id: i64, most: i64) -> Vec<str> needs { core.Db } fails { 
     out
 }
 
-priv fn tool_get_post(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
-    let id = row.int("id")
-    let o = post_row(who, row)
-    let its = core.Obj.new()
-    for p in apps.properties_of(draft_of(row)?, who.origin)? { its.raw(p.0, p.1) }
-    o.raw("properties", its.done())
-    o.raw("author", nullable(row.text("author")))
-    o.raw("went_live_at", iso(row, "went_live_at"))
-    let files: Vec<str> = []
-    for a in core.Db.query("SELECT a.file_id, a.role, f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? ORDER BY a.sort_order, a.id", [core.int(id)])? {
-        let f = core.Obj.new()
-        f.int("id", a.int("file_id"))
-        f.text("role", a.text("role"))
-        f.text("url", "${who.origin}/media/${a.text("key")}")
-        f.text("alt", a.text("alt_text"))
-        files.push(f.done())
-    }
-    o.raw("attachments", core.array(files))
-    let toot: str = ""
-    for r in core.Db.query("SELECT url FROM social_posts WHERE post_id = ? AND network = 'mastodon' AND url <> '' ORDER BY id LIMIT 1", [core.int(id)])? { toot = r.text("url") }
-    o.raw("mastodon", "{\"tooted\":${nullable(toot)}}")
-    if core.true_at(who.h, who.args, "include_revisions") { o.raw("revisions", core.array(revision_rows(id, 20)?)) }
-    o.text("message", "${row.text("kind")} $id (${row.text("status")}).")
-    o.done()
-}
-
-priv fn tool_list_revisions(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let id = asked_post(who)?.int("id")
-    let rows = revision_rows(id, who.number("limit", 20))?
+priv fn revisions(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let id = one_post(who, mut a)?.int("id")
+    let rows = revision_json(a.next())
     let o = core.Obj.new()
     o.text("message", "${rows.len()} revision(s) of post $id.")
     o.int("post_id", id)
     o.raw("revisions", core.array(rows))
-    o.done()
+    (.Revisions, .Done { value: o.done() })
+}
+
+priv fn begin_save(move d: posts.Draft, who: Caller, action: str, summary: str, move after: PostAfter) -> (PostTool, core.Part<str>) {
+    let (steps, part) = posts.SaveSteps.start(move d, who.actor(), action, summary, [])
+    match part {
+        .Ask { what } => (.Saving { steps, after }, .Ask { what }),
+        .Done { value } => (.Again { id: value.id, after }, .Ask { what: core.ask_all([ask_one(value.id)]) }),
+    }
 }
 
 // --- Writing ---------------------------------------------------------------------------------
 
-const RESPONDS_TO: [(str, str); 4] = [("reply", "in_reply_to"), ("like", "like_of"), ("repost", "repost_of"), ("bookmark", "bookmark_of")]
-
-priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
+priv fn create(who: Caller, c: site.Ctx, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
     let public = who.arg("status") == "published"
     if public { who.require(["create"], "publish (create it as a draft instead and share the preview_url)")? }
     let at = who.arg("published_at")
-    if at.len() > 0 && !public { fail themes.Refused { message: "published_at only applies with status=published." } }
-    if at.len() > 0 { at = who.when(site.open_site(req)?, "published_at")? }
+    if at.len() > 0 && !public { fail Refused { message: "published_at only applies with status=published." } }
+    if at.len() > 0 { at = who.when(c, "published_at")? }
     let kind = who.arg("kind")
     let name: str = who.arg("name").trim()
     let geo = apps.read_geo(who.arg("location"))
     if who.arg("location").len() > 0 {
-        if kind != "checkin" { fail themes.Refused { message: "location only applies to check-ins (kind=checkin)." } }
-        if geo.is_none() { fail themes.Refused { message: "location must be a geo: URI like geo:39.7392,-104.9903" } }
+        if kind != "checkin" { fail Refused { message: "location only applies to check-ins (kind=checkin)." } }
+        if geo.is_none() { fail Refused { message: "location must be a geo: URI like geo:39.7392,-104.9903" } }
     }
     let about: str = ""
     for x in RESPONDS_TO {
         if kind != x.0 { continue }
         about = who.arg(x.1)
-        if about.len() == 0 { fail themes.Refused { message: "A $kind needs ${x.1}." } }
+        if about.len() == 0 { fail Refused { message: "A $kind needs ${x.1}." } }
     }
-    if ["note", "article", "release", "digest"].to_vec().contains(kind) && who.arg("content").trim().len() == 0 { fail themes.Refused { message: "A $kind needs content." } }
-
+    if ["note", "article", "release", "digest"].to_vec().contains(kind) && who.arg("content").trim().len() == 0 { fail Refused { message: "A $kind needs content." } }
     let code = networks.code_problem(who.scopes, "", who.arg("content"))
-    if code.len() > 0 { fail themes.Refused { message: code } }
-    let d = posts.new_post(kind)?
+    if code.len() > 0 { fail Refused { message: code } }
+    let rows = a.next()
+    if rows.len() == 0 { fail Refused { message: "The site isn't ready for a new post." } }
+    let project = take_project(who.h, who.args, mut a)?
+    let d = posts.new_draft(kind, rows)
     d.put("title", name)
     d.put("content", if who.arg("content").len() > 0 { who.arg("content") } else { posts.default_content(kind, about) })
     for x in RESPONDS_TO { d.put(x.1, who.arg(x.1)) }
@@ -225,47 +393,30 @@ priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { core.D
         let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
         apps.set_checkin(mut d.h, mf2, g, name)
     }
-    if who.arg("project").len() > 0 { d.h.set(d.state, "project", dtl.Value.Int(project_id(who.arg("project"))?)) }
+    if who.arg("project").len() > 0 { d.h.set(d.state, "project", dtl.Value.Int(project)) }
     let tags: Vec<str> = []
     for t in who.items("tags") { tags.push(who.h.str_of(t)) }
     d.set_tags(tags)
     if public { d.publish_at(at) }
     d.want_slug(who.arg("slug"))
     apps.add_photos(mut d, who.h, who.h.get(who.args, "photos") ?? dtl.Value.None)
-    d.save(who.actor(), "create", "create $kind as ${if public { "published" } else { "draft" }}")?
-
-    let now = now_as(who, d.id)?
-    let o = now.1
-    let row = now.0
-    match row.text("status") {
-        "draft" => o.text("message", "Draft created. Nothing is public yet; share the preview_url."),
-        "scheduled" => {
-            o.text("message", "Scheduled for ${row.text("published_on").replace(".000+", "+")}. It goes live (and sends) then.")
-            o.raw("on_go_live", on_going_live(row)?)
-        }
-        _ => {
-            o.text("message", "Published.")
-            o.raw("sent", on_going_live(row)?)
-        }
-    }
-    o.done()
+    begin_save(move d, who, "create", "create $kind as ${if public { "published" } else { "draft" }}", .Made)
 }
 
-priv fn tool_update_post(mut who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
+priv fn update(mut who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
     not_deleted(row)?
-    // What each says, as Micropub's own reading leaves it: a list of what was sent.
     let said = who.h.dict()
     let names: Vec<str> = []
     for op in ["replace", "add", "delete"] {
         let given = who.h.get(who.args, op) ?? dtl.Value.None
         if given is .Dict(id) {
             for prop in who.h.dicts[id].keys() {
-                if !CHANGEABLE.to_vec().contains(prop) { fail themes.Refused { message: "$op.$prop isn't supported. Properties: ${std.text.join(CHANGEABLE.to_vec(), ", ")}." } }
-                if prop == "post-status" && op != "replace" { fail themes.Refused { message: "post-status can only be replaced. Or use publish_post / unpublish_post." } }
-                if op != "replace" && !LISTS.to_vec().contains(prop) { fail themes.Refused { message: "$op only works on ${std.text.join(LISTS.to_vec(), " and ")}. Use replace for $prop." } }
-                if !(who.h.get(given, prop) is .Some(.List(_))) { fail themes.Refused { message: "$op.$prop must be a list, e.g. [\"value\"]." } }
-                if prop == "location" && apps.read_geo(who.h.str_of(who.h.at(who.h.get(given, prop) ?? dtl.Value.None, 0))).is_none() { fail themes.Refused { message: "replace.location must be a geo: URI like [\"geo:39.7392,-104.9903\"]." } }
+                if !CHANGEABLE.to_vec().contains(prop) { fail Refused { message: "$op.$prop isn't supported. Properties: ${std.text.join(CHANGEABLE.to_vec(), ", ")}." } }
+                if prop == "post-status" && op != "replace" { fail Refused { message: "post-status can only be replaced. Or use publish_post / unpublish_post." } }
+                if op != "replace" && !LISTS.to_vec().contains(prop) { fail Refused { message: "$op only works on ${std.text.join(LISTS.to_vec(), " and ")}. Use replace for $prop." } }
+                if !(who.h.get(given, prop) is .Some(.List(_))) { fail Refused { message: "$op.$prop must be a list, e.g. [\"value\"]." } }
+                if prop == "location" && apps.read_geo(who.h.str_of(who.h.at(who.h.get(given, prop) ?? dtl.Value.None, 0))).is_none() { fail Refused { message: "replace.location must be a geo: URI like [\"geo:39.7392,-104.9903\"]." } }
                 if !names.contains(prop) { names.push(prop.clone()) }
             }
             let one = who.h.list([given])
@@ -273,139 +424,145 @@ priv fn tool_update_post(mut who: Caller) -> str needs { core.Db } fails { cf.Bi
         } else {
             for i in 0..who.h.list_len(given) {
                 let prop = who.h.str_of(who.h.at(given, i))
-                if !LISTS.to_vec().contains(prop) { fail themes.Refused { message: "delete only works on ${std.text.join(LISTS.to_vec(), " and ")}." } }
+                if !LISTS.to_vec().contains(prop) { fail Refused { message: "delete only works on ${std.text.join(LISTS.to_vec(), " and ")}." } }
                 if !names.contains(prop) { names.push(prop) }
             }
             who.h.set(said, op, given)
         }
     }
     if who.has("project") { names.push("project") }
-    if names.len() == 0 { fail themes.Refused { message: "Nothing to change: pass replace, add, delete, or project." } }
+    if names.len() == 0 { fail Refused { message: "Nothing to change: pass replace, add, delete, or project." } }
     names.sort()
     let status = row.text("status")
     if status == "draft" { who.require(["update", "draft"], "edit this post")? } else { who.require(["update"], "edit this post (it isn't a draft)")? }
-
     let none = who.h.dict()
     let replace = apps.changes(mut who.h, said, "replace") ?? none
     let add = apps.changes(mut who.h, said, "add") ?? none
     let delete = apps.changes(mut who.h, said, "delete") ?? none
     let wanted = apps.one(who.h, replace, "post-status")
     if wanted.len() > 0 && wanted != status { who.require(["create"], "change a post's status to $wanted")? }
-    let project = dtl.Value.None
-    if who.arg("project").len() > 0 { project = dtl.Value.Int(project_id(who.arg("project"))?) }
-
-    let d = draft_of(row)?
+    let d = one_draft(who, mut a)?
+    let project = take_project(who.h, who.args, mut a)?
     let was = d.text("content")
     let why = apps.apply_changes(mut d, mut who.h, replace, add, delete)
     if why.len() == 0 { why = networks.code_problem(who.scopes, was, d.text("content")) }
-    if why.len() > 0 { fail themes.Refused { message: why } }
-    if who.has("project") { d.h.set(d.state, "project", project) }
-    d.save(who.actor(), "update", std.text.join(names, ", "))?
-    let o = now_as(who, d.id)?.1
-    let entry = core.Db.query("SELECT MAX(id) AS id FROM post_revisions WHERE post_id = ?", [core.int(d.id)])?[0].int("id")
-    o.text("message", "Updated ${std.text.join(names, ", ")}. Revert with revert_post(revision_id=$entry) to undo.")
-    o.done()
+    if why.len() > 0 { fail Refused { message: why } }
+    if who.has("project") { d.h.set(d.state, "project", if who.arg("project").len() > 0 { dtl.Value.Int(project) } else { dtl.Value.None }) }
+    let joined = std.text.join(names, ", ")
+    begin_save(move d, who, "update", joined.clone(), .Changed { names: joined })
 }
 
-priv fn tool_publish_post(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
+priv fn publish(who: Caller, c: site.Ctx, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
     not_deleted(row)?
     let before = row.text("status")
     let went = !row.is_null("went_live_at")
-    let at: str = if who.arg("at").len() > 0 { who.when(site.open_site(req)?, "at")? } else { "" }
-    let d = draft_of(row)?
-    // One that is out already keeps its date.
+    let at: str = if who.arg("at").len() > 0 { who.when(c, "at")? } else { "" }
+    let d = one_draft(who, mut a)?
     if at.len() > 0 || before != "published" { d.publish_at(at) }
-    d.save(who.actor(), "status", "set status to published${if at.len() > 0 { " at $at" } else { "" }}")?
-    let now = now_as(who, d.id)?
-    let o = now.1
-    let effects = on_going_live(now.0)?
-    if now.0.text("status") == "scheduled" {
-        o.text("message", "Scheduled for ${now.0.text("published_on").replace(".000+", "+")}. Nothing is sent until then.")
-        o.raw("on_go_live", effects)
-    } else if before == "published" && at.len() > 0 { o.text("message", "It was already live, and now has the date you gave.") }
-    else if before == "published" { o.text("message", "It was already live. New links in it get their webmentions; nothing else changed.") }
-    else if went { o.text("message", "Published again. It went live before, so only sites it hasn't told get a webmention.") }
-    else {
-        o.text("message", "Published.")
-        o.raw("sent", effects)
-    }
-    o.done()
+    begin_save(move d, who, "status", "set status to published${if at.len() > 0 { " at $at" } else { "" }}", .Live { before, went, dated: at.len() > 0 })
 }
 
-priv fn tool_unpublish_post(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
-    if row.text("status") == "draft" { fail themes.Refused { message: "That post is already a draft." } }
+priv fn unpublish(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
+    if row.text("status") == "draft" { fail Refused { message: "That post is already a draft." } }
     not_deleted(row)?
-    let d = draft_of(row)?
+    let d = one_draft(who, mut a)?
     d.unpublish()
-    d.save(who.actor(), "status", "set status to draft")?
-    let o = now_as(who, d.id)?.1
-    o.text("message", "Back to draft. Anything already sent (webmentions, toots) stays sent.")
-    o.done()
+    begin_save(move d, who, "status", "set status to draft", .Hidden)
 }
 
-priv fn tool_delete_post(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
-    if row.text("status") == "deleted" { fail themes.Refused { message: "That post is already deleted." } }
+priv fn delete(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
+    if row.text("status") == "deleted" { fail Refused { message: "That post is already deleted." } }
     let plan = "{\"action\":\"delete\",\"post\":${post_row(who, row).done()}}"
     let what = "This would delete ${row.text("kind")} ${row.int("id")} (${row.text("status")}): \"${row.text("title")}\". It disappears from the site, its feed, and the sitemap; webmentions already sent aren't retracted."
-    if asking_first(who, "delete_post", "${row.int("id")},${row.text("status")}", plan, what)? is .Some(w) { return w }
-    let d = draft_of(row)?
-    d.set_deleted(who.actor(), true)?
-    let o = now_as(who, d.id)?.1
-    o.text("message", "Deleted. undelete_post restores it.")
-    o.done()
+    if asking_first(who, "delete_post", "${row.int("id")},${row.text("status")}", plan, what)? is .Some(w) { return (.Delete, .Done { value: w }) }
+    let d = one_draft(who, mut a)?
+    if !d.put_away(true) { fail Refused { message: "That post is already deleted." } }
+    begin_save(move d, who, "delete", "delete", .Gone)
 }
 
-priv fn tool_undelete_post(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
-    if row.text("status") != "deleted" { fail themes.Refused { message: "That post isn't deleted." } }
-    let d = draft_of(row)?
-    d.set_deleted(who.actor(), false)?
-    let now = now_as(who, d.id)?
-    let o = now.1
-    let status = now.0.text("status")
-    let late: str = if status == "published" && now.0.is_null("went_live_at") { " Its time has passed, so it is live now and sends its webmentions within a minute." } else { "" }
-    o.text("message", "Restored as $status.$late")
-    o.done()
+priv fn undelete(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
+    if row.text("status") != "deleted" { fail Refused { message: "That post isn't deleted." } }
+    let d = one_draft(who, mut a)?
+    if !d.put_away(false) { fail Refused { message: "That post isn't deleted." } }
+    begin_save(move d, who, "undelete", "undelete", .Back { revision: 0, missing: 0 })
 }
 
-priv fn tool_revert_post(mut who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let row = asked_post(who)?
+priv fn revert(who: Caller, mut a: core.Answers) -> (PostTool, core.Part<str>) fails { Refused } {
+    let row = one_post(who, mut a)?
     let revision = who.number("revision_id", 0)
-    let rows = core.Db.query("SELECT snapshot FROM post_revisions WHERE id = ? AND post_id = ?", [core.int(revision), core.int(row.int("id"))])?
-    if rows.len() == 0 { fail themes.Refused { message: "No such revision for this post. Use list_revisions." } }
-    if rows[0].is_null("snapshot") { fail themes.Refused { message: "That's the post's creation; there's nothing before it. Use delete_post instead." } }
-    let d = draft_of(row)?
-    let before = core.from_json(mut d.h, rows[0].text("snapshot"))
+    let d = one_draft(who, mut a)?
+    let before_rows = a.next()
+    if before_rows.len() == 0 { fail Refused { message: "No such revision for this post. Use list_revisions." } }
+    if before_rows[0].is_null("snapshot") { fail Refused { message: "That's the post's creation; there's nothing before it. Use delete_post instead." } }
+    let before = core.from_json(mut d.h, before_rows[0].text("snapshot"))
     let changed: Vec<str> = []
     if before is .Dict(id) {
         for k in d.h.dicts[id].keys() {
-            // An old one can have what posts no longer do.
             if d.h.get(d.state, k) is .Some(now) { if dtl.json_text(d.h, now) != dtl.json_text(d.h, d.h.get(before, k) ?? dtl.Value.None) { changed.push(k.clone()) } }
         }
     }
     changed.sort()
-    // Going back can also publish a post, or take it away, which takes more than changing it.
     let then = posts.Draft { state: dtl.Value.None, h: dtl.Heap.new(), ..d.clone() }
-    then.state = core.from_json(mut then.h, rows[0].text("snapshot"))
+    then.state = core.from_json(mut then.h, before_rows[0].text("snapshot"))
     if then.status() != d.status() {
         if d.status() == "deleted" { who.require(["undelete"], "restore this post, which that revision would")? }
         if then.status() == "deleted" { who.require(["delete"], "delete this post, which that revision would")? }
         if then.status() == "published" || then.status() == "scheduled" || d.status() == "published" || d.status() == "scheduled" { who.require(["create"], "change a post's status from ${d.status()} to ${then.status()}, which that revision would")? }
     }
     let code = networks.code_problem(who.scopes, d.text("content"), then.text("content"))
-    if code.len() > 0 { fail themes.Refused { message: code } }
+    if code.len() > 0 { fail Refused { message: code } }
     let what: str = if changed.len() > 0 { "Reverting would change: ${std.text.join(changed, ", ")}." } else { "The post already matches that revision." }
-    if asking_first(who, "revert_post", "${row.int("revision_id")}", "{\"action\":\"revert\",\"revision_id\":$revision,\"changes\":${core.text_array(changed)}}", what)? is .Some(w) { return w }
-    let gone: u64 = 0
-    match d.revert(who.actor(), revision)? {
-        .Ok(n) => { gone = n.to_u64() }
-        .Err(why) => fail themes.Refused { message: "It can't go back there: $why." },
+    if asking_first(who, "revert_post", "${row.int("revision_id")}", "{\"action\":\"revert\",\"revision_id\":$revision,\"changes\":${core.text_array(changed)}}", what)? is .Some(w) { return (.Revert, .Done { value: w }) }
+    let gone = match d.go_back(before_rows) { .Ok(n) => n, .Err(why) => fail Refused { message: "It can't go back there: $why." } }
+    begin_save(move d, who, "revert", "revert to before revision $revision", .Back { revision, missing: gone })
+}
+
+priv fn after_save(who: Caller, c: site.Ctx, rows: Vec<cf.Row>, after: PostAfter) -> str fails { Refused } {
+    if rows.len() == 0 { fail Refused { message: "That post is gone." } }
+    let row = rows[0]
+    let o = answered(who, row)
+    match after {
+        .Made => match row.text("status") {
+            "draft" => o.text("message", "Draft created. Nothing is public yet; share the preview_url."),
+            "scheduled" => {
+                o.text("message", "Scheduled for ${row.text("published_on").replace(".000+", "+")}. It goes live (and sends) then.")
+                o.raw("on_go_live", going_live(c, row))
+            }
+            _ => {
+                o.text("message", "Published.")
+                o.raw("sent", going_live(c, row))
+            }
+        }
+        .Changed { names } => o.text("message", "Updated $names. Revert with revert_post(revision_id=${row.int("revision_id")}) to undo."),
+        .Live { before, went, dated } => {
+            let effects = going_live(c, row)
+            if row.text("status") == "scheduled" {
+                o.text("message", "Scheduled for ${row.text("published_on").replace(".000+", "+")}. Nothing is sent until then.")
+                o.raw("on_go_live", effects)
+            } else if before == "published" && dated { o.text("message", "It was already live, and now has the date you gave.") }
+            else if before == "published" { o.text("message", "It was already live. New links in it get their webmentions; nothing else changed.") }
+            else if went { o.text("message", "Published again. It went live before, so only sites it hasn't told get a webmention.") }
+            else {
+                o.text("message", "Published.")
+                o.raw("sent", effects)
+            }
+        }
+        .Hidden => o.text("message", "Back to draft. Anything already sent (webmentions, toots) stays sent."),
+        .Gone => o.text("message", "Deleted. undelete_post restores it."),
+        .Back { revision, missing } => {
+            if revision == 0 {
+                let status = row.text("status")
+                let late: str = if status == "published" && row.is_null("went_live_at") { " Its time has passed, so it is live now and sends its webmentions within a minute." } else { "" }
+                o.text("message", "Restored as $status.$late")
+            } else {
+                if missing > 0 { o.int("missing_files", missing) }
+                o.text("message", "Reverted to before revision $revision.${if missing > 0 { " $missing file(s) had been deleted from Media and couldn't come back." } else { "" }}")
+            }
+        }
     }
-    let o = now_as(who, d.id)?.1
-    if gone > 0 { o.int("missing_files", gone.to_i64()) }
-    o.text("message", "Reverted to before revision $revision.${if gone > 0 { " $gone file(s) had been deleted from Media and couldn't come back." } else { "" }}")
     o.done()
 }

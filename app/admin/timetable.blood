@@ -23,10 +23,6 @@ pub fn timetable_in(rows: Vec<cf.Row>) -> Timetable {
     Timetable { days: rows[0].text("days"), minute: rows[0].int("minute"), read_at: if rows[0].is_null("read_at") { "" } else { rows[0].text("read_at") } }
 }
 
-// --- Where functions still wait -----------------------------------------------------------------
-
-pub fn timetable() -> Timetable needs { core.Db } fails { cf.BindingError } { timetable_in(core.ask_now(ask_timetable())?) }
-
 priv fn weekday(day: i64) -> i64 { day - core.monday(day) }
 
 pub fn Timetable.has(t: Timetable, day: i64) -> bool { t.days == "daily" || (t.days == "weekdays" && weekday(day) < 5) || (t.days == "sundays" && weekday(day) == 6) }

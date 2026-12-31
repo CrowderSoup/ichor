@@ -183,9 +183,6 @@ priv fn counts_of(h: dtl.Heap, d: dtl.Value) -> str {
     std.text.join(all, "/")
 }
 
-/// An id, which some send as a number.
-pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { core.text_at(h, d, key) } }
-
 pub fn person_of(h: dtl.Heap, d: dtl.Value) -> Person {
     let handle = clean_name(core.text_at(h, d, "handle"))
     let name = clean_name(core.text_at(h, d, "name"))

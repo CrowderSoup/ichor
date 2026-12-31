@@ -1,0 +1,101 @@
+/// Who is calling, and what the tools want to know about that and about the arguments.
+namespace agents
+
+/// Why a tool doesn't do what was asked, in words for the model that asked.
+pub struct Refused { message: str }
+
+pub struct Caller {
+    token_id: i64
+    client_id: str
+    scopes: Vec<str>
+    secret: str
+    /// Seconds since 1970.
+    now: i64
+    origin: str
+    /// What `args` and `tool` are in.
+    h: dtl.Heap
+    args: dtl.Value
+    /// The tool, as tools.json describes it.
+    tool: dtl.Value
+}
+
+pub fn Caller.arg(who: Caller, name: str) -> str { core.text_at(who.h, who.args, name) }
+
+pub fn Caller.items(who: Caller, name: str) -> Vec<dtl.Value> { items_of(who.h, who.args, name) }
+
+pub fn items_of(h: dtl.Heap, args: dtl.Value, name: str) -> Vec<dtl.Value> {
+    let list = h.get(args, name) ?? dtl.Value.None
+    let out: Vec<dtl.Value> = []
+    for i in 0..h.list_len(list) { out.push(h.at(list, i)) }
+    out
+}
+
+/// A whole number, or `otherwise` when it wasn't given.
+pub fn number_of(h: dtl.Heap, args: dtl.Value, name: str, otherwise: i64) -> i64 { if h.get(args, name) is .Some(.Int(n)) { n } else { otherwise } }
+
+pub fn Caller.has(who: Caller, name: str) -> bool { who.h.get(who.args, name).is_some() }
+
+/// A whole number, or `otherwise` when it wasn't given.
+pub fn Caller.number(who: Caller, name: str, otherwise: i64) -> i64 { number_of(who.h, who.args, name, otherwise) }
+
+pub fn Caller.actor(who: Caller) -> posts.Actor { posts.Actor { source: "mcp", token_id: who.token_id, client_id: who.client_id.clone() } }
+
+/// Refuses what no scope of this token allows.
+pub fn Caller.require(who: Caller, any: Vec<str>, action: str) fails { Refused } {
+    let names: Vec<str> = []
+    for s in any {
+        if who.scopes.contains(s) { return }
+        names.push("`$s`")
+    }
+    fail Refused { message: "This token can't $action: that needs the ${std.text.join(names, " or ")} scope. Ask the site owner to do it, or to use a token with that scope." }
+}
+
+/// A date or time that was given, as the database writes it. One without a zone is the site's.
+pub fn Caller.when(who: Caller, c: site.Ctx, name: str) -> str fails { Refused } {
+    let given: str = who.arg(name).trim()
+    if given.len() == 0 { return "" }
+    let .Some(at) = dtl.DateTime.parse(given) else { fail Refused { message: "$name must be an ISO 8601 date or datetime, e.g. 2026-10-08T09:00:00-06:00" } }
+    if at.has_time { c.to_store(given, "") } else { core.moment(c.r.heap, core.day_of(at), 0) }
+}
+
+/// A link that shows one revision for a week. 0 is the built-in theme.
+pub fn Caller.preview(who: Caller, revision: i64) -> str { "${who.origin}/?theme_preview=${core.seal(who.secret, "theme:$revision", who.now + 7 * 86400)}" }
+
+// --- Calls that take two ---------------------------------------------------------------------
+
+/// What a confirm_token signs: this token, this tool, these arguments, and what the plan saw.
+priv fn confirm_message(who: Caller, name: str, state: str) -> str {
+    let parts: Vec<str> = []
+    if who.args is .Dict(id) {
+        for k in who.h.dicts[id].keys() { if k != "confirm_token" { parts.push("${core.quoted(k)}:${dtl.json_text(who.h, who.h.get(who.args, k) ?? dtl.Value.None)}") } }
+    }
+    parts.sort()
+    "confirm:${core.sha256_hex("${who.token_id}\n$name\n${std.text.join(parts, ",")}\n$state")}"
+}
+
+/// None when a change was confirmed, otherwise the plan to show, with somewhere to look at it if there is a `preview`.
+/// `state` is what the plan depended on: the token stops working when that changes.
+pub fn waiting(who: Caller, name: str, state: str, plan: str, message: str, preview: str) -> Option<str> fails { Refused } {
+    let signed = confirm_message(who, name, state)
+    let given = who.arg("confirm_token")
+    if given.len() > 0 {
+        if core.unseal(who.secret, given, who.now) is .Some(m) { if m == signed { return .None } }
+        fail Refused { message: "confirm_token is expired, or doesn't match these arguments or what they would change now. Call again without confirm_token to get a fresh plan and token." }
+    }
+    let o = core.Obj.new()
+    o.text("message", "Nothing changed yet. $message ${if preview.len() > 0 { "Preview: $preview " } else { "" }}To go ahead, call $name again with the same arguments plus confirm_token.")
+    o.raw("plan", plan)
+    if preview.len() > 0 { o.text("preview_url", preview) }
+    o.text("confirm_token", core.seal(who.secret, signed, who.now + 600))
+    .Some(o.done())
+}
+
+/// The same for what can't be looked at beforehand.
+pub fn asking_first(who: Caller, name: str, state: str, plan: str, message: str) -> Option<str> fails { Refused } { waiting(who, name, state, plan, message, "")? }
+
+fn nullable(s: str) -> str { if s.len() > 0 { core.quoted(s) } else { "null" } }
+
+fn is_digits(s: str) -> bool {
+    for c in s.chars() { if c < '0' || c > '9' { return false } }
+    s.len() > 0 && s.len() < 16
+}

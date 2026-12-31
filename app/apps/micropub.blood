@@ -262,10 +262,6 @@ pub fn properties_in(d: posts.Draft, origin: str, rows: Vec<cf.Row>) -> Vec<(str
     all
 }
 
-// --- Where functions still wait -----------------------------------------------------------------
-
-pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } { properties_in(d, origin, core.ask_now(ask_pictures(d.text("slug")))?) }
-
 // --- The machine --------------------------------------------------------------------------------
 
 /// A request, read once.

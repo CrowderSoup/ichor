@@ -178,28 +178,6 @@ pub fn site_of(req: cf.Request, row: cf.Row, theme: Option<themes.Theme>, is_own
 
 pub fn unreadable(slug: str) -> str { "The theme $slug can't be read from storage, so the built-in one is showing." }
 
-/// Reads what a page needs before its own query, where functions can still wait. `?theme_preview=` picks another theme.
-pub fn open_site(req: cf.Request) -> Ctx needs { core.Db, core.Files } fails { cf.BindingError } {
-    let row = first_row(core.Db.query(SITE, [])?)?
-    let theme: Option<themes.Theme> = .None
-    if previewed(req, row) is .Some(revision) {
-        if revision == 0 { theme = .Some(themes.builtin_theme()) } else {
-            let found = core.ask_now(ask_theme(revision))?
-            if found.len() > 0 { theme = themes.load_theme(found[0]) }
-        }
-    }
-    let previewing = theme.is_some()
-    let problem: str = ""
-    if theme.is_none() {
-        theme = themes.load_theme(row)
-        if theme.is_none() && !row.is_null("revision_id") { problem = unreadable(row.text("slug")) }
-    }
-    let c = site_of(req, row, theme, apps.is_owner(req)?)
-    c.previewing = previewing
-    c.problem = problem
-    c
-}
-
 /// Whoever makes a redirect writes the letters, and a browser sends their bytes.
 pub fn ask_redirect(path: str) -> cf.Statement {
     cf.Statement { sql: "SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", params: [core.text(path), core.text(cf.url_decode(path, false))] }
@@ -277,9 +255,6 @@ pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt:
     c.set_text("og_type", kind.clone())
 }
 
-/// Compiles the page's templates. Then `loaded.uses(..)` says what the page needs.
-pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { core.Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
-
 /// Whose site it is.
 pub struct Owner {
     name: str
@@ -287,9 +262,6 @@ pub struct Owner {
     /// Their h-card, if they have one.
     card: Vec<cf.Row> = []
 }
-
-/// The same, where functions can still wait.
-pub fn owner_of(c: Ctx) -> Owner needs { core.Db } fails { cf.BindingError } { owner_in(c, core.Db.query(HCARD, [])?) }
 
 pub fn owner_in(c: Ctx, card: Vec<cf.Row>) -> Owner {
     let out = Owner { name: core.text_at(c.r.heap, c.settings, "full_name") }
@@ -405,27 +377,6 @@ pub fn Ctx.write(mut c: Ctx, name: str) -> str fails { dtl.Error } { provide { d
 
 /// Whether it failed for a template whose name only the page's data gives, as in {% include name %}. Then it can be tried again with that.
 pub fn lacks_template(e: dtl.Error, tries: u64) -> bool { e.kind == dtl.ErrorKind.MissingTemplate && tries < 20 }
-
-/// Renders a page with the variables that all have, where functions can still wait.
-pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let owner = owner_of(c)?
-    every_page(mut c, owner)
-    plugins.plugins_shown(mut c, ["live_commit"])?
-    let tries: u64 = 0
-    while true {
-        tries += 1
-        let failed: Option<dtl.Error> = .None
-        let html: str = c.write(name) catch {
-            dtl.Error { kind, message, template, line } => {
-                failed = .Some(dtl.Error { kind, message: message.clone(), template: template.clone(), line })
-                ""
-            }
-        }
-        let .Some(e) = failed else { return html }
-        if !lacks_template(e, tries) || !c.loaded.load(c.theme, e.message)? { fail dtl.Error { kind: e.kind, message: e.message.clone(), template: e.template.clone(), line: e.line } }
-    }
-    ""
-}
 
 // --- URLs ---------------------------------------------------------------------------------
 

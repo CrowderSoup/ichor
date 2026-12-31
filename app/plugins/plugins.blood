@@ -22,9 +22,6 @@ const IS_ON: str = "is_on = 1"
 /// Asks for the names of those that are on.
 pub fn ask_on() -> cf.Statement { cf.Statement { sql: "SELECT name FROM plugins WHERE $IS_ON ORDER BY name" } }
 
-/// The same as `names_on`, where functions still wait.
-pub fn plugins_on() -> Vec<str> needs { core.Db } fails { cf.BindingError } { names_on(core.ask_now(ask_on())?) }
-
 pub fn names_on(rows: Vec<cf.Row>) -> Vec<str> {
     let out: Vec<str> = []
     for row in rows { if ichor.builtin.plugins().contains(row.text("name")) { out.push(row.text("name")) } }

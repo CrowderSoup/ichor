@@ -5,30 +5,27 @@ namespace admin
 const THEMES: str = "/admin/site/themes/"
 const MEANWHILE: str = "It changed in the meantime. Check the page and try again."
 const CANT_READ: str = "That version can't be read from storage. Trying again later may work."
-const UPLOADED: str = "Uploaded as a zip"
-
-/// What to do once a revision's files are stored, or a pointer is about to move.
-priv enum Next {
-    Create { slug: str, theme: i64, label: str }
-    Save { slug: str, planned: themes.Planned, theme: i64, base: i64, old: i64, tries: u64 }
-    Publish { slug: str, theme: i64, draft: i64, label: str, live: bool, then_on: bool }
-    On { slug: str, revision: i64 }
-    Back { slug: str, theme: i64, published: i64, target: i64, number: i64, label: str, live: bool }
-    Drop { slug: str, theme: i64, draft: i64 }
-}
 
 priv enum ThemesAt {
     List
+    /// A zip that can't be a theme. The list says why.
+    Refused { why: str }
     Builtin
     Zip { slug: str, id: i64 }
-    Act
     Opening { open: themes.OpenRevision, name: str }
-    Checking { sha: str, allow_missing: bool, next: Next }
-    Keeping { keep: themes.KeepRevision, next: Next }
-    Making { slug: str, label: str, planned: themes.Planned }
-    Linking { next: Next }
-    Pointing { next: Next, say: str }
-    Again { slug: str, planned: themes.Planned, tries: u64 }
+    /// What a button of the page asks for.
+    Act
+    /// A zip becomes a draft.
+    Drafting { steps: themes.DraftSteps }
+    Going { steps: themes.LiveSteps, what: Going }
+    /// It is written, if the first question has a row. This is what the page says about it.
+    Written { say: str }
+}
+
+priv enum Going {
+    Published { slug: str, is_live: bool }
+    On { slug: str }
+    Back { slug: str, number: i64, is_live: bool }
 }
 
 pub struct ThemesScreen { at: ThemesAt }
@@ -46,7 +43,7 @@ pub fn themes_screen(at: Vec<str>, posted: bool) -> Option<ThemesScreen> {
 
 pub fn ThemesScreen.asks(s: ThemesScreen, req: cf.Request) -> Vec<cf.Statement> {
     match s.at {
-        .List => [themes.ask_active(), themes.ask_themes(""), ask_recent()],
+        .List => ask_shown(),
         .Zip { slug, id } => [themes.ask_themes(slug), ask_revision(slug, id)],
         .Act => ask_act(req),
         _ => [],
@@ -55,23 +52,32 @@ pub fn ThemesScreen.asks(s: ThemesScreen, req: cf.Request) -> Vec<cf.Statement> 
 
 pub fn ThemesScreen.hear(move s: ThemesScreen, v: Visit, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     match move s.at {
-        .List => (screen(.List), v.shows(themes_list(v, a.next(), themes.themes_in(a.next()), recent_in(a.next()), ""))),
+        .List => (screen(.List), v.shows(themes_list(v, mut a, ""))),
+        .Refused { why } => (screen(.List), v.shows(themes_list(v, mut a, why))),
         .Builtin => (screen(.Builtin), .Done { value: zipped(themes.BUILTIN, builtin_files()) }),
         .Zip { slug, id } => open_zip(v, slug, id, mut a),
-        .Act => act(v, mut a)?,
-        .Opening { open, name } => opened(v, move open, move name, a)?,
-        .Checking { sha, allow_missing, next } => checked(v, sha, allow_missing, next, a)?,
-        .Keeping { keep, next } => kept(v, move keep, move next, mut a)?,
-        .Making { slug, label, planned } => made(v, move slug, move label, move planned, mut a),
-        .Linking { next } => linked(v, move next, mut a),
-        .Pointing { next, say } => pointed(v, next, say, mut a),
-        .Again { slug, planned, tries } => again(v, move slug, move planned, tries, mut a),
+        .Opening { open, name } => {
+            let part = open.hear(a)?
+            opens(v, open, name, part)
+        }
+        .Act => act(v, mut a),
+        .Drafting { steps } => {
+            let part = steps.hear(mut a)?
+            drafts(v, steps, part)
+        }
+        .Going { steps, what } => {
+            let part = steps.hear(mut a)?
+            goes_live(v, steps, what, part)
+        }
+        .Written { say } => (screen(.List), if a.next().len() == 0 { v.cant([], THEMES, MEANWHILE) } else { v.says([], THEMES, Outcome { text: say }) }),
     }
 }
 
 priv fn screen(move at: ThemesAt) -> ThemesScreen { ThemesScreen { at } }
 
 // --- What the first trip asks -----------------------------------------------------------------
+
+priv fn ask_shown() -> Vec<cf.Statement> { [themes.ask_active(), themes.ask_themes(""), ask_recent()] }
 
 priv fn ask_recent() -> cf.Statement {
     cf.Statement { sql: """
@@ -88,18 +94,10 @@ priv fn ask_revision(slug: str, id: i64) -> cf.Statement {
         """, params: [core.text(slug), core.int(id)] }
 }
 
-priv fn ask_number(slug: str, number: i64) -> cf.Statement {
-    cf.Statement { sql: "SELECT ${themes.REVISION} FROM themes t JOIN theme_revisions v ON v.theme_id = t.id WHERE t.slug = ? AND v.number = ?", params: [core.text(slug), core.int(number)] }
-}
-
 priv fn ask_act(req: cf.Request) -> Vec<cf.Statement> {
     let form = core.form_of(req)
-    let action = core.field(form, "action")
-    if action == "upload" || action.len() == 0 { return [themes.ask_active(), themes.ask_themes(""), ask_recent()] }
-    let slug = core.field(form, "slug")
-    let out: Vec<cf.Statement> = [themes.ask_active(), themes.ask_themes(slug)]
-    if action == "revert" { out.push(ask_number(slug, std.num.parse_i64(core.field(form, "number")) ?? 0)) }
-    out
+    let slug = if core.field(form, "action") == "upload" { "" } else { core.field(form, "slug") }
+    [themes.ask_active(), themes.ask_themes(slug), themes.ask_revisions(slug, std.num.parse_i64(core.field(form, "number")) ?? -1)]
 }
 
 priv fn recent_in(rows: Vec<cf.Row>) -> Map<i64, Vec<themes.Revision>> {
@@ -134,8 +132,10 @@ fn theme_card(c: site.Ctx, theme: themes.Stored, active: str, versions: Vec<them
     out
 }
 
-priv fn themes_list(v: Visit, active_rows: Vec<cf.Row>, stored: Vec<themes.Stored>, recent: Map<i64, Vec<themes.Revision>>, problem: str) -> Vec<u8> {
-    let active = themes.active_in(active_rows)
+priv fn themes_list(v: Visit, mut a: core.Answers, problem: str) -> Vec<u8> {
+    let active = themes.active_in(a.next())
+    let stored = themes.themes_in(a.next())
+    let recent = recent_in(a.next())
     let all: Vec<desk.Theme> = []
     let rest: Vec<desk.Theme> = []
     let shown = active == themes.BUILTIN
@@ -185,19 +185,14 @@ priv fn open_zip(v: Visit, move slug: str, id: i64, mut a: core.Answers) -> (The
     if r.id != newest.id && (r.number == 0 || !recent) { return (screen(.Zip { slug, id }), NOT_THERE) }
     let name = "$slug-${if r.number > 0 { "${r.number}" } else { "draft" }}"
     let (open, part) = themes.OpenRevision.start(slug, r)
-    match part {
-        .Ask { what } => (screen(.Opening { open, name }), .Ask { what }),
-        .Done { value: .Files { all } } => (screen(.Opening { open, name: name.clone() }), .Done { value: zipped(name, all) }),
-        .Done { value: .Missing } => (screen(.Opening { open, name }), v.cant([], THEMES, CANT_READ)),
-    }
+    opens(v, open, name, part)
 }
 
-priv fn opened(v: Visit, move open: themes.OpenRevision, move name: str, a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) fails { cf.BindingError } {
-    let part = open.hear(a)?
-    match part {
+priv fn opens(v: Visit, move open: themes.OpenRevision, move name: str, move part: core.Part<themes.Opened>) -> (ThemesScreen, core.Part<cf.Response>) {
+    match move part {
         .Ask { what } => (screen(.Opening { open, name }), .Ask { what }),
-        .Done { value: .Files { all } } => (screen(.Opening { open, name: name.clone() }), .Done { value: zipped(name, all) }),
-        .Done { value: .Missing } => (screen(.Opening { open, name }), v.cant([], THEMES, CANT_READ)),
+        .Done { value: .Files { all } } => (screen(.List), .Done { value: zipped(name, all) }),
+        .Done { value: .Missing } => (screen(.List), v.cant([], THEMES, CANT_READ)),
     }
 }
 
@@ -210,166 +205,66 @@ priv fn in_words(issues: Vec<themes.Issue>) -> str {
     std.text.join(out, " ")
 }
 
-priv fn form_id(form: Vec<(str, str)>, name: str) -> i64 { std.num.parse_i64(core.field(form, name)) ?? 0 }
-
-priv fn act(v: Visit, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+priv fn act(v: Visit, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
     let sent = core.read_form(v.req)
-    if core.field(sent.fields, "action") == "upload" { return upload_theme(v, sent, mut a) }
-    let active = themes.active_in(a.next())
-    let stored = themes.themes_in(a.next())
     let form = sent.fields
     let action = core.field(form, "action")
     let slug = core.field(form, "slug")
-    if action != "discard" && core.field(form, "active") != active { return (screen(.Act), v.cant([], THEMES, "Nothing changed. The active theme changed in the meantime. Check the page and try again.")) }
+    let active = themes.active_in(a.next())
+    let stored = themes.themes_in(a.next())
+    if action == "upload" { return upload_theme(v, sent, stored) }
+    if action != "discard" && core.field(form, "active") != active { return stays(v, "The active theme changed in the meantime. Check the page and try again.") }
     if action == "activate" && slug == themes.BUILTIN {
-        return ask_point(.On { slug: themes.BUILTIN, revision: 0 }, "The built-in theme is live now.", [cf.Statement { sql: "UPDATE site SET active_theme = ? WHERE id = 1 RETURNING active_theme", params: [core.text(themes.BUILTIN)] }])
+        return (screen(.Written { say: "The built-in theme is live now." }), .Ask { what: core.ask_all([cf.Statement { sql: "SELECT 1 AS n" }, themes.ask_builtin_on()]) })
     }
-    if stored.len() == 0 { return (screen(.Act), v.cant([], THEMES, "Nothing changed. No theme named $slug. Check the page and try again.")) }
+    if stored.len() == 0 { return stays(v, "No theme named $slug. Check the page and try again.") }
     let theme = stored[0]
-    let live = slug == active
+    // The version that the button was made for. Another one there now was never looked at.
+    let seen = std.num.parse_i64(core.field(form, if action == "revert" { "published" } else { "revision" })) ?? 0
+    if seen < 1 { return stays(v, "The form is incomplete. Reload the page and try again.") }
+    let is_live = slug == active
     match action {
-        "activate" => activate(v.req.clone(), form, theme, live),
-        "publish" => publish(v.req.clone(), form, theme, live),
-        "revert" => revert(v.req.clone(), form, theme, live, themes.revisions_in(a.next())),
-        "discard" => discard(v.req.clone(), form, theme),
-        _ => (screen(.Act), v.cant([], THEMES, "Nothing changed. Choose what to do.")),
+        "activate" => {
+            if seen != (if theme.published is .Some(p) { p.id } else { theme.latest().id }) { return stays(v, MEANWHILE) }
+            let (steps, part) = themes.LiveSteps.turn_on(theme)
+            goes_live(v, steps, .On { slug }, part)
+        }
+        "publish" | "discard" => {
+            let .Some(d) = theme.draft else { return stays(v, MEANWHILE) }
+            if seen != d.id { return stays(v, MEANWHILE) }
+            if action == "discard" { return (screen(.Written { say: "Discarded the draft of $slug." }), .Ask { what: core.ask_all(themes.drops_draft(theme, d)) }) }
+            let (steps, part) = themes.LiveSteps.publish(theme, d, "", false)
+            goes_live(v, steps, .Published { slug, is_live }, part)
+        }
+        "revert" => {
+            let .Some(p) = theme.published else { return stays(v, MEANWHILE) }
+            if seen != p.id { return stays(v, MEANWHILE) }
+            let target = themes.revisions_in(a.next())
+            if target.len() == 0 { return stays(v, "There is no version ${core.field(form, "number")} of $slug.") }
+            let (steps, part) = themes.LiveSteps.go_back(theme, p, target[0], "")
+            goes_live(v, steps, .Back { slug, number: target[0].number, is_live }, part)
+        }
+        _ => stays(v, "Choose what to do."),
     }
 }
 
-priv fn incomplete() -> str { "The form is incomplete. Reload the page and try again." }
+priv fn stays(v: Visit, why: str) -> (ThemesScreen, core.Part<cf.Response>) { (screen(.List), v.cant([], THEMES, "Nothing changed. $why")) }
 
-priv fn activate(req: cf.Request, form: Vec<(str, str)>, theme: themes.Stored, live: bool) -> (ThemesScreen, core.Part<cf.Response>) {
-    let going: themes.Revision = if theme.published is .Some(p) { p } else { theme.latest() }
-    let id = form_id(form, "revision")
-    if id < 1 { return (screen(.Act), .Done { value: cant_now(req.clone(), incomplete()) }) }
-    if id != going.id { return (screen(.Act), .Done { value: cant_now(req.clone(), MEANWHILE) }) }
-    if theme.published is .Some(p) { return check_then(req, p, true, .On { slug: theme.slug.clone(), revision: p.id }) }
-    check_then(req, going, false, .Publish { slug: theme.slug.clone(), theme: theme.id, draft: going.id, label: themes.label_of(theme.slug, going.metadata), live, then_on: true })
-}
-
-priv fn publish(req: cf.Request, form: Vec<(str, str)>, theme: themes.Stored, live: bool) -> (ThemesScreen, core.Part<cf.Response>) {
-    let .Some(d) = theme.draft else { return (screen(.Act), .Done { value: cant_now(req.clone(), MEANWHILE) }) }
-    let id = form_id(form, "revision")
-    if id < 1 { return (screen(.Act), .Done { value: cant_now(req.clone(), incomplete()) }) }
-    if id != d.id { return (screen(.Act), .Done { value: cant_now(req, MEANWHILE) }) }
-    check_then(req, d, false, .Publish { slug: theme.slug.clone(), theme: theme.id, draft: d.id, label: themes.label_of(theme.slug, d.metadata), live, then_on: false })
-}
-
-priv fn revert(req: cf.Request, form: Vec<(str, str)>, theme: themes.Stored, live: bool, target: Vec<themes.Revision>) -> (ThemesScreen, core.Part<cf.Response>) {
-    let .Some(p) = theme.published else { return (screen(.Act), .Done { value: cant_now(req.clone(), MEANWHILE) }) }
-    let id = form_id(form, "published")
-    if id < 1 { return (screen(.Act), .Done { value: cant_now(req.clone(), incomplete()) }) }
-    if id != p.id { return (screen(.Act), .Done { value: cant_now(req.clone(), MEANWHILE) }) }
-    if target.len() == 0 { return (screen(.Act), .Done { value: cant_now(req, "There is no version ${core.field(form, "number")} of ${theme.slug}.") }) }
-    check_then(req, target[0], true, .Back { slug: theme.slug.clone(), theme: theme.id, published: p.id, target: target[0].id, number: target[0].number, label: themes.label_of(theme.slug, target[0].metadata), live })
-}
-
-priv fn discard(req: cf.Request, form: Vec<(str, str)>, theme: themes.Stored) -> (ThemesScreen, core.Part<cf.Response>) {
-    let .Some(d) = theme.draft else { return (screen(.Act), .Done { value: cant_now(req.clone(), MEANWHILE) }) }
-    let id = form_id(form, "revision")
-    if id < 1 { return (screen(.Act), .Done { value: cant_now(req.clone(), incomplete()) }) }
-    if id != d.id { return (screen(.Act), .Done { value: cant_now(req, MEANWHILE) }) }
-    let slug = theme.slug.clone()
-    let say = "Discarded the draft of $slug."
-    if theme.published.is_none() {
-        return ask_point(.Drop { slug, theme: theme.id, draft: d.id }, say, [
-            cf.Statement { sql: "DELETE FROM themes WHERE id = ? AND published_revision_id IS NULL AND draft_revision_id = ? RETURNING id", params: [core.int(theme.id), core.int(d.id)] },
-        ])
-    }
-    ask_point(.Drop { slug, theme: theme.id, draft: d.id }, say, [
-        cf.Statement { sql: "UPDATE themes SET draft_revision_id = NULL, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id = ? RETURNING id", params: [core.int(theme.id), core.int(d.id)] },
-        cf.Statement { sql: "DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(d.id)] },
-    ])
-}
-
-priv fn cant_now(req: cf.Request, why: str) -> cf.Response { cant(req, [], THEMES, why) }
-
-/// Reads the bundle first, so a theme storage can't give back doesn't go live.
-priv fn check_then(req: cf.Request, r: themes.Revision, allow_missing: bool, move next: Next) -> (ThemesScreen, core.Part<cf.Response>) {
-    if r.bundle.len() == 0 { return refused_or_write(req, Map.new(), allow_missing, move next) }
-    (screen(.Checking { sha: r.bundle.clone(), allow_missing, next }), .Ask { what: cf.ask_object("FILES", themes.bundle_key(r.bundle)) })
-}
-
-priv fn checked(v: Visit, sha: str, allow_missing: bool, move next: Next, a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) fails { cf.BindingError } {
-    let texts = themes.bundle_in(a.object()?, sha)
-    let .Some(found) = texts else { return (screen(.Checking { sha: sha.clone(), allow_missing, next }), v.cant([], THEMES, "Nothing changed. $CANT_READ")) }
-    refused_or_write(v.req.clone(), found, allow_missing, move next)
-}
-
-priv fn refused_or_write(req: cf.Request, texts: Map<str, str>, allow_missing: bool, move next: Next) -> (ThemesScreen, core.Part<cf.Response>) {
-    let bad: Vec<themes.Issue> = []
-    for i in themes.template_issues(texts) { if !allow_missing || i.code != "missing_template" { bad.push(i.clone()) } }
-    if bad.len() > 0 { return (screen(.Checking { sha: "", allow_missing, next }), .Done { value: cant_now(req, "Nothing changed. ${in_words(bad)}") }) }
-    match move next {
-        .Publish { slug, theme, draft, label, live, then_on } => ask_point(.Publish { slug, theme, draft, label: label.clone(), live, then_on }, "", [
-            cf.Statement { sql: "UPDATE themes SET published_revision_id = draft_revision_id, draft_revision_id = NULL, label = ?, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id = ? RETURNING id", params: [core.text(label), core.int(theme), core.int(draft)] },
-            cf.Statement { sql: "SELECT number FROM theme_revisions WHERE id = ?", params: [core.int(draft)] },
-        ]),
-        .On { slug, revision } => ask_point(.On { slug: slug.clone(), revision }, "", [
-            cf.Statement { sql: "UPDATE site SET active_theme = ? WHERE id = 1 AND EXISTS (SELECT 1 FROM themes WHERE slug = ? AND published_revision_id = ?) RETURNING active_theme", params: [core.text(slug.clone()), core.text(slug), core.int(revision)] },
-        ]),
-        .Back { slug, theme, published, target, number, label, live } => (screen(.Linking { next: .Back { slug, theme, published, target, number, label, live } }), .Ask { what: core.ask_all([
-            cf.Statement { sql: "INSERT INTO theme_revisions (theme_id, files, metadata, bundle, note, created_at) SELECT theme_id, files, metadata, bundle, ?, ${core.NOW} FROM theme_revisions WHERE id = ? AND EXISTS (SELECT 1 FROM themes WHERE id = ? AND published_revision_id = ?) RETURNING id", params: [core.text("Revert to revision $number"), core.int(target), core.int(theme), core.int(published)] },
-        ]) }),
-        _ => (screen(.List), .Done { value: cant_now(req, MEANWHILE) }),
-    }
-}
-
-priv fn linked(v: Visit, move next: Next, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let made = a.next()
-    match move next {
-        .Back { slug, theme, published, target, number, label, live } => {
-            if made.len() == 0 { return (screen(.Linking { next: .Back { slug: slug.clone(), theme, published, target, number, label, live } }), .Done { value: cant_now(v.req.clone(), "Nothing changed. $slug was published while reverting. Check it and retry.") }) }
-            let id = made[0].int("id")
-            ask_point(.Back { slug, theme, published, target, number, label: label.clone(), live }, "", [
-                cf.Statement { sql: "UPDATE themes SET published_revision_id = ?, label = ?, updated_at = ${core.NOW} WHERE id = ? AND published_revision_id = ? RETURNING id", params: [core.int(id), core.text(label), core.int(theme), core.int(published)] },
-                cf.Statement { sql: "DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(id)] },
-            ])
-        }
-        other => (screen(.Linking { next: other }), .Done { value: cant_now(v.req, MEANWHILE) }),
-    }
-}
-
-priv fn ask_point(move next: Next, move say: str, all: Vec<cf.Statement>) -> (ThemesScreen, core.Part<cf.Response>) {
-    (screen(.Pointing { next, say }), .Ask { what: core.ask_all(all) })
-}
-
-priv fn pointed(v: Visit, move next: Next, move say: str, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let stuck = a.next()
-    match move next {
-        .Publish { slug, live, then_on, draft, .. } => {
-            if stuck.len() == 0 { return (screen(.List), v.cant([], THEMES, "Nothing changed. $MEANWHILE")) }
-            let number = a.next()
-            let n: i64 = if number.len() > 0 { number[0].int("number") } else { 0 }
-            let said = "Published $slug as version $n.${if live || then_on { " It is live now." } else { "" }}"
-            if !then_on { return (screen(.List), v.says([], THEMES, Outcome { text: said })) }
-            ask_point(.On { slug: slug.clone(), revision: draft }, "", [
-                cf.Statement { sql: "UPDATE site SET active_theme = ? WHERE id = 1 AND EXISTS (SELECT 1 FROM themes WHERE slug = ? AND published_revision_id = ?) RETURNING active_theme", params: [core.text(slug.clone()), core.text(slug), core.int(draft)] },
-            ])
-        }
-        .On { slug, .. } => {
-            if stuck.len() == 0 { return (screen(.List), v.cant([], THEMES, "Nothing changed. $MEANWHILE")) }
-            let said: str = if say.len() > 0 { say } else { "$slug is live now." }
-            (screen(.List), v.says([], THEMES, Outcome { text: said }))
-        }
-        .Back { slug, number, live, .. } => {
-            if stuck.len() == 0 { return (screen(.List), v.cant([], THEMES, "Nothing changed. $slug was published while reverting. Check it and retry.")) }
-            let said = "$slug is back to version $number.${if live { " It is live now." } else { "" }}"
-            (screen(.List), v.says([], THEMES, Outcome { text: said }))
-        }
-        .Drop { .. } => {
-            if stuck.len() == 0 { return (screen(.List), v.cant([], THEMES, MEANWHILE)) }
+priv fn goes_live(v: Visit, move steps: themes.LiveSteps, what: Going, move part: core.Part<themes.Went>) -> (ThemesScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what: next } => (screen(.Going { steps, what: what.clone() }), .Ask { what: next }),
+        .Done { value: .Yes { theme } } => {
+            let live: str = " It is live now."
+            let say: str = match what {
+                .On { slug } => "$slug is live now.",
+                .Published { slug, is_live } => "Published $slug as version ${if theme.published is .Some(p) { p.number } else { 0 }}.${if is_live { live } else { "" }}",
+                .Back { slug, number, is_live } => "$slug is back to version $number.${if is_live { live } else { "" }}",
+            }
             (screen(.List), v.says([], THEMES, Outcome { text: say }))
         }
-        .Create { slug, .. } => {
-            if stuck.len() == 0 { return (screen(.List), v.cant([], THEMES, "A theme named $slug already exists.")) }
-            (screen(.List), v.says([], THEMES, Outcome { text: "Uploaded $slug as a draft. Preview it, then publish or activate it." }))
-        }
-        .Save { slug, planned, tries, .. } => {
-            if stuck.len() > 0 { return (screen(.List), v.says([], THEMES, Outcome { text: "Uploaded $slug as a draft. Preview it, then publish or activate it." })) }
-            if tries >= 4 { return (screen(.List), v.cant([], THEMES, "$slug keeps changing. Read it again and retry.")) }
-            (screen(.Again { slug: slug.clone(), planned, tries: tries + 1 }), .Ask { what: core.ask_all([themes.ask_themes(slug)]) })
-        }
+        .Done { value: .Meanwhile { .. } } => stays(v, MEANWHILE),
+        .Done { value: .Lost } => stays(v, CANT_READ),
+        .Done { value: .Invalid { issues } } => stays(v, in_words(issues)),
     }
 }
 
@@ -409,83 +304,28 @@ priv fn read_zip(archive: Vec<u8>) -> Result<(str, str, Vec<themes.Written>), st
     .Ok((slug, metadata, written))
 }
 
-priv fn upload_theme(v: Visit, sent: core.Form, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let active = a.next()
-    let stored = themes.themes_in(a.next())
-    let recent = recent_in(a.next())
+/// A zip of a theme that is here already becomes its draft, all of it.
+priv fn upload_theme(v: Visit, sent: core.Form, stored: Vec<themes.Stored>) -> (ThemesScreen, core.Part<cf.Response>) {
     let archive: Vec<u8> = []
     for u in sent.files { if u.field == "archive" { archive = u.bytes.clone() } }
-    let read = read_zip(archive)
-    if read is .Err(why) { return (screen(.Act), v.shows(themes_list(v, active, stored, recent, why))) }
-    let .Ok((slug, metadata, written)) = read else { return (screen(.Act), v.shows(themes_list(v, active, stored, recent, ""))) }
-    let problem = ""
-    let planned = themes.plan_revision(slug, [], Map.new(), written, UPLOADED) catch {
-        themes.Invalid { issues } => {
-            problem = in_words(issues)
-            themes.Planned { files: [], metadata: "", bundle: "", sha: "", blobs: [], note: "" }
+    match read_zip(archive) {
+        .Err(why) => lists_why(why),
+        .Ok((slug, metadata, written)) => {
+            let change: themes.Change = .New { label: themes.label_of(slug, metadata), from: "" }
+            for t in stored { if t.slug == slug { change = .Whole { expected: .None } } }
+            let (steps, part) = themes.DraftSteps.start(slug, change, written, "Uploaded as a zip")
+            drafts(v, steps, part)
         }
     }
-    if problem.len() > 0 { return (screen(.Act), v.shows(themes_list(v, active, stored, recent, problem))) }
-    let label = themes.label_of(slug, metadata)
-    for t in stored { if t.slug == slug {
-        return start_keep(v, planned.clone(), .Save { slug, planned, theme: t.id, base: t.latest().id, old: if t.draft is .Some(d) { d.id } else { 0 }, tries: 1 })
-    } }
-    (screen(.Making { slug: slug.clone(), label: label.clone(), planned }), .Ask { what: core.ask_all([
-        cf.Statement { sql: "INSERT INTO themes (slug, label, created_at, updated_at) VALUES (?, ?, ${core.NOW}, ${core.NOW}) ON CONFLICT (slug) DO NOTHING", params: [core.text(slug), core.text(label)] },
-        cf.Statement { sql: "SELECT id, draft_revision_id, published_revision_id FROM themes WHERE slug = ?", params: [core.text(slug)] },
-    ]) })
 }
 
-priv fn made(v: Visit, move slug: str, move label: str, move planned: themes.Planned, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let _ = a.next()
-    let rows = a.next()
-    if rows.len() == 0 || !rows[0].is_null("draft_revision_id") || !rows[0].is_null("published_revision_id") {
-        return (screen(.Making { slug: slug.clone(), label, planned }), .Done { value: cant_now(v.req.clone(), "A theme named $slug already exists.") })
+priv fn lists_why(why: str) -> (ThemesScreen, core.Part<cf.Response>) { (screen(.Refused { why: why.clone() }), .Ask { what: core.ask_all(ask_shown()) }) }
+
+priv fn drafts(v: Visit, move steps: themes.DraftSteps, move part: core.Part<themes.Drafted>) -> (ThemesScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (screen(.Drafting { steps }), .Ask { what }),
+        .Done { value: .Done { theme, .. } } => (screen(.List), v.says([], THEMES, Outcome { text: "Uploaded ${theme.slug} as a draft. Preview it, then publish or activate it." })),
+        .Done { value: .Refused { why } } => lists_why(why),
+        .Done { value: .Invalid { issues } } => lists_why(in_words(issues)),
     }
-    start_keep(v, planned, .Create { slug, theme: rows[0].int("id"), label })
-}
-
-priv fn again(v: Visit, move slug: str, move planned: themes.Planned, tries: u64, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let stored = themes.themes_in(a.next())
-    if stored.len() == 0 { return (screen(.Again { slug: slug.clone(), planned, tries }), .Done { value: cant_now(v.req.clone(), "No theme named $slug. Check the page and try again.") }) }
-    let t = stored[0]
-    start_keep(v, planned.clone(), .Save { slug, planned, theme: t.id, base: t.latest().id, old: if t.draft is .Some(d) { d.id } else { 0 }, tries })
-}
-
-priv fn start_keep(v: Visit, move planned: themes.Planned, move next: Next) -> (ThemesScreen, core.Part<cf.Response>) {
-    let theme: i64 = match next { .Create { theme, .. } => theme, .Save { theme, .. } => theme, _ => 0 }
-    let (keep, part) = themes.KeepRevision.start(theme, planned)
-    match part {
-        .Ask { what } => (screen(.Keeping { keep, next }), .Ask { what }),
-        .Done { value } => after_keep(v, move next, value),
-    }
-}
-
-priv fn kept(v: Visit, move keep: themes.KeepRevision, move next: Next, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) fails { cf.BindingError } {
-    let part = keep.hear(mut a)?
-    match part {
-        .Ask { what } => (screen(.Keeping { keep, next }), .Ask { what }),
-        .Done { value } => after_keep(v, move next, value),
-    }
-}
-
-priv fn after_keep(v: Visit, move next: Next, id: i64) -> (ThemesScreen, core.Part<cf.Response>) {
-    match move next {
-        .Create { slug, theme, label } => ask_point(.Create { slug, theme, label: label.clone() }, "", [
-            cf.Statement { sql: "UPDATE themes SET draft_revision_id = ?, label = ?, updated_at = ${core.NOW} WHERE id = ? AND draft_revision_id IS NULL AND published_revision_id IS NULL RETURNING id", params: [core.int(id), core.text(label), core.int(theme)] },
-            cf.Statement { sql: "DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(id)] },
-        ]),
-        .Save { slug, planned, theme, base, old, tries } => ask_point(.Save { slug, planned, theme, base, old, tries }, "", point_draft(id, theme, base, old)),
-        other => (screen(.Pointing { next: other, say: "" }), .Done { value: cant_now(v.req, MEANWHILE) }),
-    }
-}
-
-/// Moves the draft pointer only while it still rests on `base`, and drops a revision nothing points at.
-priv fn point_draft(new_id: i64, theme: i64, base: i64, old: i64) -> Vec<cf.Statement> {
-    [
-        cf.Statement { sql: "UPDATE themes SET draft_revision_id = ?, updated_at = ${core.NOW} WHERE id = ? AND COALESCE(draft_revision_id, published_revision_id) = ? RETURNING id", params: [core.int(new_id), core.int(theme), core.int(base)] },
-        cf.Statement { sql: "DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(new_id)] },
-        cf.Statement { sql: "DELETE FROM theme_revisions WHERE id = ? AND number IS NULL AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(old)] },
-        cf.Statement { sql: "DELETE FROM theme_revisions WHERE theme_id = ? AND number IS NULL AND created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 hour') AND NOT EXISTS (SELECT 1 FROM themes WHERE draft_revision_id = theme_revisions.id OR published_revision_id = theme_revisions.id)", params: [core.int(theme)] },
-    ]
 }

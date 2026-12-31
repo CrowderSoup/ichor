@@ -18,18 +18,24 @@ const TOOL_KINDS: [str; 10] = ["note", "article", "photo", "reply", "like", "rep
 
 priv fn yes(x: bool) -> str { if x { "true" } else { "false" } }
 
-/// Every setting that update_settings may change, as it says it: (name, JSON).
-priv fn settings_now(c: site.Ctx) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } {
-    let r = core.Db.query("""
-        SELECT s.*, p.slug AS home_slug, m.title AS main_title, f.title AS footer_title
-        FROM site s LEFT JOIN pages p ON p.id = s.home_page_id LEFT JOIN menus m ON m.id = s.main_menu_id LEFT JOIN menus f ON f.id = s.footer_menu_id
-        """, [])?
+const SETTINGS: str = """
+    SELECT s.*, p.slug AS home_slug, m.title AS main_title, f.title AS footer_title
+    FROM site s LEFT JOIN pages p ON p.id = s.home_page_id LEFT JOIN menus m ON m.id = s.main_menu_id LEFT JOIN menus f ON f.id = s.footer_menu_id
+    """
+
+const MENUS: str = """
+    SELECT m.id, m.title, json_array(iif(m.id = s.main_menu_id, 'main', NULL), iif(m.id = s.footer_menu_id, 'footer', NULL)) AS roles,
+      (SELECT json_group_array(json_object('id', i.id, 'text', i.text, 'url', i.url, 'weight', i.weight) ORDER BY i.weight, i.id) FROM menu_items i WHERE i.menu_id = m.id) AS items
+    FROM menus m, site s WHERE ?1 = '' OR m.title = ?1 ORDER BY m.title, m.id
+    """
+
+priv fn settings_of(r: cf.Row) -> Vec<(str, str)> {
     let places = core.Obj.new()
-    for k in posts.KINDS { places.text(k.0, posts.placement(c, k.0)) }
+    for k in posts.KINDS { places.text(k.0, posts.placed(r.text("feed_placement"), k.0)) }
     [
-        ("title", core.quoted(r[0].text("title"))), ("tagline", core.quoted(r[0].text("tagline"))), ("site_url", core.quoted(r[0].text("site_url"))), ("comments_enabled", yes(r[0].int("comments_enabled") == 1)),
-        ("activity_units", core.quoted(r[0].text("activity_units"))), ("feed_placement", places.done()), ("robots_txt", core.quoted(r[0].text("robots_txt"))), ("home_page", nullable(r[0].text("home_slug"))),
-        ("home_feed_mode", core.quoted(r[0].text("home_feed_mode"))), ("home_feed_redirect", yes(r[0].int("home_feed_redirect") == 1)), ("main_menu", nullable(r[0].text("main_title"))), ("footer_menu", nullable(r[0].text("footer_title"))),
+        ("title", core.quoted(r.text("title"))), ("tagline", core.quoted(r.text("tagline"))), ("site_url", core.quoted(r.text("site_url"))), ("comments_enabled", yes(r.int("comments_enabled") == 1)),
+        ("activity_units", core.quoted(r.text("activity_units"))), ("feed_placement", places.done()), ("robots_txt", core.quoted(r.text("robots_txt"))), ("home_page", nullable(r.text("home_slug"))),
+        ("home_feed_mode", core.quoted(r.text("home_feed_mode"))), ("home_feed_redirect", yes(r.int("home_feed_redirect") == 1)), ("main_menu", nullable(r.text("main_title"))), ("footer_menu", nullable(r.text("footer_title"))),
     ]
 }
 
@@ -39,14 +45,9 @@ priv fn as_object(all: Vec<(str, str)>) -> str {
     o.done()
 }
 
-/// Menus with their links and where they are on the site. With a title, only those.
-priv fn menu_rows(title: str) -> Vec<str> needs { core.Db } fails { cf.BindingError } {
+priv fn menu_json(rows: Vec<cf.Row>) -> Vec<str> {
     let out: Vec<str> = []
-    for r in core.Db.query("""
-        SELECT m.id, m.title, json_array(iif(m.id = s.main_menu_id, 'main', NULL), iif(m.id = s.footer_menu_id, 'footer', NULL)) AS roles,
-          (SELECT json_group_array(json_object('id', i.id, 'text', i.text, 'url', i.url, 'weight', i.weight) ORDER BY i.weight, i.id) FROM menu_items i WHERE i.menu_id = m.id) AS items
-        FROM menus m, site s WHERE ?1 = '' OR m.title = ?1 ORDER BY m.title, m.id
-        """, [core.text(title)])? {
+    for r in rows {
         let o = core.Obj.new()
         o.int("id", r.int("id"))
         o.text("title", r.text("title"))
@@ -57,31 +58,163 @@ priv fn menu_rows(title: str) -> Vec<str> needs { core.Db } fails { cf.BindingEr
     out
 }
 
-priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError } {
-    let c = site.open_site(req)?
+priv fn ask_menus(title: str) -> cf.Statement { cf.Statement { sql: MENUS, params: [core.text(title)] } }
+
+priv fn page_json(c: site.Ctx, r: cf.Row) -> str {
+    let o = core.Obj.new()
+    o.int("id", r.int("id"))
+    o.text("slug", r.text("slug"))
+    o.text("title", r.text("title"))
+    o.text("url", "${c.origin}${c.page_url(r.text("slug"))}")
+    o.bool("is_gallery", r.int("is_gallery") == 1)
+    o.raw("published_on", iso(r, "published_on"))
+    o.bool("is_home", !r.is_null("is_home") && r.int("is_home") == 1)
+    o.text("content", r.text("content"))
+    o.done()
+}
+
+const PAGE: str = "SELECT p.*, p.id = (SELECT home_page_id FROM site) AS is_home FROM pages p WHERE ?1 = '' OR p.slug = ?1 ORDER BY p.title, p.id"
+
+priv fn ask_page(slug: str) -> cf.Statement { cf.Statement { sql: PAGE, params: [core.text(slug)] } }
+
+pub enum SiteTool {
+    Site
+    Pages
+    Page
+    Menus
+    Menu
+    Redirects
+    Redirect
+    Settings
+    /// The change is written, and the last question was what it is now.
+    Shown { what: Wrote }
+}
+
+priv enum Wrote {
+    Page { is_new: bool }
+    Menu { is_new: bool, count: u64 }
+    Redirect { is_new: bool }
+    /// The names of those that changed.
+    Settings { names: str }
+}
+
+pub fn SiteTool.asks(s: SiteTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    match s {
+        .Site => [site.ask_card(), cf.Statement { sql: SETTINGS }, ask_linked(), ask_menus("")],
+        .Pages => [ask_page("")],
+        .Page => [ask_page(core.text_at(h, args, "slug").trim())],
+        .Menus => [ask_menus("")],
+        .Menu => menu_asks(h, args),
+        .Redirects => [cf.Statement { sql: "SELECT * FROM redirects ORDER BY from_path, id" }],
+        .Redirect => [cf.Statement { sql: "SELECT * FROM redirects WHERE from_path = ? ORDER BY id LIMIT 1", params: [core.text(core.text_at(h, args, "from").trim())] }],
+        .Settings => settings_asks(h, args),
+        .Shown { .. } => [],
+    }
+}
+
+priv fn ask_linked() -> cf.Statement {
+    cf.Statement { sql: "SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT username FROM accounts WHERE network = 'bluesky') AS bluesky, (SELECT auto_post FROM accounts WHERE network = 'strava') AS strava, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site" }
+}
+
+priv fn menu_asks(h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    let title = core.text_at(h, args, "title").trim()
+    if title.len() == 0 { return [] }
+    [
+        cf.Statement { sql: "SELECT id FROM menus WHERE title = ? ORDER BY id", params: [core.text(title)] },
+        ask_menus(title),
+        cf.Statement {
+            sql: """
+            SELECT (SELECT json_group_array(json_array(text, url, weight) ORDER BY weight, text, url) FROM menu_items WHERE menu_id = (SELECT id FROM menus WHERE title = ?1 ORDER BY id LIMIT 1))
+              = (SELECT json_group_array(json_array(value ->> 'text', value ->> 'url', value ->> 'weight') ORDER BY value ->> 'weight', value ->> 'text', value ->> 'url') FROM json_each(?2)) AS same
+            """
+            params: [core.text(title), core.text(core.array(items_json(h, args)))]
+        },
+    ]
+}
+
+priv fn items_json(h: dtl.Heap, args: dtl.Value) -> Vec<str> {
+    let list = h.get(args, "items") ?? dtl.Value.None
+    let out: Vec<str> = []
+    for i in 0..h.list_len(list) {
+        let item = h.at(list, i)
+        let o = core.Obj.new()
+        o.text("text", core.text_at(h, item, "text").trim())
+        o.text("url", core.text_at(h, item, "url").trim())
+        o.int("weight", if h.get(item, "weight") is .Some(.Int(n)) { n } else { i.to_i64() })
+        out.push(o.done())
+    }
+    out
+}
+
+priv fn settings_asks(h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = [cf.Statement { sql: SETTINGS }]
+    let changes = h.get(args, "changes") ?? dtl.Value.None
+    if h.get(changes, "home_page") is .Some(v) { if v.is_text() && h.str_of(v).len() > 0 { out.push(cf.Statement { sql: "SELECT id FROM pages WHERE slug = ?", params: [core.text(h.str_of(v))] }) } }
+    for name in ["main_menu", "footer_menu"] {
+        if h.get(changes, name) is .Some(v) { if v.is_text() { out.push(cf.Statement { sql: "SELECT id FROM menus WHERE title = ? ORDER BY id", params: [core.text(h.str_of(v))] }) } }
+    }
+    out
+}
+
+pub fn SiteTool.hear(move s: SiteTool, who: Caller, c: site.Ctx, mut a: core.Answers) -> (SiteTool, core.Part<str>) needs { cf.Vars } fails { cf.BindingError, Refused } {
+    match move s {
+        .Site => (.Site, .Done { value: site_page(who, c, mut a)? }),
+        .Pages => {
+            let rows = a.next()
+            let pages: Vec<str> = []
+            for r in rows { pages.push(page_json(c, r)) }
+            let o = core.Obj.new()
+            o.text("message", "${pages.len()} page(s).")
+            o.raw("pages", core.array(pages))
+            (.Pages, .Done { value: o.done() })
+        }
+        .Page => page(who, c, mut a)?,
+        .Menus => {
+            let rows = menu_json(a.next())
+            let o = core.Obj.new()
+            o.text("message", "${rows.len()} menu(s).")
+            o.raw("menus", core.array(rows))
+            (.Menus, .Done { value: o.done() })
+        }
+        .Menu => menu(who, mut a)?,
+        .Redirects => {
+            let rows: Vec<str> = []
+            for r in a.next() { rows.push(redirect_row(r)) }
+            let o = core.Obj.new()
+            o.text("message", "${rows.len()} redirect(s).")
+            o.raw("redirects", core.array(rows))
+            (.Redirects, .Done { value: o.done() })
+        }
+        .Redirect => redirect(who, mut a)?,
+        .Settings => settings(who, c, mut a)?,
+        .Shown { what } => (.Site, .Done { value: shown(c, what, a.last())? }),
+    }
+}
+
+priv fn active_of(c: site.Ctx) -> str {
+    let slug = c.setting("active_theme")
+    if slug.len() == 0 { themes.BUILTIN } else { slug }
+}
+
+priv fn site_page(who: Caller, c: site.Ctx, mut a: core.Answers) -> str needs { cf.Vars } fails { cf.BindingError } {
     let scopes = who.scopes.clone()
     scopes.sort()
-    let card: str = "null"
-    let author = c.r.heap.get(c.settings, "site_author_id") ?? dtl.Value.None
-    if author is .Int(_) {
-        let rows = core.Db.query(site.HCARD, [])?
-        if rows.len() > 0 {
-            let r = rows[0]
-            let h = dtl.Heap.new()
-            let photos = core.from_json(mut h, r.text("photos__json"))
-            let o = core.Obj.new()
-            for x in ["name", "nickname", "note"] { o.text(x, r.text(x)) }
-            o.text("photo", c.absolute(core.text_at(h, h.at(photos, 0), "url")))
-            let urls: Vec<str> = []
-            let list = core.from_json(mut h, r.text("urls__json"))
-            for i in 0..h.list_len(list) { urls.push("{\"kind\":${core.quoted(core.text_at(h, h.at(list, i), "kind"))},\"url\":${core.quoted(core.text_at(h, h.at(list, i), "href"))}}") }
-            o.raw("urls", core.array(urls))
-            card = o.done()
-        }
+    let cards = a.next()
+    let card: str = if cards.len() == 0 { "null" } else {
+        let r = cards[0]
+        let h = dtl.Heap.new()
+        let photos = core.from_json(mut h, r.text("photos__json"))
+        let o = core.Obj.new()
+        for x in ["name", "nickname", "note"] { o.text(x, r.text(x)) }
+        o.text("photo", c.absolute(core.text_at(h, h.at(photos, 0), "url")))
+        let urls: Vec<str> = []
+        let list = core.from_json(mut h, r.text("urls__json"))
+        for i in 0..h.list_len(list) { urls.push("{\"kind\":${core.quoted(core.text_at(h, h.at(list, i), "kind"))},\"url\":${core.quoted(core.text_at(h, h.at(list, i), "href"))}}") }
+        o.raw("urls", core.array(urls))
+        o.done()
     }
-    let now = settings_now(c)?
-    let linked = core.Db.query("SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT username FROM accounts WHERE network = 'bluesky') AS bluesky, (SELECT auto_post FROM accounts WHERE network = 'strava') AS strava, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site", [])?
-    let l = linked[0]
+    let now = settings_of(a.next()[0])
+    let l = a.next()[0]
     let toots = core.Obj.new()
     toots.bool("connected", !l.is_null("mastodon"))
     toots.text("username", l.text("mastodon"))
@@ -95,7 +228,6 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { core.Db, core
     its.raw("akismet", yes((cf.Vars.get("AKISMET_API_KEY") ?? "").len() > 0))
     its.raw("comments_enabled", yes(l.int("comments_enabled") == 1))
     its.raw("sends_webmentions", yes(l.int("sends_webmentions") == 1))
-
     let title = c.setting("title")
     let o = core.Obj.new()
     o.text("message", "${if title.len() > 0 { title } else { who.origin }}: you have scopes ${std.text.join(scopes, ", ")}.")
@@ -105,8 +237,8 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { core.Db, core
     o.raw("author", nullable(l.text("author")))
     o.raw("author_hcard", card)
     o.text("time_zone", l.text("time_zone"))
-    o.text("active_theme", themes.active_slug()?)
-    o.raw("menus", core.array(menu_rows("")?))
+    o.text("active_theme", active_of(c))
+    o.raw("menus", core.array(menu_json(a.next())))
     o.raw("settings", as_object(now))
     o.raw("post_kinds", core.text_array(TOOL_KINDS.to_vec()))
     o.raw("statuses", core.text_array(["draft", "scheduled", "published", "deleted"]))
@@ -116,60 +248,30 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { core.Db, core
     o.done()
 }
 
-// --- Pages -----------------------------------------------------------------------------------
-
-/// Every page, or the one with a slug.
-priv fn tool_page_rows(c: site.Ctx, slug: str) -> Vec<str> needs { core.Db } fails { cf.BindingError } {
-    let out: Vec<str> = []
-    for r in core.Db.query("SELECT p.*, p.id = (SELECT home_page_id FROM site) AS is_home FROM pages p WHERE ?1 = '' OR p.slug = ?1 ORDER BY p.title, p.id", [core.text(slug)])? {
-        let o = core.Obj.new()
-        o.int("id", r.int("id"))
-        o.text("slug", r.text("slug"))
-        o.text("title", r.text("title"))
-        o.text("url", "${c.origin}${c.page_url(r.text("slug"))}")
-        o.bool("is_gallery", r.int("is_gallery") == 1)
-        o.raw("published_on", iso(r, "published_on"))
-        o.bool("is_home", !r.is_null("is_home") && r.int("is_home") == 1)
-        o.text("content", r.text("content"))
-        out.push(o.done())
-    }
-    out
-}
-
-priv fn tool_list_pages(req: cf.Request) -> str needs { core.Db, core.Files } fails { cf.BindingError } {
-    let rows = tool_page_rows(site.open_site(req)?, "")?
-    let o = core.Obj.new()
-    o.text("message", "${rows.len()} page(s).")
-    o.raw("pages", core.array(rows))
-    o.done()
-}
-
-priv fn tool_upsert_page(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
-    let c = site.open_site(req)?
+priv fn page(who: Caller, c: site.Ctx, mut a: core.Answers) -> (SiteTool, core.Part<str>) fails { Refused } {
     let slug: str = who.arg("slug").trim()
-    if slug.len() == 0 || admin.slug_problem(slug).len() > 0 { fail themes.Refused { message: "slug must be letters, numbers, hyphens, or underscores, at most 255 characters (got ${core.quoted(who.arg("slug"))})." } }
-    // The admin's address for writing a page.
-    if slug == "new" { fail themes.Refused { message: "slug can't be new. Use another one." } }
-    let rows = core.Db.query("SELECT id, title, content, is_gallery, id = (SELECT home_page_id FROM site) AS is_home FROM pages WHERE slug = ?", [core.text(slug)])?
+    if slug.len() == 0 || admin.slug_problem(slug).len() > 0 { fail Refused { message: "slug must be letters, numbers, hyphens, or underscores, at most 255 characters (got ${core.quoted(who.arg("slug"))})." } }
+    if slug == "new" { fail Refused { message: "slug can't be new. Use another one." } }
+    let rows = a.next()
     let is_new = rows.len() == 0
-    if is_new { for x in ["title", "content"] { if !who.has(x) { fail themes.Refused { message: "$x is required when creating a page." } } } }
+    if is_new { for x in ["title", "content"] { if !who.has(x) { fail Refused { message: "$x is required when creating a page." } } } }
     let title: str = if who.has("title") { who.arg("title").trim() } else { rows[0].text("title") }
-    if title.len() == 0 { fail themes.Refused { message: "title must not be empty." } }
-    if dtl.char_count(title) > 512 { fail themes.Refused { message: "title must be at most 512 characters." } }
+    if title.len() == 0 { fail Refused { message: "title must not be empty." } }
+    if dtl.char_count(title) > 512 { fail Refused { message: "title must be at most 512 characters." } }
     let content: str = if who.has("content") { dtl.normalize_newlines(who.arg("content")) } else { rows[0].text("content") }
     let code = networks.code_problem(who.scopes, if is_new { "" } else { rows[0].text("content") }, content)
-    if code.len() > 0 { fail themes.Refused { message: code } }
+    if code.len() > 0 { fail Refused { message: code } }
     let gallery: bool = if who.has("is_gallery") { core.true_at(who.h, who.args, "is_gallery") } else { !is_new && rows[0].int("is_gallery") == 1 }
     let changed: Vec<str> = []
     if is_new || rows[0].text("title") != title { changed.push("title") }
     if is_new || rows[0].text("content") != content { changed.push("content") }
     if is_new || (rows[0].int("is_gallery") == 1) != gallery { changed.push("is_gallery") }
-    let before: str = if is_new { "null" } else { tool_page_rows(c, slug)?[0].clone() }
-    let o = core.Obj.new()
+    let before: str = if is_new { "null" } else { page_json(c, rows[0]) }
     if changed.len() == 0 {
+        let o = core.Obj.new()
         o.text("message", "Nothing would change. Page $slug already matches.")
         o.raw("page", before)
-        return o.done()
+        return (.Page, .Done { value: o.done() })
     }
     let after = core.Obj.new()
     after.text("slug", slug)
@@ -183,99 +285,76 @@ priv fn tool_upsert_page(req: cf.Request, who: Caller) -> str needs { core.Db, c
     plan.raw("after", after.done())
     let home: str = if !is_new && !rows[0].is_null("is_home") && rows[0].int("is_home") == 1 { " This page is the homepage." } else { "" }
     let what = "${if is_new { "This would publish a new page" } else { "This would update page $slug" }} (${std.text.join(changed, ", ")}). Pages are public immediately; there is no draft.$home"
-    if asking_first(who, "upsert_page", before, plan.done(), what)? is .Some(w) { return w }
-    if is_new { let _ = core.Db.run("INSERT INTO pages (slug, title, content, is_gallery, published_on, updated_at, author_id) VALUES (?, ?, ?, ?, ${core.NOW}, ${core.NOW}, (SELECT site_author_id FROM site))", [core.text(slug), core.text(title), core.text(content), core.int(if gallery { 1 } else { 0 })])? }
-    else { let _ = core.Db.run("UPDATE pages SET title = ?, content = ?, is_gallery = ?, updated_at = ${core.NOW} WHERE id = ?", [core.text(title), core.text(content), core.int(if gallery { 1 } else { 0 }), core.int(rows[0].int("id"))])? }
-    o.text("message", "${if is_new { "Published" } else { "Updated" }} page ${c.origin}${c.page_url(slug)}. It is public.")
-    o.raw("page", tool_page_rows(c, slug)?[0])
-    o.done()
-}
-
-// --- Menus -----------------------------------------------------------------------------------
-
-priv fn tool_get_menus() -> str needs { core.Db } fails { cf.BindingError } {
-    let rows = menu_rows("")?
-    let o = core.Obj.new()
-    o.text("message", "${rows.len()} menu(s).")
-    o.raw("menus", core.array(rows))
-    o.done()
-}
-
-/// The menu with a title, or 0. More than one is the caller's problem.
-priv fn menu_titled(title: str) -> i64 needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let rows = core.Db.query("SELECT id FROM menus WHERE title = ? ORDER BY id", [core.text(title)])?
-    if rows.len() > 1 {
-        let ids: Vec<str> = []
-        for r in rows { ids.push("${r.int("id")}") }
-        fail themes.Refused { message: "More than one menu is titled ${core.quoted(title)} (ids ${std.text.join(ids, ", ")}). Rename one so the title is unique." }
+    if asking_first(who, "upsert_page", before, plan.done(), what)? is .Some(w) { return (.Page, .Done { value: w }) }
+    let write = if is_new {
+        cf.Statement { sql: "INSERT INTO pages (slug, title, content, is_gallery, published_on, updated_at, author_id) VALUES (?, ?, ?, ?, ${core.NOW}, ${core.NOW}, (SELECT site_author_id FROM site))", params: [core.text(slug), core.text(title), core.text(content), core.int(if gallery { 1 } else { 0 })] }
+    } else {
+        cf.Statement { sql: "UPDATE pages SET title = ?, content = ?, is_gallery = ?, updated_at = ${core.NOW} WHERE id = ?", params: [core.text(title), core.text(content), core.int(if gallery { 1 } else { 0 }), core.int(rows[0].int("id"))] }
     }
-    if rows.len() == 0 { 0 } else { rows[0].int("id") }
+    (.Shown { what: .Page { is_new } }, .Ask { what: core.ask_all([write, ask_page(slug)]) })
 }
 
-priv fn tool_update_menu(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
+priv fn menu(who: Caller, mut a: core.Answers) -> (SiteTool, core.Part<str>) fails { Refused } {
     let title: str = who.arg("title").trim()
-    if title.len() == 0 { fail themes.Refused { message: "title must not be empty." } }
-    if dtl.char_count(title) > 64 { fail themes.Refused { message: "title must be at most 64 characters." } }
-    let items: Vec<str> = []
+    if title.len() == 0 { fail Refused { message: "title must not be empty." } }
+    if dtl.char_count(title) > 64 { fail Refused { message: "title must be at most 64 characters." } }
     let given = who.items("items")
     for i in 0..given.len() {
         let name: str = core.text_at(who.h, given[i], "text").trim()
         let url: str = core.text_at(who.h, given[i], "url").trim()
-        if name.len() == 0 { fail themes.Refused { message: "items[$i].text must not be empty." } }
-        if url.len() == 0 { fail themes.Refused { message: "items[$i].url must not be empty." } }
-        if dtl.char_count(name) > 512 { fail themes.Refused { message: "items[$i].text is longer than 512 characters." } }
-        if url.len() > 2000 { fail themes.Refused { message: "items[$i].url is longer than 2000 characters." } }
+        if name.len() == 0 { fail Refused { message: "items[$i].text must not be empty." } }
+        if url.len() == 0 { fail Refused { message: "items[$i].url must not be empty." } }
+        if dtl.char_count(name) > 512 { fail Refused { message: "items[$i].text is longer than 512 characters." } }
+        if url.len() > 2000 { fail Refused { message: "items[$i].url is longer than 2000 characters." } }
         let starts = false
         for s in ["/", "#", "https://", "http://", "mailto:"] { if url.starts_with(s) { starts = true } }
-        if !starts { fail themes.Refused { message: "items[$i].url must start with / for a page here, or https:// for another site." } }
+        if !starts { fail Refused { message: "items[$i].url must start with / for a page here, or https:// for another site." } }
+    }
+    let ids = a.next()
+    if ids.len() > 1 {
+        let shown: Vec<str> = []
+        for r in ids { shown.push("${r.int("id")}") }
+        fail Refused { message: "More than one menu is titled ${core.quoted(title)} (ids ${std.text.join(shown, ", ")}). Rename one so the title is unique." }
+    }
+    let id: i64 = if ids.len() == 0 { 0 } else { ids[0].int("id") }
+    let raw = a.next()
+    let roles = if raw.len() > 0 { roles_said(raw[0].text("roles")) } else { "" }
+    let rows = menu_json(raw)
+    let same = a.next()
+    let before: str = if id > 0 && rows.len() > 0 { rows[0].clone() } else { "null" }
+    if id > 0 && same.len() > 0 && same[0].int("same") == 1 {
         let o = core.Obj.new()
-        o.text("text", name)
-        o.text("url", url)
-        o.int("weight", if who.h.get(given[i], "weight") is .Some(.Int(n)) { n } else { i.to_i64() })
-        items.push(o.done())
+        o.text("message", "Nothing would change. Menu ${core.quoted(title)} already has these items.")
+        o.raw("menu", before)
+        return (.Menu, .Done { value: o.done() })
     }
-    let id = menu_titled(title)?
-    let rows = if id > 0 { menu_rows(title)? } else { let none: Vec<str> = []; none }
-    let before: str = if id > 0 { rows[0].clone() } else { "null" }
-    let o = core.Obj.new()
-    if id > 0 {
-        // The same links in the same order are no change, whoever numbered them.
-        let same = core.Db.query("""
-            SELECT (SELECT json_group_array(json_array(text, url, weight) ORDER BY weight, text, url) FROM menu_items WHERE menu_id = ?1)
-              = (SELECT json_group_array(json_array(value ->> 'text', value ->> 'url', value ->> 'weight') ORDER BY value ->> 'weight', value ->> 'text', value ->> 'url') FROM json_each(?2)) AS same
-            """, [core.int(id), core.text(core.array(items))])?
-        if same[0].int("same") == 1 {
-            o.text("message", "Nothing would change. Menu ${core.quoted(title)} already has these items.")
-            o.raw("menu", before)
-            return o.done()
-        }
-    }
+    write_menu(who, title, items_json(who.h, who.args), before, id, roles)?
+}
+
+priv fn roles_said(raw: str) -> str {
+    let main = raw.contains("\"main\"")
+    let footer = raw.contains("\"footer\"")
+    if main && footer { "main and footer" } else if main { "main" } else if footer { "footer" } else { "" }
+}
+
+priv fn write_menu(who: Caller, title: str, items: Vec<str>, before: str, id: i64, roles: str) -> (SiteTool, core.Part<str>) fails { Refused } {
     let plan = core.Obj.new()
     plan.text("action", if id > 0 { "replace_items" } else { "create" })
     plan.text("title", title)
     plan.raw("before", before)
     plan.raw("after", "{\"title\":${core.quoted(title)},\"items\":${core.array(items)}}")
-    let roles: str = ""
-    for r in core.Db.query("SELECT COALESCE(main_menu_id, 0) = ?1 AS main, COALESCE(footer_menu_id, 0) = ?1 AS footer FROM site", [core.int(id)])? {
-        if id > 0 && r.int("main") == 1 { roles = "main" }
-        if id > 0 && r.int("footer") == 1 { roles = if roles.len() > 0 { "main and footer" } else { "footer" } }
-    }
     let shown: str = if roles.len() > 0 { " It is the $roles navigation, so the site nav changes with it." } else { "" }
     let what = "${if id > 0 { "This would replace the items of menu" } else { "This would create menu" }} ${core.quoted(title)} with ${items.len()} item(s).$shown"
-    if asking_first(who, "update_menu", before, plan.done(), what)? is .Some(w) { return w }
-    let menu = if id > 0 { id } else { core.Db.run("INSERT INTO menus (title) VALUES (?)", [core.text(title)])?.last_row_id }
-    let old: i64 = if id > 0 { core.Db.query("SELECT COALESCE(MAX(id), 0) AS id FROM menu_items", [])?[0].int("id") } else { 0 }
-    // The new ones come first, so that the menu is never empty in between.
-    let _ = core.Db.run("INSERT INTO menu_items (menu_id, text, url, weight) SELECT ?, value ->> 'text', value ->> 'url', value ->> 'weight' FROM json_each(?)", [core.int(menu), core.text(core.array(items))])?
-    if id > 0 { let _ = core.Db.run("DELETE FROM menu_items WHERE menu_id = ? AND id <= ?", [core.int(menu), core.int(old)])? }
-    o.text("message", "${if id > 0 { "Updated" } else { "Created" }} menu ${core.quoted(title)} with ${items.len()} item(s).")
-    o.raw("menu", menu_rows(title)?[0])
-    o.done()
+    if asking_first(who, "update_menu", before, plan.done(), what)? is .Some(w) { return (.Menu, .Done { value: w }) }
+    let all: Vec<cf.Statement> = []
+    if id == 0 { all.push(cf.Statement { sql: "INSERT INTO menus (title) VALUES (?)", params: [core.text(title)] }) }
+    all.push(cf.Statement { sql: "DELETE FROM menu_items WHERE menu_id = (SELECT id FROM menus WHERE title = ? ORDER BY id LIMIT 1)", params: [core.text(title)] })
+    all.push(cf.Statement { sql: "INSERT INTO menu_items (menu_id, text, url, weight) SELECT (SELECT id FROM menus WHERE title = ?1 ORDER BY id LIMIT 1), value ->> 'text', value ->> 'url', value ->> 'weight' FROM json_each(?2)", params: [core.text(title), core.text(core.array(items))] })
+    all.push(ask_menus(title))
+    (.Shown { what: .Menu { is_new: id == 0, count: items.len() } }, .Ask { what: core.ask_all(all) })
 }
 
-// --- Redirects -------------------------------------------------------------------------------
-
-priv fn tool_redirect_row(r: cf.Row) -> str {
+priv fn redirect_row(r: cf.Row) -> str {
     let o = core.Obj.new()
     o.int("id", r.int("id"))
     o.text("from", r.text("from_path"))
@@ -284,45 +363,42 @@ priv fn tool_redirect_row(r: cf.Row) -> str {
     o.done()
 }
 
-priv fn tool_list_redirects() -> str needs { core.Db } fails { cf.BindingError } {
-    let rows: Vec<str> = []
-    for r in core.Db.query("SELECT * FROM redirects ORDER BY from_path, id", [])? { rows.push(tool_redirect_row(r)) }
-    let o = core.Obj.new()
-    o.text("message", "${rows.len()} redirect(s).")
-    o.raw("redirects", core.array(rows))
-    o.done()
-}
-
-priv fn tool_upsert_redirect(who: Caller) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
+priv fn redirect(who: Caller, mut a: core.Answers) -> (SiteTool, core.Part<str>) fails { Refused } {
     let from: str = who.arg("from").trim()
     let to: str = who.arg("to").trim()
     let kind: str = if who.arg("type").len() > 0 { who.arg("type") } else { "temporary" }
-    for why in [admin.from_problem(from), admin.to_problem(to)] { if why.len() > 0 { fail themes.Refused { message: why.clone() } } }
-    if from == to { fail themes.Refused { message: "from and to are the same path, so this redirect would loop." } }
-    let forever = core.int(if kind == "permanently" { 1 } else { 0 })
-    let old = core.Db.query("SELECT * FROM redirects WHERE from_path = ? ORDER BY id LIMIT 1", [core.text(from)])?
-    let o = core.Obj.new()
+    for why in [admin.from_problem(from), admin.to_problem(to)] { if why.len() > 0 { fail Refused { message: why.clone() } } }
+    if from == to { fail Refused { message: "from and to are the same path, so this redirect would loop." } }
+    let old = a.next()
     if old.len() > 0 && old[0].text("to_path") == to && (old[0].int("permanent") == 1) == (kind == "permanently") {
+        let o = core.Obj.new()
         o.text("message", "Redirect $from already points at $to ($kind).")
-        o.raw("redirect", tool_redirect_row(old[0]))
-        return o.done()
+        o.raw("redirect", redirect_row(old[0]))
+        return (.Redirect, .Done { value: o.done() })
     }
-    if old.len() > 0 { let _ = core.Db.run("UPDATE redirects SET to_path = ?, permanent = ? WHERE id = ?", [core.text(to), forever, core.int(old[0].int("id"))])? }
-    else { let _ = core.Db.run("INSERT INTO redirects (from_path, to_path, permanent) VALUES (?, ?, ?)", [core.text(from), core.text(to), forever])? }
-    o.text("message", "${if old.len() > 0 { "Updated" } else { "Created" }} redirect $from → $to ($kind).")
-    o.raw("redirect", tool_redirect_row(core.Db.query("SELECT * FROM redirects WHERE from_path = ? ORDER BY id LIMIT 1", [core.text(from)])?[0]))
-    o.done()
+    let forever = core.int(if kind == "permanently" { 1 } else { 0 })
+    let write = if old.len() > 0 {
+        cf.Statement { sql: "UPDATE redirects SET to_path = ?, permanent = ? WHERE id = ? RETURNING *", params: [core.text(to), forever, core.int(old[0].int("id"))] }
+    } else {
+        cf.Statement { sql: "INSERT INTO redirects (from_path, to_path, permanent) VALUES (?, ?, ?) RETURNING *", params: [core.text(from), core.text(to), forever] }
+    }
+    (.Shown { what: .Redirect { is_new: old.len() == 0 } }, .Ask { what: core.ask_all([write]) })
 }
 
-// --- Settings --------------------------------------------------------------------------------
-
-priv fn tool_update_settings(req: cf.Request, who: Caller) -> str needs { core.Db, core.Files } fails { cf.BindingError, themes.Refused } {
-    let c = site.open_site(req)?
+priv fn settings(who: Caller, c: site.Ctx, mut a: core.Answers) -> (SiteTool, core.Part<str>) fails { cf.BindingError, Refused } {
     let given = who.h.get(who.args, "changes") ?? dtl.Value.None
     let names: Vec<str> = []
     if given is .Dict(id) { for k in who.h.dicts[id].keys() { names.push(k.clone()) } }
-    if names.len() == 0 { fail themes.Refused { message: "changes is empty. Pass at least one allowlisted field." } }
-    let now = settings_now(c)?
+    if names.len() == 0 { fail Refused { message: "changes is empty. Pass at least one allowlisted field." } }
+    let now_rows = a.next()
+    if now_rows.len() == 0 { fail Refused { message: "The site isn't ready." } }
+    let home: Vec<cf.Row> = []
+    let main: Vec<cf.Row> = []
+    let footer: Vec<cf.Row> = []
+    if who.h.get(given, "home_page") is .Some(v) { if v.is_text() && who.h.str_of(v).len() > 0 { home = a.next() } }
+    if who.h.get(given, "main_menu") is .Some(v) { if v.is_text() { main = a.next() } }
+    if who.h.get(given, "footer_menu") is .Some(v) { if v.is_text() { footer = a.next() } }
+    let now = settings_of(now_rows[0])
     let columns: Vec<str> = []
     let values: Vec<cf.Value> = []
     let changed: Vec<str> = []
@@ -336,28 +412,31 @@ priv fn tool_update_settings(req: cf.Request, who: Caller) -> str needs { core.D
         match name {
             "title" | "tagline" | "site_url" => {
                 let most: u64 = if name == "title" { 255 } else if name == "tagline" { 1024 } else { 2000 }
-                if dtl.char_count(s) > most { fail themes.Refused { message: "$name must be at most $most characters." } }
-                if name == "site_url" && s.len() > 0 && !site_html.is_web(s) { fail themes.Refused { message: "site_url must be an absolute URL, like https://example.com/." } }
+                if dtl.char_count(s) > most { fail Refused { message: "$name must be at most $most characters." } }
+                if name == "site_url" && s.len() > 0 && !site_html.is_web(s) { fail Refused { message: "site_url must be an absolute URL, like https://example.com/." } }
                 new = core.quoted(s)
             }
             "home_page" => {
                 column = "home_page_id"
                 if s.len() > 0 || v.is_text() {
-                    let rows = core.Db.query("SELECT id FROM pages WHERE slug = ?", [core.text(s)])?
-                    if rows.len() == 0 { fail themes.Refused { message: "No page with slug ${core.quoted(s)}. list_pages shows them; upsert_page creates one." } }
-                    stored = core.int(rows[0].int("id"))
+                    if home.len() == 0 { fail Refused { message: "No page with slug ${core.quoted(s)}. list_pages shows them; upsert_page creates one." } }
+                    stored = core.int(home[0].int("id"))
                 }
             }
             "main_menu" | "footer_menu" => {
                 column = "${name}_id"
                 if v.is_text() {
-                    let id = menu_titled(s)?
-                    if id == 0 { fail themes.Refused { message: "No menu titled ${core.quoted(s)}. get_menus lists them; update_menu creates one." } }
-                    stored = core.int(id)
+                    let rows = if name == "main_menu" { main.clone() } else { footer.clone() }
+                    if rows.len() == 0 { fail Refused { message: "No menu titled ${core.quoted(s)}. get_menus lists them; update_menu creates one." } }
+                    if rows.len() > 1 {
+                        let ids: Vec<str> = []
+                        for r in rows { ids.push("${r.int("id")}") }
+                        fail Refused { message: "More than one menu is titled ${core.quoted(s)} (ids ${std.text.join(ids, ", ")}). Rename one so the title is unique." }
+                    }
+                    stored = core.int(rows[0].int("id"))
                 }
             }
             "feed_placement" => {
-                // What isn't said stays, and keeps following the defaults if it did.
                 let h = dtl.Heap.new()
                 let kept = core.from_json(mut h, c.setting("feed_placement"))
                 let keep = core.Obj.new()
@@ -381,16 +460,38 @@ priv fn tool_update_settings(req: cf.Request, who: Caller) -> str needs { core.D
             values.push(stored.clone())
         }
     }
-    let o = core.Obj.new()
     if changed.len() == 0 {
+        let o = core.Obj.new()
         o.text("message", "Nothing would change.")
         o.raw("settings", as_object(now))
-        return o.done()
+        return (.Settings, .Done { value: o.done() })
     }
     let plan = diff.done()
-    if asking_first(who, "update_settings", plan, "{\"action\":\"update_settings\",\"changes\":$plan}", "This would update ${std.text.join(changed, ", ")}.")? is .Some(w) { return w }
-    let _ = core.Db.run("UPDATE site SET ${std.text.join(columns, ", ")}", values)?
-    o.text("message", "Updated ${std.text.join(changed, ", ")}.")
-    o.raw("settings", as_object(settings_now(site.open_site(req)?)?))
+    if asking_first(who, "update_settings", plan, "{\"action\":\"update_settings\",\"changes\":$plan}", "This would update ${std.text.join(changed, ", ")}.")? is .Some(w) { return (.Settings, .Done { value: w }) }
+    (.Shown { what: .Settings { names: std.text.join(changed, ", ") } }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE site SET ${std.text.join(columns, ", ")}", params: values }, cf.Statement { sql: SETTINGS }]) })
+}
+
+priv fn shown(c: site.Ctx, what: Wrote, rows: Vec<cf.Row>) -> str fails { Refused } {
+    if rows.len() == 0 { fail Refused { message: "It was changed, and then changed again. Look at it once more." } }
+    let r = rows[0]
+    let o = core.Obj.new()
+    match what {
+        .Page { is_new } => {
+            o.text("message", "${if is_new { "Published" } else { "Updated" }} page ${c.origin}${c.page_url(r.text("slug"))}. It is public.")
+            o.raw("page", page_json(c, r))
+        }
+        .Menu { is_new, count } => {
+            o.text("message", "${if is_new { "Created" } else { "Updated" }} menu ${core.quoted(r.text("title"))} with $count item(s).")
+            o.raw("menu", menu_json(rows)[0])
+        }
+        .Redirect { is_new } => {
+            o.text("message", "${if is_new { "Created" } else { "Updated" }} redirect ${r.text("from_path")} → ${r.text("to_path")} (${if r.int("permanent") == 1 { "permanently" } else { "temporary" }}).")
+            o.raw("redirect", redirect_row(r))
+        }
+        .Settings { names } => {
+            o.text("message", "Updated $names.")
+            o.raw("settings", as_object(settings_of(r)))
+        }
+    }
     o.done()
 }
