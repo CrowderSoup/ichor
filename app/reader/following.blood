@@ -1,100 +1,154 @@
 /// Who the reader follows, and lists of feeds from and for other readers.
 namespace reader
 
+pub enum FollowingScreen {
+    List
+    /// The list as OPML, which every feed reader can take.
+    Opml
+    /// Follows the sites that were ticked. Their feeds are looked for in the background.
+    Start
+    /// Follows a site by its address, or by that of its feed.
+    Follow
+    /// Follows everyone on a list. One that Ichor wrote brings its places back too.
+    Import
+    Timetable
+    /// Moves a site, names it, picks another of its feeds, or stops following it.
+    Change { id: i64 }
+    Finding { url: str, steps: FindSteps }
+    Adding { found: Site }
+    Added { from: From }
+    /// It is written. This is what the page says about it.
+    Written { say: admin.Outcome }
+}
+
+/// Where some sites came from.
+priv enum From {
+    Ticks
+    List
+}
+
+fn following_screen(at: Vec<str>, posted: bool) -> Option<FollowingScreen> {
+    if at.len() == 3 && at[1] == "sites" { return if posted { .Some(.Change { id: std.num.parse_i64(at[2]) ?? 0 }) } else { .None } }
+    if at.len() != 2 { return .None }
+    if !posted { return if at[1] == "following" { .Some(.List) } else if at[1] == "following.opml" { .Some(.Opml) } else { .None } }
+    match at[1] {
+        "start" => .Some(.Start),
+        "follow" => .Some(.Follow),
+        "import" => .Some(.Import),
+        "timetable" => .Some(.Timetable),
+        _ => .None,
+    }
+}
+
+fn FollowingScreen.asks(s: FollowingScreen) -> Vec<cf.Statement> {
+    match s {
+        .List => [admin.ask_timetable(), ask_warmth(), cf.Statement { sql: """
+            SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
+              SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately, COUNT(e.id) AS kept
+            FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
+            """ }],
+        .Opml => [cf.Statement { sql: "SELECT name, site_url, feed_url, address, level FROM feeds ORDER BY name COLLATE NOCASE" }],
+        .Timetable => [admin.ask_timetable()],
+        .Change { id } => [admin.ask_timetable(), cf.Statement { sql: "SELECT id, name, level, feed_url, choices FROM feeds WHERE id = ?", params: [core.int(id)] }],
+        _ => [],
+    }
+}
+
+fn FollowingScreen.hear(move s: FollowingScreen, v: admin.Visit, mut a: core.Answers) -> (FollowingScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .List => (.List, following_page(v, admin.timetable_in(a.next()), warmth_in(a.next()), a.next())?),
+        .Opml => (.Opml, .Done { value: opml_out(a.next()) }),
+        .Start => {
+            let all: Vec<str> = []
+            for typed in core.all_of(v.form(), "site") {
+                let url = whole_address(typed)
+                if url.len() > 0 && all.len() < 100 { all.push(new_feed(url, "", core.field(v.form(), "name:$typed"), "edition")) }
+            }
+            if all.len() == 0 { return (.List, v.cant(v.form(), READER, NOBODY)) }
+            (.Added { from: .Ticks }, .Ask { what: core.ask_all(ask_add(all)) })
+        }
+        .Follow => {
+            let url = whole_address(core.field(v.form(), "address"))
+            if url.len() == 0 { return (.List, v.cant(v.form(), FOLLOWING, "That isn't the address of a site.")) }
+            let (steps, part) = FindSteps.start(url)
+            finding(v, url, steps, part)
+        }
+        .Finding { url, steps } => {
+            let part = steps.hear(mut a)
+            finding(v, url, steps, part)
+        }
+        .Adding { found } => {
+            let ids = a.next()
+            for x in a.next() { ids.push(x.clone()) }
+            if ids.len() == 0 { return (.List, v.cant(v.form(), FOLLOWING, "You already follow ${found.name}.")) }
+            let more: str = if found.choices.len() > 1 { " The site has ${found.choices.len()} feeds. This is ${if found.choices[0].1.len() > 0 { found.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if found.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
+            writes([keep_site(ids[0].int("id"), found)], admin.Outcome { text: "Following ${found.name}.$more" })
+        }
+        .Import => bring_in(v),
+        .Added { from } => {
+            let n = (a.next().len() + a.next().len()).to_i64()
+            (.List, match from {
+                .Ticks => if n == 0 { v.cant(v.form(), READER, NOBODY) } else { v.says(v.form(), READER, admin.Outcome { text: "Following ${counted(n, "site", "sites")}." }) },
+                .List => v.says(v.form(), FOLLOWING, admin.Outcome { text: if n == 0 { "You already follow everyone on it." } else { "Following ${counted(n, "more site", "more sites")}. Their posts are on the way." } }),
+            })
+        }
+        .Timetable => set_timetable(v, admin.timetable_in(a.next())),
+        .Change { .. } => change_site(v, admin.timetable_in(a.next()), a.next()),
+        .Written { say } => (.List, v.says(v.form(), FOLLOWING, say)),
+    }
+}
+
+const NOBODY: str = "Tick someone first, or paste an address below."
+
+priv fn writes(all: Vec<cf.Statement>, say: admin.Outcome) -> (FollowingScreen, core.Part<cf.Response>) { (.Written { say: say.clone() }, .Ask { what: core.ask_all(all) }) }
+
 priv fn level_label(level: str) -> str {
     for l in LEVELS { if l.0 == level { return l.1.clone() } }
     level.clone()
 }
 
-/// Networks and shops rather than someone's own site.
-const NOT_BLOGS: [str; 20] = [
-    "bsky.app", "twitter.com", "x.com", "instagram.com", "facebook.com", "threads.net", "youtube.com", "youtu.be", "github.com", "reddit.com", "news.ycombinator.com", "linkedin.com", "tiktok.com", "medium.com",
-    "mastodon.social", "goodreads.com", "imdb.com", "letterboxd.com", "wikipedia.org", "en.wikipedia.org",
-]
+// --- Following someone ------------------------------------------------------------------------
 
-/// The sites the owner has answered most, to start from.
-priv fn first_page(req: cf.Request, c: site.Ctx) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let own: Vec<str> = [short_host(c.origin), short_host(c.setting("site_url"))]
-    // Addresses like /@someone/123 are a network's, whatever its name is.
-    let networks: Set<str> = Set.new()
-    let names: Map<str, (str, str)> = Map.new()
-    for r in core.Db.query("""
-        SELECT x.value AS url, COALESCE(t.data ->> '$$.author_name', '') AS name, COALESCE(t.data ->> '$$.author_photo', '') AS photo
-        FROM posts p, json_each(json_array(p.like_of, p.repost_of, p.in_reply_to)) x LEFT JOIN link_targets t ON t.url = x.value WHERE p.deleted = 0 AND x.value LIKE 'http%' ORDER BY p.id DESC
-        """, [])? {
-        let host = short_host(r.text("url"))
-        let path = site_html.split_url(r.text("url")).path
-        if path.starts_with("/@") || path.starts_with("/users/") || path.starts_with("/notice/") { let _ = networks.insert(host.clone()) }
-        let before = names.lookup(host) ?? ("", "")
-        let name: str = if before.0.len() == 0 { r.text("name") } else { before.0.clone() }
-        let photo: str = if before.1.len() == 0 && site_html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
-        names.insert(host, (name, photo))
-    }
-    let found: Vec<(i64, str, Warmth)> = []
-    warmths()?.for_each { host, w => found.push((w.score(), host.clone(), w)) }
-    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
-    let sites: Vec<desk.KnownSite> = []
-    for x in found {
-        let host = x.1.clone()
-        if x.0 < 3 || sites.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
-        let known = false
-        for n in NOT_BLOGS { if n == host { known = true } }
-        if known { continue }
-        let w = x.2
-        let past: Vec<str> = []
-        if w.likes > 0 { past.push(counted(w.likes, "like", "likes")) }
-        if w.replies > 0 { past.push(counted(w.replies, "reply", "replies")) }
-        if w.reposts > 0 { past.push(counted(w.reposts, "repost", "reposts")) }
-        let called = names.lookup(host) ?? ("", "")
-        let name: str = if called.0.len() > 0 { dtl.truncate_chars(called.0, 60) } else { host.clone() }
-        sites.push(desk.KnownSite { host, initial: initial_of(name), name, photo: called.1.clone(), past: std.text.join(past, ", "), is_ticked: w.likes + w.replies + w.reposts >= 3 })
-    }
-    admin.admin_page(req, desk.reader_start_page(reader_frame(req, c, "Reader", READER)?, desk.ReaderStart { sites }))
+/// One for `ask_add`.
+priv fn new_feed(address: str, feed: str, name: str, level: str) -> str {
+    let o = core.Obj.new()
+    for x in [("address", address.clone()), ("feed", feed.clone()), ("name", dtl.truncate_chars(name, 60)), ("level", level.clone())] { o.text(x.0, x.1) }
+    o.done()
 }
 
-/// Follows an address. Returns whether it is new here.
-priv fn add_feed(address: str, feed: str, name: str, level: str) -> bool needs { core.Db } fails { cf.BindingError } {
-    let known = core.Db.query("SELECT id, level FROM feeds WHERE address = ?1 OR (feed_url <> '' AND feed_url IN (?1, ?2))", [core.text(address), core.text(feed)])?
-    if known.len() > 0 {
-        if known[0].text("level") != "gone" { return false }
-        let _ = core.Db.run("UPDATE feeds SET level = ?, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", [core.text(level), core.int(known[0].int("id"))])?
-        return true
+/// Follows all of these that aren't followed yet. The answers are the ids of those that came back, and of the new ones.
+priv fn ask_add(all: Vec<str>) -> Vec<cf.Statement> {
+    let list: Vec<cf.Value> = [core.text(core.array(all))]
+    [
+        cf.Statement { sql: """
+            UPDATE feeds SET level = j.value ->> 'level', tries = 0, next_try_at = ${core.NOW} FROM json_each(?) j
+            WHERE feeds.level = 'gone' AND (feeds.address = j.value ->> 'address' OR feeds.feed_url <> '' AND feeds.feed_url IN (j.value ->> 'address', j.value ->> 'feed')) RETURNING id
+            """, params: list.clone() },
+        cf.Statement { sql: """
+            INSERT INTO feeds (address, site_url, feed_url, name, level, added_at, next_try_at) SELECT address, address, feed, name, level, ${core.NOW}, ${core.NOW}
+            FROM (SELECT value ->> 'address' AS address, value ->> 'feed' AS feed, value ->> 'name' AS name, value ->> 'level' AS level, MIN(key) FROM json_each(?) GROUP BY 1) j
+            WHERE NOT EXISTS (SELECT 1 FROM feeds f WHERE f.address = j.address OR f.feed_url <> '' AND f.feed_url IN (j.address, j.feed)) RETURNING id
+            """, params: list },
+    ]
+}
+
+priv fn finding(v: admin.Visit, move url: str, move steps: FindSteps, move part: core.Part<Site>) -> (FollowingScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Finding { url, steps }, .Ask { what }),
+        .Done { value } => {
+            if value.problem.len() > 0 { return (.List, v.cant(v.form(), FOLLOWING, "Couldn't follow ${short_host(url)}: ${value.problem}.")) }
+            let what = core.ask_all(ask_add([new_feed(url, value.feed, value.name, "edition")]))
+            (.Adding { found: value }, .Ask { what })
+        }
     }
-    let _ = core.Db.run("INSERT INTO feeds (address, site_url, feed_url, name, level, added_at, next_try_at) VALUES (?1, ?1, ?2, ?3, ?4, ${core.NOW}, ${core.NOW})", [core.text(address), core.text(feed), core.text(name), core.text(level)])?
-    true
 }
 
-/// Follows the sites that were ticked. Their feeds are looked for in the background.
-priv fn start(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let n: i64 = 0
-    for s in core.all_of(form, "site") {
-        let url = whole_address(s)
-        if url.len() > 0 && n < 100 { if add_feed(url, "", dtl.truncate_chars(core.field(form, "name:$s"), 60), "edition")? { n += 1 } }
-    }
-    if n == 0 { return admin.cant(req, form, READER, "Tick someone first, or paste an address below.") }
-    core.with_work(admin.done(req, form, READER, admin.Outcome { text: "Following ${counted(n, "site", "sites")}." }))
-}
+// --- Changing something -----------------------------------------------------------------------
 
-/// Follows a site by its address, or by that of its feed.
-priv fn follow(req: cf.Request) -> cf.Response needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let url = whole_address(core.field(form, "address"))
-    if url.len() == 0 { return admin.cant(req, form, FOLLOWING, "That isn't the address of a site.") }
-    let site = find_site(url)
-    if site.problem.len() > 0 { return admin.cant(req, form, FOLLOWING, "Couldn't follow ${short_host(url)}: ${site.problem}.") }
-    if !add_feed(url, site.feed, site.name, "edition")? { return admin.cant(req, form, FOLLOWING, "You already follow ${site.name}.") }
-    let row = core.Db.query("SELECT id FROM feeds WHERE address = ?1 OR feed_url = ?2 ORDER BY id DESC LIMIT 1", [core.text(url), core.text(site.feed)])?
-    keep_site(row[0].int("id"), site)?
-    let more: str = if site.choices.len() > 1 { " The site has ${site.choices.len()} feeds. This is ${if site.choices[0].1.len() > 0 { site.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if site.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
-    core.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "Following ${site.name}.$more" }))
-}
-
-/// Moves a site, names it, picks another of its feeds, or stops following it.
-priv fn change_site(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let rows = core.Db.query("SELECT name, level, feed_url, choices FROM feeds WHERE id = ?", [core.int(id)])?
-    if rows.len() == 0 { return .None }
+priv fn change_site(v: admin.Visit, t: admin.Timetable, rows: Vec<cf.Row>) -> (FollowingScreen, core.Part<cf.Response>) {
+    if rows.len() == 0 { return (.List, admin.NOT_THERE) }
+    let form = v.form()
+    let id = core.int(rows[0].int("id"))
     let name = rows[0].text("name")
     let before = rows[0].text("level")
     let level = core.field(form, "level")
@@ -102,30 +156,37 @@ priv fn change_site(req: cf.Request, id: i64) -> Option<cf.Response> needs { cor
     if level.len() > 0 {
         let known = level == "gone"
         for l in LEVELS { if l.0 == level { known = true } }
-        if !known { return .Some(admin.cant(req, form, FOLLOWING, "There's no such place.")) }
+        if !known { return (.List, v.cant(form, FOLLOWING, "There's no such place.")) }
+        let text: str = if level == "gone" { "You don't follow $name any more. What you kept stays." } else { "$name: ${level_label(level).lower()}." }
         // Someone who comes back after a pause is asked right away.
-        let _ = core.Db.run("UPDATE feeds SET level = ?1, next_try_at = iif(level IN ('paused', 'gone'), ${core.NOW}, next_try_at) WHERE id = ?2", [core.text(level), core.int(id)])?
-        let said: str = if level == "gone" { "You don't follow $name any more. What you kept stays." } else { "$name: ${level_label(level).lower()}." }
-        return .Some(admin.done(req, form, FOLLOWING, admin.Outcome { text: said, undo: if level == before { "" } else { req.path() }, undo_fields: [("level", before)] }))
+        let write = cf.Statement { sql: "UPDATE feeds SET level = ?1, next_try_at = iif(level IN ('paused', 'gone'), ${core.NOW}, next_try_at) WHERE id = ?2", params: [core.text(level), id] }
+        return writes([write], admin.Outcome { text, undo: if level == before { "" } else { v.req.path() }, undo_fields: [("level", before)] })
     }
     let feed = core.field(form, "feed")
     if feed.len() > 0 && feed != rows[0].text("feed_url") {
-        let h = dtl.Heap.new()
-        let choices = core.from_json(mut h, rows[0].text("choices"))
-        for i in 0..h.list_len(choices) {
-            if h.str_of(h.at(h.at(choices, i), 0)) != feed { continue }
+        let offered = false
+        for x in feeds_in(rows[0].text("choices")) { if x.value == feed { offered = true } }
+        if !offered { return (.List, v.cant(form, FOLLOWING, "The site doesn't offer that feed.")) }
+        return writes([
             // What isn't out yet comes from the new one. The other feed's older posts stay in their editions.
-            let _ = core.Db.run("DELETE FROM entries WHERE feed_id = ? AND kept_at IS NULL AND out_at > ?", [core.int(id), core.text(admin.timetable()?.latest(core.site_clock()?.0, core.site_clock()?.1).to)])?
-            let _ = core.Db.run("UPDATE feeds SET feed_url = ?, kind = 'feed', etag = '', modified = '', digest = '', fetched_at = NULL, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", [core.text(feed), core.int(id)])?
-            return .Some(core.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "$name: another feed from now on." })))
-        }
-        return .Some(admin.cant(req, form, FOLLOWING, "The site doesn't offer that feed."))
+            cf.Statement { sql: "DELETE FROM entries WHERE feed_id = ? AND kept_at IS NULL AND out_at > ?", params: [id.clone(), core.text(t.latest(v.c.r.heap, v.c.now).to)] },
+            cf.Statement { sql: "UPDATE feeds SET feed_url = ?, kind = 'feed', etag = '', modified = '', digest = '', fetched_at = NULL, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", params: [core.text(feed), id] },
+        ], admin.Outcome { text: "$name: another feed from now on." })
     }
     let called: str = core.field(form, "name").trim()
-    if called.len() == 0 { return .Some(admin.cant(req, form, FOLLOWING, "A name can't be empty.")) }
-    let _ = core.Db.run("UPDATE feeds SET name = ?, is_named = 1 WHERE id = ?", [core.text(dtl.truncate_chars(called, 60)), core.int(id)])?
-    .Some(admin.done(req, form, FOLLOWING, admin.Outcome { text: "Saved." }))
+    if called.len() == 0 { return (.List, v.cant(form, FOLLOWING, "A name can't be empty.")) }
+    writes([cf.Statement { sql: "UPDATE feeds SET name = ?, is_named = 1 WHERE id = ?", params: [core.text(dtl.truncate_chars(called, 60)), id] }], admin.Outcome { text: "Saved." })
 }
+
+priv fn set_timetable(v: admin.Visit, move t: admin.Timetable) -> (FollowingScreen, core.Part<cf.Response>) {
+    t.days = core.field(v.form(), "days")
+    t.minute = std.num.parse_i64(core.field(v.form(), "minute")) ?? -1
+    if !["daily", "weekdays", "sundays"].to_vec().contains(t.days) || t.minute < 0 || t.minute > 1439 { return (.List, v.cant(v.form(), FOLLOWING, "Pick a day and a time.")) }
+    let next = t.after(t.latest(v.c.r.heap, v.c.now).day)
+    writes([cf.Statement { sql: "UPDATE reader SET days = ?, minute = ?", params: [core.text(t.days), core.int(t.minute)] }], admin.Outcome { text: "The next edition is out on ${admin.day_name(next)} at ${admin.clock_text(t.minute)}." })
+}
+
+// --- The list ---------------------------------------------------------------------------------
 
 /// How often someone posts, going by the last thirty days.
 priv fn pace_of(r: cf.Row, now: str) -> str {
@@ -136,15 +197,9 @@ priv fn pace_of(r: cf.Row, now: str) -> str {
     ""
 }
 
-priv fn following_page(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = admin.open_admin(req)?
-    let warm = warmths()?
+priv fn following_page(v: admin.Visit, t: admin.Timetable, warm: Map<str, Warmth>, found: Vec<cf.Row>) -> core.Part<cf.Response> fails { dtl.Error } {
     let rows: Vec<(i64, cf.Row)> = []
-    for r in core.Db.query("""
-        SELECT f.id, f.name, f.address, f.site_url, f.feed_url, f.kind, f.choices, f.photo, f.level, f.last_error, f.fetched_at, f.tries, MAX(e.published_at) AS newest, MIN(e.published_at) AS oldest,
-          SUM(e.published_at >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-30 days')) AS lately, COUNT(e.id) AS kept
-        FROM feeds f LEFT JOIN entries e ON e.feed_id = f.id WHERE f.level <> 'gone' GROUP BY f.id ORDER BY f.name COLLATE NOCASE
-        """, [])? { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), r.clone())) }
+    for r in found { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), r.clone())) }
     rows.sort_by { a, b => b.0.cmp(a.0) }
     let levels: Vec<desk.FollowedLevel> = []
     let waiting = false
@@ -153,9 +208,9 @@ priv fn following_page(req: cf.Request) -> cf.Response needs { core.Db, core.Fil
         for x in rows {
             let r = x.1.clone()
             if r.text("level") != l.0 { continue }
-            let often: str = if r.is_null("newest") { "" } else { pace_of(r, c.now) }
+            let often: str = if r.is_null("newest") { "" } else { pace_of(r, v.c.now) }
             if often.len() == 0 && !r.is_null("newest") {
-                let last = c.when(r.text("newest"), "M j")?
+                let last = v.c.when(r.text("newest"), "M j")?
                 if last.len() > 0 { often = "last posted $last" }
             }
             if r.is_null("fetched_at") && r.text("last_error").len() == 0 {
@@ -173,12 +228,11 @@ priv fn following_page(req: cf.Request) -> cf.Response needs { core.Db, core.Fil
         }
         levels.push(desk.FollowedLevel { key: l.0.clone(), label: l.1.clone(), about: l.2.clone(), none: l.3.clone(), sites })
     }
-    let t = admin.timetable()?
     let times: Vec<desk.Choice> = []
     for i in 0i64..24 { times.push(desk.Choice { value: "${i * 60}", label: admin.clock_text(i * 60) }) }
     let p = desk.Following { levels, count: rows.len().to_i64(), is_coming: waiting, days: t.days.clone(), minute: "${t.minute}", times }
-    let res = admin.admin_page(req, desk.following_page(reader_frame(req, c, "Following", FOLLOWING)?, p))
-    if waiting { core.with_work(move res) } else { res }
+    let res = admin.admin_page(v.req, desk.following_page(reader_frame(v, "Following", FOLLOWING), p))
+    .Done { value: if waiting { core.with_work(move res) } else { res } }
 }
 
 /// The feeds to choose from, when a site has several.
@@ -195,32 +249,18 @@ priv fn feeds_in(stored: str) -> Vec<desk.Choice> {
     out
 }
 
-priv fn set_timetable(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let days = core.field(form, "days")
-    let minute = std.num.parse_i64(core.field(form, "minute")) ?? -1
-    if !(days == "daily" || days == "weekdays" || days == "sundays") || minute < 0 || minute > 1439 { return admin.cant(req, form, FOLLOWING, "Pick a day and a time.") }
-    let _ = core.Db.run("UPDATE reader SET days = ?, minute = ?", [core.text(days), core.int(minute)])?
-    let clock = core.site_clock()?
-    let t = admin.timetable()?
-    let next = t.after(t.latest(clock.0, clock.1).day)
-    admin.done(req, form, FOLLOWING, admin.Outcome { text: "The next edition is out on ${admin.day_name(next)} at ${admin.clock_text(minute)}." })
-}
-
 // --- Lists from and for other readers -------------------------------------------------------
 
-/// The list as OPML, which every feed reader can take.
-priv fn opml_out(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
+priv fn opml_out(rows: Vec<cf.Row>) -> cf.Response {
     let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Following</title></head>\n  <body>\n"
     for l in LEVELS {
-        let rows = core.Db.query("SELECT name, site_url, feed_url, address FROM feeds WHERE level = ? ORDER BY name COLLATE NOCASE", [core.text(l.0)])?
-        if rows.len() == 0 { continue }
-        out.push("    <outline text=\"${dtl.escape_xml(l.1)}\">\n")
+        let its: str = ""
         for r in rows {
+            if r.text("level") != l.0 { continue }
             let feed: str = if r.text("feed_url").len() > 0 { r.text("feed_url") } else { r.text("address") }
-            out.push("      <outline type=\"rss\" text=\"${dtl.escape(r.text("name"))}\" xmlUrl=\"${dtl.escape(feed)}\" htmlUrl=\"${dtl.escape(r.text("site_url"))}\"/>\n")
+            its.push("      <outline type=\"rss\" text=\"${dtl.escape(r.text("name"))}\" xmlUrl=\"${dtl.escape(feed)}\" htmlUrl=\"${dtl.escape(r.text("site_url"))}\"/>\n")
         }
-        out.push("    </outline>\n")
+        if its.len() > 0 { out.push("    <outline text=\"${dtl.escape_xml(l.1)}\">\n$its    </outline>\n") }
     }
     out.push("  </body>\n</opml>\n")
     let res = cf.Response.text(200, out)
@@ -230,26 +270,23 @@ priv fn opml_out(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.Bi
     res
 }
 
-/// Follows everyone on a list. One that Ichor wrote brings its places back too.
-priv fn opml_in(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.read_form(req)
-    if form.files.len() == 0 { return admin.cant(req, form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.") }
+priv fn bring_in(v: admin.Visit) -> (FollowingScreen, core.Part<cf.Response>) {
+    let form = core.read_form(v.req)
+    if form.files.len() == 0 { return (.List, v.cant(form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.")) }
     let d = site_html.parse_xml(core.lossy_text(form.files[0].bytes))
-    let found: i64 = 0
-    let new: i64 = 0
+    let all: Vec<str> = []
     for i in d.all("outline") {
+        // The address is the feed's own, because one site can be on the list with several.
         let feed = whole_address(d.attr(i, "xmlurl") ?? "")
         if feed.len() == 0 { continue }
-        found += 1
-        if found > 500 { break }
+        if all.len() == 500 { break }
         let level: str = "edition"
         let above = d.attr(d.nodes[i].parent, "text") ?? ""
         for l in LEVELS { if l.1 == above { level = l.0.clone() } }
-        let site = whole_address(d.attr(i, "htmlurl") ?? "")
+        let home = whole_address(d.attr(i, "htmlurl") ?? "")
         let name = d.attr(i, "text") ?? d.attr(i, "title") ?? ""
-        // The address is the feed's own, because one site can be on the list with several.
-        if add_feed(feed, "", dtl.truncate_chars(if name.len() > 0 { name } else { short_host(if site.len() > 0 { site } else { feed.clone() }) }, 60), level)? { new += 1 }
+        all.push(new_feed(feed, "", if name.len() > 0 { name } else { short_host(if home.len() > 0 { home } else { feed.clone() }) }, level))
     }
-    if found == 0 { return admin.cant(req, form.fields, FOLLOWING, "There are no feeds in that file.") }
-    core.with_work(admin.done(req, form.fields, FOLLOWING, admin.Outcome { text: if new == 0 { "You already follow everyone on it." } else { "Following ${counted(new, "more site", "more sites")}. Their posts are on the way." } }))
+    if all.len() == 0 { return (.List, v.cant(form.fields, FOLLOWING, "There are no feeds in that file.")) }
+    (.Added { from: .List }, .Ask { what: core.ask_all(ask_add(all)) })
 }

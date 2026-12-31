@@ -29,6 +29,8 @@ priv fn ask_next() -> cf.Statement {
           WHEN ${waits("webmentions", posts.TO_CHECK)} THEN 'check'
           WHEN ${waits("photo_downloads", NOT_GIVEN_UP)} THEN 'photo'
           WHEN ${waits("jobs", "1")} THEN 'job'
+          WHEN ${waits("feeds", reader.TO_POLL)} THEN 'poll'
+          WHEN EXISTS (SELECT 1 FROM entries WHERE look <> '') THEN 'look'
           WHEN ${waits("link_targets", NOT_GIVEN_UP)} THEN 'link' ELSE '' END AS next
         """ }
 }
@@ -42,6 +44,8 @@ priv enum WorkAt {
     Checking { steps: posts.CheckSteps }
     Photo { steps: PhotoSteps }
     Job { steps: RunJobSteps }
+    Poll { steps: reader.PollSteps }
+    Look { steps: reader.LookSteps }
     Link { steps: LinkSteps }
     Tidying { steps: plugins.SettleSteps }
 }
@@ -84,6 +88,8 @@ pub fn WorkSteps.hear(mut s: WorkSteps, mut a: core.Answers) -> core.Part<bool> 
         .Checking { steps } => { part = steps.hear(mut a); s.at = .Checking { steps } }
         .Photo { steps } => { part = steps.hear(mut a)?; s.at = .Photo { steps } }
         .Job { steps } => { part = steps.hear(mut a)?; s.at = .Job { steps } }
+        .Poll { steps } => { part = steps.hear(mut a); s.at = .Poll { steps } }
+        .Look { steps } => { part = steps.hear(mut a); s.at = .Look { steps } }
         .Link { steps } => { part = steps.hear(mut a); s.at = .Link { steps } }
     }
     more_after(part)
@@ -98,6 +104,8 @@ priv fn WorkSteps.begins(mut s: WorkSteps, next: str) -> core.Part<bool> {
         "check" => { let x = posts.CheckSteps.start(); (.Checking { steps: x.0 }, x.1) }
         "photo" => { let x = PhotoSteps.start(); (.Photo { steps: x.0 }, x.1) }
         "job" => { let x = RunJobSteps.start(); (.Job { steps: x.0 }, x.1) }
+        "poll" => { let x = reader.PollSteps.start(); (.Poll { steps: x.0 }, x.1) }
+        "look" => { let x = reader.LookSteps.start(); (.Look { steps: x.0 }, x.1) }
         "link" => { let x = LinkSteps.start(); (.Link { steps: x.0 }, x.1) }
         _ => {
             let (steps, first) = plugins.SettleSteps.start("")
@@ -115,7 +123,12 @@ priv fn WorkSteps.after_settling(mut s: WorkSteps, move steps: plugins.SettleSte
             s.at = .Settling { steps }
             .Ask { what }
         }
-        .Done { .. } => .Ask { what: core.ask_all([networks.social_when_due(), finds_link(), posts.forgets_mentions(), ask_next()]) },
+        .Done { .. } => {
+            let all: Vec<cf.Statement> = [networks.social_when_due(), finds_link(), posts.forgets_mentions()]
+            for x in reader.forgets_entries() { all.push(x.clone()) }
+            all.push(ask_next())
+            .Ask { what: core.ask_all(all) }
+        }
     }
 }
 

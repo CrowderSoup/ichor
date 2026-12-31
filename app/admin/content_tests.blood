@@ -1,7 +1,7 @@
 /// The content screens, with made-up answers and without a server.
 namespace admin
 
-priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
 
 priv fn rows_said(all: Vec<str>) -> web.worker.Outcome {
     let out: Vec<web.worker.D1Result> = []
@@ -11,7 +11,7 @@ priv fn rows_said(all: Vec<str>) -> web.worker.Outcome {
 
 priv const A_SITE: str = "[{\"title\":\"Test\",\"tagline\":\"A test\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"secret\":\"s\",\"clock_changes\":\"\",\"plugins\":\"[]\",\"mirrored\":null,\"is_unsettled\":\"\",\"username\":\"ann\",\"full_name\":\"Ann\",\"revision_id\":null,\"comments_enabled\":1,\"home_feed_mode\":\"\"}]"
 
-priv fn step_of(part: core.Part<cf.Response>) -> str {
+fn step_of(part: core.Part<cf.Response>) -> str {
     match part {
         .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
         .Ask { what: .Fetch(f) } => "sends to ${f.url}",

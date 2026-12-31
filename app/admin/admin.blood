@@ -17,38 +17,6 @@ pub struct Outcome {
 
 pub const ADMIN: posts.Actor = posts.Actor { source: "admin" }
 
-pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let posted = req.method == "POST"
-    let path = dtl.sub(req.path(), 7, req.path().len())
-    if !apps.is_owner(req)? {
-        // The bar asks on every page of the site, whoever is looking.
-        if path == "bar/" { return cf.Response.text(204, "") }
-        if wants_json(req) { return cf.Response.json(401, "{\"text\":\"You're signed out. Sign in again in another tab, then come back.\",\"level\":\"error\"}") }
-        return if posted { site.moved(302, "/admin/login/") } else { apps.to_sign_in(req) }
-    }
-    if posted && !apps.is_own_form(req) { return apps.forbidden() }
-    if !path.ends_with("/") && path.len() > 0 && !path.contains(".") { return if posted { cf.Response.not_found() } else { site.moved(301, "${req.path()}/") } }
-    let at: Vec<str> = []
-    for x in path.split("/") { if x.len() > 0 { at.push(x.clone()) } }
-    let n = at.len()
-    let one: str = if n > 1 { at[1].clone() } else { "" }
-    let found: Option<cf.Response> = match if n > 0 { at[0].clone() } else { "" } {
-        "reader" => reader.reader_section(req, at)?,
-        "posts" => if n == 2 { writer(req, if one == "new" { "" } else { one.clone() })? } else { .None },
-        _ => .None,
-    }
-    if found is .Some(res) { return res }
-    let c = open_admin(req)?
-    site.not_found(mut c)?
-}
-
-/// The site for a screen of the admin. The theme has no say here, nor has a preview of one.
-pub fn open_admin(req: cf.Request) -> site.Ctx needs { core.Db, core.Files } fails { cf.BindingError } {
-    let c = site.open_site(req)?
-    c.previewing = false
-    c
-}
-
 pub fn wants_json(req: cf.Request) -> bool { (req.header("accept") ?? "").contains("application/json") }
 
 /// Says what happened: as JSON to admin.js, or on the next page. `to` is where that is, unless the form names a place.

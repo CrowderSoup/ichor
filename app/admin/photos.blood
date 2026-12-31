@@ -50,9 +50,9 @@ pub fn ask_photos(owner: str, id: i64) -> cf.Statement {
     cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(owner), core.int(id)] }
 }
 
-/// The same, by the owner's slug, for a page that was just written.
-pub fn ask_page_photos(slug: str) -> cf.Statement {
-    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'page' AND a.owner_id = (SELECT id FROM pages WHERE slug = ?) AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(slug)] }
+/// The same, by the owner's slug: of a page that was just written, or of a post that is opened.
+pub fn ask_photos_at(owner: str, slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ?1 AND a.owner_id = (SELECT id FROM ${owner}s WHERE slug = ?2) AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(owner), core.text(slug)] }
 }
 
 /// Those rows, for the writer's script.

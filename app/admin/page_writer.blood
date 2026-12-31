@@ -74,7 +74,7 @@ priv fn ask_form(slug: str, req: cf.Request) -> Vec<cf.Statement> {
     if slug.len() > 0 {
         all.push(cf.Statement { sql: "SELECT id, title, slug, content, published_on, is_gallery FROM pages WHERE slug = ?", params: [core.text(slug)] })
         all.push(cf.Statement { sql: "SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE slug = ?", params: [core.text(slug)] })
-        all.push(ask_page_photos(slug))
+        all.push(ask_photos_at("page", slug))
     }
     if posted {
         all.push(cf.Statement { sql: "SELECT slug FROM pages WHERE ?1 = '' OR slug <> ?1", params: [core.text(slug)] })
@@ -147,7 +147,7 @@ priv fn page_writes(plan: Plan) -> Vec<cf.Statement> {
     if plan.added.len() > 0 { all.push(cf.Statement { sql: "INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'page', (SELECT id FROM pages WHERE slug = ?1), f.id, 'photo', j.value ->> 1 FROM json_each(?2) j JOIN files f ON f.id = j.value ->> 0 WHERE f.id NOT IN (SELECT file_id FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?1))", params: [slug.clone(), core.text(pairs(plan.added))] }) }
     if sorts.len() > 0 { all.push(cf.Statement { sql: "UPDATE attachments SET sort_order = j.place FROM (SELECT value ->> 0 AS id, value ->> 1 AS place FROM json_each(?2)) j WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?1) AND file_id = j.id", params: [slug.clone(), core.text(pairs(sorts))] }) }
     all.push(cf.Statement { sql: "SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE slug = ?", params: [slug.clone()] })
-    all.push(ask_page_photos(plan.slug))
+    all.push(ask_photos_at("page", plan.slug))
     all
 }
 

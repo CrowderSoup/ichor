@@ -1,0 +1,234 @@
+/// Reading: the editions, what one person wrote, and what was kept.
+namespace reader
+
+/// What every page needs to know first.
+priv struct About {
+    t: admin.Timetable
+    /// How many sites are followed, how many posts were kept, and how many sites were never read yet.
+    followed: i64
+    kept: i64
+    coming: i64
+    /// Whether a reply is told to the site that it is to.
+    tells: bool
+}
+
+pub enum ReadingScreen {
+    /// Today's edition, unless there is something to say first.
+    Front
+    Day { day: i64 }
+    Person { id: i64 }
+    Kept
+    /// The posts of an edition are on their way.
+    Edition { about: About, edition: admin.Edition }
+    /// The same after some days away.
+    Back { about: About }
+    Since { who: cf.Row, from: i64, tells: bool }
+    /// Nobody is followed yet.
+    First
+}
+
+fn reading_screen(at: Vec<str>) -> Option<ReadingScreen> {
+    let n = at.len()
+    if n == 1 { return .Some(.Front) }
+    if n == 2 && core.is_day(at[1]) { return .Some(.Day { day: core.day_in(at[1]) }) }
+    if n == 2 && at[1] == "kept" { return .Some(.Kept) }
+    if n == 3 && at[1] == "from" { .Some(.Person { id: std.num.parse_i64(at[2]) ?? 0 }) } else { .None }
+}
+
+/// Those that were never read yet.
+const COMING: str = "FROM feeds WHERE fetched_at IS NULL AND last_error = '' AND level NOT IN ('paused', 'gone')"
+
+priv fn ask_about() -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT days, minute, read_at, (SELECT COUNT(*) FROM feeds WHERE level <> 'gone') AS followed, (SELECT COUNT(*) FROM entries WHERE kept_at IS NOT NULL) AS kept, (SELECT COUNT(*) $COMING) AS coming,
+          (SELECT sends_webmentions FROM site) AS tells
+        FROM reader
+        """ }
+}
+
+priv fn about_in(rows: Vec<cf.Row>) -> About {
+    let r = rows[0]
+    About { t: admin.timetable_in(rows), followed: r.int("followed"), kept: r.int("kept"), coming: r.int("coming"), tells: r.int("tells") == 1 }
+}
+
+fn ReadingScreen.asks(s: ReadingScreen) -> Vec<cf.Statement> {
+    match s {
+        .Front | .Day { .. } => [ask_about()],
+        .Person { id } => [ask_about(), cf.Statement { sql: "SELECT id, name, site_url FROM feeds WHERE id = ? AND level <> 'gone'", params: [core.int(id)] }],
+        .Kept => [cf.Statement { sql: "$ENTRY_OF WHERE e.kept_at IS NOT NULL ORDER BY e.kept_at DESC, e.id DESC LIMIT 300" }],
+        _ => [],
+    }
+}
+
+fn ReadingScreen.hear(move s: ReadingScreen, v: admin.Visit, mut a: core.Answers) -> (ReadingScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .Front => {
+            let about = about_in(a.next())
+            if about.followed == 0 { return (.First, .Ask { what: core.ask_all([ask_answered(), ask_warmth()]) }) }
+            let latest = about.t.latest(v.c.r.heap, v.c.now)
+            if about.t.read_at.len() == 0 || v.c.today() - v.c.day(about.t.read_at) < AWAY_DAYS { return opens(about, latest, true) }
+            let what = core.ask_all(ask_items("$IS_IN AND e.out_at > ?1 AND e.out_at <= ?2", "e.out_at DESC, e.id DESC LIMIT 2000", [core.text(about.t.read_at), core.text(latest.to)]))
+            (.Back { about }, .Ask { what })
+        }
+        .Day { day } => {
+            let about = about_in(a.next())
+            let latest = about.t.latest(v.c.r.heap, v.c.now)
+            if day > latest.day || day < latest.day - KEEP_DAYS || !about.t.has(day) { return (.Front, admin.NOT_THERE) }
+            let edition = about.t.on(v.c.r.heap, day)
+            opens(about, edition, day == latest.day)
+        }
+        .Person { .. } => {
+            let about = about_in(a.next())
+            let rows = a.next()
+            if rows.len() == 0 { return (.Front, admin.NOT_THERE) }
+            let from = if core.is_day(v.param("since")) { core.day_in(v.param("since")) } else { v.c.today() - 30 }
+            let window: Vec<cf.Value> = [core.int(rows[0].int("id")), v.c.midnight(from), core.text(about.t.latest(v.c.r.heap, v.c.now).to)]
+            (.Since { who: rows[0].clone(), from, tells: about.tells }, .Ask { what: core.ask_all(ask_items("e.feed_id = ?1 AND e.out_at > ?2 AND e.out_at <= ?3", "e.out_at DESC, e.id DESC LIMIT 100", window)) })
+        }
+        .Kept => (.Front, kept_page(v, a.next())?),
+        .Edition { about, edition } => (.Front, edition_page(v, about, edition, items_in(v.c, mut a)?)?),
+        .Back { about } => {
+            let all = items_in(v.c, mut a)?
+            // Nobody wrote.
+            if all.len() == 0 {
+                let latest = about.t.latest(v.c.r.heap, v.c.now)
+                return opens(about, latest, true)
+            }
+            (.Front, back_page(v, about.t, all)?)
+        }
+        .Since { who, from, tells } => {
+            let all = items_in(v.c, mut a)?
+            let name = who.text("name")
+            (.Front, v.shows(desk.reader_since_page(reader_frame(v, name, READER), desk.ReaderSince { who: name.clone(), site_url: who.text("site_url"), since: dtl.format_date(core.date_of(from), "F j")?, posts: arrange(move all), tells })))
+        }
+        .First => (.Front, first_page(v, a.next(), warmth_in(a.next()))),
+    }
+}
+
+/// The frame of a screen of the reader, with its script.
+fn reader_frame(v: admin.Visit, title: str, tab: str) -> desk.Frame {
+    let f = v.frame(title, tab)
+    f.files.scripts.push(ichor.builtin.asset("js/reader.js"))
+    f
+}
+
+const IS_IN: str = "f.level NOT IN ('paused', 'gone')"
+
+/// Asks for the posts of an edition. With that, the newest is read, unless some of it is still coming in, as it is for someone who just started.
+priv fn opens(move about: About, move edition: admin.Edition, is_latest: bool) -> (ReadingScreen, core.Part<cf.Response>) {
+    if !is_latest { about.coming = 0 }
+    let all = ask_items("$IS_IN AND e.out_at > ?1 AND e.out_at <= ?2", "e.out_at, e.id LIMIT 400", [core.text(edition.from), core.text(edition.to)])
+    if is_latest && about.coming == 0 { all.push(cf.Statement { sql: "UPDATE reader SET read_at = ${core.NOW}" }) }
+    (.Edition { about, edition }, .Ask { what: core.ask_all(all) })
+}
+
+/// What tells one edition from another: its day, and those beside it.
+priv fn day_of_edition(t: admin.Timetable, e: admin.Edition, latest: admin.Edition) -> desk.ReaderDay fails { dtl.Error } {
+    let before = t.before(e.day)
+    let after = t.after(e.day)
+    desk.ReaderDay {
+        name: admin.day_name(e.day), url: "$READER${core.day_text(e.day)}/", date: dtl.format_date(core.date_of(e.day), "F j")?
+        before: if latest.day - before <= KEEP_DAYS { admin.day_name(before) } else { "" }, before_url: "$READER${core.day_text(before)}/"
+        after: admin.day_name(after), after_url: if after <= latest.day { "$READER${if after == latest.day { "" } else { "${core.day_text(after)}/" }}" } else { "" }
+        // "Thursday's edition", but a week from now it is "Next Sunday's".
+        next: if after - e.day >= 7 { "Next ${admin.day_name(after)}" } else { admin.day_name(after) }, out_time: admin.clock_text(t.minute)
+    }
+}
+
+priv fn edition_page(v: admin.Visit, about: About, e: admin.Edition, move all: Vec<Item>) -> core.Part<cf.Response> fails { dtl.Error } {
+    let has_posts = all.len() > 0
+    let p = desk.ReaderEdition { day: day_of_edition(about.t, e, about.t.latest(v.c.r.heap, v.c.now))?, posts: arrange(move all), has_posts, coming: about.coming, kept: about.kept, tells: about.tells }
+    let res = admin.admin_page(v.req, desk.reader_edition_page(reader_frame(v, p.day.name, READER), p))
+    .Done { value: if about.coming > 0 { core.with_work(move res) } else { res } }
+}
+
+/// After some days away: a few long reads, and a line for each person.
+priv fn back_page(v: admin.Visit, t: admin.Timetable, all: Vec<Item>) -> core.Part<cf.Response> fails { dtl.Error } {
+    let picks: Vec<desk.ReaderPost> = []
+    let picked: Set<i64> = Set.new()
+    for x in all { if x.post.shape == "long" && picks.len() < 8 && picked.insert(x.post.feed) { picks.push(x.post.clone()) } }
+    let people: Vec<desk.ReaderCatchUp> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let first = i
+        let feed = all[i].post.feed
+        let n: Map<str, i64> = Map.new()
+        while i < all.len() && all[i].post.feed == feed {
+            n.insert(all[i].post.shape.clone(), (n.lookup(all[i].post.shape) ?? 0) + 1)
+            i += 1
+        }
+        let said: Vec<str> = []
+        if n.lookup("long") is .Some(k) { said.push(counted(k, "long read", "long reads")) }
+        if n.lookup("note") is .Some(k) { said.push(counted(k, "note", "notes")) }
+        if n.lookup("passing") is .Some(k) { said.push("$k in passing") }
+        people.push(desk.ReaderCatchUp { feed, who: all[first].post.who.clone(), face: all[first].post.face.clone(), initial: all[first].post.initial.clone(), said: std.text.join(said, " · ") })
+    }
+    let newest = core.day_text(t.latest(v.c.r.heap, v.c.now).day)
+    v.shows(desk.reader_back_page(reader_frame(v, "Welcome back", READER), desk.ReaderBack {
+        read_on: v.c.when(t.read_at, "F j")?, since: core.day_text(v.c.day(t.read_at)), newest_url: "$READER$newest/", post_count: counted(all.len().to_i64(), "post", "posts")
+        person_count: counted(people.len().to_i64(), "person", "people"), picks, people
+    }))
+}
+
+priv fn kept_page(v: admin.Visit, rows: Vec<cf.Row>) -> core.Part<cf.Response> fails { dtl.Error } {
+    let posts: Vec<desk.ReaderPost> = []
+    for r in rows {
+        let post = reader_post(v.c, r)?
+        if post.title.len() == 0 { post.title = dtl.truncate_chars(post.lead, 90) }
+        posts.push(post)
+    }
+    v.shows(desk.reader_kept_page(reader_frame(v, "Kept", KEPT), desk.ReaderKept { posts }))
+}
+
+// --- Somewhere to start -----------------------------------------------------------------------
+
+/// Networks and shops rather than someone's own site.
+const NOT_BLOGS: [str; 20] = [
+    "bsky.app", "twitter.com", "x.com", "instagram.com", "facebook.com", "threads.net", "youtube.com", "youtu.be", "github.com", "reddit.com", "news.ycombinator.com", "linkedin.com", "tiktok.com", "medium.com",
+    "mastodon.social", "goodreads.com", "imdb.com", "letterboxd.com", "wikipedia.org", "en.wikipedia.org",
+]
+
+/// Asks what the owner answered, and who wrote that.
+priv fn ask_answered() -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT x.value AS url, COALESCE(t.data ->> '$$.author_name', '') AS name, COALESCE(t.data ->> '$$.author_photo', '') AS photo
+        FROM posts p, json_each(json_array(p.like_of, p.repost_of, p.in_reply_to)) x LEFT JOIN link_targets t ON t.url = x.value WHERE p.deleted = 0 AND x.value LIKE 'http%' ORDER BY p.id DESC
+        """ }
+}
+
+/// The sites the owner has answered most, to start from.
+priv fn first_page(v: admin.Visit, answered: Vec<cf.Row>, warm: Map<str, Warmth>) -> core.Part<cf.Response> {
+    let own: Vec<str> = [short_host(v.c.origin), short_host(v.c.setting("site_url"))]
+    // Addresses like /@someone/123 are a network's, whatever its name is.
+    let networks: Set<str> = Set.new()
+    let names: Map<str, (str, str)> = Map.new()
+    for r in answered {
+        let host = short_host(r.text("url"))
+        let path = site_html.split_url(r.text("url")).path
+        if path.starts_with("/@") || path.starts_with("/users/") || path.starts_with("/notice/") { let _ = networks.insert(host.clone()) }
+        let before = names.lookup(host) ?? ("", "")
+        let name: str = if before.0.len() == 0 { r.text("name") } else { before.0.clone() }
+        let photo: str = if before.1.len() == 0 && site_html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
+        names.insert(host, (name, photo))
+    }
+    let found: Vec<(i64, str, Warmth)> = []
+    warm.for_each { host, w => found.push((w.score(), host.clone(), w)) }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
+    let sites: Vec<desk.KnownSite> = []
+    for x in found {
+        let host = x.1.clone()
+        if x.0 < 3 || sites.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
+        let known = false
+        for n in NOT_BLOGS { if n == host { known = true } }
+        if known { continue }
+        let w = x.2
+        let past: Vec<str> = []
+        if w.likes > 0 { past.push(counted(w.likes, "like", "likes")) }
+        if w.replies > 0 { past.push(counted(w.replies, "reply", "replies")) }
+        if w.reposts > 0 { past.push(counted(w.reposts, "repost", "reposts")) }
+        let called = names.lookup(host) ?? ("", "")
+        let name: str = if called.0.len() > 0 { dtl.truncate_chars(called.0, 60) } else { host.clone() }
+        sites.push(desk.KnownSite { host, initial: initial_of(name), name, photo: called.1.clone(), past: std.text.join(past, ", "), is_ticked: w.likes + w.replies + w.reposts >= 3 })
+    }
+    v.shows(desk.reader_start_page(reader_frame(v, "Reader", READER), desk.ReaderStart { sites }))
+}

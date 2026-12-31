@@ -3,9 +3,11 @@ namespace admin
 
 pub enum Screen {
     Posts { at: PostsScreen }
+    Writer { at: WriterScreen }
     Today { at: TodayScreen }
     Inbox { at: InboxScreen }
     History { at: HistoryScreen }
+    Reader { at: reader.ReaderScreen }
     Themes { at: ThemesScreen }
     Site { at: SiteScreen }
     Menus { at: MenusScreen }
@@ -30,6 +32,7 @@ pub enum Screen {
     Bar
     /// Tags for a text, at /blog/tags/suggest-for-content/.
     Tags
+    /// There is no such screen.
     Nothing
 }
 
@@ -42,14 +45,19 @@ pub fn Screen.own_door(s: Screen) -> bool {
     }
 }
 
-/// None for what isn't written step by step yet.
-pub fn screen_at(req: cf.Request) -> Option<Screen> {
-    let posted = req.method == "POST"
+pub fn screen_at(req: cf.Request) -> Screen {
+    // Every address ends with a slash, except those of files.
+    if !req.path().ends_with("/") && !req.path().contains(".") { return .Nothing }
     let at: Vec<str> = []
     for x in dtl.sub(req.path(), 7, req.path().len()).split("/") { if x.len() > 0 { at.push(x.clone()) } }
+    part_at(req, at, req.method == "POST") ?? .Nothing
+}
+
+priv fn part_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
     if at.len() == 0 || at[0] == "quick-post" { return if today_screen(at, posted) is .Some(x) { .Some(.Today { at: x }) } else { .None } }
     match at[0] {
         "inbox" => if inbox_screen(at, posted) is .Some(x) { .Some(.Inbox { at: x }) } else { .None },
+        "reader" => if reader.reader_screen(at, posted) is .Some(x) { .Some(.Reader { at: x }) } else { .None },
         "posts" => posts_at(req, at, posted),
         "trash" => .Some(.Posts { at: .Gone }),
         "pages" => if pages_screen(at, posted) is .Some(x) { .Some(.Pages { at: x }) } else { .None },
@@ -97,16 +105,19 @@ priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> 
     if at.len() == 2 && posted && at[1] == "upload-photo" { return .Some(.Photos { at: .Upload }) }
     if at.len() == 2 && posted && at[1] == "delete-photo" { return .Some(.Photos { at: .Delete { id: std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0 } }) }
     if history_screen(at, posted) is .Some(x) { return .Some(.History { at: x }) }
-    if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None }
+    if posts_screen(at, posted) is .Some(x) { return .Some(.Posts { at: x }) }
+    if writer_screen(at) is .Some(x) { .Some(.Writer { at: x }) } else { .None }
 }
 
 /// What it can ask by its address alone. It is only read, and only shown to the owner.
 pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
     match s {
         .Posts { at } => at.asks(req),
+        .Writer { at } => at.asks(req),
         .Today { at } => at.asks(req),
         .Inbox { at } => at.asks(req),
         .History { at } => at.asks(req),
+        .Reader { at } => at.asks(req),
         .Themes { at } => at.asks(req),
         .Site { at } => at.asks(),
         .Menus { at } => at.asks(req),
@@ -144,10 +155,12 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Today { at } => { let x = at.hear(v, mut a)?; (.Today { at: x.0 }, x.1) }
         .Inbox { at } => { let x = at.hear(v, mut a)?; (.Inbox { at: x.0 }, x.1) }
         .History { at } => { let x = at.hear(v, mut a)?; (.History { at: x.0 }, x.1) }
+        .Reader { at } => { let x = at.hear(v, mut a)?; (.Reader { at: x.0 }, x.1) }
         .Themes { at } => { let x = at.hear(v, mut a)?; (.Themes { at: x.0 }, x.1) }
         .Site { at } => { let x = at.hear(v, mut a)?; (.Site { at: x.0 }, x.1) }
         .Menus { at } => { let x = at.hear(v, mut a); (.Menus { at: x.0 }, x.1) }
         .Redirects { at } => { let x = at.hear(v, mut a); (.Redirects { at: x.0 }, x.1) }
+        .Writer { at } => { let x = at.hear(v, mut a)?; (.Writer { at: x.0 }, x.1) }
         .Posts { at } => { let x = at.hear(v, mut a)?; (.Posts { at: x.0 }, x.1) }
         .Commits { at } => { let x = at.hear(v, mut a)?; (.Commits { at: x.0 }, x.1) }
         .Sections { at } => { let x = at.hear(v, mut a)?; (.Sections { at: x.0 }, x.1) }
@@ -167,6 +180,9 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Find => (.Find, find_hear(v, mut a)),
         .Bar => (.Bar, bar_hear(v)?),
         .Tags => (.Tags, tags_hear(v, mut a)),
-        .Nothing => (.Nothing, NOT_THERE),
+        .Nothing => {
+            let is_short = !v.is_post() && !v.req.path().ends_with("/") && !v.req.path().contains(".")
+            (.Nothing, if is_short { .Done { value: site.moved(301, "${v.req.path()}/") } } else { NOT_THERE })
+        }
     }
 }

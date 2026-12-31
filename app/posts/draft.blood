@@ -76,6 +76,9 @@ pub fn new_draft(kind: str, rows: Vec<cf.Row>) -> Draft {
 
 pub fn draft_in(rows: Vec<cf.Row>) -> Option<Draft> { if rows.len() > 0 { .Some(draft_of(rows[0])) } else { .None } }
 
+/// The same for those posts `x` that are `rest`, which is the end of the query from its WHERE on.
+pub fn ask_drafts_where(rest: str, params: Vec<cf.Value>) -> cf.Statement { cf.Statement { sql: "SELECT p.id, p.state, $ABOUT_NOW FROM site s, post_states p, posts x WHERE x.id = p.id AND $rest", params: params.clone() } }
+
 pub fn draft_of(row: cf.Row) -> Draft {
     let h = dtl.Heap.new()
     let clock = dtl.Heap.new()

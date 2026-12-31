@@ -53,11 +53,9 @@ pub fn warmth_in(rows: Vec<cf.Row>) -> Map<str, Warmth> {
     all
 }
 
-priv fn warmths() -> Map<str, Warmth> needs { core.Db } fails { cf.BindingError } { warmth_in(core.ask_now(ask_warmth())?) }
-
 /// Where someone stands: people up front first, then whoever was answered most. A site that moved keeps
 /// what its old address had.
-priv fn rank_of(all: Map<str, Warmth>, level: str, site: str, address: str) -> i64 {
+fn rank_of(all: Map<str, Warmth>, level: str, site: str, address: str) -> i64 {
     let here = short_host(site)
     let was = short_host(address)
     let score = (all.lookup(here) ?? Warmth {}).score()
@@ -73,17 +71,17 @@ pub fn first_name(name: str) -> str {
     w[0].clone()
 }
 
-priv fn counted(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${core.grouped(n.to_f64(), 0)} $many" } }
+fn counted(n: i64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "${core.grouped(n.to_f64(), 0)} $many" } }
 
 /// `a, b and c`
-priv fn listed(all: Vec<str>) -> str {
+fn listed(all: Vec<str>) -> str {
     if all.len() < 2 { return std.text.join(all, "") }
     "${std.text.join(all.slice(0, all.len() - 1), ", ")} and ${all[all.len() - 1]}"
 }
 
 // --- Posts ----------------------------------------------------------------------------------
 
-priv struct Item {
+struct Item {
     post: desk.ReaderPost
     rank: i64
     /// Whether its picture can be shown big.
@@ -97,7 +95,7 @@ const ENTRY_OF: str = """
     """
 
 /// A post, without what the owner did with it.
-priv fn reader_post(c: site.Ctx, r: cf.Row) -> desk.ReaderPost fails { dtl.Error } {
+fn reader_post(c: site.Ctx, r: cf.Row) -> desk.ReaderPost fails { dtl.Error } {
     let at = r.text("published_at")
     let w = r.int("width")
     let h = r.int("height")
@@ -108,15 +106,26 @@ priv fn reader_post(c: site.Ctx, r: cf.Row) -> desk.ReaderPost fails { dtl.Error
     }
 }
 
-/// Posts, with what the owner already said to them. Those of the warmest people come first.
-priv fn items(c: site.Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs { core.Db } fails { cf.BindingError, dtl.Error } {
-    let rows = core.Db.query("$ENTRY_OF $rest", params)?
-    if rows.len() == 0 { return [] }
-    let warm = warmths()?
-    let urls: Vec<str> = []
-    for r in rows { urls.push(r.text("url")) }
+/// Asks for the posts of the reader that are `which`, what the owner already said to them, and who is warm. `items_in` reads the answers.
+fn ask_items(which: str, order: str, params: Vec<cf.Value>) -> Vec<cf.Statement> {
+    let rest: str = "WHERE $which AND (e.html <> '' OR e.title <> '')"
+    [
+        cf.Statement { sql: "$ENTRY_OF $rest ORDER BY $order", params: params.clone() },
+        cf.Statement { sql: """
+            SELECT * FROM (
+              SELECT id, kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of WHEN 'bookmark' THEN bookmark_of ELSE in_reply_to END AS url, content FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply', 'bookmark'))
+            WHERE url IN (SELECT e.url FROM entries e JOIN feeds f ON f.id = e.feed_id $rest) ORDER BY id
+            """, params: params.clone() },
+        ask_warmth(),
+    ]
+}
+
+/// Those posts. The ones of the warmest people come first.
+fn items_in(c: site.Ctx, mut a: core.Answers) -> Vec<Item> fails { dtl.Error } {
+    let rows = a.next()
     let said: Map<str, str> = Map.new()
-    for r in core.Db.query("SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of WHEN 'bookmark' THEN bookmark_of ELSE in_reply_to END AS url, content FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply', 'bookmark') AND url IN (SELECT value FROM json_each(?)) ORDER BY id", [core.text(core.text_array(urls))])? { said.insert("${r.text("kind")} ${r.text("url")}", r.text("content")) }
+    for r in a.next() { said.insert("${r.text("kind")} ${r.text("url")}", r.text("content")) }
+    let warm = warmth_in(a.next())
     let out: Vec<Item> = []
     let seen: Set<str> = Set.new()
     for r in rows {
@@ -137,12 +146,12 @@ priv fn items(c: site.Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs 
     out
 }
 
-priv fn initial_of(name: str) -> str {
+fn initial_of(name: str) -> str {
     let letters = dtl.chars(name)
     if letters.len() == 0 { "?" } else { dtl.from_chars(letters, 0, 1).upper() }
 }
 
-priv fn minutes_for(words: i64) -> i64 { std.num.max(1i64, (words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE) }
+fn minutes_for(words: i64) -> i64 { std.num.max(1i64, (words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE) }
 
 /// "🎮 Played Hades." after a name: "played Hades." Anything else is a title, and stays as it is.
 priv fn in_a_line(s: str) -> str {
@@ -153,7 +162,7 @@ priv fn in_a_line(s: str) -> str {
 }
 
 /// Puts the posts in their parts.
-priv fn arrange(move all: Vec<Item>) -> desk.ReaderPosts {
+fn arrange(move all: Vec<Item>) -> desk.ReaderPosts {
     let out = desk.ReaderPosts { longs: [], people: [], passing: [], bypassers: "", post_count: counted(all.len().to_i64(), "post", "posts"), person_count: "", minutes: 0 }
     let others: Vec<desk.ReaderPost> = []
     let bypassers: Vec<str> = []
@@ -199,138 +208,7 @@ priv fn arrange(move all: Vec<Item>) -> desk.ReaderPosts {
     out
 }
 
-// --- Pages ----------------------------------------------------------------------------------
-
-/// The frame of a screen of the reader, with its script.
-priv fn reader_frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
-    let f = admin.frame(req, c, title, tab)?
-    f.files.scripts.push(ichor.builtin.asset("js/reader.js"))
-    f
-}
-
-/// Whether a reply is told to the site that it is to.
-priv fn sends_webmentions() -> bool needs { core.Db } fails { cf.BindingError } { admin.count("FROM site WHERE sends_webmentions = 1", [])? > 0 }
-
-pub fn reader_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
-    let posted = req.method == "POST"
-    let n = at.len()
-    let one: str = if n > 1 { at[1].clone() } else { "" }
-    let two: str = if n > 2 { at[2].clone() } else { "" }
-    let id = std.num.parse_i64(two) ?? 0
-    if !posted {
-        if n == 1 { return .Some(front_page(req)?) }
-        if n == 2 && core.is_day(one) { return edition_page(req, core.day_in(one))? }
-        if n == 2 && one == "kept" { return .Some(kept_page(req)?) }
-        if n == 2 && one == "following" { return .Some(following_page(req)?) }
-        if n == 2 && one == "following.opml" { return .Some(opml_out(req)?) }
-        if n == 3 && one == "from" { return person_page(req, id)? }
-        return .None
-    }
-    match one {
-        "start" => .Some(start(req)?),
-        "follow" => .Some(follow(req)?),
-        "import" => .Some(opml_in(req)?),
-        "timetable" => .Some(set_timetable(req)?),
-        "sites" => if n == 3 { change_site(req, id)? } else { .None },
-        "posts" => if n == 4 { act_on(req, id, at[3])? } else { .None },
-        _ => .None,
-    }
-}
-
-/// Today's edition, unless there is something to say first.
-priv fn front_page(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = admin.open_admin(req)?
-    if admin.count("FROM feeds WHERE level <> 'gone'", [])? == 0 { return first_page(req, c)? }
-    let t = admin.timetable()?
-    let latest = t.latest(c.r.heap, c.now)
-    if t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, c, t, latest)? is .Some(res) { return res } }
-    show_edition(req, c, t, latest, latest)?
-}
-
-priv fn edition_page(req: cf.Request, day: i64) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = admin.open_admin(req)?
-    let t = admin.timetable()?
-    let latest = t.latest(c.r.heap, c.now)
-    if day > latest.day || day < latest.day - KEEP_DAYS || !t.has(day) { return .None }
-    .Some(show_edition(req, c, t, t.on(c.r.heap, day), latest)?)
-}
-
-/// What tells one edition from another: its day, and those beside it.
-priv fn day_of_edition(t: admin.Timetable, e: admin.Edition, latest: admin.Edition) -> desk.ReaderDay fails { dtl.Error } {
-    let before = t.before(e.day)
-    let after = t.after(e.day)
-    desk.ReaderDay {
-        name: admin.day_name(e.day), url: "$READER${core.day_text(e.day)}/", date: dtl.format_date(core.date_of(e.day), "F j")?
-        before: if latest.day - before <= KEEP_DAYS { admin.day_name(before) } else { "" }, before_url: "$READER${core.day_text(before)}/"
-        after: admin.day_name(after), after_url: if after <= latest.day { "$READER${if after == latest.day { "" } else { "${core.day_text(after)}/" }}" } else { "" }
-        // "Thursday's edition", but a week from now it is "Next Sunday's".
-        next: if after - e.day >= 7 { "Next ${admin.day_name(after)}" } else { admin.day_name(after) }, out_time: admin.clock_text(t.minute)
-    }
-}
-
-priv fn show_edition(req: cf.Request, c: site.Ctx, t: admin.Timetable, e: admin.Edition, latest: admin.Edition) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let all = items(c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at, e.id LIMIT 400", [core.text(e.from), core.text(e.to)])?
-    // The first edition of someone who just started is still coming in.
-    let coming = if e.day == latest.day { admin.count("FROM feeds WHERE fetched_at IS NULL AND last_error = '' AND level NOT IN ('paused', 'gone')", [])? } else { 0 }
-    let has_posts = all.len() > 0
-    let p = desk.ReaderEdition { day: day_of_edition(t, e, latest)?, posts: arrange(move all), has_posts, coming, kept: admin.count("FROM entries WHERE kept_at IS NOT NULL", [])?, tells: sends_webmentions()? }
-    if e.day == latest.day && coming == 0 { let _ = core.Db.run("UPDATE reader SET read_at = ${core.NOW}", [])? }
-    let res = admin.admin_page(req, desk.reader_edition_page(reader_frame(req, c, p.day.name, READER)?, p))
-    if coming > 0 { core.with_work(move res) } else { res }
-}
-
-/// After some days away: a few long reads, and a line for each person. Nothing if nobody wrote.
-priv fn welcome_back(req: cf.Request, c: site.Ctx, t: admin.Timetable, latest: admin.Edition) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let all = items(c, "WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at DESC, e.id DESC LIMIT 2000", [core.text(t.read_at), core.text(latest.to)])?
-    if all.len() == 0 { return .None }
-    let picks: Vec<desk.ReaderPost> = []
-    let picked: Set<i64> = Set.new()
-    for x in all { if x.post.shape == "long" && picks.len() < 8 && picked.insert(x.post.feed) { picks.push(x.post.clone()) } }
-    let people: Vec<desk.ReaderCatchUp> = []
-    let i: u64 = 0
-    while i < all.len() {
-        let first = i
-        let feed = all[i].post.feed
-        let n: Map<str, i64> = Map.new()
-        while i < all.len() && all[i].post.feed == feed {
-            n.insert(all[i].post.shape.clone(), (n.lookup(all[i].post.shape) ?? 0) + 1)
-            i += 1
-        }
-        let said: Vec<str> = []
-        if n.lookup("long") is .Some(k) { said.push(counted(k, "long read", "long reads")) }
-        if n.lookup("note") is .Some(k) { said.push(counted(k, "note", "notes")) }
-        if n.lookup("passing") is .Some(k) { said.push("$k in passing") }
-        people.push(desk.ReaderCatchUp { feed, who: all[first].post.who.clone(), face: all[first].post.face.clone(), initial: all[first].post.initial.clone(), said: std.text.join(said, " · ") })
-    }
-    .Some(admin.admin_page(req, desk.reader_back_page(reader_frame(req, c, "Welcome back", READER)?, desk.ReaderBack {
-        read_on: c.when(t.read_at, "F j")?, since: core.day_text(c.day(t.read_at)), newest_url: "$READER${core.day_text(latest.day)}/", post_count: counted(all.len().to_i64(), "post", "posts")
-        person_count: counted(people.len().to_i64(), "person", "people"), picks, people
-    })))
-}
-
-/// Everything one person wrote since a day.
-priv fn person_page(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = admin.open_admin(req)?
-    let rows = core.Db.query("SELECT name, site_url FROM feeds WHERE id = ? AND level <> 'gone'", [core.int(id)])?
-    if rows.len() == 0 { return .None }
-    let since = c.param("since")
-    let from = if core.is_day(since) { core.day_in(since) } else { c.today() - 30 }
-    let t = admin.timetable()?
-    let all = items(c, "WHERE e.feed_id = ? AND e.out_at > ? AND e.out_at <= ? AND (e.html <> '' OR e.title <> '') ORDER BY e.out_at DESC, e.id DESC LIMIT 100", [core.int(id), c.midnight(from), core.text(t.latest(c.r.heap, c.now).to)])?
-    let who = rows[0].text("name")
-    .Some(admin.admin_page(req, desk.reader_since_page(reader_frame(req, c, who, READER)?, desk.ReaderSince { who, site_url: rows[0].text("site_url"), since: dtl.format_date(core.date_of(from), "F j")?, posts: arrange(move all), tells: sends_webmentions()? })))
-}
-
-priv fn kept_page(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = admin.open_admin(req)?
-    let posts: Vec<desk.ReaderPost> = []
-    for r in core.Db.query("$ENTRY_OF WHERE e.kept_at IS NOT NULL ORDER BY e.kept_at DESC, e.id DESC LIMIT 300", [])? {
-        let post = reader_post(c, r)?
-        if post.title.len() == 0 { post.title = dtl.truncate_chars(post.lead, 90) }
-        posts.push(post)
-    }
-    admin.admin_page(req, desk.reader_kept_page(reader_frame(req, c, "Kept", KEPT)?, desk.ReaderKept { posts }))
-}
+// --- Today ------------------------------------------------------------------------------------
 
 /// What Today says about the newest edition: its long reads, and who else is in it. Nothing before anyone is followed.
 pub const EDITION_ROWS: str = "SELECT e.title, e.words, iif(f.level = 'passing', 'passing', e.shape) AS shape, f.name AS who, f.photo AS face, f.level, f.site_url, f.address FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.level NOT IN ('paused', 'gone') AND e.out_at > ? AND e.out_at <= ? ORDER BY e.out_at, e.id LIMIT 400"
@@ -360,88 +238,4 @@ pub fn edition_of(c: site.Ctx, t: admin.Timetable, found: Vec<cf.Row>, warm: Map
     out.notes_from = listed(names)
     out.minutes = minutes_for(total)
     .Some(out)
-}
-
-/// The same, where functions still wait.
-pub fn edition_card(c: site.Ctx) -> Option<desk.Edition> needs { core.Db } fails { cf.BindingError } {
-    if admin.count("FROM feeds WHERE level NOT IN ('paused', 'gone')", [])? == 0 { return .None }
-    let t = admin.timetable()?
-    let e = t.latest(c.r.heap, c.now)
-    edition_of(c, t, core.Db.query(EDITION_ROWS, [core.text(e.from), core.text(e.to)])?, warmths()?)
-}
-
-// --- Saying something back ------------------------------------------------------------------
-
-/// The field that says what a post is a response to.
-priv fn field_of(kind: str) -> str {
-    match kind {
-        "like" => "like_of",
-        "repost" => "repost_of",
-        "bookmark" => "bookmark_of",
-        _ => "in_reply_to",
-    }
-}
-
-/// Posts a like, a repost or a bookmark, or takes the one there is back. A like that was taken back comes
-/// back out of the trash.
-priv fn respond(kind: str, url: str, title: str, on: bool) needs { core.Db } fails { cf.BindingError } {
-    let rows = core.Db.query("SELECT slug, deleted FROM posts WHERE kind = ? AND ${field_of(kind)} = ? ORDER BY deleted, id DESC", [core.text(kind), core.text(url)])?
-    if !on {
-        for r in rows { if r.int("deleted") == 0 { if posts.post_to_change(r.text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } } }
-        return
-    }
-    if rows.len() > 0 {
-        if rows[0].int("deleted") == 1 { if posts.post_to_change(rows[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, false)? } }
-        return
-    }
-    let d = posts.new_post(kind)?
-    d.put(field_of(kind), url)
-    d.put("content", posts.default_content(kind, if title.len() > 0 { title.clone() } else { url.clone() }))
-    d.publish_at("")
-    d.save(admin.ADMIN, "create", "create $kind from the reader")?
-}
-
-priv fn undo_with(req: cf.Request, fields: Vec<(str, str)>, text: str, waits: bool) -> admin.Outcome { admin.Outcome { text: text.clone(), undo: if waits { req.path() } else { "" }, undo_fields: fields.clone() } }
-
-/// What can be done to a post. `on` is 0 to take it back.
-priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let rows = core.Db.query("SELECT e.url, e.title, f.id AS feed_id, f.name, f.level FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?", [core.int(id)])?
-    if rows.len() == 0 { return .Some(admin.cant(req, form, READER, "That post isn't here any more.")) }
-    let url = rows[0].text("url")
-    let on = core.field(form, "on") != "0"
-    let back: Vec<(str, str)> = [("on", "0")]
-    match what {
-        "like" | "repost" | "bookmark" => {
-            respond(what, url, rows[0].text("title"), on)?
-            let did: str = match what { "like" => "Liked", "repost" => "Reposted", _ => "Bookmarked" }
-            .Some(core.with_work(admin.done(req, form, READER, undo_with(req, back, if on { "$did, on your site." } else { "Taken back." }, on))))
-        }
-        "keep" => {
-            let _ = core.Db.run("UPDATE entries SET kept_at = ${if on { "COALESCE(kept_at, ${core.NOW})" } else { "NULL" }} WHERE id = ?", [core.int(id)])?
-            .Some(admin.done(req, form, KEPT, undo_with(req, [("on", if on { "0" } else { "1" })], if on { "Kept for later." } else { "Taken out." }, true)))
-        }
-        "reply" => {
-            if !on {
-                // Only one that was a reply to this post.
-                let mine = core.Db.query("SELECT slug FROM posts WHERE slug = ? AND in_reply_to = ? AND deleted = 0", [core.text(core.field(form, "slug")), core.text(url)])?
-                if mine.len() > 0 { if posts.post_to_change(mine[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } }
-                return .Some(core.with_work(admin.done(req, form, READER, admin.Outcome { text: "Taken back." })))
-            }
-            let said: str = dtl.normalize_newlines(core.field(form, "content")).trim()
-            if said.len() == 0 { return .Some(admin.cant(req, form, READER, "Write something first.")) }
-            // When the answer to the first try got lost, the same words come again. They are one reply.
-            let same = core.Db.query("SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = ? AND content = ? AND deleted = 0 LIMIT 1", [core.text(url), core.text(said)])?
-            let slug: str = if same.len() > 0 { same[0].text("slug") } else {
-                let d = posts.new_post("reply")?
-                d.put("content", said)
-                d.put("in_reply_to", url)
-                d.publish_at("")
-                d.save(admin.ADMIN, "create", "create reply from the reader")?
-                d.text("slug")
-            }
-            .Some(core.with_work(admin.done(req, form, READER, undo_with(req, [("on", "0"), ("slug", slug)], "Your reply is on your site.", true))))
-        }
-        _ => .None,
-    }
 }

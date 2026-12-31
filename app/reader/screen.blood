@@ -1,0 +1,25 @@
+/// The reader part of the admin. Which screen an address is.
+namespace reader
+
+pub enum ReaderScreen {
+    Reading { at: ReadingScreen }
+    Following { at: FollowingScreen }
+    Answer { at: AnswerScreen }
+}
+
+/// Which screen /admin/reader/.. is.
+pub fn reader_screen(at: Vec<str>, posted: bool) -> Option<ReaderScreen> {
+    if following_screen(at, posted) is .Some(x) { return .Some(.Following { at: x }) }
+    if posted { return if answer_screen(at) is .Some(x) { .Some(.Answer { at: x }) } else { .None } }
+    if reading_screen(at) is .Some(x) { .Some(.Reading { at: x }) } else { .None }
+}
+
+pub fn ReaderScreen.asks(s: ReaderScreen, req: cf.Request) -> Vec<cf.Statement> { match s { .Reading { at } => at.asks(), .Following { at } => at.asks(), .Answer { at } => at.asks(req) } }
+
+pub fn ReaderScreen.hear(move s: ReaderScreen, v: admin.Visit, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .Reading { at } => { let x = at.hear(v, mut a)?; (.Reading { at: x.0 }, x.1) }
+        .Following { at } => { let x = at.hear(v, mut a)?; (.Following { at: x.0 }, x.1) }
+        .Answer { at } => { let x = at.hear(v, mut a); (.Answer { at: x.0 }, x.1) }
+    }
+}

@@ -1,0 +1,145 @@
+/// Saying something back from the reader: a like, a repost, a bookmark or a reply, which are posts on the site. And keeping something for later.
+namespace reader
+
+pub enum AnswerScreen {
+    /// `kind` is like, repost or bookmark.
+    Respond { id: i64, kind: str }
+    Reply { id: i64 }
+    Keep { id: i64 }
+    Saving { steps: posts.SaveSteps, say: str }
+    /// It is written. This is what the page says about it.
+    Written { to: str, say: admin.Outcome }
+}
+
+/// Which of them /admin/reader/posts/<id>/<what>/ is.
+fn answer_screen(at: Vec<str>) -> Option<AnswerScreen> {
+    if at.len() != 4 || at[1] != "posts" { return .None }
+    let id = std.num.parse_i64(at[2]) ?? 0
+    match at[3] {
+        "like" | "repost" | "bookmark" => .Some(.Respond { id, kind: at[3].clone() }),
+        "reply" => .Some(.Reply { id }),
+        "keep" => .Some(.Keep { id }),
+        _ => .None,
+    }
+}
+
+/// The field that says what a post is a response to.
+priv fn field_of(kind: str) -> str {
+    match kind {
+        "like" => "like_of",
+        "repost" => "repost_of",
+        "bookmark" => "bookmark_of",
+        _ => "in_reply_to",
+    }
+}
+
+/// `on` is 0 to take it back.
+priv fn is_on(form: Vec<(str, str)>) -> bool { core.field(form, "on") != "0" }
+
+priv fn reply_typed(form: Vec<(str, str)>) -> str { dtl.normalize_newlines(core.field(form, "content")).trim() }
+
+fn AnswerScreen.asks(s: AnswerScreen, req: cf.Request) -> Vec<cf.Statement> {
+    let form = core.form_of(req)
+    let url: str = "(SELECT url FROM entries WHERE id = ?1)"
+    match s {
+        .Respond { id, kind } => [ask_entry(id), posts.ask_drafts_where("x.${field_of(kind)} = $url AND x.kind = ?2 ORDER BY x.deleted, x.id DESC", [core.int(id), core.text(kind)]), posts.ask_new()],
+        .Reply { id } => if is_on(form) {
+            // When the answer to the first try got lost, the same words come again. They are one reply.
+            [ask_entry(id), cf.Statement { sql: "SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = $url AND content = ?2 AND deleted = 0 LIMIT 1", params: [core.int(id), core.text(reply_typed(form))] }, posts.ask_new()]
+        } else {
+            // Only one that was a reply to this post.
+            [ask_entry(id), posts.ask_drafts_where("x.in_reply_to = $url AND x.slug = ?2 AND x.deleted = 0", [core.int(id), core.text(core.field(form, "slug"))])]
+        }
+        .Keep { id } => [ask_entry(id)],
+        _ => [],
+    }
+}
+
+priv fn ask_entry(id: i64) -> cf.Statement { cf.Statement { sql: "SELECT id, url, title FROM entries WHERE id = ?", params: [core.int(id)] } }
+
+fn AnswerScreen.hear(move s: AnswerScreen, v: admin.Visit, mut a: core.Answers) -> (AnswerScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    match move s {
+        .Respond { id, kind } => {
+            let entry = a.next()
+            if entry.len() == 0 { return is_gone(v, id) }
+            let found = a.next()
+            let on = is_on(form)
+            let did: str = match kind { "like" => "Liked", "repost" => "Reposted", _ => "Bookmarked" }
+            if !on {
+                let all: Vec<cf.Statement> = []
+                for row in found {
+                    let d = posts.draft_of(row)
+                    for x in d.trash(admin.ADMIN, true) { all.push(x.clone()) }
+                }
+                return writes_answer(v, READER, all, admin.Outcome { text: "Taken back." })
+            }
+            let say: str = "$did, on your site."
+            // One that was taken back comes back out of the trash. One that is there already is enough.
+            if found.len() > 0 {
+                let d = posts.draft_of(found[0])
+                return writes_answer(v, READER, d.trash(admin.ADMIN, false), undoes(v, say, [("on", "0")]))
+            }
+            let url = entry[0].text("url")
+            let d = posts.new_draft(kind, a.next())
+            d.put(field_of(kind), url)
+            d.put("content", posts.default_content(kind, if entry[0].text("title").len() > 0 { entry[0].text("title") } else { url }))
+            saves(v, d, kind, say)
+        }
+        .Reply { id } => {
+            let entry = a.next()
+            if entry.len() == 0 { return is_gone(v, id) }
+            let found = a.next()
+            if !is_on(form) {
+                let all: Vec<cf.Statement> = []
+                if found.len() > 0 {
+                    let d = posts.draft_of(found[0])
+                    all = d.trash(admin.ADMIN, true)
+                }
+                return writes_answer(v, READER, all, admin.Outcome { text: "Taken back." })
+            }
+            let typed = reply_typed(form)
+            if typed.len() == 0 { return (.Reply { id }, v.cant(form, READER, "Write something first.")) }
+            let say: str = "Your reply is on your site."
+            if found.len() > 0 { return (.Reply { id }, v.says(form, READER, undoes(v, say, [("on", "0"), ("slug", found[0].text("slug"))]))) }
+            let d = posts.new_draft("reply", a.next())
+            d.put("content", typed)
+            d.put("in_reply_to", entry[0].text("url"))
+            saves(v, d, "reply", say)
+        }
+        .Keep { id } => {
+            if a.next().len() == 0 { return is_gone(v, id) }
+            let on = is_on(form)
+            let write = cf.Statement { sql: "UPDATE entries SET kept_at = ${if on { "COALESCE(kept_at, ${core.NOW})" } else { "NULL" }} WHERE id = ?", params: [core.int(id)] }
+            writes_answer(v, KEPT, [write], undoes(v, if on { "Kept for later." } else { "Taken out." }, [("on", if on { "0" } else { "1" })]))
+        }
+        .Saving { steps, say } => {
+            let part = steps.hear(mut a)
+            saving(v, steps, say, part)
+        }
+        .Written { to, say } => (.Keep { id: 0 }, v.says(form, to, say)),
+    }
+}
+
+priv fn is_gone(v: admin.Visit, id: i64) -> (AnswerScreen, core.Part<cf.Response>) { (.Keep { id }, v.cant(v.form(), READER, "That post isn't here any more.")) }
+
+priv fn undoes(v: admin.Visit, text: str, fields: Vec<(str, str)>) -> admin.Outcome { admin.Outcome { text: text.clone(), undo: v.req.path(), undo_fields: fields.clone() } }
+
+/// Writes all of it, if there is anything, and says so then.
+priv fn writes_answer(v: admin.Visit, to: str, all: Vec<cf.Statement>, say: admin.Outcome) -> (AnswerScreen, core.Part<cf.Response>) {
+    if all.len() == 0 { return (.Keep { id: 0 }, v.says(v.form(), to, say.clone())) }
+    (.Written { to: to.clone(), say: say.clone() }, .Ask { what: core.ask_all(all) })
+}
+
+priv fn saves(v: admin.Visit, move d: posts.Draft, kind: str, say: str) -> (AnswerScreen, core.Part<cf.Response>) {
+    d.publish_at("")
+    let (steps, part) = posts.SaveSteps.start(d, admin.ADMIN, "create", "create $kind from the reader", [])
+    saving(v, steps, say, part)
+}
+
+priv fn saving(v: admin.Visit, move steps: posts.SaveSteps, say: str, move part: core.Part<posts.Draft>) -> (AnswerScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Saving { steps, say: say.clone() }, .Ask { what }),
+        .Done { value } => (.Keep { id: 0 }, v.says(v.form(), READER, undoes(v, say, if value.text("kind") == "reply" { [("on", "0"), ("slug", value.text("slug"))] } else { [("on", "0")] }))),
+    }
+}

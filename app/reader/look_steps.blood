@@ -1,0 +1,71 @@
+/// Asks for what a feed left out: the rest of a text, or how big its picture is. Each is tried once.
+namespace reader
+
+priv enum LookAt {
+    Take
+    Page { id: i64, url: str, title: str, words: i64 }
+    Photo { id: i64, photo: str }
+    Write
+}
+
+pub struct LookSteps {
+    at: LookAt = .Take
+}
+
+pub fn LookSteps.start() -> (LookSteps, core.Part<()>) {
+    let what = core.ask_all([
+        cf.Statement { sql: "SELECT id, look AS wanted, url, title, words, photo FROM entries WHERE look <> '' ORDER BY id LIMIT 1" },
+        cf.Statement { sql: "UPDATE entries SET look = '' WHERE id = (SELECT id FROM entries WHERE look <> '' ORDER BY id LIMIT 1)" },
+    ])
+    (LookSteps {}, .Ask { what })
+}
+
+pub fn LookSteps.hear(mut s: LookSteps, mut a: core.Answers) -> core.Part<()> {
+    match std.mem.replace(mut s.at, .Write) {
+        .Take => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: () } }
+            let row = rows[0].clone()
+            if row.text("wanted") == "page" {
+                s.at = .Page { id: row.int("id"), url: row.text("url"), title: row.text("title"), words: row.int("words") }
+                return .Ask { what: jobs.ask_page(row.text("url")) }
+            }
+            s.at = .Photo { id: row.int("id"), photo: row.text("photo") }
+            let req = cf.Request { method: "GET", url: row.text("photo") }
+            req.headers.set("x-ichor-most", "150000")
+            .Ask { what: jobs.ask_other(req) }
+        }
+        .Page { id, url, title, words } => {
+            let page = jobs.reply_of(url, a.site_or_not())
+            if page.status != 200 { return .Done { value: () } }
+            let c = site_html.clean_post(site_html.post_text(page.body), page.url, title)
+            if c.words * 3 <= words * 4 { return .Done { value: () } }
+            let o = core.Obj.new()
+            let shape = about_post(mut o, title, c, url)
+            o.text("look", if shape == "long" && c.photo.len() > 0 && c.width == 0 { "photo" } else { "" })
+            let set: Vec<str> = []
+            for x in ["title", "html", "lead", "words", "shape", "photo", "alt", "width", "height", "look"] { set.push("$x = ?2 ->> '$$.$x'") }
+            s.at = .Write
+            .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE entries SET ${std.text.join(set, ", ")} WHERE id = ?1", params: [core.int(id), core.text(o.done())] }]) }
+        }
+        .Photo { id, photo: _ } => {
+            let file = jobs.reply_of("", a.site_or_not())
+            if file.status != 200 { return .Done { value: () } }
+            let .Some(size) = site_html.picture_size(file.bytes) else { return .Done { value: () } }
+            let is_dot = size.0 < 120 || size.1 < 80
+            s.at = .Write
+            .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE entries SET width = ?, height = ?${if is_dot { ", photo = ''" } else { "" }} WHERE id = ?", params: [core.int(size.0), core.int(size.1), core.int(id)] }]) }
+        }
+        .Write => .Done { value: () },
+    }
+}
+
+/// Forgets old posts, and sites that aren't followed any more. A post without a date leaves its name behind, or it would come back as new.
+pub fn forgets_entries() -> Vec<cf.Statement> {
+    let old = "out_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$KEEP_DAYS days') AND kept_at IS NULL"
+    [
+        cf.Statement { sql: "DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE $old AND published_at IS NOT NULL LIMIT 500)" },
+        cf.Statement { sql: "UPDATE entries SET html = '', lead = '' WHERE $old AND published_at IS NULL AND (html <> '' OR lead <> '')" },
+        cf.Statement { sql: "DELETE FROM feeds WHERE level = 'gone' AND NOT EXISTS (SELECT 1 FROM entries WHERE feed_id = feeds.id)" },
+    ]
+}
