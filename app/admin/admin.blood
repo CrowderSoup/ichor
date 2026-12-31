@@ -35,15 +35,10 @@ pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any
     let two: str = if n > 2 { at[2].clone() } else { "" }
     let found: Option<cf.Response> = match if n > 0 { at[0].clone() } else { "" } {
         "" => if posted { .None } else { .Some(today(req)?) },
-        "bar" => .Some(admin_bar(req)?),
-        "find" => .Some(find_anything(req)?),
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "reader" => reader.reader_section(req, at)?,
-        "write" => if posted { .None } else if one == "link" { .Some(write_link(req)) } else { .None },
-        "posts" => content_posts(req, one, two, n)?,
-        "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
-        "files" => content_files(req, one, two, n)?,
+        "posts" => if n == 2 { writer(req, if one == "new" { "" } else { one.clone() })? } else if two == "history" { if n == 3 && !posted { history(req, one)? } else if n == 4 && posted { go_back(req, one)? } else { .None } } else { .None },
         "site" => site_section(req, at)?,
         "connections" => connections_section(req, at)?,
         _ => .None,
@@ -160,35 +155,12 @@ pub fn first_tab(place: str) -> str {
     "/admin/"
 }
 
-priv fn link_to(label: str, url: str, hint: str) -> str {
+pub fn link_to(label: str, url: str, hint: str) -> str {
     let o = core.Obj.new()
     o.text("label", label)
     o.text("url", url)
     o.text("hint", hint)
     o.done()
-}
-
-/// The bar at the top of the public site, which a script there asks for.
-priv fn admin_bar(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let owner = site.owner_of(c)?
-    apps.unframed(site.html(200, desk.SiteBar { waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name) }.html()))
-}
-
-/// Posts, pages and what posts are about by name, for the palette.
-priv fn find_anything(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let query: str = (req.query("q") ?? "").trim()
-    if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
-    // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
-    let like = core.text(query)
-    let out: Vec<str> = []
-    for row in core.Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in core.Db.query("SELECT plugin, name, slug FROM subjects su WHERE ${posts.IS_ON_SUBJECT} AND (instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1))) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugins.plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
-    // Titles first: a word in the text of a post is a weaker match.
-    for row in core.Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
-        out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", posts.kind_label(row.text("kind")).lower()))
-    }
-    private_json(200, "{\"results\": ${core.array(out)}}")
 }
 
 

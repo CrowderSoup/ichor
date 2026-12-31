@@ -1,105 +1,272 @@
-/// Where pages are written.
+/// Where a page is written. Pages are public at once, so they never save themselves.
 namespace admin
 
-/// Writes a page, or with "" for its slug a new one. Pages are public at once, so they never save themselves.
-pub fn page_writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let id: i64 = 0
-    let f = Filled { values: [("published_on", c.for_input(c.now))] }
-    let was_due: str = ""
-    if slug.len() > 0 {
-        let rows = core.Db.query("SELECT id, title, slug, content, published_on, is_gallery FROM pages WHERE slug = ?", [core.text(slug)])?
-        if rows.len() == 0 { return .None }
-        id = rows[0].int("id")
-        was_due = rows[0].text("published_on")
-        f.values = [("title", rows[0].text("title")), ("slug", rows[0].text("slug")), ("content", rows[0].text("content")), ("published_on", c.for_input(was_due)), ("is_gallery", if rows[0].int("is_gallery") == 1 { "on" } else { "" })]
-    }
-    if req.method != "POST" { return .Some(show_page_writer(req, c, id, f)?) }
+pub enum PageWrite {
+    Form { slug: str }
+    /// Pictures sent with the form are being stored. The page is written once they have rows.
+    Storing { steps: posts.KeepSteps, plan: Plan }
+    /// The page is being written.
+    Written { plan: Plan }
+    /// Files taken off it: which tables plugins have, then whether anything else shows them.
+    Clearing { saved: Saved, removed: Vec<i64>, asks: Vec<plugins.UseAsk> }
+    /// Unused rows are going, then their files if nothing else shares the key.
+    Dropping { saved: Saved }
+    Gone { saved: Saved }
+}
 
-    let sent = core.read_form(req)
-    if id > 0 && wants_json(req) && core.field(sent.fields, "version").len() > 0 {
-        let version = page_version(id)?
-        if version != core.field(sent.fields, "version") { return .Some(changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to replace it, or reload to see it.")) }
+struct Plan {
+    id: i64
+    is_new: bool
+    title: str
+    slug: str
+    content: str
+    due: str
+    gallery: i64
+    words: str
+    removed: Vec<i64>
+    added: Vec<(i64, i64)>
+    places: Vec<(i64, i64)>
+    made: Vec<str>
+    json: bool
+    form: Vec<(str, str)>
+}
+
+struct Saved {
+    json: bool
+    is_new: bool
+    edit: str
+    slug: str
+    version: str
+    photos: str
+    form: Vec<(str, str)>
+}
+
+pub fn PageWrite.asks(s: PageWrite, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .Form { slug } => ask_form(slug, req),
+        _ => [],
     }
-    f.values = []
-    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
+}
+
+pub fn PageWrite.hear(move s: PageWrite, v: Visit, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    match move s {
+        .Form { slug } => form_on(v, slug, mut a)?,
+        .Storing { steps, plan } => match steps.hear(mut a)? {
+            .Ask { what } => (.Storing { steps, plan }, .Ask { what }),
+            .Done { value } => {
+                for id in value { plan.added.push((id, 1000)) }
+                (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) })
+            }
+        }
+        .Written { plan } => written_on(v, plan, mut a),
+        .Clearing { saved, removed, asks } => clear_on(v, move saved, removed, asks, mut a),
+        .Dropping { saved } => dropping_on(v, move saved, mut a),
+        .Gone { saved } => {
+            let _ = a.deleted()?
+            (.Gone { saved: saved.clone() }, say_saved(v, saved))
+        }
+    }
+}
+
+priv fn ask_form(slug: str, req: cf.Request) -> Vec<cf.Statement> {
+    let posted = req.method == "POST"
+    let all: Vec<cf.Statement> = []
+    if slug.len() > 0 {
+        all.push(cf.Statement { sql: "SELECT id, title, slug, content, published_on, is_gallery FROM pages WHERE slug = ?", params: [core.text(slug)] })
+        all.push(cf.Statement { sql: "SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE slug = ?", params: [core.text(slug)] })
+        all.push(ask_page_photos(slug))
+    }
+    if posted {
+        all.push(cf.Statement { sql: "SELECT slug FROM pages WHERE ?1 = '' OR slug <> ?1", params: [core.text(slug)] })
+        if core.all_of(core.form_of(req), "existing_remove_ids").len() > 0 { all.push(plugins.ask_table_names()) }
+    }
+    all
+}
+
+priv fn form_on(v: Visit, slug: str, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    let rows = if slug.len() > 0 { a.next() } else { [] }
+    let version = if slug.len() > 0 { page_hash(a.next()) } else { "" }
+    let photos = if slug.len() > 0 { photos_in(a.next()) } else { "[]" }
+    if slug.len() > 0 && rows.len() == 0 { return (.Form { slug: slug.clone() }, NOT_THERE) }
+    let id: i64 = if rows.len() > 0 { rows[0].int("id") } else { 0 }
+    let title_was: str = if rows.len() > 0 { rows[0].text("title") } else { "" }
+    let slug_was: str = if rows.len() > 0 { rows[0].text("slug") } else { "" }
+    if !v.is_post() { return (.Form { slug: slug.clone() }, show(v, id, page_filled(v, rows), version, photos, title_was, slug_was)?) }
+    let taken = slugs_in(a.next())
+    let made = if core.all_of(v.form(), "existing_remove_ids").len() > 0 { plugins.table_names_in(a.next()) } else { [] }
+    let was_due: str = if rows.len() > 0 { rows[0].text("published_on") } else { "" }
+    let sent = core.read_form(v.req)
+    if id > 0 && wants_json(v.req) && core.field(sent.fields, "version").len() > 0 && version != core.field(sent.fields, "version") {
+        return (.Form { slug: slug.clone() }, .Done { value: changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to replace it, or reload to see it.") })
+    }
+    let f = filled_of(sent.fields)
     let title = f.of("title")
     if title.len() == 0 { f.bad("title", "Give the page a title.") } else if dtl.char_count(title) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let content: str = f.of("content").trim()
     if content.len() == 0 { f.bad("content", "Write something first.") }
-    let due = c.to_store(f.of("published_on"), was_due)
+    let due = v.c.to_store(f.of("published_on"), was_due)
     if due.len() == 0 { f.bad("published_on", "Enter a valid date and time.") }
     let to: str = f.of("slug").trim()
-    if to.len() == 0 { to = free_page_slug(title, id)? } else {
+    if to.len() == 0 { to = free_slug(title, taken) } else {
         let why = slug_problem(to)
-        if why.len() == 0 && core.Db.query("SELECT 1 AS n FROM pages WHERE slug = ? AND id <> ?", [core.text(to), core.int(id)])?.len() > 0 { why = "Another page has that address." }
-        // Its own address would lead to this form.
+        if why.len() == 0 && taken.contains(to) { why = "Another page has that address." }
         if to == "new" { why = "That address is taken by the admin. Choose another." }
         if why.len() > 0 { f.bad("slug", why) }
     }
-    let more_photos = sent_photos(sent, mut f)
-    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_page_writer(req, c, id, f)? }) }
-
-    let is_new = id == 0
-    let gallery = core.int(if f.of("is_gallery").len() > 0 { 1 } else { 0 })
-    let at = core.Db.query("SELECT strftime('%Y-%m-%dT%H:%M:%f+00:00', ?) AS at", [core.text(due)])?[0].text("at")
-    if is_new { id = core.Db.run("INSERT INTO pages (title, slug, author_id, content, published_on, updated_at, is_gallery) VALUES (?, ?, (SELECT site_author_id FROM site), ?, ?, ${core.NOW}, ?)", [core.text(title), core.text(to), core.text(content), core.text(at), gallery])?.last_row_id }
-    else { let _ = core.Db.run("UPDATE pages SET title = ?, slug = ?, content = ?, published_on = ?, is_gallery = ?, updated_at = ${core.NOW}, author_id = COALESCE(author_id, (SELECT site_author_id FROM site)) WHERE id = ?", [core.text(title), core.text(to), core.text(content), core.text(at), gallery, core.int(id)])? }
-
-    let photos = photo_changes(sent.fields)
-    set_words(photos.words)?
-    for gone in photos.removed {
-        // Pages have no history that could bring a photo back.
-        if core.Db.run("DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = ? AND file_id = ?", [core.int(id), core.int(gone)])?.changes > 0 { let _ = drop_file(gone)? }
+    let more = sent_photos(sent, mut f)
+    if f.problems.len() > 0 {
+        let part: core.Part<cf.Response> = if wants_json(v.req) { .Done { value: problems_json(f.problems.clone()) } } else { show(v, id, f, version, photos, title_was, slug_was)? }
+        return (.Form { slug: slug.clone() }, part)
     }
-    for p in more_photos { photos.added.push((jobs.store_image(p.0, p.1, "")?, 1000)) }
-    let places: Vec<str> = []
-    for p in photos.places { places.push("[${p.0},${p.1}]") }
-    for p in photos.added { places.push("[${p.0},${p.1}]") }
-    let added: Vec<str> = []
-    for p in photos.added { added.push("[${p.0},${p.1}]") }
-    if added.len() > 0 { let _ = core.Db.run("INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'page', ?1, f.id, 'photo', j.value ->> 1 FROM json_each(?2) j JOIN files f ON f.id = j.value ->> 0 WHERE f.id NOT IN (SELECT file_id FROM attachments WHERE owner_type = 'page' AND owner_id = ?1)", [core.int(id), core.text(core.array(added))])? }
-    if places.len() > 0 { let _ = core.Db.run("UPDATE attachments SET sort_order = j.place FROM (SELECT value ->> 0 AS id, value ->> 1 AS place FROM json_each(?2)) j WHERE owner_type = 'page' AND owner_id = ?1 AND file_id = j.id", [core.int(id), core.text(core.array(places))])? }
+    let changed = photo_changes(sent.fields)
+    let plan = Plan { id, is_new: id == 0, title, slug: to, content, due, gallery: if f.of("is_gallery").len() > 0 { 1 } else { 0 }, words: changed.words, removed: changed.removed.clone(), added: changed.added.clone(), places: changed.places.clone(), made, json: wants_json(v.req), form: sent.fields.clone() }
+    if more.len() == 0 { return (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) }) }
+    let uploads: Vec<posts.Upload> = []
+    for p in more { uploads.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone(), alt: "" }) }
+    let (steps, part) = posts.KeepSteps.start(move uploads)
+    match part {
+        .Ask { what } => (.Storing { steps, plan }, .Ask { what }),
+        .Done { value } => {
+            for id in value { plan.added.push((id, 1000)) }
+            (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) })
+        }
+    }
+}
 
-    let edit: str = "/admin/pages/$to/"
-    if !wants_json(req) { return .Some(done(req, [], edit, Outcome { text: "Saved." })) }
+priv fn page_writes(plan: Plan) -> Vec<cf.Statement> {
+    let slug = core.text(plan.slug)
+    let all: Vec<cf.Statement> = []
+    if plan.is_new {
+        all.push(cf.Statement { sql: "INSERT INTO pages (title, slug, author_id, content, published_on, updated_at, is_gallery) VALUES (?, ?, (SELECT site_author_id FROM site), ?, strftime('%Y-%m-%dT%H:%M:%f+00:00', ?), ${core.NOW}, ?)", params: [core.text(plan.title), slug.clone(), core.text(plan.content), core.text(plan.due), core.int(plan.gallery)] })
+    } else {
+        all.push(cf.Statement { sql: "UPDATE pages SET title = ?, slug = ?, content = ?, published_on = strftime('%Y-%m-%dT%H:%M:%f+00:00', ?), is_gallery = ?, updated_at = ${core.NOW}, author_id = COALESCE(author_id, (SELECT site_author_id FROM site)) WHERE id = ?", params: [core.text(plan.title), slug.clone(), core.text(plan.content), core.text(plan.due), core.int(plan.gallery), core.int(plan.id)] })
+    }
+    all.push(ask_words(plan.words))
+    all.push(cf.Statement { sql: "DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?1) AND file_id IN (SELECT value FROM json_each(?2)) RETURNING file_id", params: [slug.clone(), core.text(core.array(id_texts(plan.removed)))] })
+    let sorts = joined(plan.places.clone(), plan.added.clone())
+    if plan.added.len() > 0 { all.push(cf.Statement { sql: "INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'page', (SELECT id FROM pages WHERE slug = ?1), f.id, 'photo', j.value ->> 1 FROM json_each(?2) j JOIN files f ON f.id = j.value ->> 0 WHERE f.id NOT IN (SELECT file_id FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?1))", params: [slug.clone(), core.text(pairs(plan.added))] }) }
+    if sorts.len() > 0 { all.push(cf.Statement { sql: "UPDATE attachments SET sort_order = j.place FROM (SELECT value ->> 0 AS id, value ->> 1 AS place FROM json_each(?2)) j WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?1) AND file_id = j.id", params: [slug.clone(), core.text(pairs(sorts))] }) }
+    all.push(cf.Statement { sql: "SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE slug = ?", params: [slug.clone()] })
+    all.push(ask_page_photos(plan.slug))
+    all
+}
+
+priv fn joined(there: Vec<(i64, i64)>, added: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for p in there { out.push((p.0, p.1)) }
+    for p in added { out.push((p.0, p.1)) }
+    out
+}
+
+priv fn pairs(all: Vec<(i64, i64)>) -> str {
+    let out: Vec<str> = []
+    for p in all { out.push("[${p.0},${p.1}]") }
+    core.array(out)
+}
+
+priv fn written_on(v: Visit, plan: Plan, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) {
+    let _ = a.next()
+    let _ = a.next()
+    let removed = ids_of(a.next(), "file_id")
+    if plan.added.len() > 0 { let _ = a.next() }
+    if plan.places.len() > 0 || plan.added.len() > 0 { let _ = a.next() }
+    let saved = Saved { json: plan.json, is_new: plan.is_new, edit: "/admin/pages/${plan.slug}/", slug: plan.slug.clone(), version: page_hash(a.next()), photos: photos_in(a.next()), form: plan.form.clone() }
+    if removed.len() == 0 { return (.Gone { saved: saved.clone() }, say_saved(v, saved)) }
+    let asks = plugins.use_asks(plan.made)
+    let all = plugins.statements_of(asks.clone())
+    for s in ask_held(removed.clone()) { all.push(s.clone()) }
+    (.Clearing { saved, removed, asks }, .Ask { what: core.ask_all(all) })
+}
+
+priv fn clear_on(v: Visit, move saved: Saved, removed: Vec<i64>, asks: Vec<plugins.UseAsk>, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) {
+    let uses = plugins.uses_in(asks, mut a)
+    let linked = a.next()
+    let in_text = a.next()
+    let keys = keys_in(a.next())
+    let held = held_ids(linked, in_text, keys.clone(), uses)
+    let ids: Vec<i64> = []
+    let drop_keys: Vec<str> = []
+    for k in keys { if removed.contains(k.0) && !held.contains(k.0) { ids.push(k.0); drop_keys.push(k.1.clone()) } }
+    if ids.len() == 0 { return (.Gone { saved: saved.clone() }, say_saved(v, saved)) }
+    (.Dropping { saved }, .Ask { what: core.ask_all([
+        cf.Statement { sql: "DELETE FROM files WHERE id IN (SELECT value FROM json_each(?)) RETURNING key", params: [core.text(core.array(id_texts(ids)))] },
+        cf.Statement { sql: "SELECT key, COUNT(*) AS n FROM files WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key", params: [core.text(core.text_array(drop_keys))] },
+    ]) })
+}
+
+priv fn dropping_on(v: Visit, move saved: Saved, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) {
+    let gone = a.next()
+    let left = a.next()
+    let keys: Vec<str> = []
+    for row in gone {
+        let key = row.text("key")
+        let still = false
+        for r in left { if r.text("key") == key && r.int("n") > 0 { still = true } }
+        if !still { keys.push("media/$key") }
+    }
+    if keys.len() == 0 { return (.Gone { saved: saved.clone() }, say_saved(v, saved)) }
+    (.Gone { saved }, .Ask { what: cf.ask_delete("FILES", keys) })
+}
+
+priv fn say_saved(v: Visit, saved: Saved) -> core.Part<cf.Response> {
+    if !saved.json { return v.says([], saved.edit, Outcome { text: "Saved." }) }
     let out = core.Obj.new()
     out.text("text", "Saved.")
     out.text("level", "success")
-    out.text("go", if is_new { edit.clone() } else { "" })
-    out.text("edit_url", edit)
-    out.text("slug", to)
-    out.text("version", page_version(id)?)
-    out.raw("photos", photos_json("page", id)?)
+    out.text("go", if saved.is_new { saved.edit.clone() } else { "" })
+    out.text("edit_url", saved.edit)
+    out.text("slug", saved.slug)
+    out.text("version", saved.version)
+    out.raw("photos", saved.photos)
     let res = private_json(200, out.done())
-    if is_new { say(req, mut res, "success", "Saved.") }
-    .Some(res)
+    if saved.is_new { say(v.req, mut res, "success", "Saved.") }
+    .Done { value: res }
 }
 
-priv fn free_page_slug(title: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } {
+priv fn ids_of(rows: Vec<cf.Row>, name: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for row in rows { out.push(row.int(name)) }
+    out
+}
+
+priv fn page_hash(rows: Vec<cf.Row>) -> str { if rows.len() == 0 { "" } else { core.sha256_hex(std.bytes.of_str(rows[0].text("state"))) } }
+
+priv fn slugs_in(rows: Vec<cf.Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { out.push(row.text("slug")) }
+    out
+}
+
+priv fn free_slug(title: str, taken: Vec<str>) -> str {
     let base = dtl.slugify(title)
     base = dtl.sub(base, 0, std.num.min(base.len(), 240)).trim_bytes({ b => b == '-' })
     if base.len() == 0 || base == "new" { base = "page" }
-    let taken: Vec<str> = []
-    for row in core.Db.query("SELECT slug FROM pages WHERE id <> ?", [core.int(id)])? { taken.push(row.text("slug")) }
     posts.untaken(base, taken)
 }
 
-priv fn show_page_writer(req: cf.Request, c: site.Ctx, id: i64, f: Filled) -> cf.Response needs { core.Db } fails { cf.BindingError } {
+priv fn filled_of(fields: Vec<(str, str)>) -> Filled {
+    let f = Filled { values: [] }
+    for x in fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
+    f
+}
+
+priv fn page_filled(v: Visit, rows: Vec<cf.Row>) -> Filled {
+    if rows.len() == 0 { return Filled { values: [("published_on", v.c.for_input(v.c.now))] } }
+    Filled { values: [("title", rows[0].text("title")), ("slug", rows[0].text("slug")), ("content", rows[0].text("content")), ("published_on", v.c.for_input(rows[0].text("published_on"))), ("is_gallery", if rows[0].int("is_gallery") == 1 { "on" } else { "" })] }
+}
+
+priv fn show(v: Visit, id: i64, f: Filled, version: str, photos: str, title: str, slug: str) -> core.Part<cf.Response> fails { dtl.Error } {
     let data = core.Obj.new()
-    data.text("version", if id > 0 { page_version(id)? } else { "" })
-    data.raw("photos", photos_json("page", id)?)
+    data.text("version", version)
+    data.raw("photos", photos)
     data.text("uploadUrl", "/admin/posts/upload-photo/")
     data.text("deleteUrl", "/admin/posts/delete-photo/")
     data.bool("isPost", false)
-    // A page that isn't there yet is "new" to the script too: it starts in the title.
     data.text("status", if id > 0 { "page" } else { "new" })
     data.bool("slugFollows", id == 0)
-    let title: str = "New page"
-    let p = desk.PageWriter { writing: desk.Writing { back: back_url(req, c, "/admin/pages/"), values: f.values.clone(), problems: f.lines(), data: data.done() } }
-    for row in core.Db.query("SELECT title, slug FROM pages WHERE id = ?", [core.int(id)])? {
-        title = row.text("title")
-        p.slug = row.text("slug")
-    }
-    admin_page(req, desk.page_writer_page(writer_frame(req, c, title, "/admin/pages/")?, p))
+    let heading: str = if title.len() > 0 { title.clone() } else { "New page" }
+    let p = desk.PageWriter { writing: desk.Writing { back: back_to(v.req, v.param("next"), "/admin/pages/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, slug: slug.clone() }
+    let frame = v.frame(heading, "/admin/pages/")
+    for x in ["js/text.js", "js/editor.js"] { frame.files.scripts.push(ichor.builtin.asset(x)) }
+    v.shows(desk.page_writer_page(frame, p))
 }

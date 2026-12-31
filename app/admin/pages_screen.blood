@@ -1,0 +1,70 @@
+/// The pages, and deleting one. Writing one is next to this.
+namespace admin
+
+pub enum PagesScreen {
+    List
+    Delete { slug: str }
+    /// The delete has been asked. Whether a row went comes back.
+    Deleted { slug: str }
+    Write { at: PageWrite }
+}
+
+/// Which of them /admin/pages/.. is.
+pub fn pages_screen(at: Vec<str>, posted: bool) -> Option<PagesScreen> {
+    match at.len() {
+        1 => .Some(.List),
+        2 => .Some(.Write { at: .Form { slug: if at[1] == "new" { "" } else { at[1].clone() } } }),
+        3 => if posted && at[2] == "delete" { .Some(.Delete { slug: at[1].clone() }) } else { .None },
+        _ => .None,
+    }
+}
+
+pub fn PagesScreen.asks(s: PagesScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => [
+            cf.Statement { sql: "SELECT rtrim(i.url, '/') AS url, i.menu_id = s.main_menu_id AS main FROM site s JOIN menu_items i ON i.menu_id IN (s.main_menu_id, s.footer_menu_id)" },
+            cf.Statement { sql: "SELECT title, slug, COALESCE(NULLIF(updated_at, ''), published_on) AS edited FROM pages WHERE ?1 = '' OR instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) OR instr(lower(content), lower(?1)) ORDER BY title", params: [core.text(asked(req, "q").trim())] },
+        ],
+        .Write { at } => at.asks(req),
+        _ => [],
+    }
+}
+
+pub fn PagesScreen.hear(move s: PagesScreen, v: Visit, mut a: core.Answers) -> (PagesScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    match move s {
+        .List => (.List, v.shows(pages_list(v, mut a)?)),
+        .Delete { slug } => (.Deleted { slug: slug.clone() }, .Ask { what: core.ask_all([
+            cf.Statement { sql: "DELETE FROM attachments WHERE owner_type = 'page' AND owner_id = (SELECT id FROM pages WHERE slug = ?)", params: [core.text(slug.clone())] },
+            cf.Statement { sql: "DELETE FROM pages WHERE slug = ? RETURNING id", params: [core.text(slug)] },
+        ]) }),
+        .Deleted { slug } => {
+            let _ = a.next()
+            if a.next().len() == 0 { return (.Deleted { slug }, .Done { value: cf.Response.not_found() }) }
+            (.Deleted { slug }, v.says([], "/admin/pages/", Outcome { text: "Page deleted." }))
+        }
+        .Write { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Write { at: next }, part)
+        }
+    }
+}
+
+priv fn pages_list(v: Visit, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
+    let links = a.next()
+    let query = v.param("q").trim()
+    let pages: Vec<desk.PageLine> = []
+    for row in a.next() {
+        let slug = row.text("slug")
+        let url = v.c.page_url(slug)
+        let main = false
+        let footer = false
+        for l in links {
+            let to = l.text("url")
+            // A menu can still have a page's old address, which redirects.
+            for at in [dtl.sub(url, 0, url.len() - 1), "/page/$slug"] { if to == at || to == "${v.c.origin}$at" { if l.int("main") == 1 { main = true } else { footer = true } } }
+        }
+        let linked: str = if main && footer { "In the menu and In the footer" } else if main { "In the menu" } else if footer { "In the footer" } else { "" }
+        pages.push(desk.PageLine { title: row.text("title"), slug, url, linked, edited: v.c.when(row.text("edited"), "M j, Y")? })
+    }
+    desk.pages_page(v.frame("Pages", "/admin/pages/"), desk.Pages { query, next: dtl.quote(address_of(v.req), "/"), pages })
+}

@@ -10,7 +10,25 @@ pub enum Screen {
     /// What a plugin asked to be told, and its own pages.
     PluginSettings { at: plugins.SettingsScreen }
     Plugin { at: plugins.PluginScreen }
+    Pages { at: PagesScreen }
+    Media { at: MediaScreen }
+    Photos { at: PhotosScreen }
+    Nearby
+    Link { at: LinkScreen }
+    Find
+    Bar
+    /// Tags for a text, at /blog/tags/suggest-for-content/.
+    Tags
     Nothing
+}
+
+/// A screen that checks who is asking itself, because its answers aren't the admin's.
+pub fn Screen.own_door(s: Screen) -> bool {
+    match s {
+        .Posts { at: .OnTheSite { .. } } => true,
+        .Tags => true,
+        _ => false,
+    }
 }
 
 /// None for what isn't written step by step yet.
@@ -20,9 +38,13 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
     for x in dtl.sub(req.path(), 7, req.path().len()).split("/") { if x.len() > 0 { at.push(x.clone()) } }
     if at.len() == 0 { return .None }
     match at[0] {
-        "posts" => if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None },
+        "posts" => posts_at(req, at, posted),
         "trash" => .Some(.Posts { at: .Gone }),
-        "write" => if at.len() == 2 && at[1] == "commits" && !posted { .Some(.Commits { at: .First }) } else { .None },
+        "pages" => if pages_screen(at, posted) is .Some(x) { .Some(.Pages { at: x }) } else { .None },
+        "files" => if media_screen(at, posted) is .Some(x) { .Some(.Media { at: x }) } else { .None },
+        "find" => .Some(.Find),
+        "bar" => .Some(.Bar),
+        "write" => if at.len() != 2 || posted { .None } else if at[1] == "commits" { .Some(.Commits { at: .First }) } else if at[1] == "link" { .Some(.Link { at: .Ask }) } else { .None },
         "site" => if at.len() == 2 && at[1] == "sections" { .Some(.Sections { at: .List }) } else { .None },
         "connections" => connections_screen(at, posted),
         _ => if ichor.builtin.plugins().contains(at[0]) { if plugins.plugin_screen(at[0], at[1..at.len()].to_vec(), posted) is .Some(x) { .Some(.Plugin { at: x }) } else { .None } } else { .None },
@@ -40,16 +62,29 @@ priv fn connections_screen(at: Vec<str>, posted: bool) -> Option<Screen> {
     .None
 }
 
+priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
+    if at.len() == 2 && at[1] == "nearby-places" { return .Some(.Nearby) }
+    if at.len() == 2 && posted && at[1] == "upload-photo" { return .Some(.Photos { at: .Upload }) }
+    if at.len() == 2 && posted && at[1] == "delete-photo" { return .Some(.Photos { at: .Delete { id: std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0 } }) }
+    if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None }
+}
+
 /// What it can ask by its address alone. It is only read, and only shown to the owner.
 pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
     match s {
         .Posts { at } => at.asks(req),
+        .Pages { at } => at.asks(req),
+        .Media { at } => at.asks(req),
+        .Photos { at } => at.asks(req),
+        .Nearby => nearby_asks(),
+        .Find => find_asks(req),
+        .Tags => tags_asks(),
         .Commits { .. } => CommitsScreen.asks(req),
         .Older { at } => at.asks(req),
         .Connector { at } => at.asks(),
         .PluginSettings { at } => at.asks(),
         .Plugin { at } => at.asks(req),
-        .Sections { .. } | .Nothing => [],
+        _ => [],
     }
 }
 
@@ -71,6 +106,14 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Connector { at } => { let x = at.hear(v, mut a)?; (.Connector { at: x.0 }, x.1) }
         .PluginSettings { at } => { let x = at.hear(v, mut a); (.PluginSettings { at: x.0 }, x.1) }
         .Plugin { at } => { let x = at.hear(v, mut a)?; (.Plugin { at: x.0 }, x.1) }
+        .Pages { at } => { let x = at.hear(v, mut a)?; (.Pages { at: x.0 }, x.1) }
+        .Media { at } => { let x = at.hear(v, mut a)?; (.Media { at: x.0 }, x.1) }
+        .Photos { at } => { let x = at.hear(v, mut a)?; (.Photos { at: x.0 }, x.1) }
+        .Link { at } => { let x = at.hear(v, a)?; (.Link { at: x.0 }, x.1) }
+        .Nearby => (.Nearby, nearby_hear(v, mut a)),
+        .Find => (.Find, find_hear(v, mut a)),
+        .Bar => (.Bar, bar_hear(v)?),
+        .Tags => (.Tags, tags_hear(v, mut a)),
         .Nothing => (.Nothing, NOT_THERE),
     }
 }

@@ -6,70 +6,113 @@ test "commit subjects in Markdown" {
     assert networks.escape_markdown("1. first") == "1\\. first" && networks.escape_markdown("- x") == "\\- x" && networks.escape_markdown("v1.2") == "v1.2" && networks.escape_markdown("café ☕") == "café ☕"
 }
 
-/// The title and author of a page that someone is about to answer, like or save.
-pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Any, cf.Fetch } {
-    let url: str = (req.query("url") ?? "").trim()
-    let out = core.Obj.new()
-    let found: (str, str, str) = ("", "", "")
-    if site_html.is_web(url) && url.len() <= 2000 {
-        let page = jobs.get_page(url)
-        if page.status == 200 && page.content_type.contains("html") { if site_html.about_page(page.body, url, "") is .Some(a) { found = (a.title.clone(), a.author_name.clone(), a.excerpt.clone()) } }
+test "places within 5 km, nearest first, and a name only once" {
+    let rows: Vec<cf.Row> = [place_row("Soup shed", "45.5", "-122.6"), place_row("Soup shed", "45.50", "-122.60"), place_row("Far", "10", "10"), place_row("Check-in: 1", "45.5", "-122.6")]
+    let near = places_near(rows, 45.51, -122.6)
+    assert near.len() == 1 && near[0].contains("Soup shed") && !near[0].contains("Far")
+    assert places_near([], 10.0, 10.0).len() == 0
+}
+
+// --- A link ------------------------------------------------------------------------------------
+
+pub enum LinkScreen {
+    Ask
+    Read { url: str }
+}
+
+pub fn LinkScreen.hear(move s: LinkScreen, v: Visit, a: core.Answers) -> (LinkScreen, core.Part<cf.Response>) fails { cf.BindingError } {
+    match move s {
+        .Ask => {
+            let url: str = (v.req.query("url") ?? "").trim()
+            if !site_html.is_web(url) || url.len() > 2000 { return (.Ask, .Done { value: link_json("", "", "") }) }
+            let req = cf.Request { method: "GET", url: url.clone() }
+            req.headers.set("accept", "text/html, */*;q=0.5")
+            (.Read { url }, .Ask { what: jobs.ask_other(req) })
+        }
+        .Read { url } => {
+            let page = jobs.reply_of(url, .Ok(a.site()?))
+            let found: (str, str, str) = ("", "", "")
+            if page.status == 200 && page.content_type.contains("html") { if site_html.about_page(page.body, page.url, "") is .Some(about) { found = (about.title.clone(), about.author_name.clone(), about.excerpt.clone()) } }
+            (.Read { url }, .Done { value: link_json(dtl.truncate_with(found.0, 300, ""), dtl.truncate_with(found.1, 200, ""), dtl.truncate_with(found.2, 300, "")) })
+        }
     }
-    out.text("title", dtl.truncate_with(found.0, 300, ""))
-    out.text("author", dtl.truncate_with(found.1, 200, ""))
-    out.text("excerpt", dtl.truncate_with(found.2, 300, ""))
+}
+
+priv fn link_json(title: str, author: str, excerpt: str) -> cf.Response {
+    let out = core.Obj.new()
+    out.text("title", title)
+    out.text("author", author)
+    out.text("excerpt", excerpt)
     private_json(200, out.done())
 }
 
-/// Places of earlier check-ins within 5 km, nearest first.
-pub fn nearby_places(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let lat = (try std.num.parse_f64((req.query("lat") ?? "").trim())).ok()
-    let lng = (try std.num.parse_f64((req.query("lng") ?? "").trim())).ok()
+// --- Places nearby -----------------------------------------------------------------------------
+
+pub fn nearby_asks() -> Vec<cf.Statement> {
+    [cf.Statement { sql: """
+        SELECT COALESCE(NULLIF(mf2 ->> '$$.checkin.name', ''), title) AS name, CAST(mf2 ->> '$$.checkin.latitude' AS TEXT) AS lat, CAST(mf2 ->> '$$.checkin.longitude' AS TEXT) AS lng
+        FROM posts WHERE kind = 'checkin' AND deleted = 0 AND mf2 ->> '$$.checkin.latitude' IS NOT NULL AND mf2 ->> '$$.checkin.longitude' IS NOT NULL ORDER BY id DESC
+        """ }]
+}
+
+pub fn nearby_hear(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> {
+    let lat = (try std.num.parse_f64((v.req.query("lat") ?? "").trim())).ok()
+    let lng = (try std.num.parse_f64((v.req.query("lng") ?? "").trim())).ok()
+    let found = if lat is .Some(y) { if lng is .Some(x) { places_near(a.next(), y, x) } else { [] } } else { [] }
+    .Done { value: private_json(200, "{\"places\":${core.array(found)}}") }
+}
+
+/// The ten nearest earlier check-ins within 5 km, as JSON objects, nearest first.
+pub fn places_near(rows: Vec<cf.Row>, y: f64, x: f64) -> Vec<str> {
     let found: Vec<(f64, str)> = []
     let names: Vec<str> = []
-    if lat is .Some(y) {
-        if lng is .Some(x) {
-            for row in core.Db.query("""
-                SELECT COALESCE(NULLIF(mf2 ->> '$$.checkin.name', ''), title) AS name, CAST(mf2 ->> '$$.checkin.latitude' AS TEXT) AS lat, CAST(mf2 ->> '$$.checkin.longitude' AS TEXT) AS lng
-                FROM posts WHERE kind = 'checkin' AND deleted = 0 AND mf2 ->> '$$.checkin.latitude' IS NOT NULL AND mf2 ->> '$$.checkin.longitude' IS NOT NULL ORDER BY id DESC
-                """, [])? {
-                let a = (try std.num.parse_f64(row.text("lat"))).ok() ?? 0.0
-                let b = (try std.num.parse_f64(row.text("lng"))).ok() ?? 0.0
-                let km = core.meters_between(y, x, a, b) / 1000.0
-                let name = row.text("name")
-                let key: str = name.lower().trim()
-                if !(km <= 5.0) || key.len() == 0 || is_made_up(name, "checkin") || names.contains(key) { continue }
-                names.push(key)
-                let o = core.Obj.new()
-                o.text("name", name)
-                o.raw("latitude", dtl.plain_float(a))
-                o.raw("longitude", dtl.plain_float(b))
-                o.raw("distance_km", std.text.fmt_f64_fixed(km, 2))
-                found.push((km, o.done()))
-            }
-        }
+    for row in rows {
+        let a = (try std.num.parse_f64(row.text("lat"))).ok() ?? 0.0
+        let b = (try std.num.parse_f64(row.text("lng"))).ok() ?? 0.0
+        let km = core.meters_between(y, x, a, b) / 1000.0
+        let name = row.text("name")
+        let key: str = name.lower().trim()
+        if !(km <= 5.0) || key.len() == 0 || is_made_up(name, "checkin") || names.contains(key) { continue }
+        names.push(key)
+        let o = core.Obj.new()
+        o.text("name", name)
+        o.raw("latitude", dtl.plain_float(a))
+        o.raw("longitude", dtl.plain_float(b))
+        o.raw("distance_km", std.text.fmt_f64_fixed(km, 2))
+        found.push((km, o.done()))
     }
     found.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
     let out: Vec<str> = []
     for p in found { if out.len() < 10 { out.push(p.1.clone()) } }
-    private_json(200, "{\"places\":${core.array(out)}}")
+    out
 }
 
-/// Tags that a text mentions, and then the ones used most.
-pub fn tags_for_text(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if !apps.is_owner(req)? || !apps.is_own_form(req) { return apps.forbidden() }
+priv fn place_row(name: str, lat: str, lng: str) -> cf.Row {
+    cf.Row { columns: ["name", "lat", "lng"], values: [cf.Value.Text { value: name.clone() }, cf.Value.Text { value: lat.clone() }, cf.Value.Text { value: lng.clone() }] }
+}
+
+// --- Tags for a text ---------------------------------------------------------------------------
+
+pub fn tags_asks() -> Vec<cf.Statement> { [cf.Statement { sql: "SELECT t.tag, COUNT(x.post_id) AS n FROM tags t LEFT JOIN post_tags x ON x.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.tag" }] }
+
+pub fn tags_hear(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> {
+    if !v.signed_in || !apps.is_own_form(v.req) { return .Done { value: apps.forbidden() } }
     let h = dtl.Heap.new()
-    let given = core.from_json(mut h, req.text())
+    let given = core.from_json(mut h, v.req.text())
     let all: str = "${core.text_at(h, given, "title")} ${core.text_at(h, given, "content")}".trim().lower()
-    if all.len() == 0 { return private_json(200, "{\"tags\":[]}") }
+    let hits = if all.len() == 0 { [] } else { tags_for(a.next(), all) }
+    .Done { value: private_json(200, "{\"tags\":${core.text_array(hits)}}") }
+}
+
+/// Tags a text mentions, and then the ones used most, ten at most.
+pub fn tags_for(rows: Vec<cf.Row>, all: str) -> Vec<str> {
     let hits: Vec<str> = []
     let popular: Vec<str> = []
-    let rows = core.Db.query("SELECT t.tag, COUNT(x.post_id) AS n FROM tags t LEFT JOIN post_tags x ON x.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.tag", [])?
     for i in 0..rows.len() {
         let tag = rows[i].text("tag")
         if all.contains(tag.lower()) { hits.push(tag) } else if i < 10 { popular.push(tag) }
     }
     for t in popular { hits.push(t.clone()) }
     hits.truncate(std.num.min(hits.len(), 10))
-    private_json(200, "{\"tags\":${core.text_array(hits)}}")
+    hits
 }

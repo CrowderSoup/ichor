@@ -13,6 +13,10 @@ pub enum PostsScreen {
     Destroy { slug: str }
     /// It is written, and this is what to say then.
     Written { to: str, form: Vec<(str, str)>, say: Outcome }
+    /// The owner's button on the post itself, at /blog/post/<slug>/delete/.
+    OnTheSite { slug: str }
+    /// That delete has been asked.
+    OnTheSiteDone { to: str }
 }
 
 /// Which of them the address /admin/posts/.. is.
@@ -36,7 +40,8 @@ pub fn PostsScreen.asks(s: PostsScreen, req: cf.Request) -> Vec<cf.Statement> {
         .Bulk => [posts.ask_drafts(picked(core.form_of(req)))],
         .Trash { slug } => [posts.ask_draft(slug)],
         .Destroy { slug } => [cf.Statement { sql: "SELECT id, deleted FROM posts WHERE slug = ?", params: [core.text(slug)] }],
-        .Written { .. } => [],
+        .OnTheSite { slug } => [posts.ask_draft(slug)],
+        .Written { .. } | .OnTheSiteDone { .. } => [],
     }
 }
 
@@ -67,7 +72,23 @@ pub fn PostsScreen.hear(move s: PostsScreen, v: Visit, mut a: core.Answers) -> (
             let part = v.says(form, to, say.clone())
             (.Written { to, form, say }, part)
         }
+        .OnTheSite { slug } => from_the_site(v, slug, a.next()),
+        .OnTheSiteDone { to } => {
+            let _ = a.next()
+            (.OnTheSiteDone { to: to.clone() }, .Done { value: site.moved(302, to) })
+        }
     }
+}
+
+/// The owner's button on a post. The form is checked before who it is, and a stranger gets an empty 401.
+priv fn from_the_site(v: Visit, move slug: str, rows: Vec<cf.Row>) -> (PostsScreen, core.Part<cf.Response>) {
+    if !apps.is_own_form(v.req) { return (.OnTheSite { slug }, .Done { value: apps.forbidden() }) }
+    if !v.signed_in { return (.OnTheSite { slug }, .Done { value: cf.Response.text(401, "") }) }
+    let .Some(d) = posts.draft_in(rows) else { return (.OnTheSite { slug }, .Done { value: cf.Response.not_found() }) }
+    let all = d.trash(ADMIN, true)
+    let to = v.c.posts_index()
+    if all.len() == 0 { return (.OnTheSiteDone { to: to.clone() }, .Done { value: site.moved(302, to) }) }
+    (.OnTheSiteDone { to }, .Ask { what: core.ask_all(all) })
 }
 
 /// Writes all of it, and says so then.

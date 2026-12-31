@@ -1,17 +1,17 @@
-/// The photos of a post or a page, as the writer sends and shows them.
+/// The photos of a post or a page, as the writer sends and shows them, and the two addresses that upload or drop one.
 namespace admin
 
 /// What the writer says about photos: which to take off, where the others go, and how each is described.
-struct PhotoChanges {
-    removed: Vec<i64>
+pub struct PhotoChanges {
+    pub removed: Vec<i64>
     /// (id, place)
-    places: Vec<(i64, i64)>
-    added: Vec<(i64, i64)>
+    pub places: Vec<(i64, i64)>
+    pub added: Vec<(i64, i64)>
     /// [{"id", "alt", "caption"}]
-    words: str
+    pub words: str
 }
 
-priv fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
+pub fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
     let out = PhotoChanges { removed: [], places: [], added: [], words: "[]" }
     for x in core.all_of(form, "existing_remove_ids") { out.removed.push(std.num.parse_i64(x) ?? 0) }
     let words: Vec<str> = []
@@ -36,19 +36,29 @@ priv fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
     out
 }
 
-priv fn set_words(words: str) needs { core.Db } fails { cf.BindingError } {
-    if words == "[]" { return }
-    let _ = core.Db.run("""
+/// Sets the description of each picture the writer named.
+pub fn ask_words(words: str) -> cf.Statement {
+    cf.Statement { sql: """
         UPDATE files SET alt_text = j.alt, caption = j.caption
         FROM (SELECT value ->> 'id' AS id, value ->> 'alt' AS alt, value ->> 'caption' AS caption FROM json_each(?)) j
         WHERE files.id = j.id AND files.kind = 'image' AND (files.alt_text <> j.alt OR files.caption <> j.caption)
-        """, [core.text(words)])?
+        """, params: [core.text(words)] }
 }
 
-/// The photos of a post or page, for the writer's script.
-priv fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } {
+/// The photos of a post or a page.
+pub fn ask_photos(owner: str, id: i64) -> cf.Statement {
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(owner), core.int(id)] }
+}
+
+/// The same, by the owner's slug, for a page that was just written.
+pub fn ask_page_photos(slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'page' AND a.owner_id = (SELECT id FROM pages WHERE slug = ?) AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(slug)] }
+}
+
+/// Those rows, for the writer's script.
+pub fn photos_in(rows: Vec<cf.Row>) -> str {
     let out: Vec<str> = []
-    for row in core.Db.query("SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", [core.text(owner), core.int(id)])? {
+    for row in rows {
         let o = core.Obj.new()
         o.text("kind", "existing")
         o.int("id", row.int("id"))
@@ -71,22 +81,107 @@ pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     out
 }
 
-pub fn photo_upload(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    for u in core.read_form(req).files {
-        if u.field != "photo" { continue }
-        let kind = jobs.image_extension(u.bytes)
-        if kind.len() == 0 { return private_json(400, "{\"error\":\"It isn't an image this site can show.\"}") }
-        let id = jobs.store_image(u.bytes, kind, "")?
-        let key = core.Db.query("SELECT key FROM files WHERE id = ?", [core.int(id)])?
-        return private_json(200, "{\"id\":$id,\"url\":${core.quoted("/media/${key[0].text("key")}")}}")
-    }
-    private_json(400, "{\"error\":\"No file provided.\"}")
+// --- Uploading and dropping one ----------------------------------------------------------------
+
+pub enum PhotosScreen {
+    Upload
+    /// The picture is being put with the uploads.
+    Keeping { steps: posts.KeepSteps }
+    /// Its row is there. Its key is still to come.
+    Named { id: i64 }
+    Delete { id: i64 }
+    /// Where it is used, once the plugin tables are known.
+    Uses { id: i64, key: str, attached: Vec<desk.Use>, shown: Vec<desk.Use>, asks: Vec<plugins.UseAsk> }
+    /// It is unused. The row goes, then the file if nothing else has its key.
+    Dropping
+    Gone
 }
 
-/// Drops a photo that was uploaded and then not used.
-pub fn photo_delete(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    let id = std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0
-    if core.Db.query("SELECT 1 AS n FROM files WHERE id = ? AND kind = 'image'", [core.int(id)])?.len() == 0 { return private_json(404, "{\"error\":\"Not found.\"}") }
-    if drop_file(id)? is .Some(why) { return private_json(409, "{\"error\":${core.quoted("It's still used: $why")}}") }
-    private_json(200, "{\"status\":\"deleted\"}")
+pub fn PhotosScreen.asks(s: PhotosScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .Delete { id } => {
+            let all = [cf.Statement { sql: "SELECT id, key FROM files WHERE id = ? AND kind = 'image'", params: [core.int(id)] }]
+            for x in ask_uses(id) { all.push(x.clone()) }
+            all.push(plugins.ask_table_names())
+            all
+        }
+        _ => [],
+    }
 }
+
+pub fn PhotosScreen.hear(move s: PhotosScreen, v: Visit, mut a: core.Answers) -> (PhotosScreen, core.Part<cf.Response>) fails { cf.BindingError } {
+    match move s {
+        .Upload => upload(v),
+        .Keeping { steps } => match steps.hear(mut a)? {
+            .Ask { what } => (.Keeping { steps }, .Ask { what }),
+            .Done { value } => {
+                if value.len() == 0 { return (.Keeping { steps }, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") }) }
+                (.Named { id: value[0] }, .Ask { what: core.ask_all([cf.Statement { sql: "SELECT key FROM files WHERE id = ?", params: [core.int(value[0])] }]) })
+            }
+        }
+        .Named { id } => {
+            let rows = a.next()
+            let key: str = if rows.len() > 0 { rows[0].text("key") } else { "" }
+            (.Named { id }, .Done { value: private_json(200, "{\"id\":$id,\"url\":${core.quoted("/media/$key")}}") })
+        }
+        .Delete { id } => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.Delete { id }, .Done { value: private_json(404, "{\"error\":\"Not found.\"}") }) }
+            let attached = uses_from(a.next())
+            let shown = uses_from(a.next())
+            let asks = plugins.use_asks(plugins.table_names_in(a.next()))
+            if asks.len() == 0 { return refuse_or_drop(id, rows[0].text("key"), attached, shown, []) }
+            (.Uses { id, key: rows[0].text("key"), attached, shown, asks: asks.clone() }, .Ask { what: core.ask_all(plugins.statements_of(asks)) })
+        }
+        .Uses { id, key, attached, shown, asks } => refuse_or_drop(id, key, attached, shown, plugins.uses_in(asks, mut a)),
+        .Dropping => {
+            let gone = a.next()
+            let left = a.next()
+            if gone.len() == 0 || left.len() > 0 && left[0].int("n") > 0 { return (.Gone, deleted_json()) }
+            (.Gone, .Ask { what: cf.ask_delete("FILES", ["media/${gone[0].text("key")}"]) })
+        }
+        .Gone => {
+            let _ = a.deleted()?
+            (.Gone, deleted_json())
+        }
+    }
+}
+
+priv fn deleted_json() -> core.Part<cf.Response> { .Done { value: private_json(200, "{\"status\":\"deleted\"}") } }
+
+priv fn upload(v: Visit) -> (PhotosScreen, core.Part<cf.Response>) {
+    for u in core.read_form(v.req).files {
+        if u.field != "photo" { continue }
+        let kind = jobs.image_extension(u.bytes)
+        if kind.len() == 0 { return (.Upload, .Done { value: private_json(400, "{\"error\":\"It isn't an image this site can show.\"}") }) }
+        let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind, alt: "" }])
+        return match part {
+            .Ask { what } => (.Keeping { steps }, .Ask { what }),
+            .Done { .. } => (.Upload, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") }),
+        }
+    }
+    (.Upload, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") })
+}
+
+priv fn refuse_or_drop(id: i64, key: str, attached: Vec<desk.Use>, shown: Vec<desk.Use>, from_plugins: Vec<plugins.PluginUse>) -> (PhotosScreen, core.Part<cf.Response>) {
+    if why_used(id, key, attached, shown, from_plugins) is .Some(why) { return (.Delete { id }, .Done { value: private_json(409, "{\"error\":${core.quoted("It's still used: $why")}}") }) }
+    (.Dropping, .Ask { what: core.ask_all(drop_file(id, key)) })
+}
+
+/// Deletes the row, and counts how many others still share its key.
+pub fn drop_file(id: i64, key: str) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "DELETE FROM files WHERE id = ? RETURNING key", params: [core.int(id)] },
+        cf.Statement { sql: "SELECT COUNT(*) AS n FROM files WHERE key = ?", params: [core.text(key)] },
+    ]
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+pub fn set_words(words: str) needs { core.Db } fails { cf.BindingError } {
+    if words == "[]" { return }
+    let _ = core.ask_now(ask_words(words))?
+}
+
+/// The photos of a post or page, for the writer's script.
+pub fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } { photos_in(core.ask_now(ask_photos(owner, id))?) }

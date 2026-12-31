@@ -1,0 +1,27 @@
+/// The search of the palette, and the bar on the public site.
+namespace admin
+
+pub fn find_asks(req: cf.Request) -> Vec<cf.Statement> {
+    let query: str = (req.query("q") ?? "").trim()
+    if dtl.char_count(query) < 2 { return [] }
+    let like = core.text(query)
+    [
+        cf.Statement { sql: "SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", params: [like.clone()] },
+        cf.Statement { sql: "SELECT plugin, name, slug FROM subjects su WHERE ${posts.IS_ON_SUBJECT} AND (instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1))) ORDER BY name LIMIT 6", params: [like.clone()] },
+        cf.Statement { sql: "SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", params: [like] },
+    ]
+}
+
+pub fn find_hear(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> {
+    let query: str = (v.req.query("q") ?? "").trim()
+    if dtl.char_count(query) < 2 { return .Done { value: private_json(200, "{\"results\": []}") } }
+    let out: Vec<str> = []
+    for row in a.next() { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
+    for row in a.next() { out.push(link_to(row.text("name"), "${plugins.plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
+    for row in a.next() { out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", posts.kind_label(row.text("kind")).lower())) }
+    .Done { value: private_json(200, "{\"results\": ${core.array(out)}}") }
+}
+
+pub fn bar_hear(v: Visit) -> core.Part<cf.Response> fails { dtl.Error } {
+    .Done { value: apps.unframed(site.html(200, desk.SiteBar { waiting: v.waiting, me: v.owner.name.clone(), photo: v.owner.photo.clone(), initials: site.initials(v.owner.name) }.html())) }
+}

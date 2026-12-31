@@ -5,12 +5,12 @@
 namespace posts
 
 pub struct Upload {
-    bytes: Vec<u8>
+    pub bytes: Vec<u8>
     /// image, video or doc.
-    kind: str
-    extension: str
-    alt: str = ""
-    caption: str = ""
+    pub kind: str
+    pub extension: str
+    pub alt: str = ""
+    pub caption: str = ""
 }
 
 priv enum KeepAt {
