@@ -70,7 +70,7 @@ pub fn Revision.file(r: Revision, path: str) -> Option<FileEntry> {
     .None
 }
 
-priv const REVISION: str = "v.id, v.theme_id, COALESCE(v.number, 0) AS number, v.files, v.metadata, v.bundle, v.note, v.created_at, v.published_at"
+pub const REVISION: str = "v.id, v.theme_id, COALESCE(v.number, 0) AS number, v.files, v.metadata, v.bundle, v.note, v.created_at, v.published_at"
 
 pub fn files_of(json: str) -> Vec<FileEntry> {
     let h = dtl.Heap.new()

@@ -9,7 +9,7 @@ pub fn site_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs 
     let n = at.len()
     if n == 1 { return .Some(site_page(req)?) }
     if at[1] == "sections" && n == 2 { return .Some(section_list(req)?) }
-    if at[1] == "themes" { return themes_section(req, at)? }
+    if at[1] == "themes" { return .None }
     if at[1] == "redirects" {
         let id: i64 = if n > 2 { std.num.parse_i64(at[2]) ?? -1 } else { 0 }
         if n < 4 { return redirect_list(req, id)? }

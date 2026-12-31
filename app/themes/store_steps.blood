@@ -41,6 +41,65 @@ priv fn KeepRevision.step(mut s: KeepRevision) -> core.Part<i64> {
     .Ask { what: core.ask_all([ask_insert_revision(s.theme_id, s.planned.clone())]) }
 }
 
+/// Reads a revision's files, templates from its bundle and the rest one by one, and checks each checksum.
+pub struct OpenRevision {
+    slug: str
+    revision: Revision
+    /// How many files that aren't in the bundle have been read.
+    count: u64 = 0
+    texts: Map<str, str> = Map.new()
+    blobs: Map<str, Vec<u8>> = Map.new()
+    bundle: bool = false
+}
+
+pub enum Opened {
+    Files { all: Vec<core.Packed> }
+    /// Storage doesn't have it, or a checksum doesn't match.
+    Missing
+}
+
+pub fn OpenRevision.start(slug: str, move revision: Revision) -> (OpenRevision, core.Part<Opened>) {
+    let empty = revision.bundle.len() == 0
+    let s = OpenRevision { slug: slug.clone(), revision, bundle: empty }
+    let part = s.step()
+    (s, part)
+}
+
+priv fn OpenRevision.loose(s: OpenRevision) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    for f in s.revision.files { if !is_bundled(f.path) { out.push(f.clone()) } }
+    out
+}
+
+priv fn OpenRevision.step(s: OpenRevision) -> core.Part<Opened> {
+    if !s.bundle { return .Ask { what: cf.ask_object("FILES", bundle_key(s.revision.bundle)) } }
+    let loose = s.loose()
+    if s.count < loose.len() { return .Ask { what: cf.ask_object("FILES", blob_key(loose[s.count].sha256)) } }
+    let all: Vec<core.Packed> = []
+    for f in s.revision.files {
+        let bytes: Vec<u8> = if is_bundled(f.path) { std.bytes.of_str(s.texts.lookup(f.path) ?? "") } else { s.blobs.lookup(f.path) ?? [] }
+        all.push(core.Packed { name: "${s.slug}/${f.path}", bytes })
+    }
+    .Done { value: .Files { all } }
+}
+
+pub fn OpenRevision.hear(mut s: OpenRevision, a: core.Answers) -> core.Part<Opened> fails { cf.BindingError } {
+    if !s.bundle {
+        let texts = bundle_in(a.object()?, s.revision.bundle)
+        let .Some(found) = texts else { return .Done { value: .Missing } }
+        for f in s.revision.files { if is_bundled(f.path) && found.lookup(f.path).is_none() { return .Done { value: .Missing } } }
+        s.texts = found
+        s.bundle = true
+        return s.step()
+    }
+    let loose = s.loose()
+    let .Some(o) = a.object()? else { return .Done { value: .Missing } }
+    if core.sha256_hex(o.body) != loose[s.count].sha256 { return .Done { value: .Missing } }
+    s.blobs.insert(loose[s.count].path.clone(), o.body)
+    s.count += 1
+    s.step()
+}
+
 pub fn KeepRevision.hear(mut s: KeepRevision, mut a: core.Answers) -> core.Part<i64> fails { cf.BindingError } {
     match s.at {
         .Blobs => {

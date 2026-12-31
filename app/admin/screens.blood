@@ -3,6 +3,7 @@ namespace admin
 
 pub enum Screen {
     Posts { at: PostsScreen }
+    Themes { at: ThemesScreen }
     Nothing
 }
 
@@ -15,6 +16,7 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
     match at[0] {
         "posts" => if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None },
         "trash" => .Some(.Posts { at: .Gone }),
+        "site" => if themes_screen(at, posted) is .Some(x) { .Some(.Themes { at: x }) } else { .None },
         _ => .None,
     }
 }
@@ -23,6 +25,7 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
 pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
     match s {
         .Posts { at } => at.asks(req),
+        .Themes { at } => at.asks(req),
         .Nothing => [],
     }
 }
@@ -32,6 +35,10 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Posts { at } => {
             let (next, part) = at.hear(v, mut a)?
             (.Posts { at: next }, part)
+        }
+        .Themes { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Themes { at: next }, part)
         }
         .Nothing => (.Nothing, NOT_THERE),
     }
