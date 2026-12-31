@@ -300,6 +300,16 @@ await check("what is public doesn't save itself", (await note()) === "Not saved 
 await press("Ctrl+s");
 await check("Ctrl S does", (await said("Saved.")) && row("written-mine").title === "Written in public" && !(await run("return Boolean(document.querySelector('leave-guard'))")), row("written-mine").title);
 
+// --- What the server drew is what the browser goes on with, and if something else changed it, all still works
+db.exec("UPDATE posts SET source = 'bluesky', source_id = 'check-1', source_url = 'https://bsky.app/profile/a.test/post/1' WHERE slug = 'written-mine'");
+await to("posts/written-mine/");
+await check("a post that was collected", (await run("return document.querySelector('form').innerText.includes('Collected from Bluesky: see it there')")) && page.problems.length === 0, await run("return document.querySelector('form').innerText.slice(-300)"));
+const meddling = await page.send("Page.addScriptToEvaluateOnNewDocument", { source: "new MutationObserver((_, all) => { const bar = document.querySelector('.wb-wbar'); if (bar) (all.disconnect(), bar.prepend(document.createElement('i'))) }).observe(document, { childList: true, subtree: true })" });
+await to("posts/written-mine/");
+await check("an extension that adds something", page.problems.length === 1 && page.problems[0].includes("SSR mismatch") && (await shows(".cm-content")) && (await shows("[data-tools]")), page.problems);
+page.problems.length = 0;
+await page.send("Page.removeScriptToEvaluateOnNewDocument", meddling);
+
 // --- A check-in, a track, and a page
 await page.send("Browser.grantPermissions", { permissions: ["geolocation"] });
 await page.send("Emulation.setGeolocationOverride", { latitude: 45.5, longitude: -122.6, accuracy: 5 });
@@ -312,12 +322,12 @@ await into("#id_activity_type", "Hike");
 await run(`const points = [...Array(10).keys()].map((n) => '<trkpt lat="45.5" lon="-122.' + (600 + n) + '"></trkpt>').join(''); const data = new DataTransfer(); data.items.add(new File(['<gpx version="1.1"><trk><trkseg>' + points + '</trkseg></trk></gpx>'], 'home.gpx')); const input = document.querySelector('track-file input'); input.files = data.files; input.dispatchEvent(new Event('change', { bubbles: true }))`);
 await nap(200);
 await run("const box = document.querySelector('[name=gpx_trim_distance]'); box.value = '100'; box.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[value=publish]').click()");
-await check("a track goes along", (await until("return document.querySelector('.wb-sheet').innerText.includes('take it off')")) && db.prepare("SELECT 1 FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.role = 'gpx' AND p.title = 'Written on a hike'").get(), await run("return document.querySelector('.wb-problems').innerText"));
+await check("a track goes along", (await until("return document.querySelector('.wb-sheet').innerText.includes('take it off')")) && db.prepare("SELECT 1 FROM attachments a JOIN posts p ON p.id = a.owner_id WHERE a.owner_type = 'post' AND a.role = 'gpx' AND p.title = 'Written on a hike'").get(), await run("return document.querySelector('.wb-problems')?.innerText"));
 await to("pages/new/");
 await into("#id_title", "Written page");
 await run("const box = document.getElementById('id_content'); box.value = 'Words'; box.dispatchEvent(new Event('input', { bubbles: true }))");
 await button("Publish");
-await check("a page", await until("return location.pathname === '/admin/pages/written-page/'"), await run("return document.querySelector('.wb-problems').innerText"));
+await check("a page", await until("return location.pathname === '/admin/pages/written-page/'"), await run("return document.querySelector('.wb-problems')?.innerText"));
 await shot("writer-page");
 db.exec("DELETE FROM pages WHERE slug = 'written-page'; DELETE FROM posts WHERE title LIKE 'Written%'");
 

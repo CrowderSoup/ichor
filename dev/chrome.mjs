@@ -36,7 +36,8 @@ export async function chrome({ width = 1280, height = 900, mobile = false } = {}
 	socket.onmessage = ({ data }) => {
 		const said = JSON.parse(data);
 		if (said.method === "Runtime.exceptionThrown") problems.push(said.params.exceptionDetails.exception?.description?.slice(0, 600));
-		if (said.method === "Runtime.consoleAPICalled" && said.params.type === "error") problems.push(said.params.args.map((arg) => arg.description || arg.value).join(" ").slice(0, 600));
+		// A warning is blood-web's, when an island isn't what the server drew.
+		if (said.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(said.params.type)) problems.push(said.params.args.map((arg) => arg.description || arg.value).join(" ").slice(0, 600));
 		if (said.method === "Page.javascriptDialogOpening") (asked.all.push(said.params.message), send("Page.handleJavaScriptDialog", { accept: asked.yes }));
 		answers[said.id]?.(said.result ?? said.error);
 	};

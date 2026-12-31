@@ -196,13 +196,13 @@ fn InboxState.detail(s: InboxState, i: u64, mut v: web.View<InboxMsg>) {
             v.div(class: "wb-grow") { v =>
                 v.h2 { v => if m.url.len() > 0 { outside(mut v, m.url, "", m.who) } else { v.text(m.who) } }
                 v.p(class: "wb-mono") { v =>
-                    v.text(m.label)
+                    // Never two texts in a row, which HTML can't tell apart.
+                    let end = if m.email.len() > 0 { " · ${m.when} · ${m.email}" } else { " · ${m.when}" }
                     if m.post.len() > 0 {
-                        v.text(" on ")
+                        v.text("${m.label} on ")
                         link(mut v, m.post_url, "", m.post)
-                    }
-                    v.text(" · ${m.when}")
-                    if m.email.len() > 0 { v.text(" · ${m.email}") }
+                        v.text(end)
+                    } else { v.text("${m.label}$end") }
                 }
             }
         }

@@ -45,9 +45,13 @@
         else if (name === "hint") this.text?.hint(value);
         else if (value && this.text) this.text.append(value.split("\n").slice(1));
       }
+      // It can be woken before it is on the page, when the island draws all of itself again.
+      connectedCallback() {
+        if (this.hasAttribute("awake")) this.start();
+      }
       start() {
         // If the editor didn't load, there is the box, and the words in it.
-        if (this.text || !window.ichorText) return;
+        if (this.text || !this.isConnected || !window.ichorText) return;
         this.text = window.ichorText.mount(this.querySelector("textarea"), {
           tools: document.querySelector("[data-tools]"),
           upload: sendPicture,
