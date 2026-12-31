@@ -1,18 +1,27 @@
 # Ichor as a state machine
 
-Ichor runs on a changed copy of blood-web's `blood-worker.js`, because its functions wait in the middle for the database. blood-web's own Worker never waits: the app returns what it wants to know as a step, and is called again with the answer. This is how Ichor gets there, so that the changed copy can go.
+blood-web's Worker never waits: the app returns what it wants to know as a step, and is called again with the answer. Ichor's functions used to wait in the middle for the database. This is how they become steps.
 
-## Why not the easy way
+## What was agreed on December 30
 
-A small layer can run today's code on blood-web's Worker: when an answer is missing, the function stops, and runs again from the start once it is there. A throwaway copy of Ichor did that and passed all 22 checks. But what runs again costs time. In milliseconds of CPU, on a copy of the real data and without the database's own time:
+**Two rules.** Things are done the way blood-web does them, and code is thrown away sooner than the framework is worked around. And Ichor does for its owner what it does today, even where it works differently inside.
 
-| | Today | Running again | With answers fetched ahead |
-|---|---|---|---|
-| Home | 2.8 | 11.4 | 5.1 |
-| Admin's first page | 1.5 | 5.1 | 1.8 |
-| Plugins looking for news | 87 | 770 | not tried |
+| About | What it becomes |
+|---|---|
+| JavaScript on the server | Two pieces of ours, and no more: an action that puts a message on the queue (`actions` is blood-web's own way to add one), and the receiver that takes it off and hands it to blood-web. No wrapped database, no wrapped fetch, no memory of queries, no bridge. |
+| Requests to strangers' addresses | Blood. blood-web's fetch doesn't follow redirects, so each hop is a step, and its address is checked like the first. |
+| Work after a response | A Cloudflare queue, the way SST does it. The clock picks up what is left over. The `jobs` table still says what there is to do; a message only says "look". |
+| Workers | Two, made of the same module: one for the site, one for jobs, plugins and the clock. What crashes in a job can't reach a visitor. |
+| Admin | Pages made on the server, with islands in Blood where something is live: tags, writer, palette, reader, inbox. |
+| Text editor | CodeMirror stays, as the text box in a slot of the writer's island. |
+| Public site | Ichor's own scripts (map, filters, the bar when signed in) are islands. A theme's own script stays what its author wrote, the built-in one's too. |
+| Namespaces | One for each area. `pub` only what another area needs. |
+| Plugins | Strava becomes one, with layers, as strava.md says. |
+| Goes away | The offline admin, visitor numbers (counting, page and the `analytics` tool), and what the goals, projects and Strava moves left behind: tables, columns and code. The migration drops them when this goes live, after a backup. Going back means restoring that. |
 
-So that layer is only the bridge: what isn't converted yet runs on it, and it goes at the end.
+What can't be done without working around blood-web is done the way SST would do it.
+
+Nothing goes live by itself. It is ready when every check passes, no old way is left, and one command shows it on this machine with a copy of the real data and nothing sent to other sites.
 
 ## How an area works
 
@@ -36,13 +45,9 @@ A small area has one file. One that outgrows its file becomes a folder with a fi
 ## The files at the end
 
 ```text
-worker.js                  entry: page cache, work after a response, timer
-host/
-  blood-worker.js          blood-web's own file, never edited
-  app.js                   the instance that all requests share, and what happens when it crashes
-  fetch.js                 safe requests to other sites
-  edge.js  public_address.js  size.js  visit.js
-front/                     the Worker near the reader
+worker.js                  the site: blood-web's Worker, and the action for the queue
+jobs.js                    the other Worker: takes from the queue, and has the clock
+host/blood-worker.js       blood-web's own file, never edited
 
 app/
   app.blood                picks the area for an address, nothing else
@@ -61,7 +66,6 @@ app/
     page_steps.blood       the way of every public page
     home_page.blood  post_page.blood  stream_page.blood  own_page.blood
     site.blood             what every page asks and gets
-    visits.blood
   themes/
   admin/                   one file per screen
   reader/                  following, feeds, editions
@@ -94,10 +98,12 @@ At the end the bridge, `read_ahead.js`, `collect/strava.blood` and `plugins/move
 
 ## The order
 
-1. **The foundation**: Blood 0.0.28, blood-web's newest, the step code and the bridge. All requests share one instance now, so tests show that requests at the same time stay apart, and what one that crashes does to the others.
-2. **Public pages**, the post page first. Every page is compared with what the live code makes of the same data. The post page is done: all 1,131 addresses gave the same, and a first visit takes 1 trip to the database where it took 7 to 11.
-3. **Plugins and jobs**, where the bridge is slowest. Nothing is deployed before this.
-4. **The admin, Micropub, sign-in and MCP**, one at a time.
-5. **The bridge goes.**
-
-Layers and Strava (strava.md) come after 3, so that Strava is written this way from the start.
+1. **The foundation**, and the post page as the first machine. Done.
+2. **What goes away goes first**, so that nobody converts it.
+3. **Two Workers and the queue.** Safe requests to other sites in Blood.
+4. **Public pages.** Every page is compared with what the live code makes of the same data.
+5. **Plugins and jobs.** A plugin that waits is paused, and goes on with the answer.
+6. **Layers, and Strava as a plugin.**
+7. **The admin, Micropub, sign-in and MCP**, one at a time, each into its own namespace.
+8. **The bridge goes**, with `read_ahead.js` and what is in `host/` besides blood-web's own file.
+9. **Islands**, one screen at a time.
