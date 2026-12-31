@@ -17,10 +17,15 @@ pub struct Edition {
     to: str
 }
 
-pub fn timetable() -> Timetable needs { core.Db } fails { cf.BindingError } {
-    let r = core.Db.query("SELECT days, minute, read_at FROM reader", [])?
-    Timetable { days: r[0].text("days"), minute: r[0].int("minute"), read_at: if r[0].is_null("read_at") { "" } else { r[0].text("read_at") } }
+pub fn ask_timetable() -> cf.Statement { cf.Statement { sql: "SELECT days, minute, read_at FROM reader" } }
+
+pub fn timetable_in(rows: Vec<cf.Row>) -> Timetable {
+    Timetable { days: rows[0].text("days"), minute: rows[0].int("minute"), read_at: if rows[0].is_null("read_at") { "" } else { rows[0].text("read_at") } }
 }
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+pub fn timetable() -> Timetable needs { core.Db } fails { cf.BindingError } { timetable_in(core.ask_now(ask_timetable())?) }
 
 priv fn weekday(day: i64) -> i64 { day - core.monday(day) }
 

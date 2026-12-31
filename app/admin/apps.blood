@@ -1,0 +1,296 @@
+/// What can get into the site: apps that the owner approved, and tokens for agents and scripts.
+namespace admin
+
+const APPS: str = "/admin/connections/apps/"
+
+pub enum AppsScreen {
+    /// Every app that ever signed in, and tokens. A POST makes one.
+    List
+    /// Its secret shows once, in this answer, and is kept nowhere.
+    Made { secret: str }
+    /// One app: what it can do, and its details. With 0, registers one by hand.
+    App { id: i64 }
+    Saved { id: i64, name: str }
+    Remove { id: i64 }
+    Unused
+    Revoke { token: i64 }
+    Revoked
+    Written { to: str, say: str }
+}
+
+/// Which of them /admin/connections/apps/.. or /admin/connections/tokens/.. is.
+fn apps_screen(at: Vec<str>, posted: bool) -> Option<AppsScreen> {
+    let n = at.len()
+    let id: i64 = if n > 2 { std.num.parse_i64(at[2]) ?? 0 } else { 0 }
+    if at[1] == "tokens" { return if n == 4 && posted && at[3] == "revoke" { .Some(.Revoke { token: id }) } else { .None } }
+    if n == 2 { return .Some(.List) }
+    if n == 3 && at[2] == "unused" { return if posted { .Some(.Unused) } else { .None } }
+    if n == 3 { return if at[2] == "new" || id > 0 { .Some(.App { id }) } else { .None } }
+    if n == 4 && posted && at[3] == "remove" { .Some(.Remove { id }) } else { .None }
+}
+
+fn AppsScreen.asks(s: AppsScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => ask_app_list(),
+        .App { id } => [
+            cf.Statement { sql: "SELECT client_id, name, logo_url, redirect_uris, error, EXISTS (SELECT 1 FROM auth_consents o WHERE o.client_id = k.client_id) AS is_remembered FROM auth_clients k WHERE id = ?", params: [core.int(id)] },
+            cf.Statement { sql: "SELECT t.id, t.scopes, t.created_at, COALESCE(t.last_used_at, '') AS last_used_at FROM tokens t WHERE t.client_id = (SELECT client_id FROM auth_clients WHERE id = ?) AND $LIVE_TOKEN ORDER BY t.id DESC", params: [core.int(id)] },
+            cf.Statement { sql: "SELECT 1 AS n FROM auth_clients WHERE client_id = ? AND id <> ?", params: [core.text(core.field(core.form_of(req), "client_id").trim()), core.int(id)] },
+        ],
+        .Remove { id } => [cf.Statement { sql: "SELECT client_id, COALESCE(NULLIF(name, ''), client_id) AS name FROM auth_clients WHERE id = ?", params: [core.int(id)] }],
+        .Unused => [ask_apps_that_can()],
+        _ => [],
+    }
+}
+
+fn AppsScreen.hear(move s: AppsScreen, v: Visit, mut a: core.Answers) -> (AppsScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .List => {
+            if !v.is_post() { return (.List, v.shows(app_list(v, Filled { values: [("scopes", "read"), ("scopes", "draft"), ("scopes", "media")] }, "", mut a))) }
+            let f = token_typed(v.form())
+            if f.problems.len() > 0 { return (.List, v.shows(app_list(v, f, "", mut a))) }
+            let _ = (a.next(), a.next())
+            make_token(v, f, apps.random_in(a.next()))
+        }
+        .Made { secret } => {
+            let _ = a.next()
+            let res = admin_page(v.req, app_list(v, token_typed(v.form()), secret, mut a))
+            res.headers.set("cache-control", "no-store")
+            (.List, .Done { value: res })
+        }
+        .App { id } => app_page(v, id, mut a)?,
+        .Saved { id, name } => (.List, v.says([], "$APPS${if id > 0 { id } else { a.next()[0].int("id") }}/", Outcome { text: "Saved $name." })),
+        .Remove { id } => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.List, NOT_THERE) }
+            let all = shut_out([rows[0].text("client_id")])
+            all.push(cf.Statement { sql: "DELETE FROM auth_clients WHERE id = ?", params: [core.int(id)] })
+            (.Written { to: APPS, say: "Removed ${rows[0].text("name")}. It would have to ask again." }, .Ask { what: core.ask_all(all) })
+        }
+        .Unused => remove_unused(apps_that_can(a.next())),
+        .Revoke { token } => (.Revoked, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE id = ? RETURNING id", params: [core.int(token)] }]) }),
+        .Revoked => (.List, if a.next().len() > 0 { v.says(v.form(), APPS, Outcome { text: "It can't sign in any more." }) } else { NOT_THERE }),
+        .Written { to, say } => (.List, v.says(v.form(), to, Outcome { text: say })),
+    }
+}
+
+// --- What can get in --------------------------------------------------------------------------------------
+
+/// What scopes let something do, as people say it.
+const CAN: [(str, str); 10] = [
+    ("read", "read"), ("draft", "write drafts"), ("create", "publish"), ("post", "publish"), ("update", "edit posts"), ("delete", "delete"), ("undelete", "delete"), ("media", "upload"),
+    ("moderate", "answer for you in the inbox"), ("site", "change pages and settings"),
+]
+
+pub fn can(scopes: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for x in CAN { if scopes.contains(x.0) && !out.contains(x.1) { out.push(x.1.clone()) } }
+    if scopes.contains("themes") { out.push("change the theme") }
+    if out.len() == 0 { return "Can only check who you are" }
+    let last = out[out.len() - 1].clone()
+    if out.len() == 1 { return "Can $last" }
+    out.truncate(out.len() - 1)
+    "Can ${std.text.join(out, ", ")} and $last"
+}
+
+/// A token that still gets in, or whose connection can get a new one.
+const LIVE_TOKEN: str = "t.revoked = 0 AND (t.expires_at IS NULL OR t.expires_at > ${core.NOW} OR EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.token_id = t.id AND r.used_at IS NULL AND r.expires_at > ${core.NOW}))"
+
+/// Something that can get in.
+struct CanGetIn {
+    /// Of an app, or "" for a token that the owner made.
+    client_id: str
+    client: i64
+    token: i64
+    name: str
+    used: str
+    scopes: Vec<str>
+    unused: bool = false
+}
+
+/// Asks for everything that can still get in, last used first: with a token, or with an approval that is remembered.
+fn ask_apps_that_can() -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT x.*, COALESCE(k.id, 0) AS client, COALESCE(k.name, '') AS client_name, ${jobs.in_minutes(-129600)} AS cutoff FROM (
+          SELECT t.client_id, t.id AS token, t.name, t.scopes, COALESCE(t.last_used_at, t.created_at) AS used FROM tokens t WHERE $LIVE_TOKEN
+          UNION ALL SELECT client_id, 0, '', granted, COALESCE(last_used_at, created_at) FROM auth_consents) x
+        LEFT JOIN auth_clients k ON k.client_id = x.client_id ORDER BY x.used DESC
+        """ }
+}
+
+/// The rows of that, with each app once.
+fn apps_that_can(rows: Vec<cf.Row>) -> Vec<CanGetIn> {
+    let out: Vec<CanGetIn> = []
+    for row in rows {
+        let own = row.text("client_id") == "urn:ichor:pat"
+        let scopes = dtl.words_of(row.text("scopes"))
+        let known = false
+        for i in 0..out.len() {
+            if own || out[i].client_id != row.text("client_id") { continue }
+            for s in scopes { if !out[i].scopes.contains(s) { out[i].scopes.push(s.clone()) } }
+            known = true
+        }
+        if known { continue }
+        let name: str = if own { row.text("name") } else { row.text("client_name") }
+        if name.len() == 0 { name = if own { "A script" } else { site_html.split_url(row.text("client_id")).netloc } }
+        if name.len() == 0 { name = row.text("client_id") }
+        out.push(CanGetIn { client_id: if own { "" } else { row.text("client_id") }, client: row.int("client"), token: if own { row.int("token") } else { 0 }, name, used: row.text("used"), scopes, unused: row.text("used") < row.text("cutoff") })
+    }
+    out
+}
+
+fn CanGetIn.shown(a: CanGetIn, c: site.Ctx) -> desk.App { desk.App { name: a.name.clone(), can: can(a.scopes), used: c.since(a.used), client: a.client, token: a.token } }
+
+const EXPIRIES: [(str, str); 4] = [("", "Never"), ("30", "30 days"), ("90", "90 days"), ("365", "1 year")]
+
+// --- The list, and making a token --------------------------------------------------------------------------
+
+priv fn ask_app_list() -> Vec<cf.Statement> { [ask_apps_that_can(), cf.Statement { sql: "SELECT id, client_id, name FROM auth_clients ORDER BY name COLLATE NOCASE, client_id" }, apps.ask_random()] }
+
+/// What was typed for a new token, with what is wrong with it.
+priv fn token_typed(form: Vec<(str, str)>) -> Filled {
+    let f = Filled { values: form.clone() }
+    let name: str = f.of("name").trim()
+    if name.len() == 0 { f.bad("name", "Say what will use it.") }
+    if dtl.char_count(name) > 255 { f.bad("name", "Use at most 255 characters.") }
+    if f.scopes().len() == 0 { f.bad("scopes", "Choose at least one.") }
+    let known = false
+    for x in EXPIRIES { if x.0 == f.of("expires_in_days") { known = true } }
+    if !known { f.bad("expires_in_days", "Choose one from the list.") }
+    f
+}
+
+/// Those that there are, in their order.
+priv fn Filled.scopes(f: Filled) -> Vec<str> {
+    let ticked = core.all_of(f.values, "scopes")
+    let out: Vec<str> = []
+    for s in apps.SCOPES { if ticked.contains(s.0) { out.push(s.0.clone()) } }
+    out
+}
+
+priv fn make_token(v: Visit, f: Filled, secret: str) -> (AppsScreen, core.Part<cf.Response>) {
+    let days = f.of("expires_in_days")
+    let until: str = if days.len() > 0 { jobs.in_minutes((std.num.parse_i64(days) ?? 30) * 1440) } else { "NULL" }
+    let all = [cf.Statement {
+        sql: "INSERT INTO tokens (hash, name, scopes, created_at, expires_at, me) VALUES (?, ?, ?, ${core.NOW}, $until, ?)"
+        params: [core.text(core.sha256_hex(secret)), core.text(f.of("name").trim()), core.text(std.text.join(f.scopes(), " ")), core.text("${v.c.origin}/")]
+    }].to_vec()
+    for x in ask_app_list() { all.push(x.clone()) }
+    (.Made { secret: secret.clone() }, .Ask { what: core.ask_all(all) })
+}
+
+/// `made` is a token that was just made, or "". Then the form is empty again.
+priv fn app_list(v: Visit, typed: Filled, made: str, mut a: core.Answers) -> Vec<u8> {
+    let c = v.c
+    let f = if made.len() > 0 { Filled { values: [("scopes", "read"), ("scopes", "draft"), ("scopes", "media")] } } else { typed.clone() }
+    let called = dtl.slugify(c.setting("title"))
+    let p = desk.Apps {
+        new_token: made.clone(), mcp_url: "${c.origin}/mcp", mcp_name: if called.len() > 0 { called } else { "ichor" }, apps: [], past: []
+        name: f.field("name", "What will use it", .Text), scopes: f.field("scopes", "What it can do", .Check), expires: f.field("expires_in_days", "Stops working after", .Select)
+    }
+    p.name.placeholder = "Claude Code on my laptop"
+    p.name.most = 255
+    p.name.is_needed = true
+    p.scopes.choices = choices(list_of(apps.SCOPES))
+    p.scopes.on = core.all_of(f.values, "scopes")
+    p.expires.choices = choices(list_of(EXPIRIES))
+    let here: Vec<str> = []
+    for x in apps_that_can(a.next()) {
+        here.push(x.client_id.clone())
+        p.apps.push(x.shown(c))
+    }
+    for row in a.next() { if !here.contains(row.text("client_id")) { p.past.push(desk.PastApp { id: row.int("id"), name: row.text("name"), address: row.text("client_id") }) } }
+    desk.apps_page(v.frame("Apps and agents", APPS), p)
+}
+
+// --- One app ------------------------------------------------------------------------------------------------
+
+/// The addresses that were typed, one per line.
+priv fn uris_typed(f: Filled) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in f.of("redirect_uris_text").split("\n") {
+        let uri: str = line.trim()
+        if uri.len() > 0 { out.push(uri) }
+    }
+    out
+}
+
+priv fn app_typed(form: Vec<(str, str)>, is_taken: bool) -> Filled {
+    let f = Filled { values: [] }
+    for x in form { f.values.push((x.0.clone(), dtl.normalize_newlines(x.1).trim())) }
+    let address = f.of("client_id")
+    if !site_html.is_web(address) || address.len() > 2000 { f.bad("client_id", "Enter a valid URL.") } else if is_taken { f.bad("client_id", "That app is here already.") }
+    if f.of("logo_url").len() > 0 && !site_html.is_web(f.of("logo_url")) { f.bad("logo_url", "Enter a valid URL.") }
+    if dtl.char_count(f.of("name")) > 255 { f.bad("name", "Use at most 255 characters.") }
+    for uri in uris_typed(f) {
+        if uri.contains("#") { f.bad("redirect_uris_text", "An address to send you back to can't have a # in it: $uri") }
+        else if !site_html.is_web(uri) { f.bad("redirect_uris_text", "Enter a valid URL.") }
+    }
+    f
+}
+
+priv fn app_page(v: Visit, id: i64, mut a: core.Answers) -> (AppsScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    let rows = a.next()
+    if id != 0 && rows.len() == 0 { return (.List, NOT_THERE) }
+    let tokens = a.next()
+    let f = Filled { values: [] }
+    if v.is_post() {
+        f = app_typed(v.form(), a.next().len() > 0)
+        if f.problems.len() == 0 {
+            let given: Vec<cf.Value> = [core.text(f.of("client_id")), core.text(f.of("name")), core.text(f.of("logo_url")), core.text(core.text_array(uris_typed(f)))]
+            if id > 0 { given.push(core.int(id)) }
+            let sql: str = if id > 0 { "UPDATE auth_clients SET client_id = ?, name = ?, logo_url = ?, redirect_uris = ? WHERE id = ?" } else { "INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, fetched_at) VALUES (?, ?, ?, ?, ${core.NOW}) RETURNING id" }
+            return (.Saved { id, name: if f.of("name").len() > 0 { f.of("name") } else { f.of("client_id") } }, .Ask { what: core.ask_all([cf.Statement { sql, params: given }]) })
+        }
+    } else if rows.len() > 0 {
+        let h = dtl.Heap.new()
+        let uris = core.from_json(mut h, rows[0].text("redirect_uris"))
+        let lines: Vec<str> = []
+        for i in 0..h.list_len(uris) { lines.push(h.str_of(h.at(uris, i))) }
+        f.values = [("client_id", rows[0].text("client_id")), ("name", rows[0].text("name")), ("logo_url", rows[0].text("logo_url")), ("redirect_uris_text", std.text.join(lines, "\n"))]
+    }
+    let p = desk.AppPage { id, fields: [f.field("client_id", "Its address", .Url), f.field("name", "Name", .Text), f.field("logo_url", "Logo address", .Url), f.field("redirect_uris_text", "Where it sends you back to", .Long)] }
+    p.fields[0].placeholder = "https://"
+    p.fields[0].most = 2000
+    p.fields[0].is_needed = true
+    p.fields[1].most = 255
+    p.fields[2].placeholder = "https://"
+    p.fields[2].most = 2000
+    p.fields[3].lines = 4
+    p.fields[3].placeholder = "https://example.com/callback"
+    p.fields[3].hint = "One address per line."
+    if rows.len() > 0 {
+        p.address = rows[0].text("client_id")
+        p.title = if rows[0].text("name").len() > 0 { rows[0].text("name") } else { p.address.clone() }
+        p.fetch_error = rows[0].text("error")
+        p.is_remembered = rows[0].int("is_remembered") == 1
+        for row in tokens {
+            let used = v.c.since(row.text("last_used_at"))
+            p.tokens.push(desk.AppToken { id: row.int("id"), can: can(dtl.words_of(row.text("scopes"))), line: "since ${v.c.when(row.text("created_at"), "M j, Y")?} · ${if used.len() > 0 { "used $used" } else { "never used" }}" })
+        }
+    }
+    (.App { id }, v.shows(desk.app_page(v.frame(p.title, APPS), p)))
+}
+
+// --- Taking it away -----------------------------------------------------------------------------------------
+
+/// Ends every way in for some apps. They have to ask again.
+priv fn shut_out(client_ids: Vec<str>) -> Vec<cf.Statement> {
+    let ids = core.text(core.text_array(client_ids))
+    let out: Vec<cf.Statement> = [cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE client_id IN (SELECT value FROM json_each(?))", params: [ids.clone()] }]
+    for table in ["auth_consents", "auth_codes", "auth_requests"] { out.push(cf.Statement { sql: "DELETE FROM $table WHERE client_id IN (SELECT value FROM json_each(?))", params: [ids.clone()] }) }
+    out
+}
+
+priv fn remove_unused(all: Vec<CanGetIn>) -> (AppsScreen, core.Part<cf.Response>) {
+    let clients: Vec<str> = []
+    let tokens: Vec<str> = []
+    for x in all {
+        if !x.unused { continue }
+        if x.token > 0 { tokens.push("${x.token}") } else { clients.push(x.client_id.clone()) }
+    }
+    let writes = shut_out(clients)
+    writes.push(cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE id IN (SELECT value FROM json_each(?))", params: [core.text(core.array(tokens))] })
+    let n = clients.len() + tokens.len()
+    (.Written { to: CONNECTIONS, say: "Removed $n app${if n == 1 { "" } else { "s" }}. They would have to ask again." }, .Ask { what: core.ask_all(writes) })
+}

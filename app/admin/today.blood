@@ -1,62 +1,194 @@
-/// The admin's first page: what needs the owner, what came in, and what they were writing.
+/// The admin's first page: what needs the owner, what came in, and what they were writing. And a note posted from it.
 namespace admin
 
-const COLLECTED: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest', 'rss')"
+const CAME_FROM: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest', 'rss')"
 
-pub fn today(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let who = core.Db.query("SELECT COALESCE(NULLIF(h.given_name, ''), NULLIF(h.name, ''), NULLIF(u.first_name, ''), u.username, '') AS name FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN hcards h ON h.user_id = u.id ORDER BY h.id LIMIT 1", [])?
-    let name = dtl.words_of(who[0].text("name"))
-    let hour = c.r.now.hour
+priv enum TodayAt {
+    Page
+    /// The edition's posts, once its window is known.
+    Edition { page: desk.Today, table: Timetable, warm: Map<str, reader.Warmth> }
+    Quick
+    Photos { steps: posts.KeepSteps, fresh: Vec<cf.Row>, project: i64, content: str, as_draft: bool, alts: Vec<str> }
+    Saving { steps: posts.SaveSteps, as_draft: bool }
+}
+
+pub struct TodayScreen { at: TodayAt }
+
+pub fn today_screen(at: Vec<str>, posted: bool) -> Option<TodayScreen> {
+    if at.len() == 0 { return if posted { .None } else { .Some(TodayScreen { at: .Page }) } }
+    if at.len() == 1 && at[0] == "quick-post" && posted { return .Some(TodayScreen { at: .Quick }) }
+    .None
+}
+
+pub fn TodayScreen.asks(s: TodayScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s.at {
+        .Page => [
+            cf.Statement { sql: "SELECT COALESCE(NULLIF(h.given_name, ''), NULLIF(h.name, ''), NULLIF(u.first_name, ''), u.username, '') AS name FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN hcards h ON h.user_id = u.id ORDER BY h.id LIMIT 1" },
+            cf.Statement { sql: "SELECT name, last_error, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name" },
+            cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE p.deleted = 0 AND p.published_on IS NULL ORDER BY edited DESC, p.id DESC LIMIT 5" },
+            cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE p.deleted = 0 AND p.published_on > ${core.NOW} ORDER BY p.published_on LIMIT 5" },
+            cf.Statement { sql: "SELECT slug, name, is_public FROM subjects su WHERE ${posts.IS_ON_SUBJECT} ORDER BY name" },
+            cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE ${posts.LIVE} AND p.source IN $CAME_FROM AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8" },
+            plugins.ask_today(),
+            ask_messages("pending", "", 4, 0),
+            cf.Statement { sql: "SELECT COUNT(*) AS n FROM feeds WHERE level NOT IN ('paused', 'gone')" },
+            ask_timetable(),
+            reader.ask_warmth(),
+        ],
+        .Quick => ask_quick(req),
+        _ => [],
+    }
+}
+
+pub fn TodayScreen.hear(move s: TodayScreen, v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    match move s.at {
+        .Page => open_page(v, mut a)?,
+        .Edition { page, table, warm } => show_edition(v, page, table, warm, a.next()),
+        .Quick => quick(v, mut a),
+        .Photos { steps, fresh, project, content, as_draft, alts } => photographed(v, move steps, fresh, project, content, as_draft, alts, mut a)?,
+        .Saving { steps, as_draft } => saved(v, move steps, as_draft, mut a),
+    }
+}
+
+priv fn shown_today(v: Visit, page: desk.Today) -> (TodayScreen, core.Part<cf.Response>) {
+    (TodayScreen { at: .Page }, v.shows(desk.today_page(v.frame("Today", "/admin/"), page)))
+}
+
+priv fn open_page(v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    let who = a.next()
+    let name = dtl.words_of(if who.len() > 0 { who[0].text("name") } else { "" })
+    let hour = v.c.r.now.hour
     let part: str = if hour >= 4 && hour < 12 { "Morning" } else if hour >= 12 && hour < 17 { "Afternoon" } else { "Evening" }
-    let p = desk.Today {
-        greeting: if name.len() > 0 { "$part, ${name[0]}." } else { "$part." }, line: dtl.format_date(c.r.now, "l, F j")?
-        subjects: [], more_waiting: std.num.max(0i64, waiting_count()? - 4), broken: [], messages: messages_for(c, "pending", "", 4, 0)?, needs: [], came: [], edition: reader.edition_card(c)?, drafts: [], bars: [], sources: 0, last_check: ""
+    let page = desk.Today {
+        greeting: if name.len() > 0 { "$part, ${name[0]}." } else { "$part." }, line: dtl.format_date(v.c.r.now, "l, F j")?
+        subjects: [], more_waiting: std.num.max(0i64, v.waiting - 4), broken: [], messages: [], needs: [], came: [], edition: .None, drafts: [], bars: [], sources: 0, last_check: ""
     }
-    for i in 0..p.messages.len() { p.messages[i].text = dtl.truncate_chars(p.messages[i].text, 80) }
     let last: str = ""
-    for row in core.Db.query("SELECT name, last_error, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])? {
-        p.sources += 1
+    for row in a.next() {
+        page.sources += 1
         if row.text("last_success_at") > last { last = row.text("last_success_at") }
-        if row.text("last_error").len() > 0 { p.broken.push((collector_label(row.text("name")), dtl.truncate_chars(row.text("last_error"), 110))) }
+        if row.text("last_error").len() > 0 { page.broken.push((collector_label(row.text("name")), dtl.truncate_chars(row.text("last_error"), 110))) }
     }
-    p.last_check = c.since(last)
-    for x in own_posts("WHERE p.deleted = 0 AND p.published_on IS NULL ORDER BY edited DESC, p.id DESC LIMIT 5", [])? {
+    page.last_check = v.c.since(last)
+    for x in own_posts_in(a.next()) {
         let words = dtl.word_count(x.content).to_i64()
-        p.drafts.push(x.row("${if x.edited.len() > 0 { "edited ${c.since(x.edited)} · " } else { "" }}$words ${desk.many(words, "word")}"))
+        page.drafts.push(x.row("${if x.edited.len() > 0 { "edited ${v.c.since(x.edited)} · " } else { "" }}$words ${desk.many(words, "word")}"))
     }
-    for x in own_posts("WHERE p.deleted = 0 AND p.published_on > ${core.NOW} ORDER BY p.published_on LIMIT 5", [])? {
-        let r = x.row("goes out ${c.when(x.published, "M j, g:i A")?}")
+    for x in own_posts_in(a.next()) {
+        let r = x.row("goes out ${v.c.when(x.published, "M j, g:i A")?}")
         r.kind = ""
         r.icon = "◷"
-        p.drafts.push(r)
+        page.drafts.push(r)
     }
-    for row in core.Db.query("SELECT slug, name, is_public FROM subjects su WHERE ${posts.IS_ON_SUBJECT} ORDER BY name", [])? { p.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
-
-    // What came in, with when it did.
+    for row in a.next() { page.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
     let came: Vec<(str, desk.CameIn)> = []
-    for x in own_posts("WHERE ${posts.LIVE} AND p.source IN $COLLECTED AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8", [])? {
-        let shown = posts.placement(c, x.kind)
+    for x in own_posts_in(a.next()) {
+        let shown = posts.placement(v.c, x.kind)
         came.push((x.published.clone(), .Post(desk.Came {
-            kind: x.kind.clone(), title: x.title.clone(), to: x.edit_url(), line: "${x.source_label} · ${c.when(x.published, "D g:i A")?}", shown: posts.placement_label(shown), is_main: shown == "main_feed", removes: "${x.edit_url()}trash/"
+            kind: x.kind.clone(), title: x.title.clone(), to: x.edit_url(), line: "${x.source_label} · ${v.c.when(x.published, "D g:i A")?}", shown: posts.placement_label(shown), is_main: shown == "main_feed", removes: "${x.edit_url()}trash/"
         })))
     }
-    for x in plugins.today_in(core.ask_now(plugins.ask_today())?) {
+    for x in plugins.today_in(a.next()) {
         let place = x.place.clone()
         let here = desk.Here { base: x.place.base.clone(), at: "" }
         if plugins.list_in(x.said, "bars").len() > 0 {
             let card = desk.Bars { title: plugins.text_in(x.said, "title"), more: place.does_in(x.said, "more"), bars: [] }
             for y in plugins.list_in(x.said, "bars") { card.bars.push(desk.Bar { title: plugins.text_in(y, "title"), line: plugins.text_in(y, "line"), to: place.leads(y), percent: plugins.number_in(y, "percent", 0) }) }
-            p.bars.push(card)
+            page.bars.push(card)
         }
-        for y in plugins.list_in(x.said, "needs") { p.needs.push((here.clone(), place.row_of(y))) }
+        for y in plugins.list_in(x.said, "needs") { page.needs.push((here.clone(), place.row_of(y))) }
         for y in plugins.list_in(x.said, "came") { came.push((plugins.text_in(y, "at"), .Row(here.clone(), place.row_of(y)))) }
     }
     came.sort_by { a, b => b.0.cmp(a.0) }
-    for i in 0..std.num.min(8u64, came.len()) { p.came.push(came[i].1.clone()) }
-    admin_page(req, desk.today_page(frame(req, c, "Today", "/admin/")?, p))
+    for i in 0..std.num.min(8u64, came.len()) { page.came.push(came[i].1.clone()) }
+    page.messages = messages_in(v.c, a.next())?
+    for i in 0..page.messages.len() { page.messages[i].text = dtl.truncate_chars(page.messages[i].text, 80) }
+    let followed = a.next()
+    let table = timetable_in(a.next())
+    let warm = reader.warmth_in(a.next())
+    if followed.len() == 0 || followed[0].int("n") == 0 { return shown_today(v, page) }
+    let e = table.latest(v.c.r.heap, v.c.now)
+    (TodayScreen { at: .Edition { page, table, warm } }, .Ask { what: core.ask_all([cf.Statement { sql: reader.EDITION_ROWS, params: [core.text(e.from), core.text(e.to)] }]) })
 }
 
+priv fn show_edition(v: Visit, move page: desk.Today, table: Timetable, warm: Map<str, reader.Warmth>, rows: Vec<cf.Row>) -> (TodayScreen, core.Part<cf.Response>) {
+    page.edition = reader.edition_of(v.c, table, rows, warm)
+    shown_today(v, page)
+}
+
+// --- A note from Today -------------------------------------------------------------------------
+
+priv fn ask_quick(req: cf.Request) -> Vec<cf.Statement> {
+    let project = core.field(core.form_of(req), "project")
+    let out: Vec<cf.Statement> = [posts.ask_new()]
+    if project.len() > 0 { out.push(cf.Statement { sql: "SELECT id FROM subjects su WHERE slug = ? AND ${posts.IS_ON_SUBJECT}", params: [core.text(project)] }) }
+    out
+}
+
+priv fn quick(v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) {
+    let sent = core.read_form(v.req)
+    let form = sent.fields
+    let content: str = core.field(form, "content").trim()
+    let photos: Vec<posts.Upload> = []
+    let alts = core.all_of(form, "alts")
+    for f in sent.files {
+        if f.field != "photos" { continue }
+        let kind = jobs.image_extension(f.bytes)
+        if kind.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "Only images can go in a note.")) }
+        photos.push(posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: if photos.len() < alts.len() { alts[photos.len()].trim() } else { "" } })
+    }
+    if content.len() == 0 && photos.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "Write something or add a photo first.")) }
+    let fresh = a.next()
+    let project: i64 = 0
+    if core.field(form, "project").len() > 0 {
+        let found = a.next()
+        if found.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "That project doesn't exist any more.")) }
+        project = found[0].int("id")
+    }
+    let as_draft = core.field(form, "action") == "draft"
+    if photos.len() == 0 { return begin_save(v, fresh, project, content, as_draft, []) }
+    let (steps, part) = posts.KeepSteps.start(photos)
+    match part {
+        .Ask { what } => (TodayScreen { at: .Photos { steps, fresh, project, content, as_draft, alts } }, .Ask { what }),
+        .Done { value } => begin_save(v, fresh, project, content, as_draft, value),
+    }
+}
+
+priv fn photographed(v: Visit, move steps: posts.KeepSteps, move fresh: Vec<cf.Row>, project: i64, move content: str, as_draft: bool, move alts: Vec<str>, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) fails { cf.BindingError } {
+    let part = steps.hear(mut a)?
+    match part {
+        .Ask { what } => (TodayScreen { at: .Photos { steps, fresh, project, content, as_draft, alts } }, .Ask { what }),
+        .Done { value } => begin_save(v, fresh, project, content, as_draft, value),
+    }
+}
+
+priv fn begin_save(v: Visit, fresh: Vec<cf.Row>, project: i64, content: str, as_draft: bool, files: Vec<i64>) -> (TodayScreen, core.Part<cf.Response>) {
+    let d = posts.new_draft(if files.len() > 0 { "photo" } else { "note" }, fresh)
+    if project > 0 { d.h.set(d.state, "project", dtl.Value.Int(project)) }
+    for id in files { d.attach(id, "photo") }
+    d.put("content", content)
+    if !as_draft { d.publish_at("") }
+    let (steps, part) = posts.SaveSteps.start(d, ADMIN, "create", "create ${if files.len() > 0 { "photo" } else { "note" }} as ${if as_draft { "draft" } else { "published" }}", [])
+    match part {
+        .Ask { what } => (TodayScreen { at: .Saving { steps, as_draft } }, .Ask { what }),
+        .Done { value } => (TodayScreen { at: .Quick }, note_of(v.req, value, as_draft)),
+    }
+}
+
+priv fn saved(v: Visit, move steps: posts.SaveSteps, as_draft: bool, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) {
+    match steps.hear(mut a) {
+        .Ask { what } => (TodayScreen { at: .Saving { steps, as_draft } }, .Ask { what }),
+        .Done { value } => (TodayScreen { at: .Quick }, note_of(v.req, value, as_draft)),
+    }
+}
+
+priv fn note_of(req: cf.Request, d: posts.Draft, as_draft: bool) -> core.Part<cf.Response> {
+    let slug = d.text("slug")
+    let o = if as_draft { Outcome { text: "Saved as a draft.", link: [("/admin/posts/$slug/", "Open it")] } } else { Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] } }
+    .Done { value: done(req, [], "/admin/", o) }
+}
+
+/// What people call one of the things that look for something new.
 pub fn collector_label(name: str) -> str {
     match name {
         _ => {
@@ -75,35 +207,4 @@ pub fn collector_label(name: str) -> str {
             }
         }
     }
-}
-
-/// Publishes a note, or a photo post if there are photos, straight from Today.
-pub fn quick_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    let sent = core.read_form(req)
-    let form = sent.fields
-    let content: str = core.field(form, "content").trim()
-    let photos: Vec<(Vec<u8>, str)> = []
-    for f in sent.files {
-        if f.field != "photos" { continue }
-        let kind = jobs.image_extension(f.bytes)
-        if kind.len() == 0 { return cant(req, form, "/admin/", "Only images can go in a note.") }
-        photos.push((f.bytes.clone(), kind))
-    }
-    if content.len() == 0 && photos.len() == 0 { return cant(req, form, "/admin/", "Write something or add a photo first.") }
-    let d = posts.new_post(if photos.len() > 0 { "photo" } else { "note" })?
-    let project = core.field(form, "project")
-    if project.len() > 0 {
-        let id = posts.subject_id(project)?
-        if id == 0 { return cant(req, form, "/admin/", "That project doesn't exist any more.") }
-        d.h.set(d.state, "project", dtl.Value.Int(id))
-    }
-    let alts = core.all_of(form, "alts")
-    for i in 0..photos.len() { d.attach(jobs.store_image(photos[i].0, photos[i].1, if i < alts.len() { alts[i].trim() } else { "" })?, "photo") }
-    d.put("content", content)
-    let draft = core.field(form, "action") == "draft"
-    if !draft { d.publish_at("") }
-    d.save(ADMIN, "create", "create ${d.text("kind")} as ${if draft { "draft" } else { "published" }}")?
-    let slug = d.text("slug")
-    if draft { return done(req, form, "/admin/", Outcome { text: "Saved as a draft.", link: [("/admin/posts/$slug/", "Open it")] }) }
-    core.with_work(done(req, form, "/admin/", Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] }))
 }

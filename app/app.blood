@@ -20,7 +20,7 @@ pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)>
     if req.method != "GET" && req.method != "HEAD" && req.method != "POST" { return .None }
     if apps.Steps.open(req) is .Some((steps, part)) { return .Some((.Door { steps }, part)) }
     let path = req.path()
-    if path.starts_with("/admin/") && path.ends_with("/") {
+    if path.starts_with("/admin/") && (path.ends_with("/") || path.ends_with(".zip")) {
         if admin.screen_at(req) is .Some(screen) {
             let (steps, part) = admin.AdminSteps.start(req, screen)
             return .Some((.Admin { steps }, part))

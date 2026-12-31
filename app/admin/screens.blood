@@ -3,8 +3,19 @@ namespace admin
 
 pub enum Screen {
     Posts { at: PostsScreen }
+    Today { at: TodayScreen }
+    Inbox { at: InboxScreen }
+    History { at: HistoryScreen }
+    Themes { at: ThemesScreen }
+    Site { at: SiteScreen }
+    Menus { at: MenusScreen }
+    Redirects { at: RedirectsScreen }
     Commits { at: CommitsScreen }
     Sections { at: SectionsScreen }
+    Connections { at: ConnectionsScreen }
+    Mentions { at: MentionsScreen }
+    Apps { at: AppsScreen }
+    Logs { at: LogsScreen }
     Older { at: OlderScreen }
     Connector { at: ConnectorScreen }
     /// What a plugin asked to be told, and its own pages.
@@ -36,8 +47,9 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
     let posted = req.method == "POST"
     let at: Vec<str> = []
     for x in dtl.sub(req.path(), 7, req.path().len()).split("/") { if x.len() > 0 { at.push(x.clone()) } }
-    if at.len() == 0 { return .None }
+    if at.len() == 0 || at[0] == "quick-post" { return if today_screen(at, posted) is .Some(x) { .Some(.Today { at: x }) } else { .None } }
     match at[0] {
+        "inbox" => if inbox_screen(at, posted) is .Some(x) { .Some(.Inbox { at: x }) } else { .None },
         "posts" => posts_at(req, at, posted),
         "trash" => .Some(.Posts { at: .Gone }),
         "pages" => if pages_screen(at, posted) is .Some(x) { .Some(.Pages { at: x }) } else { .None },
@@ -45,17 +57,35 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
         "find" => .Some(.Find),
         "bar" => .Some(.Bar),
         "write" => if at.len() != 2 || posted { .None } else if at[1] == "commits" { .Some(.Commits { at: .First }) } else if at[1] == "link" { .Some(.Link { at: .Ask }) } else { .None },
-        "site" => if at.len() == 2 && at[1] == "sections" { .Some(.Sections { at: .List }) } else { .None },
+        "site" => site_part(at, posted),
         "connections" => connections_screen(at, posted),
         _ => if ichor.builtin.plugins().contains(at[0]) { if plugins.plugin_screen(at[0], at[1..at.len()].to_vec(), posted) is .Some(x) { .Some(.Plugin { at: x }) } else { .None } } else { .None },
     }
 }
 
+priv fn site_part(at: Vec<str>, posted: bool) -> Option<Screen> {
+    match if at.len() > 1 { at[1].clone() } else { "" } {
+        "" => .Some(.Site { at: .Page }),
+        "sections" => if at.len() == 2 { .Some(.Sections { at: .List }) } else { .None },
+        "themes" => if themes_screen(at, posted) is .Some(x) { .Some(.Themes { at: x }) } else { .None },
+        "redirects" => if redirects_screen(at, posted) is .Some(x) { .Some(.Redirects { at: x }) } else { .None },
+        "menus" => if !posted { .None } else if menus_screen(at) is .Some(x) { .Some(.Menus { at: x }) } else { .None },
+        _ => .None,
+    }
+}
+
 priv fn connections_screen(at: Vec<str>, posted: bool) -> Option<Screen> {
-    if at.len() == 1 { return .None }
-    if at[1] == "older" {
-        if at.len() == 2 && !posted { return .Some(.Older { at: .List }) }
-        return if at.len() == 3 && posted { .Some(.Older { at: .Act { what: at[2].clone() } }) } else { .None }
+    if at.len() == 1 { return if posted { .None } else { .Some(.Connections { at: .Overview }) } }
+    let is_page = at.len() == 2 && !posted
+    match at[1] {
+        "sending" => return if at.len() == 2 && posted { .Some(.Connections { at: .Sending }) } else { .None },
+        "check" => return if at.len() == 2 && posted { .Some(.Connections { at: .CheckNow }) } else { .None },
+        "webmentions" => return if mentions_screen(at, posted) is .Some(x) { .Some(.Mentions { at: x }) } else { .None },
+        "apps" | "tokens" => return if apps_screen(at, posted) is .Some(x) { .Some(.Apps { at: x }) } else { .None },
+        "agents" => return if is_page { .Some(.Logs { at: .Agents }) } else { .None },
+        "requests" => return if is_page { .Some(.Logs { at: .Requests }) } else { .None },
+        "older" => return if is_page { .Some(.Older { at: .List }) } else if at.len() == 3 && posted { .Some(.Older { at: .Act { what: at[2].clone() } }) } else { .None },
+        _ => {}
     }
     if connector_screen(at, posted) is .Some(x) { return .Some(.Connector { at: x }) }
     if at.len() == 2 { if plugins.settings_screen(at[1]) is .Some(x) { return .Some(.PluginSettings { at: x }) } }
@@ -66,6 +96,7 @@ priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> 
     if at.len() == 2 && at[1] == "nearby-places" { return .Some(.Nearby) }
     if at.len() == 2 && posted && at[1] == "upload-photo" { return .Some(.Photos { at: .Upload }) }
     if at.len() == 2 && posted && at[1] == "delete-photo" { return .Some(.Photos { at: .Delete { id: std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0 } }) }
+    if history_screen(at, posted) is .Some(x) { return .Some(.History { at: x }) }
     if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None }
 }
 
@@ -73,6 +104,13 @@ priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> 
 pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
     match s {
         .Posts { at } => at.asks(req),
+        .Today { at } => at.asks(req),
+        .Inbox { at } => at.asks(req),
+        .History { at } => at.asks(req),
+        .Themes { at } => at.asks(req),
+        .Site { at } => at.asks(),
+        .Menus { at } => at.asks(req),
+        .Redirects { at } => at.asks(req),
         .Pages { at } => at.asks(req),
         .Media { at } => at.asks(req),
         .Photos { at } => at.asks(req),
@@ -80,6 +118,10 @@ pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
         .Find => find_asks(req),
         .Tags => tags_asks(),
         .Commits { .. } => CommitsScreen.asks(req),
+        .Connections { at } => at.asks(),
+        .Mentions { at } => at.asks(req),
+        .Apps { at } => at.asks(req),
+        .Logs { at } => at.asks(req),
         .Older { at } => at.asks(req),
         .Connector { at } => at.asks(),
         .PluginSettings { at } => at.asks(),
@@ -99,9 +141,20 @@ pub fn Screen.can_be_refused(s: Screen) -> bool {
 
 pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
     match move s {
+        .Today { at } => { let x = at.hear(v, mut a)?; (.Today { at: x.0 }, x.1) }
+        .Inbox { at } => { let x = at.hear(v, mut a)?; (.Inbox { at: x.0 }, x.1) }
+        .History { at } => { let x = at.hear(v, mut a)?; (.History { at: x.0 }, x.1) }
+        .Themes { at } => { let x = at.hear(v, mut a)?; (.Themes { at: x.0 }, x.1) }
+        .Site { at } => { let x = at.hear(v, mut a)?; (.Site { at: x.0 }, x.1) }
+        .Menus { at } => { let x = at.hear(v, mut a); (.Menus { at: x.0 }, x.1) }
+        .Redirects { at } => { let x = at.hear(v, mut a); (.Redirects { at: x.0 }, x.1) }
         .Posts { at } => { let x = at.hear(v, mut a)?; (.Posts { at: x.0 }, x.1) }
         .Commits { at } => { let x = at.hear(v, mut a)?; (.Commits { at: x.0 }, x.1) }
         .Sections { at } => { let x = at.hear(v, mut a)?; (.Sections { at: x.0 }, x.1) }
+        .Connections { at } => { let x = at.hear(v, mut a); (.Connections { at: x.0 }, x.1) }
+        .Mentions { at } => { let x = at.hear(v, mut a)?; (.Mentions { at: x.0 }, x.1) }
+        .Apps { at } => { let x = at.hear(v, mut a)?; (.Apps { at: x.0 }, x.1) }
+        .Logs { at } => { let part = at.hear(v, mut a)?; (.Logs { at }, part) }
         .Older { at } => { let x = at.hear(v, mut a)?; (.Older { at: x.0 }, x.1) }
         .Connector { at } => { let x = at.hear(v, mut a)?; (.Connector { at: x.0 }, x.1) }
         .PluginSettings { at } => { let x = at.hear(v, mut a); (.PluginSettings { at: x.0 }, x.1) }

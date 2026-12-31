@@ -1,42 +1,60 @@
-/// The Connections part of the admin: what feeds the site, what can act on it, and whether it works.
+/// The Connections page: what feeds the site, what can act on it, and whether it works.
 namespace admin
 
 const CONNECTIONS: str = "/admin/connections/"
-const MENTIONS: str = "/admin/connections/webmentions/"
-const APPS: str = "/admin/connections/apps/"
 
-/// Everything under /admin/connections/.
-pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let posted = req.method == "POST"
-    let n = at.len()
-    if n == 1 { return if posted { .None } else { .Some(overview(req)?) } }
-    let what: str = if n > 2 { at[2].clone() } else { "" }
-    let id = std.num.parse_i64(what) ?? 0
-    match at[1] {
-        "sending" => return if posted && n == 2 { .Some(set_sending(req)?) } else { .None },
-        "webmentions" => {
-            if n == 2 { return .Some(mention_list(req)?) }
-            if !posted { return .None }
-            if n == 3 && what == "retry" { return .Some(mention_retry(req)?) }
-            if n == 4 && at[3] == "resend" { return mention_resend(req, id)? }
-            if n == 4 && at[3] == "delete" { return mention_delete(req, id)? }
-        }
-        "apps" => {
-            if n == 2 { return .Some(app_list(req)?) }
-            if n == 3 && what == "unused" { return if posted { .Some(remove_unused(req)?) } else { .None } }
-            if n == 3 { return app_edit(req, if what == "new" { 0 } else if id > 0 { id } else { -1 })? }
-            if n == 4 && posted && at[3] == "remove" { return app_remove(req, id)? }
-        }
-        "tokens" => { if n == 4 && posted && at[3] == "revoke" { return token_revoke(req, id)? } }
-        "agents" => { if n == 2 && !posted { return .Some(agent_log(req)?) } }
-        "requests" => { if n == 2 && !posted { return .Some(request_log(req)?) } }
-        "check" => { if n == 2 && posted { return .Some(check_now(req)?) } }
-        _ => {}
+pub enum ConnectionsScreen {
+    Overview
+    /// Whether sites that posts link to are told.
+    Sending
+    /// Has everything that this site asks by itself asked now.
+    CheckNow
+    Written { say: str }
+}
+
+fn ConnectionsScreen.asks(s: ConnectionsScreen) -> Vec<cf.Statement> {
+    match s {
+        .Overview => ask_overview(),
+        .Sending => [cf.Statement { sql: "SELECT site_url FROM site" }],
+        _ => [],
     }
-    .None
+}
+
+fn ConnectionsScreen.hear(move s: ConnectionsScreen, v: Visit, mut a: core.Answers) -> (ConnectionsScreen, core.Part<cf.Response>) needs { cf.Vars } {
+    match move s {
+        .Overview => (.Overview, overview(v, mut a)),
+        .Sending => {
+            let on = core.field(v.form(), "on").len() > 0
+            if on && !site_html.is_web(a.next()[0].text("site_url").trim()) { return (.Sending, v.cant(v.form(), CONNECTIONS, "Set your site's address first, on the Site page. Others are told links from there.")) }
+            let write = cf.Statement { sql: "UPDATE site SET sends_webmentions = ?", params: [core.int(if on { 1 } else { 0 })] }
+            (.Written { say: if on { "Sites you link to are told from now on." } else { "Nothing is sent any more." } }, .Ask { what: core.ask_all([write]) })
+        }
+        // One that is already at it just goes on.
+        .CheckNow => (.Written { say: "Checking. Anything new shows up in a minute." }, .Ask { what: core.ask_all([
+            cf.Statement { sql: "INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', key, ${core.NOW} FROM (${networks.connected()})" },
+        ]) }),
+        .Written { say } => (.Overview, v.says(v.form(), CONNECTIONS, Outcome { text: say })),
+    }
 }
 
 // --- The overview ------------------------------------------------------------------------------------
+
+priv fn ask_overview() -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = [
+        cf.Statement { sql: """
+            SELECT COALESCE(SUM(incoming = 0 AND status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(incoming = 0 AND status = 'rejected'), 0) AS refused, COALESCE(SUM(incoming = 0 AND status = 'timed_out'), 0) AS timed_out,
+              COALESCE(SUM(incoming = 0 AND status = 'queued'), 0) AS queued, COALESCE(MAX(iif(incoming = 1, created_at, NULL)), '') AS mentioned, (SELECT sends_webmentions FROM site) AS is_sending,
+              (SELECT COUNT(*) FROM (${networks.connected()})) AS connected, (SELECT COUNT(*) FROM failed_requests WHERE created_at >= ${jobs.in_minutes(-10080)}) AS failed
+            FROM webmentions
+            """ },
+        cf.Statement { sql: "SELECT id, username, network FROM accounts ORDER BY id" },
+        cf.Statement { sql: "SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name" },
+        plugins.ask_all_ready(),
+        ask_apps_that_can(),
+    ]
+    for x in ask_agent_changes(6) { out.push(x.clone()) }
+    out
+}
 
 /// Something that can feed the site.
 priv struct Feeding {
@@ -52,38 +70,41 @@ priv struct Feeding {
     states: Vec<str> = []
 }
 
-priv fn feeding() -> Vec<Feeding> needs { core.Db, cf.Vars } fails { cf.BindingError } {
-    let row = core.Db.query("SELECT MAX(created_at) AS mentioned FROM webmentions WHERE incoming = 1", [])?
+priv fn feeding(accounts: Vec<cf.Row>, extras: Vec<cf.Row>, mentioned: str) -> Vec<Feeding> needs { cf.Vars } {
     let out: Vec<Feeding> = []
     for name in ichor.builtin.connectors() {
         let .Some(by) = networks.connector(name) else { continue }
         let who: Vec<str> = []
         let states: Vec<str> = [name.clone(), "$name-notifications", "$name-reactions"]
-        for a in core.Db.query("SELECT id, username FROM accounts WHERE network = ? ORDER BY id", [core.text(name)])? {
+        for a in accounts {
+            if a.text("network") != name { continue }
             who.push(if by.is_site { a.text("username") } else { "@${a.text("username")}" })
             states.push("$name:${a.int("id")}")
         }
         out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
-    for row in core.ask_now(plugins.ask_on())? {
-        let .Some(r) = plugins.ready_in(core.ask_now(plugins.ask_ready(row.text("name")))?[0]) else { continue }
+    for row in extras {
+        let .Some(r) = plugins.ready_in(row) else { continue }
+        if !r.is_on { continue }
         for x in r.heard() { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${r.p.label}", url: plugins.settings_home(r.p.name), last_what: "last push", states: [x.state.clone()] }) }
     }
-    out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: if row[0].is_null("mentioned") { "" } else { row[0].text("mentioned") }, last_what: "last one" })
+    out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: mentioned.clone(), last_what: "last one" })
     out
 }
 
-priv fn overview(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let sent = core.Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?[0]
-    let has_networks = count("FROM (${networks.connected()})", [])? > 0
+priv fn overview(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } {
+    let c = v.c
+    let sums = a.next()[0].clone()
+    let accounts = a.next()
+    let states = a.next()
+    let extras = a.next()
+    let has_networks = sums.int("connected") > 0
     let p = desk.Connections {
         can_check: has_networks, has_older: has_networks, on: [], off: []
-        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: (core.ask_now(posts.ask_sending())?.len() > 0), apps: [], unused: [], problems: []
-        failed_requests: count("FROM failed_requests WHERE created_at >= ${jobs.in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
+        sent: desk.Sent { delivered: sums.int("delivered"), refused: sums.int("refused"), timed_out: sums.int("timed_out"), queued: sums.int("queued") }, is_sending: sums.int("is_sending") == 1, apps: [], unused: [], problems: []
+        failed_requests: sums.int("failed"), changes: []
     }
-    let states = core.Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
-    for f in feeding()? {
+    for f in feeding(accounts, extras, sums.text("mentioned")) {
         let broken = false
         let checked: str = ""
         for s in states {
@@ -100,449 +121,12 @@ priv fn overview(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf
         let source = desk.Source { icon: f.icon.clone(), name: f.name.clone(), what: f.what.clone(), line, url: f.url.clone(), action: if f.action.len() > 0 { f.action.clone() } else { "Settings" }, is_broken: broken }
         if f.on { p.on.push(source) } else { p.off.push(source) }
     }
-    for a in apps_that_can()? { if a.unused { p.unused.push(a.name.clone()) } else { p.apps.push(a.shown(c)) } }
+    for x in apps_that_can(a.next()) { if x.unused { p.unused.push(x.name.clone()) } else { p.apps.push(x.shown(c)) } }
+    p.changes = agent_changes(c, 6, mut a)
     for s in states {
         if s.text("last_error").len() == 0 { continue }
         let ago = c.since(s.text("last_error_at"))
         p.problems.push((collector_label(s.text("name")), "${s.text("last_error")}${if ago.len() > 0 { " · $ago" } else { "" }}"))
     }
-    admin_page(req, desk.connections_page(frame(req, c, "Connections", CONNECTIONS)?, p))
-}
-
-priv fn set_sending(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let on = core.field(form, "on").len() > 0
-    if on {
-        let site = core.Db.query("SELECT site_url FROM site", [])?
-        if !site_html.is_web(site[0].text("site_url").trim()) { return cant(req, form, CONNECTIONS, "Set your site's address first, on the Site page. Others are told links from there.") }
-    }
-    let _ = core.Db.run("UPDATE site SET sends_webmentions = ?", [core.int(if on { 1 } else { 0 })])?
-    done(req, form, CONNECTIONS, Outcome { text: if on { "Sites you link to are told from now on." } else { "Nothing is sent any more." } })
-}
-
-/// Has everything that this site asks by itself asked now.
-priv fn check_now(req: cf.Request) -> cf.Response needs { core.Db, cf.Vars } fails { cf.BindingError } {
-    // One that is already at it just goes on.
-    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', key, ${core.NOW} FROM (${networks.connected()})", [])?
-    core.with_work(done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
-}
-
-/// What agents changed lately, newest first, each with a way to look or go back.
-priv fn agent_changes(c: site.Ctx, most: u64) -> Vec<desk.AgentChange> needs { core.Db } fails { cf.BindingError } {
-    // Each with when it was.
-    let all: Vec<(str, desk.AgentChange)> = []
-    let posts = core.Db.query("""
-        SELECT r.id AS revision, r.created_at, r.action, r.post_id, COALESCE(NULLIF(t.client_name, ''), t.name, '') AS who, r.id = (SELECT MAX(id) FROM post_revisions WHERE post_id = r.post_id) AS newest
-        FROM post_revisions r LEFT JOIN tokens t ON t.id = r.token_id WHERE r.source = 'mcp' ORDER BY r.id DESC LIMIT ?
-        """, [core.int(most.to_i64())])?
-    for row in posts {
-        let found = own_posts("WHERE p.id = ?", [core.int(row.int("post_id"))])?
-        if found.len() == 0 { continue }
-        let action = row.text("action")
-        let verb: str = match action {
-            "create" => "Wrote",
-            "update" => "Edited",
-            "status" => "Published or unpublished",
-            "delete" => "Removed",
-            "undelete" => "Put back",
-            _ => "Went back on",
-        }
-        let history: str = "${found[0].edit_url()}history/"
-        all.push((row.text("created_at"), desk.AgentChange {
-            text: verb, line: said_by(c, row.text("who"), row.text("created_at")), post: found[0].title.clone(), post_url: "$history?change=${row.int("revision")}"
-            undo: if row.int("newest") == 1 && action != "create" { "$history${row.int("revision")}/" } else { "" }
-        }))
-    }
-    // Posts have their own history, so of the tools only those that change something else count.
-    let changing: Vec<str> = []
-    let h = dtl.Heap.new()
-    let tools = core.from_json(mut h, plugins.all_tools(ichor.builtin.plugins()))
-    for i in 0..h.list_len(tools) {
-        let t = h.at(tools, i)
-        let name = core.text_at(h, t, "name")
-        if !core.true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
-    }
-    for row in core.Db.query("""
-        SELECT l.created_at, l.tool, l.message, l.client_name, t.slug, v.id AS published, v.number, abs(julianday(l.created_at) - julianday(v.published_at)) < 1.0 / 1440 AS ours
-        FROM agent_log l LEFT JOIN themes t ON t.slug = (SELECT active_theme FROM site) LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
-        WHERE l.status = 'ok' AND l.message NOT LIKE 'Nothing changed yet%' AND l.tool IN (SELECT value FROM json_each(?)) ORDER BY l.id DESC LIMIT ?
-        """, [core.text(core.text_array(changing)), core.int(most.to_i64())])? {
-        let said: str = row.text("message").split(". ")[0].clone()
-        if said.ends_with(".") { said = dtl.sub(said, 0, said.len() - 1) }
-        let change = desk.AgentChange { text: said, line: said_by(c, row.text("client_name"), row.text("created_at")) }
-        if row.text("tool") == "publish_theme" && !row.is_null("number") && !row.is_null("ours") {
-            if row.int("ours") == 1 && row.int("number") > 1 { change.theme = .Some(desk.ThemeBack { slug: row.text("slug"), number: row.int("number") - 1, published: row.int("published") }) }
-        }
-        all.push((row.text("created_at"), change))
-    }
-    all.sort_by { a, b => b.0.cmp(a.0) }
-    let out: Vec<desk.AgentChange> = []
-    for i in 0..std.num.min(most, all.len()) { out.push(all[i].1.clone()) }
-    out
-}
-
-priv fn said_by(c: site.Ctx, who: str, at: str) -> str { "${if who.len() > 0 { "$who · " } else { "" }}${c.since(at)}" }
-
-// --- Webmentions ---------------------------------------------------------------------------------------
-
-const MENTION_KINDS: [(str, str); 5] = [("mention", "Mention"), ("reply", "Reply"), ("repost", "Repost"), ("like", "Like"), ("bookmark", "Bookmark")]
-/// (key, label, which ones)
-const MENTION_LISTS: [(str, str, str); 4] = [
-    ("incoming", "coming in", "incoming = 1"), ("outgoing", "going out", "incoming = 0"), ("timed_out", "no answer", "incoming = 0 AND status = 'timed_out'"), ("rejected", "kept off your site", "incoming = 1 AND status = 'rejected'"),
-]
-
-/// An address the way people say it: no scheme, and no slash at the end.
-pub fn said_url(url: str) -> str {
-    let s: str = url.clone()
-    if (try s.find("://")).ok() is .Some(at) { s = dtl.sub(s, at + 3, s.len()) }
-    if s.starts_with("www.") { s = dtl.sub(s, 4, s.len()) }
-    while s.ends_with("/") { s = dtl.sub(s, 0, s.len() - 1) }
-    s
-}
-
-/// The page of a list that was asked for, and the way to those around it. `from` is SQL from FROM on.
-priv fn rows_of_page(c: site.Ctx, select: str, from: str, order: str, params: Vec<cf.Value>) -> (Vec<cf.Row>, desk.Turn) needs { core.Db } fails { cf.BindingError } {
-    let total = count(from, params)?
-    let last = std.num.max(1i64, (total + 29) / 30)
-    let number = site.page_number(c, last)
-    (core.Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, turn(number, last, "${(number - 1) * 30 + 1}–${std.num.min(number * 30, total)} of $total", other_query(c)))
-}
-
-priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let f = Filled { values: [("mention_type", "mention")] }
-    if req.method == "POST" {
-        f.values = []
-        for x in core.form_of(req) { f.values.push((x.0.clone(), x.1.trim())) }
-        for name in ["source", "target"] { if !site_html.is_web(f.of(name)) || f.of(name).len() > 2000 { f.bad(name, "Enter a valid URL.") } }
-        let known = false
-        for k in MENTION_KINDS { if k.0 == f.of("mention_type") { known = true } }
-        if !known { f.bad("mention_type", "Choose one from the list.") }
-        if f.problems.len() == 0 {
-            if !(core.ask_now(posts.ask_sending())?.len() > 0) { return cant(req, [], MENTIONS, OFF) }
-            let rows = core.Db.query("""
-                INSERT INTO webmentions (source, target, kind, status, incoming, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ${core.NOW}, ${core.NOW})
-                ON CONFLICT (source, target) DO UPDATE SET tries = 0, updated_at = ${core.NOW} WHERE incoming = 0 RETURNING *
-                """, [core.text(f.of("source")), core.text(f.of("target")), core.text(f.of("mention_type"))])?
-            if rows.len() == 0 { return cant(req, [], MENTIONS, "That one came in from there, so it can't go out.") }
-            return say_sent(req, posts.attempt_now(rows[0])?)
-        }
-        if wants_json(req) { return cant(req, [], MENTIONS, f.problems[0].1) }
-    }
-    let wanted = MENTION_LISTS[0].clone()
-    for x in MENTION_LISTS { if x.0 == c.param("show") { wanted = x.clone() } }
-    let query: str = c.param("q").trim()
-    let found = rows_of_page(c, "id, source, target, kind, status, incoming, error, created_at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [core.text(query)])?
-    let p = desk.Mentions { show: wanted.0.clone(), lists: [], query, mentions: [], turn: found.1.clone(), fields: [f.field("source", "Your page", .Url), f.field("target", "The page it links to", .Url), f.field("mention_type", "Kind", .Select)] }
-    for x in MENTION_LISTS { p.lists.push((x.0.clone(), x.1.clone())) }
-    for i in 0u64..2u64 {
-        p.fields[i].placeholder = "https://"
-        p.fields[i].is_needed = true
-    }
-    p.fields[2].choices = choices(list_of(MENTION_KINDS))
-    for row in found.0 {
-        let kind: str = ""
-        for k in MENTION_KINDS { if k.0 == row.text("kind") { kind = k.1.lower() } }
-        let is_incoming = row.int("incoming") == 1
-        let source = row.text("source")
-        let target = row.text("target")
-        let day = c.when(row.text("created_at"), "M j, Y")?
-        p.mentions.push(desk.Mention {
-            id: row.int("id"), title: said_url(if is_incoming { source } else { target }), line: if is_incoming { "$kind · to ${said_url(target)} · $day" } else { "$kind · from ${said_url(source)} · $day" }
-            url: if is_incoming { source } else { target }, error: dtl.truncate_chars(row.text("error"), 160), status: row.text("status"), is_incoming
-        })
-    }
-    admin_page(req, desk.mentions_page(frame(req, c, "Webmentions", MENTIONS)?, p))
-}
-
-const OFF: str = "Sending is off. Turn it on under Connections first."
-
-priv fn say_sent(req: cf.Request, how: posts.Told) -> cf.Response {
-    let said: str = match how.status {
-        "accepted" => "They got it.",
-        "pending" => "They got it, and will check it themselves.",
-        "timed_out" => "Still no answer.",
-        _ => "They didn't take it: ${if how.error.len() > 0 { how.error } else { "no reason given" }}",
-    }
-    done(req, core.form_of(req), MENTIONS, Outcome { text: said, level: if how.status == "accepted" || how.status == "pending" { "success" } else { "warning" } })
-}
-
-priv fn mention_resend(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
-    let rows = core.Db.query("SELECT * FROM webmentions WHERE id = ? AND incoming = 0", [core.int(id)])?
-    if rows.len() == 0 { return .None }
-    if rows[0].text("status") == "accepted" || rows[0].text("status") == "rejected" { return .Some(cant(req, core.form_of(req), MENTIONS, "That one already has an answer.")) }
-    if !(core.ask_now(posts.ask_sending())?.len() > 0) { return .Some(cant(req, core.form_of(req), MENTIONS, OFF)) }
-    .Some(say_sent(req, posts.attempt_now(rows[0])?))
-}
-
-/// Tries everything that never got an answer once more.
-priv fn mention_retry(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    if !(core.ask_now(posts.ask_sending())?.len() > 0) { return cant(req, form, CONNECTIONS, OFF) }
-    let n = core.Db.run("UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE incoming = 0 AND status = 'timed_out'", [])?.changes
-    core.with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
-}
-
-priv fn mention_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    if count("FROM webmentions WHERE id = ?", [core.int(id)])? == 0 { return .None }
-    // One that shows on the site has to be kept off it first.
-    let gone = core.Db.run("DELETE FROM webmentions WHERE id = ? AND (incoming = 0 OR status = 'rejected')", [core.int(id)])?.changes
-    if gone == 0 { return .Some(cant(req, core.form_of(req), MENTIONS, "Keep it off your site first.")) }
-    .Some(done(req, core.form_of(req), MENTIONS, Outcome { text: "Webmention deleted." }))
-}
-
-// --- Apps and agents -------------------------------------------------------------------------------------
-
-/// What scopes let something do, as people say it.
-const CAN: [(str, str); 10] = [
-    ("read", "read"), ("draft", "write drafts"), ("create", "publish"), ("post", "publish"), ("update", "edit posts"), ("delete", "delete"), ("undelete", "delete"), ("media", "upload"),
-    ("moderate", "answer for you in the inbox"), ("site", "change pages and settings"),
-]
-
-pub fn can(scopes: Vec<str>) -> str {
-    let out: Vec<str> = []
-    for x in CAN { if scopes.contains(x.0) && !out.contains(x.1) { out.push(x.1.clone()) } }
-    if scopes.contains("themes") { out.push("change the theme") }
-    if out.len() == 0 { return "Can only check who you are" }
-    let last = out[out.len() - 1].clone()
-    if out.len() == 1 { return "Can $last" }
-    out.truncate(out.len() - 1)
-    "Can ${std.text.join(out, ", ")} and $last"
-}
-
-/// A token that still gets in, or whose connection can get a new one.
-const LIVE_TOKEN: str = "t.revoked = 0 AND (t.expires_at IS NULL OR t.expires_at > ${core.NOW} OR EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.token_id = t.id AND r.used_at IS NULL AND r.expires_at > ${core.NOW}))"
-
-/// Something that can get in.
-priv struct CanGetIn {
-    /// Of an app, or "" for a token that the owner made.
-    client_id: str
-    client: i64
-    token: i64
-    name: str
-    used: str
-    scopes: Vec<str>
-    unused: bool = false
-}
-
-/// Everything that can still get in, last used first: with a token, or with an approval that is remembered.
-priv fn apps_that_can() -> Vec<CanGetIn> needs { core.Db } fails { cf.BindingError } {
-    let out: Vec<CanGetIn> = []
-    let cutoff: str = ""
-    for row in core.Db.query("""
-        SELECT x.*, COALESCE(k.id, 0) AS client, COALESCE(k.name, '') AS client_name, ${jobs.in_minutes(-129600)} AS cutoff FROM (
-          SELECT t.client_id, t.id AS token, t.name, t.scopes, COALESCE(t.last_used_at, t.created_at) AS used FROM tokens t WHERE $LIVE_TOKEN
-          UNION ALL SELECT client_id, 0, '', granted, COALESCE(last_used_at, created_at) FROM auth_consents) x
-        LEFT JOIN auth_clients k ON k.client_id = x.client_id ORDER BY x.used DESC
-        """, [])? {
-        cutoff = row.text("cutoff")
-        let own = row.text("client_id") == "urn:ichor:pat"
-        let scopes = dtl.words_of(row.text("scopes"))
-        let known = false
-        for i in 0..out.len() {
-            if own || out[i].client_id != row.text("client_id") { continue }
-            for s in scopes { if !out[i].scopes.contains(s) { out[i].scopes.push(s.clone()) } }
-            known = true
-        }
-        if known { continue }
-        let name: str = if own { row.text("name") } else { row.text("client_name") }
-        if name.len() == 0 { name = if own { "A script" } else { site_html.split_url(row.text("client_id")).netloc } }
-        if name.len() == 0 { name = row.text("client_id") }
-        out.push(CanGetIn { client_id: if own { "" } else { row.text("client_id") }, client: row.int("client"), token: if own { row.int("token") } else { 0 }, name, used: row.text("used"), scopes })
-    }
-    for i in 0..out.len() { out[i].unused = out[i].used < cutoff }
-    out
-}
-
-priv fn CanGetIn.shown(a: CanGetIn, c: site.Ctx) -> desk.App { desk.App { name: a.name.clone(), can: can(a.scopes), used: c.since(a.used), client: a.client, token: a.token } }
-
-const EXPIRIES: [(str, str); 4] = [("", "Never"), ("30", "30 days"), ("90", "90 days"), ("365", "1 year")]
-
-/// Every app that ever signed in, and tokens for agents and scripts. A POST makes one.
-priv fn app_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let f = Filled { values: [("scopes", "read"), ("scopes", "draft"), ("scopes", "media")] }
-    let made: str = ""
-    if req.method == "POST" {
-        let sent = Filled { values: core.form_of(req) }
-        let name: str = sent.of("name").trim()
-        if name.len() == 0 { sent.bad("name", "Say what will use it.") }
-        if dtl.char_count(name) > 255 { sent.bad("name", "Use at most 255 characters.") }
-        let scopes: Vec<str> = []
-        for s in apps.SCOPES { if core.all_of(sent.values, "scopes").contains(s.0) { scopes.push(s.0.clone()) } }
-        if scopes.len() == 0 { sent.bad("scopes", "Choose at least one.") }
-        let days = sent.of("expires_in_days")
-        let known = false
-        for x in EXPIRIES { if x.0 == days { known = true } }
-        if !known { sent.bad("expires_in_days", "Choose one from the list.") }
-        if sent.problems.len() == 0 {
-            made = apps.random_text()?
-            let until: str = if days.len() > 0 { jobs.in_minutes((std.num.parse_i64(days) ?? 30) * 1440) } else { "NULL" }
-            let _ = core.Db.run("INSERT INTO tokens (hash, name, scopes, created_at, expires_at, me) VALUES (?, ?, ?, ${core.NOW}, $until, ?)", [core.text(core.sha256_hex(made)), core.text(name), core.text(std.text.join(scopes, " ")), core.text("${c.origin}/")])?
-        } else { f = sent }
-    }
-    let called = dtl.slugify(c.setting("title"))
-    let p = desk.Apps {
-        new_token: made.clone(), mcp_url: "${c.origin}/mcp", mcp_name: if called.len() > 0 { called } else { "ichor" }, apps: [], past: []
-        name: f.field("name", "What will use it", .Text), scopes: f.field("scopes", "What it can do", .Check), expires: f.field("expires_in_days", "Stops working after", .Select)
-    }
-    p.name.placeholder = "Claude Code on my laptop"
-    p.name.most = 255
-    p.name.is_needed = true
-    p.scopes.choices = choices(list_of(apps.SCOPES))
-    p.scopes.on = core.all_of(f.values, "scopes")
-    p.expires.choices = choices(list_of(EXPIRIES))
-    let here: Vec<str> = []
-    for a in apps_that_can()? {
-        here.push(a.client_id.clone())
-        p.apps.push(a.shown(c))
-    }
-    for row in core.Db.query("SELECT id, client_id, name FROM auth_clients ORDER BY name COLLATE NOCASE, client_id", [])? { if !here.contains(row.text("client_id")) { p.past.push(desk.PastApp { id: row.int("id"), name: row.text("name"), address: row.text("client_id") }) } }
-    let res = admin_page(req, desk.apps_page(frame(req, c, "Apps and agents", APPS)?, p))
-    // The token shows once, in this answer, and is kept nowhere.
-    if made.len() > 0 { res.headers.set("cache-control", "no-store") }
-    res
-}
-
-/// One app: what it can do, and its details. With 0, registers one by hand.
-priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let rows = core.Db.query("SELECT client_id, name, logo_url, redirect_uris, error FROM auth_clients WHERE id = ?", [core.int(id)])?
-    if id != 0 && rows.len() == 0 { return .None }
-    let c = open_admin(req)?
-    let f = Filled { values: [] }
-    if req.method == "POST" {
-        for x in core.form_of(req) { f.values.push((x.0.clone(), dtl.normalize_newlines(x.1).trim())) }
-        let address = f.of("client_id")
-        if !site_html.is_web(address) || address.len() > 2000 { f.bad("client_id", "Enter a valid URL.") }
-        else if count("FROM auth_clients WHERE client_id = ? AND id <> ?", [core.text(address), core.int(id)])? > 0 { f.bad("client_id", "That app is here already.") }
-        if f.of("logo_url").len() > 0 && !site_html.is_web(f.of("logo_url")) { f.bad("logo_url", "Enter a valid URL.") }
-        if dtl.char_count(f.of("name")) > 255 { f.bad("name", "Use at most 255 characters.") }
-        let uris: Vec<str> = []
-        for line in f.of("redirect_uris_text").split("\n") {
-            let uri: str = line.trim()
-            if uri.len() == 0 { continue }
-            if uri.contains("#") { f.bad("redirect_uris_text", "An address to send you back to can't have a # in it: $uri") }
-            else if !site_html.is_web(uri) { f.bad("redirect_uris_text", "Enter a valid URL.") }
-            uris.push(uri)
-        }
-        if f.problems.len() == 0 {
-            let given: Vec<cf.Value> = [core.text(address), core.text(f.of("name")), core.text(f.of("logo_url")), core.text(core.text_array(uris))]
-            let pk = id
-            if id == 0 { pk = core.Db.run("INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, fetched_at) VALUES (?, ?, ?, ?, ${core.NOW})", given)?.last_row_id }
-            else {
-                given.push(core.int(id))
-                let _ = core.Db.run("UPDATE auth_clients SET client_id = ?, name = ?, logo_url = ?, redirect_uris = ? WHERE id = ?", given)?
-            }
-            return .Some(done(req, [], "$APPS$pk/", Outcome { text: "Saved ${if f.of("name").len() > 0 { f.of("name") } else { address }}." }))
-        }
-    } else if rows.len() > 0 {
-        let h = dtl.Heap.new()
-        let uris = core.from_json(mut h, rows[0].text("redirect_uris"))
-        let lines: Vec<str> = []
-        for i in 0..h.list_len(uris) { lines.push(h.str_of(h.at(uris, i))) }
-        f.values = [("client_id", rows[0].text("client_id")), ("name", rows[0].text("name")), ("logo_url", rows[0].text("logo_url")), ("redirect_uris_text", std.text.join(lines, "\n"))]
-    }
-    let p = desk.AppPage { id, fields: [f.field("client_id", "Its address", .Url), f.field("name", "Name", .Text), f.field("logo_url", "Logo address", .Url), f.field("redirect_uris_text", "Where it sends you back to", .Long)] }
-    p.fields[0].placeholder = "https://"
-    p.fields[0].most = 2000
-    p.fields[0].is_needed = true
-    p.fields[1].most = 255
-    p.fields[2].placeholder = "https://"
-    p.fields[2].most = 2000
-    p.fields[3].lines = 4
-    p.fields[3].placeholder = "https://example.com/callback"
-    p.fields[3].hint = "One address per line."
-    if rows.len() > 0 {
-        p.address = rows[0].text("client_id")
-        p.title = if rows[0].text("name").len() > 0 { rows[0].text("name") } else { p.address.clone() }
-        p.fetch_error = rows[0].text("error")
-        for row in core.Db.query("SELECT t.id, t.scopes, t.created_at, COALESCE(t.last_used_at, '') AS last_used_at FROM tokens t WHERE t.client_id = ? AND $LIVE_TOKEN ORDER BY t.id DESC", [core.text(p.address)])? {
-            let used = c.since(row.text("last_used_at"))
-            p.tokens.push(desk.AppToken { id: row.int("id"), can: can(dtl.words_of(row.text("scopes"))), line: "since ${c.when(row.text("created_at"), "M j, Y")?} · ${if used.len() > 0 { "used $used" } else { "never used" }}" })
-        }
-        p.is_remembered = count("FROM auth_consents WHERE client_id = ?", [core.text(p.address)])? > 0
-    }
-    .Some(admin_page(req, desk.app_page(frame(req, c, p.title, APPS)?, p)))
-}
-
-/// Ends every way in for some apps. They have to ask again.
-priv fn shut_out(client_ids: Vec<str>) needs { core.Db } fails { cf.BindingError } {
-    let ids = core.text(core.text_array(client_ids))
-    let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])?
-    for table in ["auth_consents", "auth_codes", "auth_requests"] { let _ = core.Db.run("DELETE FROM $table WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])? }
-}
-
-priv fn app_remove(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    let rows = core.Db.query("SELECT client_id, COALESCE(NULLIF(name, ''), client_id) AS name FROM auth_clients WHERE id = ?", [core.int(id)])?
-    if rows.len() == 0 { return .None }
-    let name = rows[0].text("name")
-    shut_out([rows[0].text("client_id")])?
-    let _ = core.Db.run("DELETE FROM auth_clients WHERE id = ?", [core.int(id)])?
-    .Some(done(req, core.form_of(req), APPS, Outcome { text: "Removed $name. It would have to ask again." }))
-}
-
-priv fn token_revoke(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    if core.Db.run("UPDATE tokens SET revoked = 1 WHERE id = ?", [core.int(id)])?.changes == 0 { return .None }
-    .Some(done(req, core.form_of(req), APPS, Outcome { text: "It can't sign in any more." }))
-}
-
-priv fn remove_unused(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let apps: Vec<str> = []
-    let tokens: Vec<str> = []
-    for a in apps_that_can()? {
-        if !a.unused { continue }
-        if a.token > 0 { tokens.push("${a.token}") } else { apps.push(a.client_id.clone()) }
-    }
-    shut_out(apps)?
-    let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE id IN (SELECT value FROM json_each(?))", [core.text(core.array(tokens))])?
-    let n = apps.len() + tokens.len()
-    done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Removed $n app${if n == 1 { "" } else { "s" }}. They would have to ask again." })
-}
-
-// --- Logs ----------------------------------------------------------------------------------------------------
-
-/// JSON from a table, to read, or "" if there is nothing in it.
-priv fn pretty_text(json: str) -> str {
-    let h = dtl.Heap.new()
-    let v = core.from_json(mut h, json)
-    if h.truthy(v) { agents.pretty(h, v, 0) } else { "" }
-}
-
-priv fn agent_log(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let status = c.param("status")
-    if status != "ok" && status != "tool_error" && status != "error" { status = "" }
-    let tool: str = c.param("tool").trim()
-    let found = rows_of_page(c, "tool, arguments, status, message, client_name, created_at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "id DESC", [core.text(status), core.text(tool)])?
-    let p = desk.AgentLog { days: 90, status, tool, calls: [], turn: found.1.clone() }
-    for row in found.0 {
-        let said = row.text("message")
-        let who = row.text("client_name")
-        p.calls.push(desk.Call {
-            tool: row.text("tool"), title: if said.len() > 0 { dtl.truncate_chars(said, 140) } else { row.text("tool") }, message: if dtl.char_count(said) > 140 { said } else { "" }, who: if who.len() > 0 { who } else { "an agent" }
-            when: c.when(row.text("created_at"), "M j, g:i A")?, is_ok: row.text("status") == "ok", arguments: pretty_text(row.text("arguments"))
-        })
-    }
-    admin_page(req, desk.agent_log_page(frame(req, c, "What agents did", "/admin/connections/agents/")?, p))
-}
-
-priv fn request_log(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let source = c.param("source")
-    if source != "micropub" && source != "indieauth" { source = "" }
-    let query: str = c.param("q").trim()
-    let where: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR instr(lower(path), lower(?2)) OR instr(lower(error), lower(?2)) OR instr(lower(user_agent), lower(?2)) OR instr(lower(request_body), lower(?2)) OR instr(lower(response_body), lower(?2)))"
-    let found = rows_of_page(c, "*", where, "id DESC", [core.text(source), core.text(query)])?
-    let p = desk.RequestLog { source, query, refusals: [], turn: found.1.clone() }
-    for row in found.0 {
-        let why = row.text("error")
-        let agent = row.text("user_agent")
-        let from: str = if row.is_null("remote_addr") { "" } else { row.text("remote_addr") }
-        p.refusals.push(desk.Refusal {
-            title: if why.len() > 0 { dtl.truncate_chars(why, 140) } else { "No reason recorded" }, line: "${row.int("status_code")} · ${row.text("method")} ${row.text("path")} · ${c.when(row.text("created_at"), "M j, g:i A")?}"
-            who: "${if agent.len() > 0 { agent } else { "No user agent" }}${if from.len() > 0 { " · $from" } else { "" }}"
-            parts: [("In the address", pretty_text(row.text("request_query"))), ("Sent", row.text("request_body")), ("Answered", row.text("response_body")), ("Headers", pretty_text(row.text("request_headers")))]
-        })
-    }
-    admin_page(req, desk.request_log_page(frame(req, c, "Failed requests", "/admin/connections/requests/")?, p))
+    v.shows(desk.connections_page(v.frame("Connections", CONNECTIONS), p))
 }

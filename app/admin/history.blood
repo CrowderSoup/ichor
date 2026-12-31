@@ -48,36 +48,10 @@ priv fn field_words(c: site.Ctx, h: dtl.Heap, name: str, v: dtl.Value, subjects:
     }
 }
 
-/// Every change to a post, and what one of them did.
-pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let posts = own_posts("WHERE p.slug = ?", [core.text(slug)])?
-    if posts.len() == 0 { return .None }
-    let post = posts[0]
-    let revisions = core.Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 200", [core.int(post.id)])?
-    let p = desk.History { post: post.title.clone(), edit: post.edit_url(), changes: [], picked: 0, did: .None }
-    let at: u64 = 0
-    for i in 0..revisions.len() {
-        let r = revisions[i]
-        p.changes.push(desk.Change { id: r.int("pk"), who: changed_by(r), what: change_words(r), when: c.when(r.text("at"), "M j, Y, g:i A")? })
-        if "${r.int("pk")}" == c.param("change") { at = i }
-    }
-    if revisions.len() > 0 {
-        p.picked = revisions[at].int("pk")
-        if revisions[at].text("action") != "create" {
-            // An entry holds the post before its change. The next one holds it after.
-            let states = core.Db.query("SELECT snapshot AS before, COALESCE((SELECT snapshot FROM post_revisions n WHERE n.post_id = r.post_id AND n.id > r.id AND n.snapshot IS NOT NULL ORDER BY n.id LIMIT 1), (SELECT state FROM post_states WHERE id = r.post_id)) AS after FROM post_revisions r WHERE r.id = ?", [core.int(p.picked)])?
-            if !states[0].is_null("before") { p.did = .Some(changes_between(c, states[0].text("before"), states[0].text("after"))?) }
-        }
-    }
-    .Some(admin_page(req, desk.history_page(frame(req, c, "History", "/admin/posts/")?, p)))
-}
-
-priv fn changes_between(c: site.Ctx, old: str, new: str) -> desk.Difference needs { core.Db } fails { cf.BindingError } {
+priv fn changes_between(c: site.Ctx, old: str, new: str, subjects: Vec<cf.Row>) -> desk.Difference {
     let h = dtl.Heap.new()
     let before = core.from_json(mut h, old)
     let after = core.from_json(mut h, new)
-    let subjects = core.Db.query("SELECT id, name FROM subjects", [])?
     let fields: Vec<desk.FieldChange> = []
     for x in FIELD_LABELS {
         let .Some(was) = h.get(before, x.0) else { continue }
@@ -101,14 +75,85 @@ priv fn photo_list(h: dtl.Heap, state: dtl.Value) -> str {
     std.text.join(ids, ",")
 }
 
-/// Puts a post back the way it was before a change. That is a change too, so it can be undone.
-pub fn go_back(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
-    let parts = req.path().split("/")
-    let revision = std.num.parse_i64(parts[parts.len() - 2]) ?? 0
-    let .Some(d) = posts.post_to_change(slug)? else { return .None }
-    if core.Db.query("SELECT 1 AS n FROM post_revisions WHERE id = ? AND post_id = ?", [core.int(revision), core.int(d.id)])?.len() == 0 { return .None }
-    match d.revert(ADMIN, revision)? {
-        .Err(why) => .Some(cant(req, [], "/admin/posts/$slug/history/", "That didn't work: $why.")),
-        .Ok(gone) => .Some(core.with_work(done(req, [], "/admin/posts/${d.text("slug")}/", Outcome { text: if gone > 0 { "Went back to the earlier version. Some of its photos have been deleted since." } else { "Went back to the earlier version." } }))),
+// --- The screen --------------------------------------------------------------------------------
+
+pub enum HistoryScreen {
+    Page { slug: str }
+    Back { slug: str, revision: i64 }
+    Saving { steps: posts.SaveSteps, gone: i64 }
+}
+
+pub fn history_screen(at: Vec<str>, posted: bool) -> Option<HistoryScreen> {
+    if at.len() < 3 || at[0] != "posts" || at[2] != "history" { return .None }
+    if at.len() == 3 && !posted { return .Some(.Page { slug: at[1].clone() }) }
+    if at.len() == 4 && posted { return .Some(.Back { slug: at[1].clone(), revision: std.num.parse_i64(at[3]) ?? 0 }) }
+    .None
+}
+
+pub fn HistoryScreen.asks(s: HistoryScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .Page { slug } => [
+            cf.Statement { sql: "$OWN_POST WHERE p.slug = ?", params: [core.text(slug)] },
+            cf.Statement { sql: "$ENTRY WHERE r.post_id = (SELECT id FROM posts WHERE slug = ?) ORDER BY r.id DESC LIMIT 200", params: [core.text(slug)] },
+            // The change that was asked for, or else the last one.
+            cf.Statement { sql: "SELECT r.snapshot AS before, COALESCE((SELECT snapshot FROM post_revisions n WHERE n.post_id = r.post_id AND n.id > r.id AND n.snapshot IS NOT NULL ORDER BY n.id LIMIT 1), (SELECT state FROM post_states WHERE id = r.post_id)) AS after FROM post_revisions r JOIN posts p ON p.id = r.post_id WHERE p.slug = ?1 ORDER BY r.id = ?2 DESC, r.id DESC LIMIT 1", params: [core.text(slug), core.int(std.num.parse_i64(asked(req, "change")) ?? 0)] },
+            cf.Statement { sql: "SELECT id, name FROM subjects" },
+        ],
+        .Back { slug, revision } => [posts.ask_draft(slug), posts.ask_before(slug, revision)],
+        .Saving { .. } => [],
     }
+}
+
+pub fn HistoryScreen.hear(move s: HistoryScreen, v: Visit, mut a: core.Answers) -> (HistoryScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    match move s {
+        .Page { slug } => if history_page(v, mut a)? is .Some(body) { (.Page { slug }, v.shows(body)) } else { (.Page { slug }, NOT_THERE) },
+        .Back { slug, revision } => go(v, slug, revision, mut a),
+        .Saving { steps, gone } => match steps.hear(mut a) {
+            .Ask { what } => (.Saving { steps, gone }, .Ask { what }),
+            .Done { value } => (.Saving { steps, gone }, went_back(v, value, gone)),
+        },
+    }
+}
+
+priv fn history_page(v: Visit, mut a: core.Answers) -> Option<Vec<u8>> fails { dtl.Error } {
+    let found = own_posts_in(a.next())
+    if found.len() == 0 { return .None }
+    let post = found[0]
+    let revisions = a.next()
+    let states = a.next()
+    let subjects = a.next()
+    let p = desk.History { post: post.title.clone(), edit: post.edit_url(), changes: [], picked: 0, did: .None }
+    let at: u64 = 0
+    for i in 0..revisions.len() {
+        let r = revisions[i]
+        p.changes.push(desk.Change { id: r.int("pk"), who: changed_by(r), what: change_words(r), when: v.c.when(r.text("at"), "M j, Y, g:i A")? })
+        if "${r.int("pk")}" == v.param("change") { at = i }
+    }
+    if revisions.len() > 0 {
+        p.picked = revisions[at].int("pk")
+        if revisions[at].text("action") != "create" && states.len() > 0 && !states[0].is_null("before") {
+            p.did = .Some(changes_between(v.c, states[0].text("before"), states[0].text("after"), subjects))
+        }
+    }
+    .Some(desk.history_page(v.frame("History", "/admin/posts/"), p))
+}
+
+priv fn go(v: Visit, move slug: str, revision: i64, mut a: core.Answers) -> (HistoryScreen, core.Part<cf.Response>) {
+    let .Some(d) = posts.draft_in(a.next()) else { return (.Back { slug, revision }, NOT_THERE) }
+    let before = a.next()
+    if before.len() == 0 { return (.Back { slug, revision }, NOT_THERE) }
+    match d.go_back(before) {
+        .Err(why) => (.Back { slug: slug.clone(), revision }, v.cant([], "/admin/posts/$slug/history/", "That didn't work: $why.")),
+        .Ok(gone) => {
+            let (steps, part) = posts.SaveSteps.start(d, ADMIN, "revert", "revert to before revision $revision", [])
+            match part {
+                .Ask { what } => (.Saving { steps, gone }, .Ask { what }),
+                .Done { value } => (.Saving { steps, gone }, went_back(v, value, gone)),
+            }
+        }
+    }
+}
+
+priv fn went_back(v: Visit, d: posts.Draft, gone: i64) -> core.Part<cf.Response> {
+    v.says([], "/admin/posts/${d.text("slug")}/", Outcome { text: "Went back to the earlier version.${if gone > 0 { " Some of its photos have been deleted since." } else { "" }}" })
 }

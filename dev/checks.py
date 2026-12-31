@@ -154,13 +154,14 @@ def http_(path, form=None, headers=None, method=None):
     url = path if path.startswith("http") else BASE + path
     data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
     global woken
+    asks_work = data is not None or method or "scheduled" in path
     try:
         with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:
-            if data is not None or method:
+            if asks_work:
                 woken = time.time()
             return r.status, r.read().decode(errors="replace"), r.headers
     except urllib.error.HTTPError as e:
-        if e.code < 400 and (data is not None or method):
+        if e.code < 400 and asks_work:
             woken = time.time()
         return e.code, e.read().decode(), e.headers
 

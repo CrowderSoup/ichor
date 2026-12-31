@@ -1,0 +1,104 @@
+/// What the owner decides about something that someone said: it gets another status, and Akismet hears where it was wrong.
+namespace posts
+
+/// A comment, a reply from a network, or a webmention, as far as that matters here.
+pub struct Judged {
+    /// comment, social or webmention.
+    kind: str
+    id: i64
+    /// approved, rejected, spam, deleted or pending. For a webmention that is approved the table says "accepted".
+    status: str
+    /// The post it is about, or 0.
+    post: i64
+    /// The page that a webmention is from.
+    source: str
+    /// A webmention can also be one that went out.
+    is_incoming: bool
+    /// What Akismet knows it by. None for what has no words, such as a like.
+    priv words: Option<cf.Row>
+}
+
+pub enum SpamTold {
+    /// Akismet was right, or this says nothing about spam.
+    NotNeeded
+    /// The site doesn't use it.
+    NoKey
+    Yes
+    No
+}
+
+pub struct JudgeSteps {
+    /// What to tell Akismet once it is written down, or why it isn't told.
+    priv tell: Option<cf.Request>
+    priv told: SpamTold
+    priv is_written: bool = false
+}
+
+/// None when there is no such kind.
+pub fn ask_judged(kind: str, id: i64) -> Option<cf.Statement> {
+    let sql: str = match kind {
+        "comment" => """
+            SELECT k.status, k.post_id, '' AS source, 1 AS incoming, 1 AS has_words, k.author_name, k.author_email, k.author_url, k.content, k.created_at, k.ip_address, k.user_agent, k.referrer, p.slug
+            FROM comments k JOIN posts p ON p.id = k.post_id WHERE k.id = ?
+            """
+        "social" => """
+            SELECT r.status, r.post_id, '' AS source, 1 AS incoming, r.kind = 'reply' AND a.id IS NOT NULL AS has_words, COALESCE(a.name, '') AS author_name, '' AS author_email, COALESCE(a.url, '') AS author_url, r.content, r.created_at,
+              '' AS ip_address, '' AS user_agent, '' AS referrer, p.slug
+            FROM social_responses r JOIN posts p ON p.id = r.post_id LEFT JOIN social_authors a ON a.id = r.author_id WHERE r.id = ?
+            """
+        "webmention" => "SELECT iif(status = 'accepted', 'approved', status) AS status, COALESCE(post_id, 0) AS post_id, source, incoming, 0 AS has_words FROM webmentions WHERE id = ?"
+        _ => return .None
+    }
+    .Some(cf.Statement { sql, params: [core.int(id)] })
+}
+
+pub fn judged_in(kind: str, id: i64, rows: Vec<cf.Row>) -> Option<Judged> {
+    if rows.len() == 0 { return .None }
+    let r = rows[0]
+    .Some(Judged {
+        kind: kind.clone(), id, status: r.text("status"), post: r.int("post_id"), source: r.text("source"), is_incoming: r.int("incoming") == 1, words: if r.int("has_words") == 1 { .Some(r.clone()) } else { .None }
+    })
+}
+
+/// Writes down that it is `to` now, in one go with `also`. `is_undo` puts back what was, so it takes back what Akismet was told.
+pub fn JudgeSteps.start(m: Judged, to: str, is_undo: bool, origin: str, also: Vec<cf.Statement>) -> (JudgeSteps, core.Part<SpamTold>) needs { cf.Vars } {
+    let s = JudgeSteps { tell: .None, told: .NotNeeded }
+    if m.status == to {
+        if also.len() == 0 { return (s, .Done { value: .NotNeeded }) }
+        return (s, .Ask { what: core.ask_all(also) })
+    }
+    let all: Vec<cf.Statement> = []
+    if m.kind == "webmention" {
+        all.push(cf.Statement { sql: "UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = ${core.NOW} WHERE id = ?", params: [core.text(if to == "approved" { "accepted" } else { to.clone() }), core.int(m.id)] })
+    } else {
+        // What was decided is what the spam check should have said. Rejecting says nothing about spam.
+        let class: str = if is_undo { "" } else { match to { "approved" => "ham", "spam" => "spam", "deleted" => "deleted", _ => "" } }
+        all.push(cf.Statement {
+            sql: "UPDATE ${if m.kind == "comment" { "comments" } else { "social_responses" }} SET status = ?1, akismet_classification = iif(?2 = '', akismet_classification, ?2) WHERE id = ?3"
+            params: [core.text(to), core.text(class), core.int(m.id)]
+        })
+    }
+    for x in also { all.push(x.clone()) }
+    let verb: str = if to == "spam" { "submit-spam" } else if to == "approved" && !is_undo || is_undo && m.status == "spam" { "submit-ham" } else { "" }
+    if m.words is .Some(r) && verb.len() > 0 {
+        let key = keys().akismet
+        if key.len() == 0 { s.told = .NoKey } else { s.tell = .Some(correct_akismet("https://$key.rest.akismet.com/1.1/$verb", origin, r)) }
+    }
+    (s, .Ask { what: core.ask_all(all) })
+}
+
+priv fn correct_akismet(url: str, origin: str, r: cf.Row) -> cf.Request {
+    jobs.form_to(url, [
+        ("blog", "$origin/"), ("user_ip", r.text("ip_address")), ("user_agent", r.text("user_agent")), ("referrer", r.text("referrer")), ("permalink", "$origin/blog/post/${r.text("slug")}/"), ("comment_type", "comment"),
+        ("comment_author", r.text("author_name")), ("comment_author_email", r.text("author_email")), ("comment_author_url", r.text("author_url")), ("comment_content", r.text("content")), ("comment_date_gmt", r.text("created_at")),
+    ])
+}
+
+pub fn JudgeSteps.hear(mut s: JudgeSteps, mut a: core.Answers) -> core.Part<SpamTold> {
+    if !s.is_written {
+        s.is_written = true
+        if s.tell is .Some(what) { return .Ask { what: jobs.ask_other(what.clone()) } }
+        return .Done { value: s.told.clone() }
+    }
+    .Done { value: if jobs.reply_of("", a.site_or_not()).status == 200 { .Yes } else { .No } }
+}

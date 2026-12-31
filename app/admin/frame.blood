@@ -13,7 +13,7 @@ pub fn admin_files() -> desk.Files {
 
 /// The same, where functions still wait.
 pub fn frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
-    Visit { req: req.clone(), c: c.clone(), owner: site.owner_of(c)?, on: plugins.plugins_on()?, waiting: waiting_count()? }.frame(title, tab)
+    Visit { req: req.clone(), c: c.clone(), owner: site.owner_of(c)?, on: plugins.plugins_on()?, waiting: core.ask_now(ask_waiting())?[0].int("n") }.frame(title, tab)
 }
 
 /// What is around a screen that is part of a tab, by that tab's address.

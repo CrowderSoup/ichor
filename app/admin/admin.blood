@@ -32,15 +32,9 @@ pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any
     for x in path.split("/") { if x.len() > 0 { at.push(x.clone()) } }
     let n = at.len()
     let one: str = if n > 1 { at[1].clone() } else { "" }
-    let two: str = if n > 2 { at[2].clone() } else { "" }
     let found: Option<cf.Response> = match if n > 0 { at[0].clone() } else { "" } {
-        "" => if posted { .None } else { .Some(today(req)?) },
-        "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
-        "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
         "reader" => reader.reader_section(req, at)?,
-        "posts" => if n == 2 { writer(req, if one == "new" { "" } else { one.clone() })? } else if two == "history" { if n == 3 && !posted { history(req, one)? } else if n == 4 && posted { go_back(req, one)? } else { .None } } else { .None },
-        "site" => site_section(req, at)?,
-        "connections" => connections_section(req, at)?,
+        "posts" => if n == 2 { writer(req, if one == "new" { "" } else { one.clone() })? } else { .None },
         _ => .None,
     }
     if found is .Some(res) { return res }

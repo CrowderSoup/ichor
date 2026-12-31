@@ -1,0 +1,145 @@
+/// The menus on the site, changed from the Site page a link at a time.
+namespace admin
+
+const PLACES_OF_MENUS: [(str, str); 2] = [("main_menu", "Top"), ("footer_menu", "Footer")]
+
+pub enum MenusScreen {
+    /// A link for the top menu or the footer, or one that was removed and comes back.
+    Add { place: str }
+    Edit { item: i64 }
+    Remove { item: i64 }
+    Order { menu: i64 }
+    /// Swaps in, or deletes, a menu that isn't on the site.
+    Use { menu: i64 }
+    /// It is written. This is what the page says about it.
+    Written { say: str }
+    Removed
+    Deleted { title: str }
+}
+
+/// Which of them /admin/site/menus/.. is.
+fn menus_screen(at: Vec<str>) -> Option<MenusScreen> {
+    let n = at.len()
+    if n < 4 { return .None }
+    let id = std.num.parse_i64(if at[2] == "items" { at[3] } else { at[2] }) ?? 0
+    if at[2] == "items" { return if n == 4 { .Some(.Edit { item: id }) } else if n == 5 && at[4] == "remove" { .Some(.Remove { item: id }) } else { .None } }
+    if n != 4 { return .None }
+    match at[3] {
+        "add" => .Some(.Add { place: at[2].clone() }),
+        "order" => .Some(.Order { menu: id }),
+        "use" => .Some(.Use { menu: id }),
+        _ => .None,
+    }
+}
+
+priv fn is_place(name: str) -> bool { name == "main_menu" || name == "footer_menu" }
+
+/// The address of the link in the form.
+priv fn link_url(form: Vec<(str, str)>) -> str { core.field(form, "url").trim() }
+
+fn MenusScreen.asks(s: MenusScreen, req: cf.Request) -> Vec<cf.Statement> {
+    let url = core.text(link_url(core.form_of(req)))
+    match s {
+        .Add { place } => if !is_place(place) { [] } else {
+            [cf.Statement { sql: "SELECT COALESCE(${place}_id, 0) AS id, EXISTS (SELECT 1 FROM menu_items WHERE menu_id = ${place}_id AND url = ?) AS is_there FROM site", params: [url] }]
+        }
+        .Edit { item } => [cf.Statement { sql: "SELECT menu_id, EXISTS (SELECT 1 FROM menu_items o WHERE o.menu_id = i.menu_id AND o.url = ?2 AND o.id <> i.id) AS is_there FROM menu_items i WHERE id = ?1", params: [core.int(item), url] }],
+        .Order { menu } | .Use { menu } => [cf.Statement { sql: "SELECT title FROM menus WHERE id = ?", params: [core.int(menu)] }],
+        _ => [],
+    }
+}
+
+fn MenusScreen.hear(move s: MenusScreen, v: Visit, mut a: core.Answers) -> (MenusScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    match move s {
+        .Add { place } => {
+            if !is_place(place) { return (.Removed, v.cant(form, SITE_PAGE, "There is no such menu.")) }
+            let menu = a.next()[0].clone()
+            let why = link_problem(form, menu.int("is_there") == 1)
+            if why.len() > 0 { return (.Removed, v.cant(form, SITE_PAGE, why)) }
+            add_link(form, place, menu.int("id"))
+        }
+        .Edit { item } => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.Removed, NOT_THERE) }
+            let why = link_problem(form, rows[0].int("is_there") == 1)
+            if why.len() > 0 { return (.Removed, v.cant(form, SITE_PAGE, why)) }
+            let name: str = core.field(form, "text").trim()
+            writes_menu([cf.Statement { sql: "UPDATE menu_items SET text = ?, url = ? WHERE id = ?", params: [core.text(name), core.text(link_url(form)), core.int(item)] }], "Saved $name.")
+        }
+        .Order { menu } => if a.next().len() == 0 { (.Removed, NOT_THERE) } else { writes_menu([ask_order(menu, core.field(form, "order"))], "Order saved.") },
+        .Use { menu } => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.Removed, NOT_THERE) }
+            use_menu(v, menu, rows[0].text("title"))
+        }
+        .Remove { item } => (.Removed, .Ask { what: core.ask_all([
+            cf.Statement { sql: "SELECT COALESCE(main_menu_id, 0) AS main, COALESCE(footer_menu_id, 0) AS footer FROM site" },
+            cf.Statement { sql: "DELETE FROM menu_items WHERE id = ? RETURNING menu_id, text, url, weight", params: [core.int(item)] },
+        ]) }),
+        .Removed => (.Removed, removed_link(v, a.next(), a.next())),
+        .Deleted { title } => (.Removed, if a.next().len() > 0 { v.says(form, SITE_PAGE, Outcome { text: "Deleted $title." }) } else { v.cant(form, SITE_PAGE, "That menu is on your site, so it was kept.") }),
+        .Written { say } => (.Removed, v.says(form, SITE_PAGE, Outcome { text: say })),
+    }
+}
+
+priv fn writes_menu(all: Vec<cf.Statement>, say: str) -> (MenusScreen, core.Part<cf.Response>) { (.Written { say: say.clone() }, .Ask { what: core.ask_all(all) }) }
+
+/// What is wrong with a link for a menu, or "".
+priv fn link_problem(form: Vec<(str, str)>, is_there: bool) -> str {
+    let name: str = core.field(form, "text").trim()
+    let url = link_url(form)
+    if name.len() == 0 { return "Give it a name." }
+    if url.len() == 0 { return "Say where it goes." }
+    if name.len() > 512 || url.len() > 2000 { return "That is too long." }
+    if is_there { return "That address is already in this menu." }
+    for start in ["/", "#", "https://", "http://", "mailto:"] { if url.starts_with(start) { return "" } }
+    "Start it with / for a page here, or https:// for another site."
+}
+
+/// Adds a link to a place, with a menu to hold it if there is none yet.
+priv fn add_link(form: Vec<(str, str)>, place: str, menu: i64) -> (MenusScreen, core.Part<cf.Response>) {
+    let all: Vec<cf.Statement> = []
+    if menu == 0 {
+        all.push(cf.Statement { sql: "INSERT INTO menus (title) VALUES (?)", params: [core.text(if place == "main_menu" { "Main" } else { "Footer" })] })
+        all.push(cf.Statement { sql: "UPDATE site SET ${place}_id = (SELECT MAX(id) FROM menus)" })
+    }
+    let weight: cf.Value = if (try std.num.parse_i64(core.field(form, "weight"))).ok() is .Some(w) { core.int(w) } else { .Null }
+    let name: str = core.field(form, "text").trim()
+    all.push(cf.Statement {
+        sql: "INSERT INTO menu_items (menu_id, text, url, weight) SELECT ${place}_id, ?1, ?2, COALESCE(?3, (SELECT MAX(weight) + 1 FROM menu_items WHERE menu_id = ${place}_id), 0) FROM site"
+        params: [core.text(name), core.text(link_url(form)), weight]
+    })
+    writes_menu(all, "$name is in the menu.")
+}
+
+priv fn ask_order(menu: i64, order: str) -> cf.Statement {
+    let ids: Vec<str> = []
+    for x in order.split(",") { ids.push("${std.num.parse_i64(x.trim()) ?? 0}") }
+    // One added meanwhile isn't in the list; it goes last.
+    cf.Statement { sql: """
+        UPDATE menu_items SET weight = n.place FROM (
+          SELECT i.id, row_number() OVER (ORDER BY j.key IS NULL, j.key, i.weight, i.id) - 1 AS place FROM menu_items i LEFT JOIN json_each(?2) j ON j.value = i.id WHERE i.menu_id = ?1) n
+        WHERE menu_items.id = n.id
+        """, params: [core.int(menu), core.text(core.array(ids))] }
+}
+
+priv fn use_menu(v: Visit, menu: i64, title: str) -> (MenusScreen, core.Part<cf.Response>) {
+    let action = core.field(v.form(), "action")
+    if is_place(action) { return writes_menu([cf.Statement { sql: "UPDATE site SET ${action}_id = ?", params: [core.int(menu)] }], "$title is on your site now.") }
+    if action != "delete" { return (.Removed, v.cant(v.form(), SITE_PAGE, "That menu is on your site, so it was kept.")) }
+    (.Deleted { title: title.clone() }, .Ask { what: core.ask_all([cf.Statement { sql: "DELETE FROM menus WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM site WHERE main_menu_id = ?1 OR footer_menu_id = ?1) RETURNING id", params: [core.int(menu)] }]) })
+}
+
+/// Says that a link is gone, and how it comes back to where it was.
+priv fn removed_link(v: Visit, places: Vec<cf.Row>, gone: Vec<cf.Row>) -> core.Part<cf.Response> {
+    if gone.len() == 0 { return NOT_THERE }
+    let r = gone[0]
+    let o = Outcome { text: "${r.text("text")} is out of the menu." }
+    let place: str = if places[0].int("main") == r.int("menu_id") { "main_menu" } else if places[0].int("footer") == r.int("menu_id") { "footer_menu" } else { "" }
+    if place.len() > 0 {
+        o.undo = "${SITE_PAGE}menus/$place/add/"
+        o.undo_fields = [("text", r.text("text")), ("url", r.text("url")), ("weight", "${r.int("weight")}")]
+    }
+    v.says(v.form(), SITE_PAGE, o)
+}

@@ -1,0 +1,58 @@
+/// Storing a revision, with made-up answers and without a server.
+namespace themes
+
+priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+
+priv fn step_of(part: core.Part<i64>) -> str {
+    match part {
+        .Ask { what: .R2Put { key, .. } } => "puts $key",
+        .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
+        .Ask { .. } => "asks something else",
+        .Done { value } => "done $value",
+    }
+}
+
+const WAS_PUT: web.worker.Outcome = .R2Meta(.Ok(.None))
+
+priv fn a_plan() -> Planned {
+    Planned {
+        files: [FileEntry { path: "static/a.txt", sha256: "abc", size: 1 }]
+        metadata: "{}", bundle: "{}", sha: "beef", note: "uploaded"
+        blobs: [Written { path: "static/a.txt", bytes: [97] }]
+    }
+}
+
+test "a revision's files are stored before the row that names them" {
+    let (k, part) = KeepRevision.start(3, a_plan())
+    assert step_of(part) == "puts themes/files/${core.sha256_hex([97])}"
+    let put = core.Answers.from(WAS_PUT)?
+    let part = k.hear(mut put)?
+    assert step_of(part) == "puts themes/bundles/beef.json"
+    let put = core.Answers.from(WAS_PUT)?
+    let part = k.hear(mut put)?
+    assert step_of(part) == "asks 1"
+    let rows = core.Answers.from(.D1Batch([rows_as("[{\"id\":9}]")]))?
+    let .Done { value } = k.hear(mut rows)? else { assert false; return }
+    assert value == 9
+}
+
+test "a theme of only text still stores the bundle before the row" {
+    let planned = a_plan()
+    planned.blobs = []
+    let (k, part) = KeepRevision.start(3, planned)
+    assert step_of(part) == "puts themes/bundles/beef.json"
+    let put = core.Answers.from(WAS_PUT)?
+    let part = k.hear(mut put)?
+    assert step_of(part) == "asks 1"
+}
+
+test "a path outside the theme is refused before anything is stored" {
+    let refused = false
+    let _ = plan_revision("mine", [], Map.new(), [Written { path: "../no", bytes: [] }], "") catch {
+        Invalid { issues } => {
+            refused = issues.len() > 0 && issues[0].code == "unsafe_path"
+            Planned { files: [], metadata: "", bundle: "", sha: "", blobs: [], note: "" }
+        }
+    }
+    assert refused
+}

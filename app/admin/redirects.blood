@@ -1,0 +1,154 @@
+/// Addresses that lead somewhere else, and what an address on this site can be.
+namespace admin
+
+const REDIRECTS: str = "/admin/site/redirects/"
+const PER_PAGE: i64 = 50
+
+pub enum RedirectsScreen {
+    /// Every redirect, and the one that is open, or 0. A POST adds one, or saves the one that is open.
+    List { id: i64 }
+    Remove { id: i64 }
+    /// It is written. This is what the page says about it.
+    Written { say: str, is_new: bool }
+    Removed
+}
+
+/// Which of them /admin/site/redirects/.. is.
+fn redirects_screen(at: Vec<str>, posted: bool) -> Option<RedirectsScreen> {
+    let id: i64 = if at.len() > 2 { std.num.parse_i64(at[2]) ?? -1 } else { 0 }
+    if at.len() < 4 { return .Some(.List { id }) }
+    if posted && at.len() == 4 && at[3] == "remove" { .Some(.Remove { id }) } else { .None }
+}
+
+const ROW: str = "from_path, to_path, iif(permanent, 'permanently', 'temporary') AS redirect_type"
+
+fn RedirectsScreen.asks(s: RedirectsScreen, req: cf.Request) -> Vec<cf.Statement> {
+    let .List { id } = s else { return [] }
+    let out: Vec<cf.Statement> = [
+        cf.Statement { sql: "SELECT $ROW FROM redirects WHERE id = ?", params: [core.int(id)] },
+        cf.Statement { sql: "SELECT 1 AS n FROM redirects WHERE from_path = ? AND id <> ?", params: [core.text(core.field(core.form_of(req), "from_path").trim()), core.int(id)] },
+    ]
+    let which: str = "FROM redirects WHERE ?1 = '' OR instr(lower(from_path), lower(?1)) OR instr(lower(to_path), lower(?1))"
+    for x in ask_paged("SELECT id, from_path, to_path, permanent", which, "ORDER BY from_path, id", PER_PAGE, asked(req, "page"), [core.text(asked(req, "q").trim())]) { out.push(x.clone()) }
+    for x in ask_places() { out.push(x.clone()) }
+    out
+}
+
+fn RedirectsScreen.hear(move s: RedirectsScreen, v: Visit, mut a: core.Answers) -> (RedirectsScreen, core.Part<cf.Response>) {
+    match move s {
+        .List { id } => redirect_list(v, id, mut a),
+        .Remove { id } => (.Removed, .Ask { what: core.ask_all([cf.Statement { sql: "DELETE FROM redirects WHERE id = ? RETURNING $ROW", params: [core.int(id)] }]) }),
+        .Written { say, is_new } => {
+            let made = a.next()
+            (.Removed, v.says([], REDIRECTS, Outcome { text: say, undo: if is_new && made.len() > 0 { "$REDIRECTS${made[0].int("id")}/remove/" } else { "" } }))
+        }
+        .Removed => {
+            let gone = a.next()
+            if gone.len() == 0 { return (.Removed, NOT_THERE) }
+            (.Removed, v.says(v.form(), REDIRECTS, Outcome { text: "${gone[0].text("from_path")} doesn't go anywhere now.", undo: REDIRECTS, undo_fields: redirect_fields(gone[0]) }))
+        }
+    }
+}
+
+/// A redirect as the fields of its form.
+priv fn redirect_fields(row: cf.Row) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for name in ["from_path", "to_path", "redirect_type"] { out.push((name.clone(), row.text(name))) }
+    out
+}
+
+/// What is wrong with an address to lead away from, or "".
+pub fn from_problem(path: str) -> str {
+    if !path.starts_with("/") || path.starts_with("//") || dtl.word_count(path) != 1 || path.contains("?") || path.contains("#") || path.contains("\\") {
+        return "from must be a site path starting with /, with no scheme, query, or fragment. It matches the request path exactly, including any trailing slash."
+    }
+    if path.len() > 2000 { return "from must be at most 2000 characters." }
+    let reserved = ["/healthz", "/favicon.ico", "/robots.txt", "/sitemap.xml"].to_vec().contains(path)
+    // These keep the site itself working.
+    for start in ["/mcp", "/.well-known", "/indieauth", "/admin", "/_ichor"] { if path == start || path.starts_with("$start/") { reserved = true } }
+    if reserved { "$path is reserved and can't be redirected." } else { "" }
+}
+
+pub fn to_problem(target: str) -> str {
+    if target.len() > 2000 { return "to must be at most 2000 characters." }
+    let plain = dtl.word_count(target) == 1 && !target.contains("\\")
+    if plain && (target.starts_with("/") && !target.starts_with("//") || site_html.is_web(target)) { "" } else { "to must be a site path starting with / or an http(s) URL." }
+}
+
+/// What was sent, with what is wrong with it.
+priv fn redirect_sent(v: Visit, is_taken: bool) -> Filled {
+    let f = Filled { values: [] }
+    for x in v.form() { f.values.push((x.0.clone(), x.1.trim())) }
+    let from = f.of("from_path")
+    let to = f.of("to_path")
+    let why = from_problem(from)
+    if why.len() == 0 && is_taken { why = "$from already goes somewhere." }
+    if why.len() > 0 { f.bad("from_path", why) }
+    why = if from == to { "It can't lead to itself." } else { to_problem(to) }
+    if why.len() > 0 { f.bad("to_path", why) }
+    let kind = f.of("redirect_type")
+    if kind != "permanently" && kind != "temporary" { f.bad("redirect_type", "Choose one.") }
+    f
+}
+
+priv fn write_redirect(f: Filled, id: i64) -> cf.Statement {
+    let params = [core.text(f.of("from_path")), core.text(f.of("to_path")), core.int(if f.of("redirect_type") == "permanently" { 1 } else { 0 })].to_vec()
+    if id == 0 { return cf.Statement { sql: "INSERT INTO redirects (from_path, to_path, permanent) VALUES (?, ?, ?) RETURNING id", params } }
+    params.push(core.int(id))
+    cf.Statement { sql: "UPDATE redirects SET from_path = ?, to_path = ?, permanent = ? WHERE id = ?", params }
+}
+
+priv fn redirect_list(v: Visit, id: i64, mut a: core.Answers) -> (RedirectsScreen, core.Part<cf.Response>) {
+    let open = a.next()
+    if id != 0 && open.len() == 0 { return (.List { id }, NOT_THERE) }
+    let is_taken = a.next().len() > 0
+    let f = Filled { values: if id != 0 { redirect_fields(open[0]) } else { [("from_path", v.param("from")), ("to_path", ""), ("redirect_type", "permanently")] } }
+    if v.is_post() {
+        f = redirect_sent(v, is_taken)
+        if f.problems.len() == 0 { return (.Written { say: "${f.of("from_path")} now goes to ${f.of("to_path")}.", is_new: id == 0 }, .Ask { what: core.ask_all([write_redirect(f, id)]) }) }
+        if wants_json(v.req) { return (.List { id }, v.cant([], REDIRECTS, f.problems[0].1)) }
+    }
+    let from = f.field("from_path", "From", .Text)
+    from.placeholder = "/old/"
+    from.is_needed = true
+    let to = f.field("to_path", "To", .Text)
+    to.placeholder = "/new/ or https://"
+    to.list = "destinations"
+    to.is_needed = true
+    let how_long = f.field("redirect_type", "For how long", .Select)
+    how_long.choices = choices([("permanently", "For good (301)"), ("temporary", "For now (307)")])
+    let total = site.count_in(a.next())
+    let redirects: Vec<desk.Redirect> = []
+    for row in a.next() { redirects.push(desk.Redirect { id: row.int("id"), from: row.text("from_path"), to: row.text("to_path"), is_for_now: row.int("permanent") == 0 }) }
+    (.List { id }, v.shows(desk.redirects_page(v.frame("Redirects", REDIRECTS), desk.Redirects {
+        query: v.param("q").trim(), turn: v.turn_of(total, PER_PAGE, redirects.len()), redirects, fields: [from, to, how_long], is_change: id != 0, destinations: places_in(v.c, mut a)
+    })))
+}
+
+// --- Where an address can lead ------------------------------------------------------------------
+
+/// Every address on the site that a redirect or a menu could lead to. `places_in` reads the answers.
+pub fn ask_places() -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "SELECT slug, title FROM pages ORDER BY title" },
+        cf.Statement { sql: "SELECT DISTINCT url FROM menu_items WHERE url LIKE '/%'" },
+        cf.Statement { sql: "SELECT p.slug, p.title FROM ${posts.POSTS} WHERE ${posts.LIVE} ORDER BY p.published_on DESC" },
+    ]
+}
+
+/// Each address once, with its name.
+pub fn places_in(c: site.Ctx, mut a: core.Answers) -> Vec<(str, str)> {
+    let known: Vec<(str, str)> = [("/", "Home")]
+    for name in site.THEME_PAGES { if c.is_on(name) { known.push(("/$name/", dtl.title(name))) } }
+    for row in a.next() { known.push((c.page_url(row.text("slug")), row.text("title"))) }
+    for row in a.next() { known.push((row.text("url"), "")) }
+    for row in a.next() { known.push(("/blog/post/${row.text("slug")}/", row.text("title"))) }
+    let out: Vec<(str, str)> = []
+    let seen: Map<str, bool> = Map.new()
+    for x in known {
+        if seen.contains(x.0) { continue }
+        seen.insert(x.0.clone(), true)
+        out.push(x.clone())
+    }
+    out
+}

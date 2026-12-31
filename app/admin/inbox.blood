@@ -1,196 +1,181 @@
-/// Comments, webmentions, and replies from other networks as one list, for the inbox and for Today.
+/// The inbox: what is waiting, and what is done with a message.
 namespace admin
 
-/// Every message in one shape. A webmention shows up once its page has been read.
-const EVERY_MESSAGE: str = """
-    SELECT 'comment' AS kind, k.id AS pk, k.status, iif(k.author_name = '', 'Anonymous', k.author_name) AS who, 'comment' AS label, k.content AS text, k.created_at AS at, k.post_id,
-      k.author_url AS url, '' AS source, '' AS source_label, '' AS photo, k.author_email AS email,
-      trim(CASE k.akismet_classification WHEN 'ham' THEN 'The spam check says it looks fine.' WHEN 'spam' THEN 'The spam check says it''s spam.' WHEN 'discard' THEN 'The spam check says it''s spam.' WHEN 'error' THEN 'The spam check couldn''t be asked.' ELSE '' END
-        || CASE WHEN k.status <> 'pending' THEN '' WHEN k.author_email <> '' AND EXISTS (SELECT 1 FROM comments o WHERE o.author_email = k.author_email AND o.status = 'approved') THEN ' You''ve approved this person before.'
-          ELSE ' First comment from this person.' END) AS note,
-      'Your reply shows under the post, as a comment from you.' AS reply_hint, k.akismet_submit_hash AS hash
-    FROM comments k WHERE k.status <> 'deleted'
-    UNION ALL
-    SELECT 'social', r.id, r.status, COALESCE(a.name, 'Someone'), {network} || ' reply', r.content, COALESCE(r.published_on, r.created_at), r.post_id,
-      COALESCE(a.url, ''), r.url, 'Answer on ' || {network}, iif(COALESCE(a.avatar_key, '') = '', '', '/media/' || a.avatar_key), '',
-      CASE WHEN r.status <> 'pending' THEN '' WHEN EXISTS (SELECT 1 FROM social_responses o WHERE o.author_id = r.author_id AND o.status = 'approved' AND o.kind = 'reply') THEN 'You''ve approved this person before.'
-        ELSE 'First reply from this person.' END, '', ''
-    FROM social_responses r LEFT JOIN social_authors a ON a.id = r.author_id WHERE r.kind = 'reply' AND r.status <> 'deleted'
-    UNION ALL
-    SELECT 'webmention', w.id, iif(w.status = 'accepted', 'approved', w.status), '', 'webmention',
-      'Their page ' || CASE w.kind WHEN 'reply' THEN 'replied to' WHEN 'like' THEN 'liked' WHEN 'repost' THEN 'shared' WHEN 'bookmark' THEN 'bookmarked' ELSE 'linked to' END || ' your post.', w.created_at, w.post_id,
-      w.source, w.source, 'Read it on their site', '', '', w.error, 'Your reply is posted on your site, and theirs is told about it.', ''
-    FROM webmentions w WHERE w.incoming = 1 AND w.status IN ('pending', 'accepted', 'rejected') AND (w.status <> 'pending' OR w.next_try_at IS NULL)
-    """
-
-/// That, with the names that the connectors give themselves.
-priv fn messages_sql() -> str {
-    let names: str = "CASE r.network"
-    for name in ichor.builtin.connectors() { names.push(" WHEN '$name' THEN '${networks.source_label(name).replace("'", "''")}'") }
-    EVERY_MESSAGE.replace("{network}", "$names ELSE r.network END")
-}
-
-/// The same as `ask_waiting`, where functions still wait.
-pub fn waiting_count() -> i64 needs { core.Db } fails { cf.BindingError } { core.ask_now(ask_waiting())?[0].int("n") }
-
-/// Messages as the screens show them, newest first.
-pub fn messages_for(c: site.Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<desk.Message> needs { core.Db } fails { cf.BindingError, dtl.Error } {
-    let out: Vec<desk.Message> = []
-    let rows = core.Db.query("""
-        SELECT m.*, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
-        WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
-        ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
-        """, [core.text(status), core.text(query), core.int(limit), core.int(offset)])?
-    for row in rows {
-        let who: str = if row.text("kind") == "webmention" { posts.host_of(row.text("source")) } else { row.text("who") }
-        let m = desk.Message {
-            kind: row.text("kind"), id: row.int("pk"), status: row.text("status"), initial: letter_of(who), who, photo: row.text("photo"), label: row.text("label"), text: row.text("text")
-            when: c.when(row.text("at"), "M j, Y, g:i A")?, ago: c.since(row.text("at")), url: row.text("url"), source: row.text("source"), source_label: row.text("source_label"), email: row.text("email")
-            note: row.text("note"), reply_hint: row.text("reply_hint")
-        }
-        if !row.is_null("slug") {
-            m.post = admin_title(row.text("title"), row.text("post_kind"), row.text("post_content"))
-            m.post_url = "/blog/post/${row.text("slug")}/"
-        }
-        out.push(m)
-    }
-    out
-}
-
-/// What stands for someone without a picture: the first letter or digit of their name.
-priv fn letter_of(who: str) -> str {
-    let first = dtl.from_chars(dtl.chars(who), 0, 1)
-    if first.len() > 1 { return first.upper() }
-    for i in 0..who.len() { if (who.byte(i) >= 'a' && who.byte(i) <= 'z') || (who.byte(i) >= 'A' && who.byte(i) <= 'Z') || (who.byte(i) >= '0' && who.byte(i) <= '9') { return dtl.sub(who, i, i + 1).upper() } }
-    "?"
-}
-
+const INBOX: str = "/admin/inbox/"
 const STATUSES: [str; 4] = ["pending", "approved", "rejected", "spam"]
 
-pub fn inbox(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    if req.method != "GET" { return cf.Response.text(405, "") }
-    let c = open_admin(req)?
-    let status = c.param("status")
+/// A decision about a message.
+priv struct Verdict {
+    message: posts.Judged
+    to: str
+    /// It takes an earlier decision back.
+    is_undo: bool
+    /// The owner's answer to it, or "".
+    reply: str
+    /// A new post, for an answer to another site.
+    fresh: Vec<cf.Row>
+}
+
+pub enum InboxScreen {
+    List
+    Act { kind: str, id: i64 }
+    Judging { steps: posts.JudgeSteps, verdict: Verdict }
+    /// An answer to another site is a post here.
+    Replying { steps: posts.SaveSteps, verdict: Verdict, told: posts.SpamTold }
+}
+
+pub fn inbox_screen(at: Vec<str>, posted: bool) -> Option<InboxScreen> {
+    if at.len() == 1 && !posted { return .Some(.List) }
+    if at.len() == 3 && posted { return .Some(.Act { kind: at[1].clone(), id: std.num.parse_i64(at[2]) ?? 0 }) }
+    .None
+}
+
+pub fn InboxScreen.asks(s: InboxScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => ask_inbox(req),
+        .Act { kind, id } => if posts.ask_judged(kind, id) is .Some(x) { [x, posts.ask_new()] } else { [] },
+        _ => [],
+    }
+}
+
+pub fn InboxScreen.hear(move s: InboxScreen, v: Visit, mut a: core.Answers) -> (InboxScreen, core.Part<cf.Response>) needs { cf.Vars } fails { dtl.Error } {
+    match move s {
+        .List => (.List, v.shows(inbox_of(v, mut a)?)),
+        .Act { kind, id } => {
+            let found = posts.judged_in(kind, id, a.next())
+            decide(v, found, a.next())
+        }
+        .Judging { steps, verdict } => {
+            let part = steps.hear(mut a)
+            judged(v, steps, verdict, part)
+        }
+        .Replying { steps, verdict, told } => {
+            let part = steps.hear(mut a)
+            replied(v, steps, verdict, told, part)
+        }
+    }
+}
+
+// --- The list ----------------------------------------------------------------------------------
+
+priv fn where_of(status: str, query: str) -> str {
+    "FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))"
+}
+
+priv fn ask_inbox(req: cf.Request) -> Vec<cf.Statement> {
+    let status = asked(req, "status")
     if !STATUSES.to_vec().contains(status) { status = "pending" }
-    let query: str = c.param("q").trim()
+    let query = asked(req, "q").trim()
+    let rest = where_of(status, query)
+    let params: Vec<cf.Value> = [core.text(status), core.text(query)]
+    [
+        cf.Statement { sql: "SELECT status, COUNT(*) AS n FROM (${messages_sql()}) GROUP BY status" },
+        cf.Statement { sql: "SELECT COUNT(*) AS n $rest", params: params.clone() },
+        cf.Statement { sql: "SELECT m.*, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug $rest ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT 40 OFFSET ${core.offset_of(asked(req, "page"), 40, rest)}", params },
+        cf.Statement { sql: "SELECT p.title, p.kind, substr(p.content, 1, 300) AS content, p.slug, SUM(r.kind = 'like') AS likes, SUM(r.kind = 'repost') AS reposts, MAX(r.created_at) AS at, group_concat(DISTINCT r.network) AS networks FROM social_responses r JOIN posts p ON p.id = r.post_id WHERE r.status = 'approved' AND r.kind <> 'reply' GROUP BY r.post_id ORDER BY MAX(r.created_at) DESC LIMIT 8" },
+    ]
+}
+
+priv fn inbox_of(v: Visit, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
     let counts: Vec<(str, i64)> = []
-    for row in core.Db.query("SELECT status, COUNT(*) AS n FROM (${messages_sql()}) GROUP BY status", [])? { counts.push((row.text("status"), row.int("n"))) }
-    let total = core.Db.query("SELECT COUNT(*) AS n FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))", [core.text(status), core.text(query)])?[0].int("n")
-    let last = std.num.max(1i64, (total + 39) / 40)
-    let number = site.page_number(c, last)
-    let messages = messages_for(c, status, query, 40, (number - 1) * 40)?
+    for row in a.next() { counts.push((row.text("status"), row.int("n"))) }
+    let total = site.count_in(a.next())
+    let messages = messages_in(v.c, a.next())?
+    let status = v.param("status")
+    if !STATUSES.to_vec().contains(status) { status = "pending" }
+    let query = v.param("q").trim()
     let reactions: Vec<desk.Reaction> = []
     if status == "approved" && query.len() == 0 {
-        for row in core.Db.query("""
-            SELECT p.title, p.kind, substr(p.content, 1, 300) AS content, p.slug, SUM(r.kind = 'like') AS likes, SUM(r.kind = 'repost') AS reposts, MAX(r.created_at) AS at,
-              group_concat(DISTINCT r.network) AS networks
-            FROM social_responses r JOIN posts p ON p.id = r.post_id WHERE r.status = 'approved' AND r.kind <> 'reply' GROUP BY r.post_id ORDER BY MAX(r.created_at) DESC LIMIT 8
-            """, [])? {
+        for row in a.next() {
             let names: Vec<str> = []
             for one in row.text("networks").split(",") { names.push(networks.source_label(one)) }
             names.sort()
-            reactions.push(desk.Reaction {
-                likes: row.int("likes"), reposts: row.int("reposts"), networks: std.text.join(names, " and "), ago: c.since(row.text("at"))
-                post: admin_title(row.text("title"), row.text("kind"), row.text("content")), post_url: "/blog/post/${row.text("slug")}/"
-            })
+            reactions.push(desk.Reaction { likes: row.int("likes"), reposts: row.int("reposts"), networks: std.text.join(names, " and "), ago: v.c.since(row.text("at")), post: admin_title(row.text("title"), row.text("kind"), row.text("content")), post_url: "/blog/post/${row.text("slug")}/" })
         }
     }
-    let f = frame(req, c, "Inbox", "/admin/inbox/")?
+    let last = std.num.max(1i64, (total + 39) / 40)
+    let number = site.page_number(v.c, last)
+    let f = v.frame("Inbox", INBOX)
     f.files.scripts.push(ichor.builtin.asset("js/inbox.js"))
     let turn = turn(number, last, "Page $number of $last", "status=$status&q=${dtl.quote(query, "/")}")
     turn.previous_label = "← Newer"
     turn.next_label = "Older →"
-    admin_page(req, desk.inbox_page(f, desk.Inbox { status, query, at: address_of(req), counts, reactions, messages, turn }))
+    desk.inbox_page(f, desk.Inbox { status, query, at: address_of(v.req), counts, reactions, messages, turn })
 }
 
+// --- One message -------------------------------------------------------------------------------
+
 /// Approve, reject, mark as spam, delete, or put back with `action=restore`.
-pub fn moderate(req: cf.Request, kind: str, id: i64) -> cf.Response needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let here: str = "/admin/inbox/"
-    let form = core.form_of(req)
+priv fn decide(v: Visit, found: Option<posts.Judged>, fresh: Vec<cf.Row>) -> (InboxScreen, core.Part<cf.Response>) needs { cf.Vars } {
+    let .Some(m) = found else { return (.List, NOT_THERE) }
+    if !m.is_incoming { return (.List, NOT_THERE) }
+    let form = v.form()
     let action = core.field(form, "action")
-    let table: str = match kind { "comment" => "comments", "social" => "social_responses", "webmention" => "webmentions", _ => "" }
-    let rows: Vec<cf.Row> = if table.len() > 0 { core.Db.query("SELECT status, ${if kind == "webmention" { "source" } else { "''" }} AS source, post_id FROM $table WHERE id = ?${if kind == "webmention" { " AND incoming = 1" } else { "" }}", [core.int(id)])? } else { [] }
-    if rows.len() == 0 { return cf.Response.not_found() }
-    let mention = kind == "webmention"
-    let before: str = if rows[0].text("status") == "accepted" { "approved" } else { rows[0].text("status") }
+    let is_undo = action == "restore"
     let to: str = match action { "approve" => "approved", "reject" => "rejected", "spam" => "spam", "delete" => "deleted", "restore" => core.field(form, "status"), _ => "" }
-    if to.len() == 0 { return cant(req, form, here, "Choose what to do with it.") }
-    let restoring = action == "restore"
+    if to.len() == 0 { return (.List, v.cant(form, INBOX, "Choose what to do with it.")) }
     // What is deleted only comes back by undoing that, and a webmention is either shown or not.
-    let allowed = if restoring { STATUSES.to_vec().contains(to) } else { before != "deleted" }
-    if !allowed || (mention && to != "approved" && to != "rejected" && to != "pending") { return cant(req, form, here, "That can't be done to this message any more.") }
+    let allowed = if is_undo { STATUSES.to_vec().contains(to) } else { m.status != "deleted" }
+    if !allowed || (m.kind == "webmention" && to != "approved" && to != "rejected" && to != "pending") { return (.List, v.cant(form, INBOX, "That can't be done to this message any more.")) }
 
-    let told = judge(site.origin_of(req.url), kind, id, before, to, restoring)?
-    let waiting = waiting_count()?
-    if restoring { return done(req, form, here, Outcome { text: "Put back.", waiting }) }
+    let reply: str = if to == "approved" && !is_undo { core.field(form, "reply").trim() } else { "" }
+    let origin = site.origin_of(v.req.url)
+    let also: Vec<cf.Statement> = []
+    if reply.len() > 0 && m.kind == "comment" { also.push(answer_comment(m.post, origin, reply)) }
+    let (steps, part) = posts.JudgeSteps.start(m, to, is_undo, origin, also)
+    judged(v, steps, Verdict { message: m.clone(), to, is_undo, reply, fresh: fresh.clone() }, part)
+}
 
-    let o = Outcome { text: match to { "approved" => "On your site now.", "rejected" => "Kept off your site.", "spam" => "Marked as spam.", _ => "Deleted." }, waiting }
-    let reply: str = core.field(form, "reply").trim()
-    if reply.len() > 0 && to == "approved" {
-        let why = answer_message(req, kind, rows[0].int("post_id"), rows[0].text("source"), reply)?
-        // A reply may already have reached the other site, so there is no undoing it.
-        if why.len() > 0 {
-            o.text = "${o.text} Your reply wasn't sent: $why"
-            o.level = "warning"
-        } else { o.text = "${o.text} Your reply is too." }
-    } else if STATUSES.to_vec().contains(before) {
-        o.undo = "/admin/inbox/$kind/$id/"
-        o.undo_fields = [("action", "restore"), ("status", before)]
+/// The owner's answer, under the same post.
+priv fn answer_comment(post: i64, origin: str, reply: str) -> cf.Statement {
+    cf.Statement { sql: """
+        INSERT INTO comments (post_id, author_name, author_url, content, created_at, status)
+        SELECT ?, COALESCE((SELECT NULLIF(name, '') FROM hcards WHERE user_id = u.id ORDER BY id LIMIT 1), NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.username, s.title), ?, ?, ${core.NOW}, 'approved'
+        FROM site s LEFT JOIN users u ON u.id = s.site_author_id
+        """, params: [core.int(post), core.text(origin), core.text(reply)] }
+}
+
+priv fn judged(v: Visit, move steps: posts.JudgeSteps, move verdict: Verdict, move part: core.Part<posts.SpamTold>) -> (InboxScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Judging { steps, verdict }, .Ask { what }),
+        .Done { value } => {
+            if verdict.reply.len() == 0 || verdict.message.kind != "webmention" { return (.List, said_of(v, verdict, value)) }
+            let d = posts.new_draft("reply", verdict.fresh)
+            d.put("content", verdict.reply)
+            d.put("in_reply_to", verdict.message.source)
+            d.publish_at("")
+            let (saving, first) = posts.SaveSteps.start(d, ADMIN, "create", "create reply as published", [])
+            replied(v, saving, verdict, value, first)
+        }
     }
-    if !told {
+}
+
+priv fn replied(v: Visit, move steps: posts.SaveSteps, move verdict: Verdict, move told: posts.SpamTold, move part: core.Part<posts.Draft>) -> (InboxScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Replying { steps, verdict, told }, .Ask { what }),
+        .Done { .. } => (.List, said_of(v, verdict, told)),
+    }
+}
+
+/// What the page says about it.
+priv fn said_of(v: Visit, x: Verdict, told: posts.SpamTold) -> core.Part<cf.Response> {
+    let was = x.message.status.clone()
+    let waiting = v.waiting + (if x.to == "pending" { 1 } else { 0 }) - (if was == "pending" { 1 } else { 0 })
+    if x.is_undo { return v.says(v.form(), INBOX, Outcome { text: "Put back.", waiting }) }
+    let o = Outcome { text: match x.to { "approved" => "On your site now.", "rejected" => "Kept off your site.", "spam" => "Marked as spam.", _ => "Deleted." }, waiting }
+    if x.reply.len() > 0 && x.message.kind == "social" {
+        o.text = "${o.text} Your reply wasn't sent: answer it on the network it came from."
+        o.level = "warning"
+    } else if x.reply.len() > 0 {
+        // It may already have reached the other site, so there is no undoing it.
+        o.text = "${o.text} Your reply is too."
+    } else if STATUSES.to_vec().contains(was) {
+        o.undo = "$INBOX${x.message.kind}/${x.message.id}/"
+        o.undo_fields = [("action", "restore"), ("status", was)]
+    }
+    if told is .No {
         o.text = "${o.text} The spam filter couldn't be told."
         o.level = "warning"
     }
-    core.with_work(done(req, form, here, o))
-}
-
-/// Gives a message another status, and tells Akismet where it was wrong. False when that couldn't be reached.
-pub fn judge(origin: str, kind: str, id: i64, before: str, to: str, restoring: bool) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    if to == before { return true }
-    if kind == "webmention" {
-        let _ = core.Db.run("UPDATE webmentions SET status = ?, error = '', next_try_at = NULL, updated_at = ${core.NOW} WHERE id = ?", [core.text(if to == "approved" { "accepted" } else { to.clone() }), core.int(id)])?
-        return true
-    }
-    // What was decided is what the spam check should have said. Rejecting says nothing about spam.
-    let class: str = if restoring { "" } else { match to { "approved" => "ham", "spam" => "spam", "deleted" => "deleted", _ => "" } }
-    let _ = core.Db.run("UPDATE ${if kind == "comment" { "comments" } else { "social_responses" }} SET status = ?1, akismet_classification = iif(?2 = '', akismet_classification, ?2) WHERE id = ?3", [core.text(to), core.text(class), core.int(id)])?
-    let verb: str = if to == "approved" && !restoring || restoring && before == "spam" { "submit-ham" } else if to == "spam" { "submit-spam" } else { "" }
-    verb.len() == 0 || tell_akismet(origin, verb, kind, id)?
-}
-
-/// Answers a comment under the same post, or a webmention with a post. Returns why it can't, or "".
-priv fn answer_message(req: cf.Request, kind: str, post: i64, source: str, reply: str) -> str needs { core.Db } fails { cf.BindingError } {
-    if kind == "comment" {
-        let _ = core.Db.run("""
-            INSERT INTO comments (post_id, author_name, author_url, content, created_at, status)
-            SELECT ?, COALESCE((SELECT NULLIF(name, '') FROM hcards WHERE user_id = u.id ORDER BY id LIMIT 1), NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.username, s.title), ?, ?, ${core.NOW}, 'approved'
-            FROM site s LEFT JOIN users u ON u.id = s.site_author_id
-            """, [core.int(post), core.text(site.origin_of(req.url)), core.text(reply)])?
-        return ""
-    }
-    if kind != "webmention" { return "answer it on the network it came from." }
-    let d = posts.new_post("reply")?
-    d.put("content", reply)
-    d.put("in_reply_to", source)
-    d.publish_at("")
-    d.save(ADMIN, "create", "create reply as published")?
-    ""
-}
-
-/// Tells Akismet where it was wrong. True too when there is nothing to tell.
-priv fn tell_akismet(root: str, verb: str, kind: str, id: i64) -> bool needs { core.Db, cf.Any, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let key = cf.Vars.get("AKISMET_API_KEY") ?? ""
-    if key.len() == 0 { return true }
-    let rows: Vec<cf.Row> = if kind == "comment" {
-        core.Db.query("SELECT k.author_name, k.author_email, k.author_url, k.content, k.created_at, k.ip_address, k.user_agent, k.referrer, p.slug FROM comments k JOIN posts p ON p.id = k.post_id WHERE k.id = ?", [core.int(id)])?
-    } else {
-        core.Db.query("SELECT a.name AS author_name, '' AS author_email, a.url AS author_url, r.content, r.created_at, '' AS ip_address, '' AS user_agent, '' AS referrer, p.slug FROM social_responses r JOIN social_authors a ON a.id = r.author_id JOIN posts p ON p.id = r.post_id WHERE r.id = ? AND r.kind = 'reply'", [core.int(id)])?
-    }
-    if rows.len() == 0 { return true }
-    let r = rows[0]
-    let answer = jobs.post_form("https://$key.rest.akismet.com/1.1/$verb", [
-        ("blog", "$root/"), ("user_ip", r.text("ip_address")), ("user_agent", r.text("user_agent")), ("referrer", r.text("referrer")), ("permalink", "$root/blog/post/${r.text("slug")}/"), ("comment_type", "comment"),
-        ("comment_author", r.text("author_name")), ("comment_author_email", r.text("author_email")), ("comment_author_url", r.text("author_url")), ("comment_content", r.text("content")), ("comment_date_gmt", r.text("created_at")),
-    ])
-    answer.status == 200
+    v.says(v.form(), INBOX, o)
 }

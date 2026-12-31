@@ -45,7 +45,8 @@ pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { core.Files } {
     bundle_in(object, sha)
 }
 
-priv fn bundle_in(object: Option<cf.Object>, sha: str) -> Option<Map<str, str>> {
+/// The texts in a bundle, when storage has it and it matches its checksum.
+pub fn bundle_in(object: Option<cf.Object>, sha: str) -> Option<Map<str, str>> {
     let .Some(o) = object else { return .None }
     if core.sha256_hex(o.body) != sha { return .None }
     (try std.json.decode<Map<str, str>>(o.text())).ok()

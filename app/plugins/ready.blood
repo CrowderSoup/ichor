@@ -45,7 +45,7 @@ pub fn ask_ready(name: str) -> cf.Statement { cf.Statement { sql: "SELECT ? AS n
 pub fn ask_ready_of(subject: cf.Value) -> cf.Statement { cf.Statement { sql: "SELECT p.name, $READY FROM site s, plugins p WHERE p.name = (SELECT plugin FROM subjects WHERE id = ?)", params: [subject.clone()] } }
 
 /// Asks for all that were ever looked at.
-fn ask_all_ready() -> cf.Statement { cf.Statement { sql: "SELECT p.name, $READY FROM plugins p, site s ORDER BY p.name" } }
+pub fn ask_all_ready() -> cf.Statement { cf.Statement { sql: "SELECT p.name, $READY FROM plugins p, site s ORDER BY p.name" } }
 
 /// None when there is no such plugin.
 pub fn ready_in(row: cf.Row) -> Option<Ready> {

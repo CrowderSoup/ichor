@@ -1,0 +1,139 @@
+/// What agents did, and requests of apps that failed.
+namespace admin
+
+/// How many are on a page.
+const LOG_PAGE: i64 = 30
+
+pub enum LogsScreen {
+    Agents
+    Requests
+}
+
+fn LogsScreen.asks(s: LogsScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .Agents => ask_paged("SELECT tool, arguments, status, message, client_name, created_at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "ORDER BY id DESC", LOG_PAGE, asked(req, "page"), [core.text(status_asked(req)), core.text(asked(req, "tool").trim())]),
+        .Requests => {
+            let which: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR instr(lower(path), lower(?2)) OR instr(lower(error), lower(?2)) OR instr(lower(user_agent), lower(?2)) OR instr(lower(request_body), lower(?2)) OR instr(lower(response_body), lower(?2)))"
+            ask_paged("SELECT *", which, "ORDER BY id DESC", LOG_PAGE, asked(req, "page"), [core.text(source_asked(req)), core.text(asked(req, "q").trim())])
+        }
+    }
+}
+
+fn LogsScreen.hear(s: LogsScreen, v: Visit, mut a: core.Answers) -> core.Part<cf.Response> fails { dtl.Error } {
+    let total = site.count_in(a.next())
+    let rows = a.next()
+    let turn = v.turn_of(total, LOG_PAGE, rows.len())
+    v.shows(match s { .Agents => agent_log(v, rows, turn)?, .Requests => request_log(v, rows, turn)? })
+}
+
+/// Which status was asked for, or "" for all.
+priv fn status_asked(req: cf.Request) -> str {
+    let s = asked(req, "status")
+    if s == "ok" || s == "tool_error" || s == "error" { s } else { "" }
+}
+
+priv fn source_asked(req: cf.Request) -> str {
+    let s = asked(req, "source")
+    if s == "micropub" || s == "indieauth" { s } else { "" }
+}
+
+/// JSON from a table, to read, or "" if there is nothing in it.
+priv fn pretty_text(json: str) -> str {
+    let h = dtl.Heap.new()
+    let v = core.from_json(mut h, json)
+    if h.truthy(v) { agents.pretty(h, v, 0) } else { "" }
+}
+
+priv fn agent_log(v: Visit, rows: Vec<cf.Row>, turn: desk.Turn) -> Vec<u8> fails { dtl.Error } {
+    let p = desk.AgentLog { days: 90, status: status_asked(v.req), tool: v.param("tool").trim(), calls: [], turn: turn.clone() }
+    for row in rows {
+        let said = row.text("message")
+        let who = row.text("client_name")
+        p.calls.push(desk.Call {
+            tool: row.text("tool"), title: if said.len() > 0 { dtl.truncate_chars(said, 140) } else { row.text("tool") }, message: if dtl.char_count(said) > 140 { said } else { "" }, who: if who.len() > 0 { who } else { "an agent" }
+            when: v.c.when(row.text("created_at"), "M j, g:i A")?, is_ok: row.text("status") == "ok", arguments: pretty_text(row.text("arguments"))
+        })
+    }
+    desk.agent_log_page(v.frame("What agents did", "/admin/connections/agents/"), p)
+}
+
+priv fn request_log(v: Visit, rows: Vec<cf.Row>, turn: desk.Turn) -> Vec<u8> fails { dtl.Error } {
+    let p = desk.RequestLog { source: source_asked(v.req), query: v.param("q").trim(), refusals: [], turn: turn.clone() }
+    for row in rows {
+        let why = row.text("error")
+        let agent = row.text("user_agent")
+        let from: str = if row.is_null("remote_addr") { "" } else { row.text("remote_addr") }
+        p.refusals.push(desk.Refusal {
+            title: if why.len() > 0 { dtl.truncate_chars(why, 140) } else { "No reason recorded" }, line: "${row.int("status_code")} · ${row.text("method")} ${row.text("path")} · ${v.c.when(row.text("created_at"), "M j, g:i A")?}"
+            who: "${if agent.len() > 0 { agent } else { "No user agent" }}${if from.len() > 0 { " · $from" } else { "" }}"
+            parts: [("In the address", pretty_text(row.text("request_query"))), ("Sent", row.text("request_body")), ("Answered", row.text("response_body")), ("Headers", pretty_text(row.text("request_headers")))]
+        })
+    }
+    desk.request_log_page(v.frame("Failed requests", "/admin/connections/requests/"), p)
+}
+
+// --- What agents changed ------------------------------------------------------------------------------------
+
+/// Asks what agents changed lately. Posts have their own history, so of the tools only those that change something else count.
+fn ask_agent_changes(most: i64) -> Vec<cf.Statement> {
+    let changing: Vec<str> = []
+    let h = dtl.Heap.new()
+    let tools = core.from_json(mut h, plugins.all_tools(ichor.builtin.plugins()))
+    for i in 0..h.list_len(tools) {
+        let t = h.at(tools, i)
+        let name = core.text_at(h, t, "name")
+        if !core.true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
+    }
+    [
+        cf.Statement { sql: """
+            SELECT r.id AS revision, r.created_at, r.action, r.post_id, COALESCE(NULLIF(t.client_name, ''), t.name, '') AS who, r.id = (SELECT MAX(id) FROM post_revisions WHERE post_id = r.post_id) AS newest
+            FROM post_revisions r LEFT JOIN tokens t ON t.id = r.token_id WHERE r.source = 'mcp' ORDER BY r.id DESC LIMIT ?
+            """, params: [core.int(most)] },
+        cf.Statement { sql: "$OWN_POST WHERE p.id IN (SELECT post_id FROM post_revisions WHERE source = 'mcp' ORDER BY id DESC LIMIT ?)", params: [core.int(most)] },
+        cf.Statement { sql: """
+            SELECT l.created_at, l.tool, l.message, l.client_name, t.slug, v.id AS published, v.number, abs(julianday(l.created_at) - julianday(v.published_at)) < 1.0 / 1440 AS ours
+            FROM agent_log l LEFT JOIN themes t ON t.slug = (SELECT active_theme FROM site) LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
+            WHERE l.status = 'ok' AND l.message NOT LIKE 'Nothing changed yet%' AND l.tool IN (SELECT value FROM json_each(?)) ORDER BY l.id DESC LIMIT ?
+            """, params: [core.text(core.text_array(changing)), core.int(most)] },
+    ]
+}
+
+/// Those, newest first, each with a way to look or go back.
+fn agent_changes(c: site.Ctx, most: u64, mut a: core.Answers) -> Vec<desk.AgentChange> {
+    // Each with when it was.
+    let all: Vec<(str, desk.AgentChange)> = []
+    let changed = a.next()
+    let found = own_posts_in(a.next())
+    for row in changed { for p in found {
+        if p.id != row.int("post_id") { continue }
+        let action = row.text("action")
+        let verb: str = match action {
+            "create" => "Wrote",
+            "update" => "Edited",
+            "status" => "Published or unpublished",
+            "delete" => "Removed",
+            "undelete" => "Put back",
+            _ => "Went back on",
+        }
+        let history: str = "${p.edit_url()}history/"
+        all.push((row.text("created_at"), desk.AgentChange {
+            text: verb, line: said_by(c, row.text("who"), row.text("created_at")), post: p.title.clone(), post_url: "$history?change=${row.int("revision")}"
+            undo: if row.int("newest") == 1 && action != "create" { "$history${row.int("revision")}/" } else { "" }
+        }))
+    } }
+    for row in a.next() {
+        let said: str = row.text("message").split(". ")[0].clone()
+        if said.ends_with(".") { said = dtl.sub(said, 0, said.len() - 1) }
+        let change = desk.AgentChange { text: said, line: said_by(c, row.text("client_name"), row.text("created_at")) }
+        if row.text("tool") == "publish_theme" && !row.is_null("number") && !row.is_null("ours") {
+            if row.int("ours") == 1 && row.int("number") > 1 { change.theme = .Some(desk.ThemeBack { slug: row.text("slug"), number: row.int("number") - 1, published: row.int("published") }) }
+        }
+        all.push((row.text("created_at"), change))
+    }
+    all.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<desk.AgentChange> = []
+    for i in 0..std.num.min(most, all.len()) { out.push(all[i].1.clone()) }
+    out
+}
+
+priv fn said_by(c: site.Ctx, who: str, at: str) -> str { "${if who.len() > 0 { "$who · " } else { "" }}${c.since(at)}" }

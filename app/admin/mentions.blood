@@ -1,0 +1,171 @@
+/// Webmentions, both ways: those that came in, and those that go out, which can be sent or tried again from here.
+namespace admin
+
+const MENTIONS: str = "/admin/connections/webmentions/"
+const OFF: str = "Sending is off. Turn it on under Connections first."
+
+pub enum MentionsScreen {
+    /// A POST sends one.
+    List
+    /// Tries everything that never got an answer once more.
+    Retry
+    Resend { id: i64 }
+    Delete { id: i64 }
+    /// One that was typed is written down before it goes out.
+    Kept
+    Sending { steps: posts.SendSteps }
+    Retried
+    Deleted
+}
+
+/// Which of them /admin/connections/webmentions/.. is.
+fn mentions_screen(at: Vec<str>, posted: bool) -> Option<MentionsScreen> {
+    let n = at.len()
+    if n == 2 { return .Some(.List) }
+    if !posted { return .None }
+    if n == 3 && at[2] == "retry" { return .Some(.Retry) }
+    let id = std.num.parse_i64(at[2]) ?? 0
+    if n == 4 && at[3] == "resend" { .Some(.Resend { id }) } else if n == 4 && at[3] == "delete" { .Some(.Delete { id }) } else { .None }
+}
+
+const MENTION_KINDS: [(str, str); 5] = [("mention", "Mention"), ("reply", "Reply"), ("repost", "Repost"), ("like", "Like"), ("bookmark", "Bookmark")]
+/// (key, label, which ones)
+const MENTION_LISTS: [(str, str, str); 4] = [
+    ("incoming", "coming in", "incoming = 1"), ("outgoing", "going out", "incoming = 0"), ("timed_out", "no answer", "incoming = 0 AND status = 'timed_out'"), ("rejected", "kept off your site", "incoming = 1 AND status = 'rejected'"),
+]
+
+const SHOW: str = "FROM webmentions WHERE %s AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))"
+
+/// Which list was asked for.
+priv fn mention_show(asked_for: str) -> (str, str, str) {
+    for x in MENTION_LISTS { if x.0 == asked_for { return x.clone() } }
+    MENTION_LISTS[0].clone()
+}
+
+fn MentionsScreen.asks(s: MentionsScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => {
+            let which = SHOW.replace("%s", mention_show(asked(req, "show")).2)
+            let out = [posts.ask_sending()].to_vec()
+            for x in ask_paged("SELECT id, source, target, kind, status, incoming, error, created_at", which, "ORDER BY created_at DESC, id DESC", LOG_PAGE, asked(req, "page"), [core.text(asked(req, "q").trim())]) { out.push(x.clone()) }
+            out
+        }
+        .Retry => [posts.ask_sending()],
+        .Resend { id } => [posts.ask_sending(), cf.Statement { sql: "SELECT * FROM webmentions WHERE id = ? AND incoming = 0", params: [core.int(id)] }],
+        .Delete { id } => [cf.Statement { sql: "SELECT 1 AS n FROM webmentions WHERE id = ?", params: [core.int(id)] }],
+        _ => [],
+    }
+}
+
+fn MentionsScreen.hear(move s: MentionsScreen, v: Visit, mut a: core.Answers) -> (MentionsScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .List => {
+            let is_on = a.next().len() > 0
+            if !v.is_post() { return (.List, v.shows(mention_list(v, Filled { values: [("mention_type", "mention")] }, mut a)?)) }
+            let f = mention_typed(v.form())
+            if f.problems.len() > 0 { return (.List, if wants_json(v.req) { v.cant([], MENTIONS, f.problems[0].1) } else { v.shows(mention_list(v, f, mut a)?) }) }
+            if !is_on { return (.List, v.cant([], MENTIONS, OFF)) }
+            (.Kept, .Ask { what: core.ask_all([cf.Statement { sql: """
+                INSERT INTO webmentions (source, target, kind, status, incoming, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ${core.NOW}, ${core.NOW})
+                ON CONFLICT (source, target) DO UPDATE SET tries = 0, updated_at = ${core.NOW} WHERE incoming = 0 RETURNING *
+                """, params: [core.text(f.of("source")), core.text(f.of("target")), core.text(f.of("mention_type"))] }]) })
+        }
+        .Kept => {
+            let rows = a.next()
+            if rows.len() == 0 { return (.List, v.cant([], MENTIONS, "That one came in from there, so it can't go out.")) }
+            let (steps, part) = posts.SendSteps.of(rows[0])
+            sending(v, steps, part)
+        }
+        .Resend { .. } => {
+            let is_on = a.next().len() > 0
+            let rows = a.next()
+            if rows.len() == 0 { return (.List, NOT_THERE) }
+            if rows[0].text("status") == "accepted" || rows[0].text("status") == "rejected" { return (.List, v.cant(v.form(), MENTIONS, "That one already has an answer.")) }
+            if !is_on { return (.List, v.cant(v.form(), MENTIONS, OFF)) }
+            let (steps, part) = posts.SendSteps.of(rows[0])
+            sending(v, steps, part)
+        }
+        .Sending { steps } => {
+            let part = steps.tells(mut a)
+            sending(v, steps, part)
+        }
+        .Retry => {
+            if a.next().len() == 0 { return (.List, v.cant(v.form(), CONNECTIONS, OFF)) }
+            (.Retried, .Ask { what: core.ask_all([
+                cf.Statement { sql: "UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE incoming = 0 AND status = 'timed_out' RETURNING id" },
+            ]) })
+        }
+        .Retried => (.List, v.says(v.form(), CONNECTIONS, Outcome { text: "Trying ${a.next().len()} again in the background." })),
+        .Delete { id } => {
+            if a.next().len() == 0 { return (.List, NOT_THERE) }
+            // One that shows on the site has to be kept off it first.
+            (.Deleted, .Ask { what: core.ask_all([cf.Statement { sql: "DELETE FROM webmentions WHERE id = ? AND (incoming = 0 OR status = 'rejected') RETURNING id", params: [core.int(id)] }]) })
+        }
+        .Deleted => (.List, if a.next().len() > 0 { v.says(v.form(), MENTIONS, Outcome { text: "Webmention deleted." }) } else { v.cant(v.form(), MENTIONS, "Keep it off your site first.") }),
+    }
+}
+
+/// What was typed, with what is wrong with it.
+priv fn mention_typed(form: Vec<(str, str)>) -> Filled {
+    let f = Filled { values: [] }
+    for x in form { f.values.push((x.0.clone(), x.1.trim())) }
+    for name in ["source", "target"] { if !site_html.is_web(f.of(name)) || f.of(name).len() > 2000 { f.bad(name, "Enter a valid URL.") } }
+    if mention_label(f.of("mention_type")).len() == 0 { f.bad("mention_type", "Choose one from the list.") }
+    f
+}
+
+priv fn mention_label(kind: str) -> str {
+    for k in MENTION_KINDS { if k.0 == kind { return k.1.clone() } }
+    ""
+}
+
+priv fn mention_list(v: Visit, f: Filled, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
+    let total = site.count_in(a.next())
+    let rows = a.next()
+    let p = desk.Mentions {
+        show: mention_show(v.param("show")).0, lists: [], query: v.param("q").trim(), mentions: [], turn: v.turn_of(total, LOG_PAGE, rows.len())
+        fields: [f.field("source", "Your page", .Url), f.field("target", "The page it links to", .Url), f.field("mention_type", "Kind", .Select)]
+    }
+    for x in MENTION_LISTS { p.lists.push((x.0.clone(), x.1.clone())) }
+    for i in 0u64..2u64 {
+        p.fields[i].placeholder = "https://"
+        p.fields[i].is_needed = true
+    }
+    p.fields[2].choices = choices(list_of(MENTION_KINDS))
+    for row in rows {
+        let kind = mention_label(row.text("kind")).lower()
+        let is_incoming = row.int("incoming") == 1
+        let (source, target) = (row.text("source"), row.text("target"))
+        let day = v.c.when(row.text("created_at"), "M j, Y")?
+        p.mentions.push(desk.Mention {
+            id: row.int("id"), title: said_url(if is_incoming { source } else { target }), line: if is_incoming { "$kind · to ${said_url(target)} · $day" } else { "$kind · from ${said_url(source)} · $day" }
+            url: if is_incoming { source } else { target }, error: dtl.truncate_chars(row.text("error"), 160), status: row.text("status"), is_incoming
+        })
+    }
+    desk.mentions_page(v.frame("Webmentions", MENTIONS), p)
+}
+
+/// An address the way people say it: no scheme, and no slash at the end.
+pub fn said_url(url: str) -> str {
+    let s: str = url.clone()
+    if (try s.find("://")).ok() is .Some(at) { s = dtl.sub(s, at + 3, s.len()) }
+    if s.starts_with("www.") { s = dtl.sub(s, 4, s.len()) }
+    while s.ends_with("/") { s = dtl.sub(s, 0, s.len() - 1) }
+    s
+}
+
+/// Goes on with one that is being sent, and says what came of it.
+priv fn sending(v: Visit, move steps: posts.SendSteps, move part: core.Part<posts.Told>) -> (MentionsScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Sending { steps }, .Ask { what }),
+        .Done { value } => {
+            let said: str = match value.status {
+                "accepted" => "They got it.",
+                "pending" => "They got it, and will check it themselves.",
+                "timed_out" => "Still no answer.",
+                _ => "They didn't take it: ${if value.error.len() > 0 { value.error } else { "no reason given" }}",
+            }
+            (.List, v.says(v.form(), MENTIONS, Outcome { text: said, level: if value.status == "accepted" || value.status == "pending" { "success" } else { "warning" } }))
+        }
+    }
+}

@@ -1,0 +1,66 @@
+/// Comments, webmentions, and replies from other networks as one list, for the inbox and for Today.
+namespace admin
+
+/// Every message in one shape. A webmention shows up once its page has been read.
+const EVERY_MESSAGE: str = """
+    SELECT 'comment' AS kind, k.id AS pk, k.status, iif(k.author_name = '', 'Anonymous', k.author_name) AS who, 'comment' AS label, k.content AS text, k.created_at AS at, k.post_id,
+      k.author_url AS url, '' AS source, '' AS source_label, '' AS photo, k.author_email AS email,
+      trim(CASE k.akismet_classification WHEN 'ham' THEN 'The spam check says it looks fine.' WHEN 'spam' THEN 'The spam check says it''s spam.' WHEN 'discard' THEN 'The spam check says it''s spam.' WHEN 'error' THEN 'The spam check couldn''t be asked.' ELSE '' END
+        || CASE WHEN k.status <> 'pending' THEN '' WHEN k.author_email <> '' AND EXISTS (SELECT 1 FROM comments o WHERE o.author_email = k.author_email AND o.status = 'approved') THEN ' You''ve approved this person before.'
+          ELSE ' First comment from this person.' END) AS note,
+      'Your reply shows under the post, as a comment from you.' AS reply_hint, k.akismet_submit_hash AS hash
+    FROM comments k WHERE k.status <> 'deleted'
+    UNION ALL
+    SELECT 'social', r.id, r.status, COALESCE(a.name, 'Someone'), {network} || ' reply', r.content, COALESCE(r.published_on, r.created_at), r.post_id,
+      COALESCE(a.url, ''), r.url, 'Answer on ' || {network}, iif(COALESCE(a.avatar_key, '') = '', '', '/media/' || a.avatar_key), '',
+      CASE WHEN r.status <> 'pending' THEN '' WHEN EXISTS (SELECT 1 FROM social_responses o WHERE o.author_id = r.author_id AND o.status = 'approved' AND o.kind = 'reply') THEN 'You''ve approved this person before.'
+        ELSE 'First reply from this person.' END, '', ''
+    FROM social_responses r LEFT JOIN social_authors a ON a.id = r.author_id WHERE r.kind = 'reply' AND r.status <> 'deleted'
+    UNION ALL
+    SELECT 'webmention', w.id, iif(w.status = 'accepted', 'approved', w.status), '', 'webmention',
+      'Their page ' || CASE w.kind WHEN 'reply' THEN 'replied to' WHEN 'like' THEN 'liked' WHEN 'repost' THEN 'shared' WHEN 'bookmark' THEN 'bookmarked' ELSE 'linked to' END || ' your post.', w.created_at, w.post_id,
+      w.source, w.source, 'Read it on their site', '', '', w.error, 'Your reply is posted on your site, and theirs is told about it.', ''
+    FROM webmentions w WHERE w.incoming = 1 AND w.status IN ('pending', 'accepted', 'rejected') AND (w.status <> 'pending' OR w.next_try_at IS NULL)
+    """
+
+/// That, with the names that the connectors give themselves.
+fn messages_sql() -> str {
+    let names: str = "CASE r.network"
+    for name in ichor.builtin.connectors() { names.push(" WHEN '$name' THEN '${networks.source_label(name).replace("'", "''")}'") }
+    EVERY_MESSAGE.replace("{network}", "$names ELSE r.network END")
+}
+
+/// Messages as the screens show them, newest first.
+pub fn ask_messages(status: str, query: str, limit: i64, offset: i64) -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT m.*, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
+        WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
+        ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
+        """, params: [core.text(status), core.text(query), core.int(limit), core.int(offset)] }
+}
+
+pub fn messages_in(c: site.Ctx, rows: Vec<cf.Row>) -> Vec<desk.Message> fails { dtl.Error } {
+    let out: Vec<desk.Message> = []
+    for row in rows {
+        let who: str = if row.text("kind") == "webmention" { posts.host_of(row.text("source")) } else { row.text("who") }
+        let m = desk.Message {
+            kind: row.text("kind"), id: row.int("pk"), status: row.text("status"), initial: letter_of(who), who, photo: row.text("photo"), label: row.text("label"), text: row.text("text")
+            when: c.when(row.text("at"), "M j, Y, g:i A")?, ago: c.since(row.text("at")), url: row.text("url"), source: row.text("source"), source_label: row.text("source_label"), email: row.text("email")
+            note: row.text("note"), reply_hint: row.text("reply_hint")
+        }
+        if !row.is_null("slug") {
+            m.post = admin_title(row.text("title"), row.text("post_kind"), row.text("post_content"))
+            m.post_url = "/blog/post/${row.text("slug")}/"
+        }
+        out.push(m)
+    }
+    out
+}
+
+/// What stands for someone without a picture: the first letter or digit of their name.
+priv fn letter_of(who: str) -> str {
+    let first = dtl.from_chars(dtl.chars(who), 0, 1)
+    if first.len() > 1 { return first.upper() }
+    for i in 0..who.len() { if (who.byte(i) >= 'a' && who.byte(i) <= 'z') || (who.byte(i) >= 'A' && who.byte(i) <= 'Z') || (who.byte(i) >= '0' && who.byte(i) <= '9') { return dtl.sub(who, i, i + 1).upper() } }
+    "?"
+}
