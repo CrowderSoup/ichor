@@ -7,7 +7,7 @@
 //
 // `-- --dry-run` after any of them but load shows what would be run, and changes nothing.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 
@@ -63,20 +63,13 @@ if (what === "deploy") {
 	// Without a terminal to ask in, cf applies them right away.
 	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID], true);
 	if (!dry) console.log("The database is up to date.");
-	run("node", ["tools/build.mjs", "deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
-	// After the site, because it is bound to it.
-	if ((env.ICHOR_DOMAINS ?? "").trim()) {
-		const front = `${env.ICHOR_NAME || "ichor"}-front`;
-		if (env.ICHOR_FRONT !== "off") {
-			// cf only looks for wrangler in the folder itself. As a workspace of npm it would do without this, but then cf
-			// refuses to run in the main folder.
-			const own = join(root, "front/node_modules");
-			if (!existsSync(join(own, "wrangler"))) {
-				mkdirSync(own, { recursive: true });
-				symlinkSync(join(root, "node_modules/wrangler"), join(own, "wrangler"), "junction");
-			}
-			run("cf", ["deploy"], false, join(root, "front"));
-		} else console.log(`ICHOR_FRONT is off. If ${front} is still online from before, take it away with: npx wrangler delete --name ${front}`);
+	const queue = `${env.ICHOR_NAME || "ichor"}-jobs`;
+	if (!dry && !spawnSync(join(root, "node_modules/.bin/wrangler"), ["queues", "info", queue], { cwd: root, env, stdio: "ignore" }).status) console.log(`The queue ${queue} is there.`);
+	else run("wrangler", ["queues", "create", queue]);
+	// The same program twice (cloudflare.config.ts). Jobs first, so that nobody writes down work that only the older one knows.
+	for (const part of ["jobs", "site"]) {
+		env.ICHOR_PART = part;
+		run("node", ["tools/build.mjs", "deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 	}
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");

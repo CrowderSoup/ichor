@@ -35,7 +35,6 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
     let two: str = if n > 2 { at[2].clone() } else { "" }
     let found: Option<cf.Response> = match if n > 0 { at[0].clone() } else { "" } {
         "" => if posted { .None } else { .Some(today(req)?) },
-        "offline" => if posted { .None } else { .Some(on_this_device(req)?) },
         "bar" => .Some(admin_bar(req)?),
         "find" => .Some(find_anything(req)?),
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
@@ -47,22 +46,12 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "trash" => .Some(trash_list(req)?),
         "files" => content_files(req, one, two, n)?,
         "site" => site_section(req, at)?,
-        "numbers" => numbers_section(req, at)?,
         "connections" => connections_section(req, at)?,
         _ => if ichor.builtin.plugins().contains(at[0]) { plugin_section(req, at[0], at[1..n].to_vec())? } else { .None },
     }
     if found is .Some(res) { return res }
     let c = open_admin(req)?
     not_found(mut c)?
-}
-
-/// Whether the app is only saving this for later (sw.js), so that nobody has seen it.
-pub fn is_ahead(req: cf.Request) -> bool { req.header("x-ichor-ahead").is_some() }
-
-/// What the app saved, and what still has to go out. Its script fills it in, also when there is no connection.
-priv fn on_this_device(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    admin_page(req, desk.device_page(frame(req, c, "On this device", "/admin/offline/")?))
 }
 
 /// The site for a screen of the admin. The theme has no say here, nor has a preview of one.
@@ -119,17 +108,16 @@ pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { set_c
 // --- The frame ------------------------------------------------------------------------------
 
 /// (key, label, whether it is below the line). Plugins come after the content.
-const PLACES: [(str, str, bool); 7] = [
+const PLACES: [(str, str, bool); 6] = [
     ("today", "Today", false), ("inbox", "Inbox", false), ("reader", "Reader", false), ("content", "Content", false),
-    ("numbers", "Numbers", false), ("connections", "Connections", true), ("site", "Site", true),
+    ("connections", "Connections", true), ("site", "Site", true),
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 21] = [
+const TABS: [(str, str, str, bool); 20] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
-    ("numbers", "Numbers", "/admin/numbers/", false),
     ("connections", "Connections", "/admin/connections/", false), ("connections", "Webmentions", "/admin/connections/webmentions/", true),
     ("connections", "Apps and agents", "/admin/connections/apps/", true),
     ("connections", "Strava", "/admin/connections/strava/", true), ("connections", "Older posts", "/admin/connections/older/", true), ("connections", "What agents did", "/admin/connections/agents/", true),

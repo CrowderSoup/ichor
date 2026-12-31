@@ -1,16 +1,20 @@
-/// A request on its way through its steps. app.blood says which area answers it.
+/// A request, or the clock, on its way through its steps. app.blood says which area answers it.
 namespace ichor
 
 /// How far it is.
 priv enum At {
+    /// Whether whoever sends much is known here.
+    Sender
     /// Its body is still coming in.
-    Body { event: web.worker.FetchEvent }
+    Body
     Machine { machine: Machine }
     /// It is answered by what isn't a state machine yet.
     Bridge { notes: cf.Notes }
     /// Plugins are made ready, over the bridge too, and then it starts again. What was a part of Ichor until this version has
     /// to be on this page as well, so the first who looks waits for it once.
     Settling { notes: cf.Notes }
+    /// It is answered, and the Worker for jobs is being told to look.
+    Waking { step: web.worker.Step }
     Done
 }
 
@@ -18,33 +22,77 @@ pub struct Running {
     /// The Worker's variables and secrets.
     vars: Vec<(str, str)>
     req: cf.Request
-    at: At
+    at: At = .Done
+    /// A request to another site that is on its way for whatever `at` says.
+    away: Option<Elsewhere> = .None
+    /// For the clock: how many pieces of work may still follow this one.
+    pieces: Option<i64> = .None
 }
 
-/// How large a body may be is up to worker.js (host/size.js), which knows who sent it before it is read.
-const ANY_SIZE: u32 = 4_000_000_000u32
+/// How much work one call does, a piece after the other. What is left then waits for the next.
+const PIECES: i64 = 20
 
 pub fn start_request(move event: web.worker.FetchEvent) -> (Running, web.worker.Step) {
-    let r = Running { vars: event.env.clone(), req: cf.Request.from_event(event, []), at: .Done }
-    if event.has_body {
-        r.at = .Body { event }
-        return (r, web.worker.Step.call(.ReadBody { max_bytes: ANY_SIZE }))
-    }
+    let r = Running { vars: event.env.clone(), req: cf.Request.from_event(event, []) }
+    let step = r.take_in(event)
+    (r, step)
+}
+
+/// The clock, every minute, and what the queue brings (worker.js). A message doesn't say what there is to do, the table `jobs` does.
+pub fn start_scheduled(move event: web.worker.ScheduledEvent) -> (Running, web.worker.Step) {
+    let spare: str = if event.cron == "queue" { "" } else { "?spare=1" }
+    let r = Running { vars: event.env.clone(), req: cf.Request { method: "POST", url: "https://ichor.internal/_ichor/work$spare" }, pieces: .Some(PIECES - 1) }
     let step = r.begin()
     (r, step)
 }
 
+priv fn Running.take_in(mut r: Running, event: web.worker.FetchEvent) -> web.worker.Step {
+    // What is under here is only for the clock.
+    if r.req.path().starts_with("/_ichor") { return r.answer(cf.Response.not_found()) }
+    if !event.has_body { return r.begin() }
+    let most = most_from_anyone(r.req).to_u64()
+    if (event.content_length ?? (most + 1)) <= most || !says_who(r.req) { return r.read(most_from_anyone(r.req)) }
+    r.at = .Sender
+    web.worker.Step.call(ask_all([ask_known(r.req)]))
+}
+
+priv fn Running.read(mut r: Running, most: u32) -> web.worker.Step {
+    r.at = .Body
+    web.worker.Step.call(.ReadBody { max_bytes: most })
+}
+
 pub fn step_request(mut r: Running, move outcome: web.worker.Outcome) -> web.worker.Step {
+    if std.mem.replace(mut r.away, .None) is .Some(e) {
+        let away = e
+        return match away.hear(outcome) {
+            .Ask { what } => {
+                r.away = .Some(away)
+                web.worker.Step.call(what)
+            }
+            .There { outcome } => r.hear(outcome),
+        }
+    }
+    r.hear(outcome)
+}
+
+priv fn Running.hear(mut r: Running, move outcome: web.worker.Outcome) -> web.worker.Step {
     match std.mem.replace(mut r.at, .Done) {
-        .Body { event } => match outcome {
+        .Sender => {
+            let is_known = try {
+                let answers = Answers.from(outcome)?
+                answers.next().len() > 0
+            } catch { cf.BindingError { .. } => false }
+            r.read(if is_known { KNOWN_BYTES } else { most_from_anyone(r.req) })
+        }
+        .Body => match outcome {
             .Body(.Ok(body)) => {
-                r.req = cf.Request.from_event(event, body.clone())
+                r.req.body = body.clone()
                 r.begin()
             }
-            .Body(.Err(.TooLarge)) => cf.Response.text(413, "That is too large.\n").step(),
-            _ => cf.Response.text(400, "Bad Request\n").step(),
+            .Body(.Err(.TooLarge)) => r.answer(cf.Response.text(413, "That is too large.\n")),
+            _ => r.answer(cf.Response.text(400, "Bad Request\n")),
         }
-        .Machine { machine } => r.hear(machine, outcome),
+        .Machine { machine } => r.to_machine(machine, outcome),
         .Bridge { notes } => {
             notes.hear(outcome)
             r.over_bridge(notes)
@@ -53,7 +101,24 @@ pub fn step_request(mut r: Running, move outcome: web.worker.Outcome) -> web.wor
             notes.hear(outcome)
             r.settle(notes)
         }
+        // If nobody could be told, the clock still sees it.
+        .Waking { step } => if outcome is .BytesResult(.Err(why)) { step.log(.Error, "The jobs weren't woken: $why") } else { step },
         .Done => cf.Response.text(500, "Internal Server Error\n").step().log(.Error, "An answer came for a request that is done."),
+    }
+}
+
+/// Asks blood-web. What is for another site goes there with care.
+priv fn Running.ask(mut r: Running, move what: web.worker.Call) -> web.worker.Step {
+    let .Fetch(o) = what else { return web.worker.Step.call(what) }
+    let pretend: str = ""
+    for v in r.vars { if v.0 == "PRETEND" { pretend = v.1.clone() } }
+    let (away, went) = Elsewhere.start(o.clone(), pretend)
+    match went {
+        .Ask { what } => {
+            r.away = .Some(away)
+            web.worker.Step.call(what)
+        }
+        .There { outcome } => r.hear(outcome),
     }
 }
 
@@ -66,38 +131,69 @@ priv fn Running.go_on(mut r: Running, move machine: Machine, move part: Part<cf.
     match part {
         .Ask { what } => {
             r.at = .Machine { machine }
-            web.worker.Step.call(what)
+            r.ask(what)
         }
-        .Done { value } => value.step(),
+        .Done { value } => r.answer(value),
     }
 }
 
 /// What fails becomes a 500 with the reason in the Worker's log, never on the page.
-priv fn Running.hear(mut r: Running, move machine: Machine, outcome: web.worker.Outcome) -> web.worker.Step {
+priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.worker.Outcome) -> web.worker.Step {
     let vars = r.vars.clone()
     let (next, part) = provide { cf.Vars.Given(vars) } { machine.hear(outcome)? } catch {
         NotSettled {} => return r.settle(cf.Notes.new()),
-        dtl.Error { kind, message, template, line } => return broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()).step(),
-        cf.BindingError { binding, reason } => return broken("$binding: $reason").step(),
+        dtl.Error { kind, message, template, line } => return r.answer(broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show())),
+        cf.BindingError { binding, reason } => return r.answer(broken("$binding: $reason")),
     }
     r.go_on(next, part)
 }
 
 priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
     let (vars, req) = (r.vars.clone(), r.req.clone())
-    let step = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), Db.Live, Files.Live } { answer_request(req) } }
-    if step.kind is .Call(_) { r.at = .Bridge { notes } }
-    step
+    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), Db.Live, Files.Live } { answer_request(req) } }
+    match got {
+        .Asks { what } => {
+            r.at = .Bridge { notes }
+            r.ask(what)
+        }
+        .Answers { res } => r.answer(res),
+    }
 }
 
 priv fn Running.settle(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
     let vars = r.vars.clone()
-    let step = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), Db.Live } { settled() } }
-    if step.kind is .Call(_) {
-        r.at = .Settling { notes }
-        return step
+    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), Db.Live } { settled() } }
+    match got {
+        .Asks { what } => {
+            r.at = .Settling { notes }
+            r.ask(what)
+        }
+        .Answers { res } => if res.status == 200 { r.begin() } else { r.answer(res) },
     }
-    if step.kind is .Reply(.Http { status: 200, .. }) { r.begin() } else { step }
+}
+
+/// Sends the answer. Whatever may be work for later is told to the Worker that does it.
+priv fn Running.answer(mut r: Running, move res: cf.Response) -> web.worker.Step {
+    if r.pieces is .Some(left) { return r.next_piece(left, res) }
+    let wakes = may_change(r.req, res)
+    res.headers.remove("x-ichor-work")
+    dress(r.req, mut res)
+    if wakes { r.wake(res.step()) } else { res.step() }
+}
+
+priv fn Running.wake(mut r: Running, move step: web.worker.Step) -> web.worker.Step {
+    r.at = .Waking { step }
+    web.worker.Step.call(.Custom { name: "wake", payload: [] })
+}
+
+/// The clock goes on while there is more to do. One piece that fails says nothing about the next.
+priv fn Running.next_piece(mut r: Running, left: i64, res: cf.Response) -> web.worker.Step {
+    let done = web.worker.Step.reply(web.worker.Reply.done())
+    if res.status == 200 && res.text_body() != "more" { return done }
+    if left <= 0 { return r.wake(if res.log.len() > 0 { done.log(.Error, res.log) } else { done }) }
+    r.pieces = .Some(left - 1)
+    let step = r.begin()
+    if res.log.len() > 0 { step.log(.Error, res.log) } else { step }
 }
 
 priv fn settled() -> cf.Response needs { Db, cf.Vars } {

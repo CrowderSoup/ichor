@@ -6,11 +6,13 @@ namespace ichor
 pub enum Machine {
     Page { steps: PageSteps }
     Comment { steps: CommentSteps }
+    File { steps: FileSteps }
 }
 
 pub fn machine_for(req: cf.Request) -> Option<(Machine, Part<cf.Response>)> {
     let path = req.path()
     if req.method == "GET" || req.method == "HEAD" {
+        if FileSteps.start(req) is .Some((steps, part)) { return .Some((.File { steps }, part)) }
         let .Some(slug) = one_part(path, "/blog/post/", if path.ends_with("/") { "/" } else { "" }) else { return .None }
         let (steps, part) = PageSteps.start(req, .Post { slug, form: CommentForm {} })
         return .Some((.Page { steps }, part))
@@ -31,6 +33,10 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, P
         .Comment { steps } => {
             let part = steps.hear(outcome)?
             (.Comment { steps }, part)
+        }
+        .File { steps } => {
+            let part = steps.hear(outcome)?
+            (.File { steps }, part)
         }
     }
 }
@@ -87,7 +93,6 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         "/admin/login/" => return login(req)?,
         "/admin/logout/" => return logout(req)?,
         "/_ichor/work" => { if posted { return work(req)? } }
-        "/_ichor/visit" => { if posted { return note_visit(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return tags_for_text(req)? } }
         "/collect/forge" => { if posted { return plugin_hook(req, "projects", "")? } }
         "/strava/auth/start/" | "/strava/auth/callback/" => return strava_auth(req)?,
@@ -115,7 +120,7 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
     if posted { cf.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
 }
 
-/// Asks worker.js to do background work once the response is out.
+/// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
 pub fn with_work(move res: cf.Response) -> cf.Response {
     res.headers.set("x-ichor-work", "1")
     res
@@ -125,14 +130,6 @@ pub fn with_work(move res: cf.Response) -> cf.Response {
 pub fn broken(reason: str) -> cf.Response {
     let res = html(500, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Something broke</title></head><body><h1>Something broke</h1><p>Try again in a moment.</p></body></html>")
     res.log = reason.clone()
-    res
-}
-
-priv fn cached(content_type: str, body: str, seconds: u64) -> cf.Response {
-    let res = cf.Response.text(200, body)
-    res.headers.set("access-control-allow-origin", "*")
-    res.headers.set("content-type", content_type)
-    res.headers.set("cache-control", "public, max-age=$seconds")
     res
 }
 
@@ -155,32 +152,6 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     if path == "/healthz" { return cf.Response.text(200, "ok") }
     if path == "/microsub" || path.starts_with("/microsub/") { return cf.Response.text(410, "Microsub is no longer available on this site.\n") }
     if path == "/collect/forge" || path.starts_with("/hooks/") { return cf.Response.text(405, "Method Not Allowed\n") }
-    if path.starts_with("/static/") {
-        let name = dtl.sub(path, 8, path.len())
-        let mine: str = "themes/$BUILTIN/"
-        let found = if name.starts_with("${mine}static/") { ichor.builtin.theme_file(dtl.sub(name, mine.len(), name.len())) } else { ichor.builtin.site_static(name) }
-        if found is .Some(body) {
-            let res = cached(content_type(name), body, 3600)
-            // It looks after the admin, and nothing else of the site.
-            if name == "site_admin/sw.js" { res.headers.set("service-worker-allowed", "/admin/") }
-            return res
-        }
-        let .Some(picture) = ichor.builtin.site_picture(name) else { return cf.Response.not_found() }
-        let res = cached(content_type(name), "", 86400)
-        let bytes = std.enc.base64_decode_vec(picture, .Standard) catch { _ => return cf.Response.not_found() }
-        res.body = std.bytes.Bytes.from_vec(move bytes)
-        return res
-    }
-    if path.starts_with("/media/") {
-        let key = cf.url_decode(dtl.sub(path, 1, path.len()), false)
-        let res = Files.serve(key)
-        res.headers.set("x-content-type-options", "nosniff")
-        // An SVG opened by itself is a page, and this one could have scripts in it. So could whatever isn't known.
-        if !is_inert(content_type(key)) { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
-        return res
-    }
-    if path.starts_with("/theme-files/") { return theme_static(req, dtl.sub(path, 13, path.len()))? }
-
     let c = open_site(req)?
     if c.setting("is_unsettled") == "1" {
         settle_plugins()?
@@ -237,69 +208,4 @@ priv fn one_part(path: str, before: str, after: str) -> Option<str> {
     if !path.starts_with(before) || !path.ends_with(after) || path.len() <= before.len() + after.len() { return .None }
     let part = dtl.sub(path, before.len(), path.len() - after.len())
     if part.contains("/") { .None } else { .Some(part) }
-}
-
-/// Whether a kind of file can't run anything when a browser opens it by itself.
-priv fn is_inert(kind: str) -> bool {
-    if kind.starts_with("image/") { return kind != "image/svg+xml" }
-    kind.starts_with("audio/") || kind.starts_with("video/") || kind.starts_with("text/plain") || kind.starts_with("text/csv") || kind == "application/pdf" || kind == "application/zip" || kind == "application/epub+zip"
-}
-
-test "only files that can't be pages are shown without a sandbox" {
-    for x in ["a.jpg", "a.PNG", "a.mp4", "a.pdf", "a.txt", "a.zip"] { assert is_inert(content_type(x)) }
-    for x in ["a.svg", "a.SVG", "a.html", "a.xml", "a.gpx", "a.js", "a", "a.svg/", "a.unknown"] { assert !is_inert(content_type(x)) }
-}
-
-pub fn content_type(path: str) -> str {
-    let dot = (try path.rfind(".")).ok() ?? path.len()
-    match dtl.sub(path, dot, path.len()).lower() {
-        ".html" | ".htm" => "text/html; charset=utf-8",
-        ".txt" => "text/plain; charset=utf-8",
-        ".xml" => "application/xml",
-        ".md" => "text/markdown; charset=utf-8",
-        ".css" => "text/css; charset=utf-8",
-        ".js" => "text/javascript; charset=utf-8",
-        ".json" => "application/json",
-        ".webmanifest" => "application/manifest+json",
-        ".png" => "image/png",
-        ".jpg" | ".jpeg" => "image/jpeg",
-        ".webp" => "image/webp",
-        ".avif" => "image/avif",
-        ".heic" => "image/heic",
-        ".svg" => "image/svg+xml",
-        ".gif" => "image/gif",
-        ".woff2" => "font/woff2",
-        ".mp4" | ".m4v" => "video/mp4",
-        ".webm" => "video/webm",
-        ".mov" => "video/quicktime",
-        ".mp3" => "audio/mpeg",
-        ".m4a" => "audio/mp4",
-        ".ogg" => "audio/ogg",
-        ".wav" => "audio/wav",
-        ".pdf" => "application/pdf",
-        ".zip" => "application/zip",
-        ".epub" => "application/epub+zip",
-        ".csv" => "text/csv; charset=utf-8",
-        ".gpx" => "application/gpx+xml",
-        ".ico" => "image/x-icon",
-        _ => "application/octet-stream",
-    }
-}
-
-/// /theme-files/<revision>/static/..: a stored theme's file. Its address changes with every
-/// revision, so browsers can keep it for good.
-priv fn theme_static(req: cf.Request, rest: str) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
-    let slash = (try rest.find("/")).ok() ?? rest.len()
-    let id = std.num.parse_i64(dtl.sub(rest, 0, slash)) ?? 0
-    let name = cf.url_decode(dtl.sub(rest, std.num.min(slash + 1, rest.len()), rest.len()), false)
-    // Templates are private, so only what is under static/ is served.
-    if !name.starts_with("static/") { return cf.Response.not_found() }
-    let rows = Db.query("SELECT json_extract(j.value, '$$.sha256') AS sha FROM theme_revisions v, json_each(v.files) j WHERE v.id = ? AND j.key = ?", [int(id), text(name)])?
-    if rows.len() == 0 { return cf.Response.not_found() }
-    let res = Files.serve(blob_key(rows[0].text("sha")))
-    res.headers.set("cache-control", "public, max-age=31536000, immutable")
-    res.headers.set("content-type", content_type(name))
-    // A preview has no origin of its own (as_preview), and a font needs this then.
-    res.headers.set("access-control-allow-origin", "*")
-    res
 }

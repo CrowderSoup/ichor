@@ -134,7 +134,7 @@ check("a resource somewhere else", params(headers["Location"])["error"] == "inva
 port = "http://127.0.0.1:51234/cb"
 mcp = {"resource": MCP, "redirect_uri": port, "scope": "read themes offline_access"}
 body = http_(asking(**mcp), headers=owner)[1]
-check("consent for MCP warns, and has boxes", "runs on your own computer" in body and body.count('name="scope_choice"') == 11 and body.count(" checked") == 2, body[:3000])
+check("consent for MCP warns, and has boxes", "runs on your own computer" in body and body.count('name="scope_choice"') == 10 and body.count(" checked") == 2, body[:3000])
 status, t = trade(code(**mcp), redirect_uri=port, resource=MCP)
 check("a short token that refreshes", status == 200 and t["expires_in"] == 3600 and t["refresh_token"] and t["scope"] == "read themes", t)
 

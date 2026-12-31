@@ -29,7 +29,7 @@ await run("document.getElementById('key').value = 'local-owner-key'; document.qu
 await nap(1200);
 
 // --- Every screen opens without a script that breaks
-for (const path of ["", "inbox/", "reader/", "reader/following/", "posts/", "pages/", "files/", "trash/", "goals/", "goals/new/", "projects/", "projects/ichor/", "projects/from-repo/", "projects/families/", "numbers/", "connections/", "connections/projects/", "connections/apps/", "connections/webmentions/", "connections/strava/", "site/", "site/themes/", "site/redirects/", "site/sections/"]) {
+for (const path of ["", "inbox/", "reader/", "reader/following/", "posts/", "pages/", "files/", "trash/", "goals/", "goals/new/", "projects/", "projects/ichor/", "projects/from-repo/", "projects/families/", "connections/", "connections/projects/", "connections/apps/", "connections/webmentions/", "connections/strava/", "site/", "site/themes/", "site/redirects/", "site/sections/"]) {
 	await to(path);
 	await check(`${path || "today"} opens`, (await run("return document.querySelector('h1')?.innerText.length > 0 && !document.body.innerText.includes('Something went wrong')")) && page.problems.length === 0, await run("return document.body.innerText.slice(0, 300)"));
 	await check(`${path || "today"} fits`, await run("return document.documentElement.scrollWidth <= innerWidth"));

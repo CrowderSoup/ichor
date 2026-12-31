@@ -237,7 +237,7 @@ priv fn front_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { c
     if count("FROM feeds WHERE level <> 'gone'", [])? == 0 { return first_page(req, c)? }
     let t = timetable()?
     let latest = t.latest(c.r.heap, c.now)
-    if !is_ahead(req) && t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, c, t, latest)? is .Some(res) { return res } }
+    if t.read_at.len() > 0 && c.today() - c.day(t.read_at) >= AWAY_DAYS { if welcome_back(req, c, t, latest)? is .Some(res) { return res } }
     show_edition(req, c, t, latest, latest)?
 }
 
@@ -268,7 +268,7 @@ priv fn show_edition(req: cf.Request, c: Ctx, t: Timetable, e: Edition, latest: 
     let coming = if e.day == latest.day { count("FROM feeds WHERE fetched_at IS NULL AND last_error = '' AND level NOT IN ('paused', 'gone')", [])? } else { 0 }
     let has_posts = all.len() > 0
     let p = desk.ReaderEdition { day: day_of_edition(t, e, latest)?, posts: arrange(move all), has_posts, coming, kept: count("FROM entries WHERE kept_at IS NOT NULL", [])?, tells: sends_webmentions()? }
-    if e.day == latest.day && coming == 0 && !is_ahead(req) { let _ = Db.run("UPDATE reader SET read_at = $NOW", [])? }
+    if e.day == latest.day && coming == 0 { let _ = Db.run("UPDATE reader SET read_at = $NOW", [])? }
     let res = admin_page(req, desk.reader_edition_page(reader_frame(req, c, p.day.name, READER)?, p))
     if coming > 0 { with_work(move res) } else { res }
 }

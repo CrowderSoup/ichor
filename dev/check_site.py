@@ -80,7 +80,7 @@ check("the card's address is this site when it has none", one("SELECT uid FROM h
 typed = {**form, "title": "Typed <b>", "site_url": "nope"}
 body = send(SITE, 200, typed, accept="text/html")
 check("a mistake saves nothing and keeps what was typed", "Nothing was saved yet." in body and 'value="Typed <b>"' in body and one("SELECT title FROM site")["title"] == "Ichor")
-for bad in ({"home_page": "999"}, {"activity_units": "cubits"}, {"analytics_retention_days": "-1"}, {"placement_photo": "x"}, {"bday": "2026-02-30"}, {"uid": "javascript:x"}, {"emails-0-value": "nobody"}, {"title": "x" * 256}):
+for bad in ({"home_page": "999"}, {"activity_units": "cubits"}, {"placement_photo": "x"}, {"bday": "2026-02-30"}, {"uid": "javascript:x"}, {"emails-0-value": "nobody"}, {"title": "x" * 256}):
     check(f"{bad} is refused", "Nothing was saved yet." in send(SITE, 200, {**form, **bad}, accept="text/html"), bad)
 check("and nothing was saved", before[0] == rows("SELECT * FROM site"))
 

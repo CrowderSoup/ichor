@@ -24,8 +24,6 @@ pub struct PostLine {
     pub from: str
     pub about: str
     pub about_is_public: bool
-    /// How often it was opened, or 0.
-    pub views: i64
 }
 
 pub struct Posts {
@@ -92,7 +90,6 @@ priv fn Posts.draw(p: Posts, mut v: web.View<()>) {
             if p.has_subjects { heading(mut v, "wb-wide-only", "Project") }
             heading(mut v, "wb-wide-only", "From")
             heading(mut v, "", "Date")
-            heading(mut v, "wb-wide-only", "Views")
             actions_heading(mut v, "wb-wide-only")
         } }
         v.el("tbody") { v => for x in p.posts { x.draw(mut v, p.next, p.has_subjects) } }
@@ -125,7 +122,6 @@ priv fn PostLine.draw(p: PostLine, mut v: web.View<()>, next: str, has_subjects:
             "scheduled" => put(mut v, "span", "wb-pill wb-info", p.when),
             _ => v.text(p.when),
         } }
-        put(mut v, "td", "wb-mono wb-wide-only", if is_out && p.views > 0 { "${p.views}" } else { "" })
         v.el("td", class: "wb-wide-only") { v => v.div(class: "wb-acts") { v =>
             if is_out { link(mut v, "/blog/post/${p.slug}/", "wb-link", "View") }
             form(mut v, "/admin/posts/${p.slug}/trash/", "") { v =>

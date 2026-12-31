@@ -53,8 +53,6 @@ pub struct Connections {
     pub unused: Vec<str>
     /// (what isn't working, why and since when)
     pub problems: Vec<(str, str)>
-    /// (address that crashed, how many times)
-    pub crashed: Vec<(str, i64)>
     pub failed_requests: i64
     pub changes: Vec<AgentChange>
 }
@@ -218,19 +216,7 @@ priv fn Connections.trouble(p: Connections, mut v: web.View<()>) {
                 }
             }
         }
-        for x in p.crashed {
-            v.div(class: "wb-row") { v =>
-                icon(mut v, "wb-ico", "!")
-                v.div(class: "wb-grow") { v =>
-                    v.h3 { v =>
-                        link(mut v, x.0, "", x.0)
-                        v.text(" crashed")
-                    }
-                    put(mut v, "p", "wb-mono", "${x.1} ${many(x.1, "time")} in the last day")
-                }
-            }
-        }
-        if p.problems.len() + p.crashed.len() == 0 {
+        if p.problems.len() == 0 {
             v.div(class: "wb-nothing wb-calm") { v =>
                 v.p(decorative: true) { v => v.text("🍲") }
                 put(mut v, "h3", "", "Nothing is broken.")

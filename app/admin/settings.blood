@@ -40,11 +40,11 @@ const CARD: [(str, str, str); 12] = [
 ]
 
 /// (column, label, what it is for)
-const BASICS: [(str, str, str); 13] = [
+const BASICS: [(str, str, str); 12] = [
     ("title", "Site name", ""), ("tagline", "Tagline", ""), ("site_url", "Address", "Used for links in feeds and messages to other sites."), ("activity_units", "Distances", ""), ("favicon", "Site icon", "Any image in Media."),
     ("site_author", "Whose site it is", "Their card is shown to visitors and other sites."), ("home_page", "Page to show on the homepage", ""), ("home_feed_mode", "All your posts are at", "A theme with a stream page decides this itself."),
     ("home_feed_redirect", "Send /blog/ to the homepage", ""), ("comments_enabled", "Comments", ""), ("show_social_replies", "Show Mastodon and Bluesky replies", ""),
-    ("analytics_retention_days", "Keep visits for (days)", "Older ones are deleted. 0 keeps them all."), ("robots_txt", "robots.txt", "Tells crawlers what to leave alone."),
+    ("robots_txt", "robots.txt", "Tells crawlers what to leave alone."),
 ]
 
 /// The owner's card, or 0 when there is none yet.
@@ -70,7 +70,7 @@ pub fn site_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
     let card = card_id()?
     if req.method != "POST" {
         let f = Filled { values: [] }
-        let row = Db.query("SELECT title, tagline, site_url, activity_units, COALESCE(favicon_id, '') AS favicon, COALESCE(site_author_id, '') AS site_author, COALESCE(home_page_id, '') AS home_page, home_feed_mode, iif(home_feed_redirect, 'on', '') AS home_feed_redirect, iif(comments_enabled, 'on', '') AS comments_enabled, iif(show_social_replies, 'on', '') AS show_social_replies, CAST(analytics_retention_days AS TEXT) AS analytics_retention_days, robots_txt FROM site", [])?
+        let row = Db.query("SELECT title, tagline, site_url, activity_units, COALESCE(favicon_id, '') AS favicon, COALESCE(site_author_id, '') AS site_author, COALESCE(home_page_id, '') AS home_page, home_feed_mode, iif(home_feed_redirect, 'on', '') AS home_feed_redirect, iif(comments_enabled, 'on', '') AS comments_enabled, iif(show_social_replies, 'on', '') AS show_social_replies, robots_txt FROM site", [])?
         for x in BASICS { f.values.push((x.0.clone(), shown_text(row[0], x.0))) }
         let cards = Db.query("SELECT * FROM hcards WHERE id = ?", [int(card)])?
         if cards.len() > 0 { for x in CARD { f.values.push((x.0.clone(), shown_text(cards[0], x.0))) } }
@@ -95,9 +95,9 @@ pub fn site_page(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
         // A kind that keeps its place keeps following the defaults.
         if wanted.len() > 0 && wanted != now { places.text(k.0, wanted) } else if text_at(c.r.heap, stored, k.0).len() > 0 { places.text(k.0, now) }
     }
-    let _ = Db.run("UPDATE site SET title = ?, tagline = ?, site_url = ?, activity_units = ?, favicon_id = ?, site_author_id = ?, home_page_id = ?, home_feed_mode = ?, home_feed_redirect = ?, comments_enabled = ?, show_social_replies = ?, analytics_retention_days = ?, robots_txt = ?, feed_placement = ?", [
+    let _ = Db.run("UPDATE site SET title = ?, tagline = ?, site_url = ?, activity_units = ?, favicon_id = ?, site_author_id = ?, home_page_id = ?, home_feed_mode = ?, home_feed_redirect = ?, comments_enabled = ?, show_social_replies = ?, robots_txt = ?, feed_placement = ?", [
         text(f.of("title")), text(f.of("tagline")), text(f.of("site_url")), text(f.of("activity_units")), id_or_null(f, "favicon"), id_or_null(f, "site_author"), id_or_null(f, "home_page"), text(f.of("home_feed_mode")),
-        flag(f, "home_feed_redirect"), flag(f, "comments_enabled"), flag(f, "show_social_replies"), int(std.num.parse_i64(f.of("analytics_retention_days")) ?? 90), text(f.of("robots_txt")), text(places.done()),
+        flag(f, "home_feed_redirect"), flag(f, "comments_enabled"), flag(f, "show_social_replies"), text(f.of("robots_txt")), text(places.done()),
     ])?
     save_card(f, card, "${c.origin}/", photos)?
     done(req, [], "/admin/site/", Outcome { text: "Saved." })
@@ -128,8 +128,6 @@ priv fn check_site(mut f: Filled) needs { Db } fails { cf.BindingError } {
     for name in ["bday", "anniversary"] { if f.of(name).len() > 0 && !is_day(f.of(name)) { f.bad(name, "Enter a valid date.") } }
     if f.of("activity_units") != "imperial" && f.of("activity_units") != "metric" { f.bad("activity_units", "Choose one.") }
     if f.of("home_feed_mode") != "blog" && f.of("home_feed_mode") != "home" { f.bad("home_feed_mode", "Choose one.") }
-    let days: u64 = (try std.num.parse_u64(f.of("analytics_retention_days"))).ok() ?? 99999999
-    if days > 100000 { f.bad("analytics_retention_days", "Enter a whole number of days, or 0.") }
     for x in [("favicon", "files", "That image isn't in Media any more."), ("site_author", "users", "There is no such person."), ("home_page", "pages", "That page doesn't exist any more.")] {
         if f.of(x.0).len() > 0 && Db.query("SELECT 1 AS n FROM ${x.1} WHERE id = ?", [text(f.of(x.0))])?.len() == 0 { f.bad(x.0, x.2) }
     }
@@ -263,8 +261,6 @@ priv fn card_links(f: Filled, prefix: str) -> Vec<desk.CardLink> {
 priv fn show_site(req: cf.Request, c: Ctx, f: Filled, card: i64) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let address = site_field(f, "site_url", .Url)
     address.placeholder = "https://"
-    let days = site_field(f, "analytics_retention_days", .Number)
-    days.least = "0"
     let robots = site_field(f, "robots_txt", .Long)
     robots.lines = 6
     robots.class = "wb-code"
@@ -301,7 +297,7 @@ priv fn show_site(req: cf.Request, c: Ctx, f: Filled, card: i64) -> cf.Response 
         menus, other_menus, placements, shown
         homepage: [site_choice(f, "home_page", choices_of("SELECT id, title AS name FROM pages ORDER BY title", "None, just your posts")?), site_choice(f, "home_feed_mode", list_of(FEED_MODES))]
         sends_blog_home: f.of("home_feed_redirect").len() > 0, theme: live_theme(c)?, takes_comments: f.of("comments_enabled").len() > 0, shows_replies: f.of("show_social_replies").len() > 0
-        missing: missing_pages(c, 5)?, advanced: [days, robots], destinations: destinations(c)?
+        advanced: [robots], destinations: destinations(c)?
     }))
 }
 
@@ -493,7 +489,7 @@ priv fn redirect_list(req: cf.Request, id: i64) -> Option<cf.Response> needs { D
     }
     let line: str = "${(number - 1) * 50 + 1}–${(number - 1) * 50 + redirects.len().to_i64()} of $total"
     .Some(admin_page(req, desk.redirects_page(frame(req, c, "Redirects", REDIRECTS)?, desk.Redirects {
-        query, redirects, turn: turn(number, last, line, other_query(c)), fields: [from, to, how_long], is_change: id != 0, missing: missing_pages(c, 20)?, destinations: destinations(c)?
+        query, redirects, turn: turn(number, last, line, other_query(c)), fields: [from, to, how_long], is_change: id != 0, destinations: destinations(c)?
     })))
 }
 

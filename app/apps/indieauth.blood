@@ -5,7 +5,7 @@ namespace ichor
 const LOOPBACK: [str; 3] = ["localhost", "127.0.0.1", "::1"]
 
 /// What a token can be allowed, and how the consent page says it.
-pub const SCOPES: [(str, str); 11] = [
+pub const SCOPES: [(str, str); 10] = [
     ("read", "Read posts, drafts, and revisions"),
     ("draft", "Create drafts and edit posts that are still drafts"),
     ("create", "Publish posts (now or scheduled) and unpublish them"),
@@ -13,7 +13,6 @@ pub const SCOPES: [(str, str); 11] = [
     ("delete", "Delete posts"),
     ("undelete", "Restore deleted posts"),
     ("media", "Upload images"),
-    ("analytics", "Read visit counts"),
     ("site", "Edit pages, menus, redirects, projects, site settings, and what your plugins keep"),
     ("moderate", "Approve, reject, spam, or delete comments, and accept or reject webmentions"),
     ("themes", "Edit theme drafts, and publish or activate a theme after a dry run"),
@@ -136,7 +135,7 @@ pub fn auth_metadata(req: cf.Request) -> cf.Response {
     o.raw("code_challenge_methods_supported", "[\"S256\"]")
     o.bool("authorization_response_iss_parameter_supported", true)
     o.bool("client_id_metadata_document_supported", true)
-    o.raw("scopes_supported", "[\"create\",\"draft\",\"update\",\"delete\",\"undelete\",\"read\",\"media\",\"analytics\",\"site\",\"moderate\",\"themes\",\"offline_access\"]")
+    o.raw("scopes_supported", "[\"create\",\"draft\",\"update\",\"delete\",\"undelete\",\"read\",\"media\",\"site\",\"moderate\",\"themes\",\"offline_access\"]")
     let res = cf.Response.json(200, o.done())
     res.headers.set("access-control-allow-origin", "*")
     res
@@ -149,7 +148,7 @@ pub fn resource_metadata(req: cf.Request, at_root: bool) -> cf.Response needs { 
     let o = Obj.new()
     o.text("resource", if at_root { at.clone() } else { "$at/mcp" })
     o.raw("authorization_servers", text_array([at]))
-    o.raw("scopes_supported", "[\"analytics\",\"create\",\"delete\",\"draft\",\"media\",\"moderate\",\"read\",\"site\",\"themes\",\"undelete\",\"update\"]")
+    o.raw("scopes_supported", "[\"create\",\"delete\",\"draft\",\"media\",\"moderate\",\"read\",\"site\",\"themes\",\"undelete\",\"update\"]")
     o.raw("bearer_methods_supported", "[\"header\"]")
     o.text("resource_name", if title.len() > 0 { title } else { "Ichor" })
     let res = cf.Response.json(200, o.done())

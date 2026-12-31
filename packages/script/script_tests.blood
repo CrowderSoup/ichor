@@ -62,3 +62,27 @@ test "one that takes too much is stopped" {
 test "nothing else is there" {
     provide { Pretend } { assert said("try { require('fs'); return 'in' } catch { return typeof fetch + typeof process }") == "[\"undefinedundefined\"]" }
 }
+
+test "a run is put aside at a question, and goes on where it was" {
+    let (run, first) = Run.start("Example", "async function f(x) { const a = await get('https://a.example/' + x.n); const [b, c] = await Promise.all([rows('goals'), total('goals')]); return [a.data, b, c, x.n] }", "f", "{\"n\":7}")
+    let .Asks { all } = first else { return assert false }
+    assert all.len() == 1 && all[0].what is .Get { url: "https://a.example/7" }
+    let next = run.hear([(all[0].id, Answer { status: 200, body: "1" })])
+    let .Asks { all: two } = next else { return assert false }
+    assert two.len() == 2
+    // In whatever order the answers come.
+    let last = run.hear([(two[1].id, Answer { status: 200, body: "3" }), (two[0].id, Answer { status: 200, body: "2" })])
+    let .Ends { said: .Ok(s) } = last else { return assert false }
+    assert s == "[[1,2,3,7]]"
+}
+
+test "two runs at the same time stay apart" {
+    let code: str = "async function f(x) { let sum = x; for (let i = 0; i < 3; i++) sum += (await get('https://a.example/' + x)).data; return sum }"
+    let (a, went_a) = Run.start("Example", code, "f", "1")
+    let (b, went_b) = Run.start("Example", code, "f", "100")
+    for _ in 0..3 {
+        if went_a is .Asks { all } { went_a = a.hear([(all[0].id, Answer { status: 200, body: "1" })]) }
+        if went_b is .Asks { all } { went_b = b.hear([(all[0].id, Answer { status: 200, body: "10" })]) }
+    }
+    assert went_a is .Ends { said: .Ok("[4]") } && went_b is .Ends { said: .Ok("[130]") }
+}

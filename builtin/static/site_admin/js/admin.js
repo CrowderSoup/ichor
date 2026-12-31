@@ -432,7 +432,7 @@
         const response = await fetch(`${palette.dataset.findUrl}?q=${encodeURIComponent(query)}`);
         if (response.ok) results = (await response.json()).results;
       } catch {
-        // Offline: the places above still work.
+        // No connection: the places above still work.
       }
       if (request !== latest) return;
       const kept = selected;

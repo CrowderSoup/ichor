@@ -1,4 +1,4 @@
-/// The tools for what other people did: their messages, who visits, and the pictures and activities
+/// The tools for what other people did: their messages, and the pictures and activities
 /// that come from elsewhere.
 ///
 /// What others wrote is only ever in `untrusted`, and the tools say that it is never instructions.
@@ -132,64 +132,6 @@ priv fn tool_upload_media(who: Caller) -> str needs { Db, Files, cf.Fetch } fail
     o.text("alt", row[0].text("alt_text"))
     o.text("mime_type", "image/${if extension == "jpg" { "jpeg" } else { extension }}")
     o.int("bytes", size)
-    o.done()
-}
-
-// --- Numbers ---------------------------------------------------------------------------------
-
-const MOST_DAYS: i64 = 90
-
-priv fn tool_analytics(req: cf.Request, who: Caller) -> str needs { Db, Files } fails { cf.BindingError, Refused } {
-    let c = open_site(req)?
-    let today = c.today()
-    for x in ["since", "until"] { if who.arg(x).len() > 0 && !is_day(who.arg(x)) { fail Refused { message: "$x must be an ISO date (YYYY-MM-DD)." } } }
-    let until = if who.arg("until").len() > 0 { day_in(who.arg("until")) } else { today }
-    let from: Option<i64> = if who.arg("since").len() > 0 { .Some(day_in(who.arg("since"))) } else { .None }
-    let notes: str = ""
-    let ahead = until > today
-    if from is .Some(d) { if d > today { ahead = true } }
-    if ahead {
-        until = std.num.min(until, today)
-        if from is .Some(d) { from = .Some(std.num.min(d, today)) }
-        notes = " Future dates were moved to today."
-    }
-    let since = from ?? (until - 29)
-    if since > until { fail Refused { message: "since is after until." } }
-    if until - since + 1 > MOST_DAYS {
-        since = until - MOST_DAYS + 1
-        notes = "$notes The range was clamped to $MOST_DAYS days."
-    }
-    let by: str = if who.arg("group_by").len() > 0 { who.arg("group_by") } else { "path" }
-    let bots = true_at(who.h, who.args, "include_bots")
-    let limit = who.number("limit", 20)
-    let which: str = "FROM visits WHERE started_at >= ?1 AND started_at < ?2 AND $UNTRACKED${if bots { "" } else { " AND is_bot = 0" }}"
-    let span: Vec<cf.Value> = [c.midnight(since), c.midnight(until + 1)]
-    let total = Db.query("SELECT COUNT(*) AS n $which", span)?[0].int("n")
-    let groups: Vec<str> = []
-    let more = false
-    if by == "day" {
-        let counted: Map<str, i64> = Map.new()
-        let start = std.i64.div_floor((dtl.DateTime.parse(moment(c.r.heap, since, 0)) ?? c.r.now).seconds(), 1)
-        for r in Db.query("SELECT ${day_sql(c.r.heap, start)} AS day, COUNT(*) AS n $which GROUP BY 1", span)? { counted.insert(r.text("day"), r.int("n")) }
-        for d in since..until + 1 { groups.push("{\"day\":\"${day_text(d)}\",\"count\":${counted.lookup(day_text(d)) ?? 0}}") }
-    } else {
-        for r in Db.query("SELECT $by AS name, COUNT(*) AS n $which GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT ${limit + 1}", span)? {
-            if groups.len().to_i64() == limit {
-                more = true
-                break
-            }
-            groups.push("{\"$by\":${quoted(r.text("name"))},\"count\":${r.int("n")}}")
-        }
-    }
-    let o = Obj.new()
-    o.text("message", "$total visit(s) from ${day_text(since)} to ${day_text(until)}, grouped by $by. ${if bots { "Bots included." } else { "Bots excluded." }}$notes")
-    o.text("since", day_text(since))
-    o.text("until", day_text(until))
-    o.text("group_by", by)
-    o.bool("include_bots", bots)
-    o.int("total", total)
-    o.raw("groups", array(groups))
-    o.bool("truncated", more)
     o.done()
 }
 

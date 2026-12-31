@@ -255,8 +255,6 @@ check("after some days there is a summary", "Welcome back" in page and "You don'
 rob = one("SELECT id FROM feeds WHERE name = 'Rob'")["id"]
 since = re.search(rf"/admin/reader/from/{rob}/\?since=[\d-]+", page)
 check("with a page for each person", since and "Marked up." in text(get(since[0])), text(page))
-ahead = http_(READER, headers={**owner, "X-Ichor-Ahead": "1"})[1]
-check("the app saves the edition itself, and nobody has read it", "Welcome back" not in ahead and "data-day-url" in ahead)
 check("it stays until an edition is opened", "Welcome back" in get(READER))
 get(re.search(r'href="(/admin/reader/\d{4}-\d\d-\d\d/)">Start', page)[1])
 check("and then it's gone", "Welcome back" not in get(READER))

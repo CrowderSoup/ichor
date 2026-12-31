@@ -1,0 +1,213 @@
+/// Care with requests to other sites, whose addresses strangers give us. Every request that a machine asks for goes this way:
+/// public addresses only, at each redirect too, ten seconds at most, and only the start of what is very long.
+///
+/// blood-web's fetch follows no redirects, so each of them is a step of its own.
+namespace ichor
+
+/// How much is kept of an answer. `x-ichor-most` on the request asks for another amount.
+const MOST_BYTES: u64 = 2_000_000
+/// What is longer than this isn't read at all.
+const MOST_READ_BYTES: u64 = 8_000_000
+const PATIENCE: u32 = 10_000u32
+const MOST_HOPS: i64 = 5
+
+/// How far a request to another site is.
+pub enum Went {
+    Ask { what: web.worker.Call }
+    There { outcome: web.worker.Outcome }
+}
+
+pub struct Elsewhere {
+    priv method: str
+    priv url: str
+    priv headers: Vec<web.worker.Header>
+    priv body: Vec<u8>
+    priv most: u64
+    /// Only for checks: the server on this machine that stands in for every other site.
+    priv pretend: str
+    priv hops: i64 = 0
+}
+
+pub fn Elsewhere.start(move o: web.worker.FetchOptions, pretend: str) -> (Elsewhere, Went) {
+    let most = MOST_BYTES
+    for h in o.headers { if web.eq_ci(h.name, "x-ichor-most") { most = (try std.num.parse_u64(h.value)).ok() ?? MOST_BYTES } }
+    let headers: Vec<web.worker.Header> = []
+    for h in o.headers { if !web.eq_ci(h.name, "x-ichor-most") { headers.push(h.clone()) } }
+    let e = Elsewhere { method: o.method.clone(), url: written_plainly(o.url), headers, body: o.body.clone(), most, pretend: pretend.clone() }
+    let went = e.ask()
+    (e, went)
+}
+
+/// The address as browsers write it, so that one site has one name: small letters in it, no port that it has anyway, and a path.
+priv fn written_plainly(url: str) -> str {
+    let u = site_html.split_url(url.trim())
+    u.netloc = u.netloc.lower()
+    let usual: str = if u.scheme == "http" { ":80" } else { ":443" }
+    if u.netloc.ends_with(usual) { u.netloc = dtl.sub(u.netloc, 0, u.netloc.len() - usual.len()) }
+    if u.path.len() == 0 { u.path = "/" }
+    u.fragment = .None
+    u.show()
+}
+
+priv fn no(why: str) -> Went { .There { outcome: .Fetch(web.worker.FetchReply { status: 0u16, headers: [], body: [], error: why.clone() }) } }
+
+priv fn Elsewhere.ask(e: Elsewhere) -> Went {
+    let url = e.url.clone()
+    let headers = e.headers.clone()
+    let here = e.pretend.len() > 0 && (e.url == e.pretend || e.url.starts_with("${e.pretend}/"))
+    if !here && !is_public(e.url) { return no("refused: not a public address") }
+    if e.pretend.len() > 0 {
+        let u = site_html.split_url(e.url)
+        headers.push(web.worker.Header.new("x-query", if u.query is .Some(q) { "?$q" } else { "" }))
+        if !here { url = "${e.pretend}/${u.host()}${if u.path.len() > 0 { u.path } else { "/" }}" }
+    }
+    .Ask { what: .Fetch(web.worker.FetchOptions { method: e.method.clone(), url: move url, headers: move headers, body: e.body.clone(), timeout_ms: PATIENCE, max_bytes: std.num.max(e.most, MOST_READ_BYTES).to_u32() }) }
+}
+
+pub fn Elsewhere.hear(mut e: Elsewhere, move outcome: web.worker.Outcome) -> Went {
+    let r = if outcome is .Fetch(answer) { answer.clone() } else { return .There { outcome } }
+    if r.status == 0 { return .There { outcome: .Fetch(move r) } }
+    let to: str = ""
+    let kind: str = ""
+    for h in r.headers {
+        if web.eq_ci(h.name, "location") { to = h.value.clone() }
+        if web.eq_ci(h.name, "content-type") { kind = h.value.lower() }
+    }
+    let moved = r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308
+    if moved && to.len() > 0 { return e.follow(r.status, to) }
+    let headers: Vec<web.worker.Header> = []
+    for h in r.headers { if !web.eq_ci(h.name, "content-encoding") && !web.eq_ci(h.name, "content-length") && !web.eq_ci(h.name, "set-cookie") { headers.push(h.clone()) } }
+    headers.push(web.worker.Header.new("x-ichor-url", e.url))
+    let body = if r.body.len() > e.most { r.body[0..e.most].to_vec() } else { r.body.clone() }
+    if is_western(kind) { body = from_western(body) }
+    .There { outcome: .Fetch(web.worker.FetchReply { status: r.status, headers, body, error: "" }) }
+}
+
+priv fn Elsewhere.follow(mut e: Elsewhere, status: u16, to: str) -> Went {
+    e.hops += 1
+    if e.hops > MOST_HOPS { return no("too many redirects") }
+    let next = site_html.join_url(e.url, to)
+    let (a, b) = (site_html.split_url(e.url), site_html.split_url(next))
+    let same = a.scheme == b.scheme && a.netloc == b.netloc
+    // What is in a form is for the site that was asked. Only the same one, now with https, gets it too.
+    if e.body.len() > 0 && status >= 307 && !same && !(a.host() == b.host() && b.scheme == "https") { return no("refused: the answer sends a form to another site") }
+    let drops: Vec<str> = []
+    if !same { drops.push("authorization") }
+    if status < 307 && e.method != "GET" {
+        e.method = "GET"
+        e.body = []
+        drops.push("content-type")
+    }
+    e.headers.retain { h => !drops.contains(h.name.lower()) }
+    e.url = written_plainly(next)
+    e.ask()
+}
+
+// --- Addresses ---------------------------------------------------------------------------------
+
+/// Whether an address can be on the public internet. Cloudflare can't reach private ones anyway.
+pub fn is_public(url: str) -> bool {
+    let u = site_html.split_url(url)
+    if u.scheme.lower() != "http" && u.scheme.lower() != "https" { return false }
+    if u.netloc.contains("@") || url.contains("\\") { return false }
+    let host: str = u.host().lower()
+    if host.ends_with(".") { host = dtl.sub(host, 0, host.len() - 1) }
+    if u.netloc.starts_with("[") {
+        // An address like [::ffff:7f00:1] can hide a private IPv4 one, so only plain global ones pass.
+        let six: str = dtl.sub(u.netloc, 1, u.netloc.len()).lower()
+        if six.len() < 5 || !(six.starts_with("2") || six.starts_with("3")) || six.byte(4) != ':' { return false }
+        for no in ["2001::", "2001:0:", "2001:0000:", "2001:db8:", "2001:0db8:", "2002:"] { if six.starts_with(no) { return false } }
+        return true
+    }
+    if host.contains("%") || !host.contains(".") { return false }
+    let parts = host.split(".")
+    let last = parts[parts.len() - 1]
+    // A name that ends in a number is an address, in one of the many ways to write one. Only the usual way passes.
+    if last.len() > 0 && last.byte(0) >= '0' && last.byte(0) <= '9' { return is_public_v4(parts) }
+    for no in [".localhost", ".local", ".internal", ".intranet", ".lan", ".home.arpa"] { if host.ends_with(no) { return false } }
+    for i in 0..host.len() { if host.byte(i) >= 128 { return false } }
+    true
+}
+
+priv fn is_public_v4(parts: Vec<str>) -> bool {
+    if parts.len() != 4 { return false }
+    let n: Vec<i64> = []
+    for p in parts {
+        if p.len() == 0 || p.len() > 3 || (p.len() > 1 && p.starts_with("0")) { return false }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return false } }
+        n.push(std.num.parse_i64(p) ?? 999)
+    }
+    let (a, b, c) = (n[0], n[1], n[2])
+    if a > 255 || b > 255 || c > 255 || n[3] > 255 { return false }
+    !(a == 0 || a == 10 || a == 127 || a >= 224 || (a == 100 && b >= 64 && b < 128) || (a == 169 && b == 254) || (a == 172 && b >= 16 && b < 32)
+        || (a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)))) || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) || (a == 203 && b == 0 && c == 113))
+}
+
+// --- Old letters -------------------------------------------------------------------------------
+
+/// Whether a page says that it is written the way western Windows did, which is also what browsers take Latin-1 for.
+priv fn is_western(kind: str) -> bool {
+    let at = (try kind.find("charset=")).ok() ?? return false
+    let said: str = dtl.sub(kind, at + 8, kind.len()).trim()
+    if said.starts_with("\"") { said = dtl.sub(said, 1, said.len()) }
+    for name in ["iso-8859-1", "iso8859-1", "latin1", "windows-1252", "cp1252", "us-ascii"] { if said == name || said.starts_with("$name\"") || said.starts_with("$name;") { return true } }
+    false
+}
+
+/// What 128 to 159 mean there.
+const WESTERN: [u32; 32] = [0x20ACu32, 0x81u32, 0x201Au32, 0x192u32, 0x201Eu32, 0x2026u32, 0x2020u32, 0x2021u32, 0x2C6u32, 0x2030u32, 0x160u32, 0x2039u32, 0x152u32, 0x8Du32, 0x17Du32, 0x8Fu32, 0x90u32, 0x2018u32, 0x2019u32, 0x201Cu32, 0x201Du32, 0x2022u32, 0x2013u32, 0x2014u32, 0x2DCu32, 0x2122u32, 0x161u32, 0x203Au32, 0x153u32, 0x9Du32, 0x17Eu32, 0x178u32]
+
+priv fn from_western(bytes: Vec<u8>) -> Vec<u8> {
+    let out: str = std.text.with_capacity(bytes.len() + bytes.len() / 8)
+    for b in bytes { out.push_scalar(if b >= 128 && b < 160 { WESTERN[(b - 128).to_u64()] } else { b.to_u32() }) }
+    let all = std.bytes.Bytes.new()
+    all.push_str(out)
+    all.view_of().to_vec()
+}
+
+test "public addresses pass" {
+    for u in ["https://example.com/", "http://example.com:8080/a", "https://1.1.1.1/", "https://[2606:4700::1111]/", "https://172.15.0.1/", "https://xn--caf-dma.example/"] { assert is_public(u) }
+}
+
+test "private ones, however they are written, don't" {
+    for u in [
+        "ftp://example.com/", "file:///etc/passwd", "https://user:pw@example.com/", "http://localhost/", "http://localhost./", "http://a.localhost/", "http://router/", "http://db.internal/",
+        "http://127.0.0.1/", "http://127.1/", "http://2130706433/", "http://0x7f.1/", "http://0177.0.0.1/", "http://0.0.0.0/", "http://10.1.2.3/", "http://172.16.0.1/", "http://192.168.1.1/",
+        "http://169.254.169.254/latest", "http://100.64.0.1/", "http://198.18.0.1/", "http://224.0.0.1/", "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[fe80::1]/", "http://[fd00::1]/",
+        "http://[2002:7f00:1::]/", "http://[64:ff9b::7f00:1]/", "http://[2001:db8::1]/", "http://[2001::1]/", "http://127.0.0.1\\@example.com/", "http://127.0.0.%31/", "HTTP://127.0.0.1/", "http://127.0.0.1:80/", "http://127.0.0.1?a.example/",
+    ] { assert !is_public(u) }
+}
+
+priv fn went_to(w: Went) -> str { if w is .Ask { what: .Fetch(o) } { "${o.method} ${o.url} ${o.body.len()}" } else if w is .There { outcome: .Fetch(r) } { "${r.status} ${r.error}" } else { "" } }
+
+priv fn sends(status: u16, to: str) -> web.worker.Outcome { .Fetch(web.worker.FetchReply { status, headers: [web.worker.Header.new("location", to)], body: [], error: "" }) }
+
+test "each redirect is looked at like the first address" {
+    let (e, went) = Elsewhere.start(web.worker.FetchOptions { url: "https://a.example/x" }, "")
+    assert went_to(went) == "GET https://a.example/x 0"
+    assert went_to(e.hear(sends(302u16, "/y"))) == "GET https://a.example/y 0"
+    assert went_to(e.hear(sends(302u16, "http://169.254.169.254/"))) == "0 refused: not a public address"
+    let (f, _) = Elsewhere.start(web.worker.FetchOptions { url: "https://a.example/" }, "")
+    for _ in 0..5 { assert went_to(f.hear(sends(301u16, "/"))) == "GET https://a.example/ 0" }
+    assert went_to(f.hear(sends(301u16, "/"))) == "0 too many redirects"
+}
+
+test "a site has one name" {
+    assert written_plainly(" HTTPS://Second.Example:443#top ") == "https://second.example/"
+    assert written_plainly("http://a.example:8080/A?b=C") == "http://a.example:8080/A?b=C"
+}
+
+test "a form and a password stay with the site they were for" {
+    let form = web.worker.FetchOptions { method: "POST", url: "https://a.example/", body: [1u8, 2u8], headers: [web.worker.Header.new("Authorization", "secret")] }
+    let (e, _) = Elsewhere.start(form.clone(), "")
+    assert went_to(e.hear(sends(307u16, "https://b.example/"))) == "0 refused: the answer sends a form to another site"
+    let (f, _) = Elsewhere.start(form.clone(), "")
+    let went = f.hear(sends(302u16, "https://b.example/"))
+    assert went_to(went) == "GET https://b.example/ 0"
+    if went is .Ask { what: .Fetch(o) } { assert o.headers.len() == 0 }
+}
+
+test "letters from before UTF-8" {
+    assert std.text.from_utf8_lossy(from_western([0x63u8, 0xE9u8, 0x93u8])) == "cé“"
+    assert is_western("text/html; charset=iso-8859-1") && !is_western("text/html; charset=utf-8") && !is_western("text/html")
+}

@@ -1,0 +1,142 @@
+/// What is around every request, whatever it is for: how much someone may send, and what an answer says to browsers and to
+/// Cloudflare's cache.
+namespace ichor
+
+// --- What comes in -----------------------------------------------------------------------------
+
+const FORM_BYTES: u32 = 262_144u32
+/// A theme's file (MAX_FILE_BYTES in themes/bundle.blood), to an address that is only good for one.
+const UPLOAD_BYTES: u32 = 5_242_881u32
+/// A push with many commits, signed.
+const PUSH_BYTES: u32 = 5_242_881u32
+/// What someone may send who is known here: a photo as the camera made it.
+pub const KNOWN_BYTES: u32 = 100_000_000u32
+
+/// The most that anyone may send to this address.
+pub fn most_from_anyone(req: cf.Request) -> u32 {
+    let path = req.path()
+    if path.starts_with("/mcp/uploads/") { return UPLOAD_BYTES }
+    let signed = req.header("x-hub-signature-256").is_some() || req.header("x-forgejo-signature").is_some() || req.header("x-gitea-signature").is_some()
+    if path == "/collect/forge" && signed { PUSH_BYTES } else { FORM_BYTES }
+}
+
+/// Whether the request says that it is from someone who is known here. `ask_known` finds out if that is so.
+pub fn says_who(req: cf.Request) -> bool { get_cookie(req, "ichor_session").len() > 0 || bearer(req).len() > 0 }
+
+/// Asks whether it comes with a session or a token that works. What that may do is up to whatever answers it.
+pub fn ask_known(req: cf.Request) -> cf.Statement {
+    cf.Statement {
+        sql: "SELECT 1 AS n FROM sessions WHERE hash = ?1 AND expires_at > $NOW UNION ALL SELECT 1 FROM tokens WHERE hash = ?2 AND revoked = 0 AND (expires_at IS NULL OR expires_at > $NOW) LIMIT 1"
+        params: [text(sha256_hex(get_cookie(req, "ichor_session"))), text(sha256_hex(bearer(req)))]
+    }
+}
+
+// --- What goes out -----------------------------------------------------------------------------
+
+/// For the owner, for apps, and for what machines call. These never come from the cache.
+const NEVER_KEPT: [str; 12] = ["/admin", "/collect", "/hooks", "/indieauth", "/mastodon", "/mcp", "/micropub", "/microsub", "/strava", "/webmention", "/.well-known", "/healthz"]
+
+/// Whether everyone who sends this gets the same answer. Other sites' cookies don't matter here, Ichor's own do.
+pub fn is_for_anyone(req: cf.Request) -> bool {
+    if req.method != "GET" && req.method != "HEAD" { return false }
+    if req.header("authorization").is_some() { return false }
+    let cookies: str = req.header("cookie") ?? ""
+    if cookies.contains("ichor_") { return false }
+    let path = cf.url_decode(req.path(), false)
+    for start in NEVER_KEPT { if path == start || path.starts_with("$start/") { return false } }
+    req.query("theme_preview").is_none() && req.query("preview").is_none()
+}
+
+/// How long Cloudflare keeps an answer near its readers. After this a reader still gets what is there, once, while a new
+/// one is made. So a change is seen everywhere about a minute later, and by the owner at once.
+const PAGE_KEEPS: str = "public, max-age=60, stale-while-revalidate=60, stale-if-error=86400"
+const FILE_KEEPS: str = "public, max-age=3600"
+const LOST_KEEPS: str = "public, max-age=60"
+
+/// Says how long an answer keeps, unless it says so itself, and what every answer says to browsers.
+pub fn dress(req: cf.Request, mut res: cf.Response) {
+    let path = req.path()
+    res.headers.set_new("x-content-type-options", "nosniff")
+    res.headers.set_new("referrer-policy", "strict-origin-when-cross-origin")
+    if (res.headers.get("content-type") ?? "").lower().starts_with("text/html") { res.headers.set_new("x-frame-options", "SAMEORIGIN") }
+    if req.url.starts_with("https:") { res.headers.set_new("strict-transport-security", "max-age=15552000") }
+
+    let said: str = res.headers.get("cache-control") ?? ""
+    let only_theirs = said.contains("no-store") || said.contains("private")
+    if res.headers.get("set-cookie").is_some() {
+        if !only_theirs { res.headers.set("cache-control", "private, no-store") }
+        return
+    }
+    if only_theirs { return }
+    // A signed-in owner and a reader ask for the same address.
+    res.headers.add("vary", "Cookie")
+    if !is_for_anyone(req) {
+        if said.len() == 0 { res.headers.set("cache-control", "private, no-cache") }
+        return
+    }
+    let is_known = match res.status { 200 | 301 | 302 | 307 | 308 | 404 | 410 => true, _ => false }
+    if !is_known {
+        res.headers.set("cache-control", "no-store")
+        return
+    }
+    let is_file = path.starts_with("/media/") || path.starts_with("/theme-files/") || path.starts_with("/static/")
+    res.headers.set("cloudflare-cdn-cache-control", if res.status == 404 || res.status == 410 { LOST_KEEPS } else if is_file { FILE_KEEPS } else { PAGE_KEEPS })
+    // Browsers ask each time, and hear in a moment whether theirs is still right.
+    if said.len() == 0 { res.headers.set("cache-control", "public, max-age=0, must-revalidate") }
+    if res.status != 200 || res.stored.is_some() || res.headers.get("etag").is_some() { return }
+    let tag: str = "\"${dtl.sub(sha256_hex(res.body.view_of()), 0, 24)}\""
+    res.headers.set("etag", tag)
+    if same_tag(req.header("if-none-match") ?? "", tag) {
+        res.status = 304
+        res.body = std.bytes.Bytes.new()
+    }
+}
+
+/// Whether a browser still has the very page that is about to be sent to it.
+priv fn same_tag(asked: str, tag: str) -> bool {
+    for x in asked.split(",") {
+        let t: str = x.trim()
+        if t == tag || t == "W/$tag" { return true }
+    }
+    false
+}
+
+/// Whether what came after this may have to be told to others, or shown by a plugin.
+pub fn may_change(req: cf.Request, res: cf.Response) -> bool { res.headers.get("x-ichor-work").is_some() || (req.method != "GET" && req.method != "HEAD" && res.status < 400) }
+
+priv fn asked(path: str, headers: Vec<(str, str)>) -> cf.Request {
+    let r = cf.Request { url: "https://a.example$path" }
+    for h in headers { r.headers.set(h.0, h.1) }
+    r
+}
+
+priv fn dressed(path: str, headers: Vec<(str, str)>, status: u16) -> cf.Response {
+    let res = cf.Response.html(status, "<p>x</p>")
+    dress(asked(path, headers), mut res)
+    res
+}
+
+test "a reader's page is kept, the owner's never" {
+    let page = dressed("/", [], 200)
+    assert page.headers.get("cloudflare-cdn-cache-control") == .Some(PAGE_KEEPS)
+    assert page.headers.get("vary") == .Some("Cookie") && page.headers.get("etag").is_some()
+    for own in [dressed("/", [("cookie", "__Host-ichor_session=x")], 200), dressed("/admin/", [], 200), dressed("/%61dmin/", [], 200), dressed("/?preview=x", [], 200), dressed("/", [("authorization", "Bearer x")], 200)] {
+        assert own.headers.get("cloudflare-cdn-cache-control").is_none() && own.headers.get("cache-control") == .Some("private, no-cache")
+    }
+    assert dressed("/", [("cookie", "other=1")], 200).headers.get("cloudflare-cdn-cache-control").is_some()
+    assert dressed("/", [], 500).headers.get("cache-control") == .Some("no-store")
+}
+
+test "a page that a browser still has isn't sent again" {
+    let tag: str = dressed("/", [], 200).headers.get("etag") ?? ""
+    assert dressed("/", [("if-none-match", "\"other\", W/$tag")], 200).status == 304
+    assert dressed("/", [("if-none-match", "\"other\"")], 200).status == 200
+    assert dressed("/", [("if-none-match", tag)], 404).status == 404
+}
+
+test "an answer with a cookie is only for whoever gets it" {
+    let res = cf.Response.html(200, "x")
+    res.headers.set("set-cookie", "ichor_a=b")
+    dress(asked("/", []), mut res)
+    assert res.headers.get("cache-control") == .Some("private, no-store") && res.headers.get("cloudflare-cdn-cache-control").is_none()
+}

@@ -1,4 +1,4 @@
-import { bindings, defineConfig, exports } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 
 // `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. docs/deploy.md has the whole of it.
 
@@ -7,29 +7,33 @@ const secrets = (process.env.ICHOR_SECRETS ?? "").split(/[\s,]+/).filter(Boolean
 // Two sites on one account need two names. The database and the bucket are named after it.
 const name = process.env.ICHOR_NAME || "ichor";
 const domains = (process.env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
-// On a domain there is a second Worker, near the reader (front/), and only what comes through it may be kept.
-const front = domains.length > 0 && process.env.ICHOR_FRONT !== "off";
+// The same program is two Workers, so that a job that crashes never stops a reader: `npm run deploy` puts both online, one after
+// the other. Without ICHOR_PART it is one that does all of it, as on this machine.
+const part = process.env.ICHOR_PART ?? "all";
+const isSite = part !== "jobs";
 
 export default defineConfig({
 	worker: {
-		name,
+		name: isSite ? name : `${name}-jobs`,
 		compatibilityDate: "2026-12-01",
-		// build/ is written by tools/build.mjs: the module and the JavaScript that runs it.
-		// worker.js adds background work to it.
+		// build/ is written by tools/build.mjs.
 		entrypoint: "./worker.js",
 		// Without a domain it is only at its workers.dev address, and with one it is only there.
-		...(domains.length ? { domains } : {}),
-		workersDev: domains.length === 0,
+		...(isSite && domains.length ? { domains } : {}),
+		workersDev: isSite && domains.length === 0,
 		// Addresses of single versions would stay open next to the domain.
 		previewUrls: false,
 		// A page asks the database several times, one after the other, so it is made next to it and not next to
 		// the reader. Los Angeles is where D1 put the database; ICHOR_PLACEMENT is for one that is elsewhere.
 		placement: { region: process.env.ICHOR_PLACEMENT || "gcp:us-west2" },
-		...(front ? { exports: { default: exports.worker({ cache: { enabled: true } }) } } : {}),
-		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
+		// Cloudflare keeps pages for signed-out readers near them, as long as each answer says (app/around.blood).
+		...(isSite ? { exports: { default: exports.worker({ cache: { enabled: true } }) } } : {}),
+		// One at a time: jobs that write the same rows would only be in each other's way.
+		triggers: part === "site" ? [] : [triggers.scheduled({ schedule: "* * * * *" }), triggers.queue({ name: `${name}-jobs`, maxConcurrency: 1, maxBatchSize: 100, maxBatchTimeout: 0, maxRetries: 1 })],
 		env: {
 			DB: bindings.d1({ name, id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
 			FILES: bindings.r2({ name: `${name}-files` }),
+			JOBS: bindings.queue({ name: `${name}-jobs` }),
 			// Comments need this and two secrets, which are set on the Worker and never here:
 			// TURNSTILE_SECRET_KEY and AKISMET_API_KEY.
 			...(process.env.TURNSTILE_SITE_KEY ? { TURNSTILE_SITE_KEY: bindings.text(process.env.TURNSTILE_SITE_KEY) } : {}),

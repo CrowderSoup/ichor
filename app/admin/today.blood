@@ -9,9 +9,8 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
     let name = dtl.words_of(who[0].text("name"))
     let hour = c.r.now.hour
     let part: str = if hour >= 4 && hour < 12 { "Morning" } else if hour >= 12 && hour < 17 { "Afternoon" } else { "Evening" }
-    let visits = visitors_today(c)?
     let p = desk.Today {
-        greeting: if name.len() > 0 { "$part, ${name[0]}." } else { "$part." }, line: "${dtl.format_date(c.r.now, "l, F j")?}${if visits > 0 { " · $visits ${desk.many(visits, "visitor")} today" } else { "" }}"
+        greeting: if name.len() > 0 { "$part, ${name[0]}." } else { "$part." }, line: dtl.format_date(c.r.now, "l, F j")?
         subjects: [], more_waiting: std.num.max(0i64, waiting_count()? - 4), broken: [], messages: messages_for(c, "pending", "", 4, 0)?, needs: [], came: [], edition: edition_card(c)?, drafts: [], bars: [], sources: 0, last_check: ""
     }
     for i in 0..p.messages.len() { p.messages[i].text = dtl.truncate_chars(p.messages[i].text, 80) }

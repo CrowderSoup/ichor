@@ -4,7 +4,7 @@
 //     npm run check -- writer reader       only check_writer.py and check_reader.py
 //     npm run check -- --jobs 1
 //
-// All of it happens in temporary folders, so the site that `npm run dev` shows stays as it is. check_offline.mjs,
+// All of it happens in temporary folders, so the site that `npm run dev` shows stays as it is. 
 // check_editor.mjs and check_screens.mjs need Chrome, and only run when they are named.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
@@ -89,7 +89,6 @@ async function check(name) {
 	mkdirSync(own);
 	const env = { ...process.env, ICHOR_CHECKS_PORT: String(pretend), TMPDIR: own };
 	for (const key of ["ICHOR_NAME", "ICHOR_D1_ID", "ICHOR_DOMAINS", "ICHOR_SECRETS", "ICHOR_PRETEND", "BLUESKY_HANDLE", "MCP_RATE_LIMIT"]) delete env[key];
-	// The offline check looks at the app alone, as `npm run dev` shows it.
 	if (name.endsWith(".py")) env.ICHOR_PRETEND = `http://127.0.0.1:${pretend}`;
 	if (short(name) === "social") env.BLUESKY_HANDLE = "@Alice.example";
 	const base = `http://localhost:${port}`;

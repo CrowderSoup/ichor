@@ -70,8 +70,6 @@ priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
         SELECT r.post_id, r.source, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id
         WHERE r.action = 'create' AND r.post_id IN (SELECT value FROM json_each(?))
         """, [text(array(ids))])?
-    // How often each was opened.
-    let views = Db.query("SELECT p.id, COUNT(*) AS n FROM posts p JOIN visits v ON v.path = '/blog/post/' || p.slug || '/' WHERE p.id IN (SELECT value FROM json_each(?)) AND v.is_bot = 0 GROUP BY p.id", [text(array(ids))])?
     let posts: Vec<desk.PostLine> = []
     for p in found {
         let from: str = if p.source != "manual" { p.source_label.clone() } else { "You" }
@@ -79,11 +77,9 @@ priv fn post_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
             if from != "You" || p.id != m.int("post_id") { continue }
             if m.text("source") == "mcp" || m.text("source") == "micropub" { from = if !m.is_null("app") { m.text("app") } else if m.text("source") == "mcp" { "An agent" } else { "An app" } }
         }
-        let opened: i64 = 0
-        for v in views { if v.int("id") == p.id { opened = v.int("n") } }
         posts.push(desk.PostLine {
             id: p.id, slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), state: p.state.clone(), when: c.when(p.published, if p.state == "scheduled" { "M j, g:i A" } else { "M j, Y" })?, from
-            about: p.about.clone(), about_is_public: p.about_is_public, views: opened
+            about: p.about.clone(), about_is_public: p.about_is_public
         })
     }
     let used: Vec<str> = []

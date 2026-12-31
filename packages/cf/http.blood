@@ -27,6 +27,12 @@ pub fn Headers.set(mut h: Headers, name: str, value: str) {
     h.add(name, value)
 }
 
+/// Sets `name`, unless it has a value already.
+pub fn Headers.set_new(mut h: Headers, name: str, value: str) { if h.get(name).is_none() { h.set(name, value) } }
+
+/// Takes every value of `name` out.
+pub fn Headers.remove(mut h: Headers, name: str) { h.items.retain { x => !web.eq_ci(x.name, name) } }
+
 /// Sets every one of `more`.
 pub fn Headers.set_all(mut h: Headers, more: Headers) { for x in more.items { h.set(x.name, x.value) } }
 

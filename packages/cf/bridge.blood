@@ -102,8 +102,20 @@ pub fn Notes.hear(mut n: Notes, outcome: web.worker.Outcome) {
     n.asked.push(Asked { what, answer })
 }
 
+/// How far a handler got.
+pub enum Got {
+    Asks { what: web.worker.Call }
+    Answers { res: Response }
+}
+
+priv fn lost(why: str) -> Got {
+    let res = Response.text(500, "Internal Server Error\n")
+    res.log = why.clone()
+    .Answers { res }
+}
+
 /// Runs the handler as far as it gets: to its answer, or to the next question.
-pub fn Notes.go_on(mut n: Notes, run: (view std.sync.Shared<std.sync.Mutex<Notes>>) -> Response) -> web.worker.Step {
+pub fn Notes.go_on(mut n: Notes, run: (view std.sync.Shared<std.sync.Mutex<Notes>>) -> Response) -> Got {
     n.at = 0
     let shared = std.sync.Shared.new_mutex(std.mem.replace(mut n, Notes {}))
     let res = run(shared)
@@ -111,14 +123,14 @@ pub fn Notes.go_on(mut n: Notes, run: (view std.sync.Shared<std.sync.Mutex<Notes
         .Ok(back) => { n = back }
         .Err(kept) => {
             std.sync.Shared.release_mutex(move kept)
-            return Response.text(500, "Internal Server Error\n").step().log(.Error, "The bridge lost its notes.")
+            return lost("The bridge lost its notes.")
         }
     }
     if n.differs {
         // Only the SQL: what else is in a question can be secret.
         let what: str = if n.at < n.asked.len() { if n.asked[n.at].what is .D1Exec { stmt, .. } { stmt.sql.clone() } else { "it did before" } } else { "it did before" }
-        return Response.text(500, "Internal Server Error\n").step().log(.Error, "The bridge: another run asked something else than $what")
+        return lost("The bridge: another run asked something else than $what")
     }
-    if n.open is .Some(what) { return web.worker.Step.call(what.clone()) }
-    res.step()
+    if n.open is .Some(what) { return .Asks { what: what.clone() } }
+    .Answers { res }
 }

@@ -74,7 +74,12 @@ priv fn greet(who: str) -> Response needs { D1, Fetch } {
     } catch { BindingError { reason, .. } => Response.text(500, reason) }
 }
 
-priv fn over(mut n: Notes, who: str) -> web.worker.StepKind { n.go_on({ shared => provide { D1.Noted(shared), Fetch.Noted(shared) } { greet(who) } }).kind }
+priv fn over(mut n: Notes, who: str) -> web.worker.StepKind {
+    match n.go_on({ shared => provide { D1.Noted(shared), Fetch.Noted(shared) } { greet(who) } }) {
+        .Asks { what } => .Call(what.clone()),
+        .Answers { res } => res.step().kind,
+    }
+}
 
 test "a handler gets every answer once, in the order that it asked" {
     let n = Notes {}

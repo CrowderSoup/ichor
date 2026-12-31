@@ -104,7 +104,7 @@ priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fa
     let has_networks = connected_networks()?.len() > 0
     let p = desk.Connections {
         can_check: has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0, has_older: has_networks, on: [], off: []
-        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: is_sending()?, apps: [], unused: [], problems: [], crashed: []
+        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: is_sending()?, apps: [], unused: [], problems: []
         failed_requests: count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
     }
     let states = Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
@@ -131,7 +131,6 @@ priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fa
         let ago = c.since(s.text("last_error_at"))
         p.problems.push((collector_label(s.text("name")), "${s.text("last_error")}${if ago.len() > 0 { " · $ago" } else { "" }}"))
     }
-    for row in Db.query("SELECT path, COUNT(*) AS n FROM visits WHERE started_at >= ${days_ago(1)} AND status >= 500 GROUP BY path ORDER BY 2 DESC, 1 LIMIT 5", [])? { p.crashed.push((row.text("path"), row.int("n"))) }
     admin_page(req, desk.connections_page(frame(req, c, "Connections", CONNECTIONS)?, p))
 }
 
@@ -356,9 +355,9 @@ priv fn mention_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { 
 // --- Apps and agents -------------------------------------------------------------------------------------
 
 /// What scopes let something do, as people say it.
-const CAN: [(str, str); 11] = [
+const CAN: [(str, str); 10] = [
     ("read", "read"), ("draft", "write drafts"), ("create", "publish"), ("post", "publish"), ("update", "edit posts"), ("delete", "delete"), ("undelete", "delete"), ("media", "upload"),
-    ("moderate", "answer for you in the inbox"), ("analytics", "see visitor numbers"), ("site", "change pages and settings"),
+    ("moderate", "answer for you in the inbox"), ("site", "change pages and settings"),
 ]
 
 pub fn can(scopes: Vec<str>) -> str {

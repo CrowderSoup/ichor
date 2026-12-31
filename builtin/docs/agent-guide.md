@@ -26,7 +26,6 @@ send webmentions to the pages they reply to, like, repost, or bookmark.
 - update: edit any post and revert revisions.
 - delete / undelete: delete and restore.
 - media: upload images.
-- analytics: visit counts. Bots are excluded and the range is clamped to 90 days.
 - site: pages, menus, redirects, projects, goals, and site settings.
 - moderate: approve, reject, spam, or delete comments and Mastodon or Bluesky
   responses, and accept or reject webmentions.
@@ -69,16 +68,12 @@ send webmentions to the pages they reply to, like, repost, or bookmark.
    spam also reports a comment or reply to Akismet.
 
 ## Insights
-analytics groups visits by path, referrer, country, or day. Bots are left out
-unless you pass include_bots. The range is at most 90 days, and a future date
-is moved to today. Paths under /admin, /analytics, /mcp, and /strava/webhook
-are left out.
 strava_recent lists activities already imported and whether each has a post.
 Do not draft a second post for one that already has one.
 
 ## Preview links
 A draft's or scheduled post's preview_url shows it logged out for 7 days. It's
-marked noindex and isn't counted in analytics.
+marked noindex.
 
 ## Themes
 A theme has a published revision, a draft, or both. Every edit goes to the

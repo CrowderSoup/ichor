@@ -1,16 +1,6 @@
 /// The Site part: who the owner is, what shows where, menus, redirects, and which sections there are.
 namespace desk
 
-/// An address that people asked for and didn't find.
-pub struct Missing {
-    pub path: str
-    pub people: i64
-    /// Where it probably went, or "".
-    pub guess: str = ""
-    /// Where a redirect for it is made.
-    pub elsewhere: str
-}
-
 /// A link or an email address of the owner's card. `start` is how the names of its fields start.
 pub struct CardLink {
     pub start: str
@@ -75,7 +65,6 @@ pub struct Site {
     pub theme: Option<Theme>
     pub takes_comments: bool
     pub shows_replies: bool
-    pub missing: Vec<Missing>
     pub advanced: Vec<Field>
     /// What an address can be: (address, name)
     pub destinations: Vec<(str, str)>
@@ -145,14 +134,11 @@ priv fn Site.draw(p: Site, mut v: web.View<()>) {
             }
             v.section(class: "wb-card", id: "redirects") { v =>
                 top(mut v, "Redirects", "/admin/site/redirects/", "All, or add one →")
-                if p.missing.len() > 0 {
-                    put(mut v, "p", "wb-muted wb-small", "Pages people asked for and didn't find, most wanted first.")
-                    missing(mut v, p.missing)
-                } else { put(mut v, "p", "wb-muted wb-small", "Nobody asked for a page that isn't there this month.") }
+                put(mut v, "p", "wb-muted wb-small", "For a page that moved, so that old links still work.")
             }
             v.section(class: "wb-card", id: "advanced") { v =>
                 put(mut v, "h2", "", "Advanced")
-                folded(mut v, "", is_wrong(p.advanced), "How long to keep visits, robots.txt, and parts of this admin") { v =>
+                folded(mut v, "", is_wrong(p.advanced), "robots.txt, and parts of this admin") { v =>
                     v.div(class: "wb-stack wb-note") { v =>
                         for x in p.advanced { x.draw(mut v) }
                         v.p { v => link(mut v, "/admin/site/sections/", "wb-link", "Turn Projects or Goals on or off →") }
@@ -413,37 +399,6 @@ priv fn destinations(mut v: web.View<()>, all: Vec<(str, str)>) {
     }
 }
 
-priv fn missing(mut v: web.View<()>, all: Vec<Missing>) {
-    v.div { v =>
-        mark(mut v, "data-list")
-        for x in all { x.draw(mut v) }
-    }
-}
-
-priv fn Missing.draw(x: Missing, mut v: web.View<()>) {
-    v.div(class: "wb-row") { v =>
-        mark(mut v, "data-row")
-        v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text("404") }
-        v.div(class: "wb-grow") { v =>
-            put(mut v, "h3", "", x.path)
-            put(mut v, "p", "wb-mono", "${x.people} people this month")
-        }
-        v.div(class: "wb-bar wb-actions") { v =>
-            if x.guess.len() > 0 {
-                form(mut v, "/admin/site/redirects/", "") { v =>
-                    mark(mut v, "data-quick")
-                    hidden(mut v, "from_path", x.path)
-                    hidden(mut v, "to_path", x.guess)
-                    hidden(mut v, "redirect_type", "permanently")
-                    let line = "Send to ${x.guess}"
-                    v.el("button", class: "wb-btn wb-ghost wb-sm", title: line) { v => put(mut v, "span", "wb-cutoff", line) }
-                }
-            }
-            link(mut v, x.elsewhere, "wb-link", if x.guess.len() > 0 { "Elsewhere…" } else { "Redirect…" })
-        }
-    }
-}
-
 // --- Redirects ------------------------------------------------------------------------------
 
 pub struct Redirect {
@@ -460,7 +415,6 @@ pub struct Redirects {
     pub fields: Vec<Field>
     /// Whether the form is of one that is there already.
     pub is_change: bool
-    pub missing: Vec<Missing>
     pub destinations: Vec<(str, str)>
 }
 
@@ -494,12 +448,6 @@ priv fn Redirects.draw(p: Redirects, mut v: web.View<()>) {
                 v.div(class: "wb-bar") { v =>
                     send(mut v, "wb-btn", "Save")
                     if p.is_change { link(mut v, "/admin/site/redirects/", "wb-link", "Cancel") }
-                }
-            }
-            if p.missing.len() > 0 {
-                v.section(class: "wb-card") { v =>
-                    put(mut v, "h2", "", "Asked for, not found")
-                    missing(mut v, p.missing)
                 }
             }
         }

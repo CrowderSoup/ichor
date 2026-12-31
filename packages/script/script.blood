@@ -1,31 +1,39 @@
-/// Runs one function of a plugin's JavaScript, connectors included. It has the language, and what the caller answers: `get` and
-/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables,
-/// `posts` and `activities` for what the site has. `days` says which days some moments are on, on the site's clock, and `moments` when a time there is. `escape` makes
-/// texts mean only themselves in Markdown, and `clean` takes out what isn't Markdown. `missing` says that something is gone, `date` makes a day a date for themes, and `slug`
-/// makes a name for an address.
-/// No clock either: it always says 1970.
+/// Runs one function of a plugin's JavaScript, connectors included. It has the language, and what Ichor answers: `get` and
+/// `getFeed` for the internet, `rows`, `row` and `total` for its own tables, `posts` and `activities` for what the site has.
+/// `days` says which days some moments are on, on the site's clock, and `moments` when a time there is. `escape` makes texts
+/// mean only themselves in Markdown, and `clean` takes out what isn't Markdown. `missing` says that something is gone, `date`
+/// makes a day a date for themes, and `slug` makes a name for an address. No clock either: it always says 1970.
+///
+/// It never waits here. When it asks something the run is put aside, and it goes on where it was once the answer comes.
+/// What it asks together (`Promise.all`) comes out together.
 namespace script
 
-/// What `get` and `getFeed` ask.
-pub service Ask {
-    fn get(url: str) -> Answer;
+pub struct Question {
+    pub id: u64
+    pub what: Asks
+}
+
+pub enum Asks {
+    /// An address on another site, for JSON.
+    Get { url: str }
     /// A feed of any kind, as JSON: `title`, and `posts` with `url`, `at`, `title`, `html`, `isPart` and `isCopy`.
-    fn feed(url: str) -> Answer;
-    /// Its own tables and the site's posts. `what` is `rows`, `total`, `posts`, `activities`, `days` or `slug`, and `given` says which, as JSON.
-    fn data(what: str, given: str) -> Answer;
+    Feed { url: str }
+    /// Its own tables and the site's posts. `what` is `rows`, `total`, `posts`, `activities`, `days` and so on, and `given`
+    /// says which, as JSON.
+    Data { what: str, given: str }
 }
 
 pub struct Answer {
-    /// 0 if there was no answer, or `get` isn't allowed there.
-    status: i64
-    body: str = ""
+    /// 0 if there was no answer, or it isn't allowed to ask that.
+    pub status: i64
+    pub body: str = ""
     /// Where the next page is, from the `Link` header.
-    next: str = ""
+    pub next: str = ""
     /// What went wrong, for a person to read, or "".
-    why: str = ""
+    pub why: str = ""
     /// Whether it may go well later.
-    again: bool = false
-    missing: bool = false
+    pub again: bool = false
+    pub missing: bool = false
 }
 
 pub enum Said {
@@ -33,6 +41,20 @@ pub enum Said {
     Ok(str)
     Failed { why: str, again: bool, missing: bool }
 }
+
+/// How far a run got.
+pub enum Went {
+    /// Each of these needs an answer, and then it goes on.
+    Asks { all: Vec<Question> }
+    Ends { said: Said }
+}
+
+pub struct Run { priv held: ps.Runtime }
+
+/// An answer can have a whole feed in it, and what is remembered of it too.
+const MOST_BYTES: u64 = 67_108_864
+/// The engine takes a number like this for a function outside, and asks `Later` for it.
+const A_FUNCTION: u64 = 65_536
 
 /// Everything that is there before the connector's own code.
 const BEFORE: str = """
@@ -67,40 +89,126 @@ const BEFORE: str = """
 
     """
 
-priv layer Reach: ps.Host needs { Ask } {
-    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
-        let first = if args.len() > 0 { ps.Value.text(args[0]) ?? "" } else { "" }
-        let a = match name {
-            "__get" => Ask.get(first),
-            "__feed" => Ask.feed(first),
-            "__data" => Ask.data(first, if args.len() > 1 { ps.Value.text(args[1]) ?? "" } else { "" }),
-            _ => return ps.Return.Fail { failure: ps.failure("NotFound", name) },
-        }
-        ps.Return.Value { value: ps.Value.Object {
-            keys: ["status", "body", "next", "why", "again", "missing"]
-            values: [ps.num(a.status.to_f64()), ps.str(a.body), ps.str(a.next), ps.str(a.why), ps.Value.Bool { value: a.again }, ps.Value.Bool { value: a.missing }]
-        } }
-    }
-    fn decide(_d: ps.Decision) -> ps.Verdict { ps.Verdict.Allow }
-    fn derive(_d: ps.Derivation) -> ps.Derived { ps.Derived.Allow }
-    fn resolve(ns: str, _path: Vec<str>) -> ps.Resolved { ps.Resolved.Missing { failure: ps.failure("NotFound", ns) } }
-    fn module(name: str) -> ps.ModuleSource { ps.ModuleSource.Missing { failure: ps.failure("ModuleNotFound", name) } }
-    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { ps.FetchResponse.Unhandled }
+/// Every function that is asked says that its answer comes later.
+priv layer Later: ps.OsAbi {
+    fn invoke(_fp: u64, _ud: u64, _cid: u64, _p: [u8], _a: [u8], _l: [u8], _lk: u32, mut _out: [u8]) -> i64 { -100i64 }
+    fn ns_keys(_fp: u64, _ud: u64, _p: [u8], mut _out: [u8]) -> i64 { -3i64 }
+    fn label_decide(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0i64 }
+    fn label_derive(_fp: u64, _ud: u64, _j: [u8], mut _out: [u8]) -> i64 { 0i64 }
+    fn fetch_hook(_fp: u64, _ud: u64, _r: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn module_hook(_fp: u64, _ud: u64, _n: [u8], mut _out: [u8]) -> i64 { -3i64 }
+    fn reply_len() -> i64 { 0i64 }
+    fn take_reply(mut _out: [u8]) -> i64 { 0i64 }
+    fn sys_random(mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_env_get(_name: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_fs_read_bounded(_path: [u8], _max: u64, mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_write_atomic(_path: [u8], _data: [u8], _mode: i32) -> i64 { 13i64 }
+    fn sys_fs_stat(_path: [u8], mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_list(_path: [u8], mut _out: [u8]) -> i64 { -1013i64 }
+    fn sys_fs_remove(_path: [u8], _rec: i32) -> i64 { -1013i64 }
+    fn sys_proc_exec(_ab: [u8], _ac: u32, _eb: [u8], _ec: u32, _c: [u8], _sb: [u8], _hs: i32, _tm: u64, _cb: u64, _lb: u64, mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_dns_resolve(_host: [u8], mut _out: [u8]) -> i64 { -1i64 }
+    fn sys_http_exchange(_ip: [u8], _port: u32, _v6: i32, _req: [u8], _tm: u32, _mr: u64, mut _out: [u8]) -> i64 { -1i64 }
 }
 
-/// What the code names is its own, also where that is the name of something it could ask with.
-/// Calls a function with one argument, which is JSON, and gives what it returns as JSON. `label` is the service's name.
-pub fn call(label: str, code: str, function: str, given: str) -> Said needs { Ask } {
-    let spec = ps.run_spec_default()
-    spec.globals = [ps.Global.HostFn { name: "__get" }, ps.Global.HostFn { name: "__feed" }, ps.Global.HostFn { name: "__data" }]
-    // Steps are a limit that comes out the same on any computer.
-    spec.limits.max_steps = .Some(20000000)
-    spec.limits.max_heap_bytes = .Some(67108864)
-    spec.limits.max_result_bytes = .Some(8000000)
+/// Calls a function with one argument, which is JSON. `label` is the service's name. What the code names is its own, also
+/// where that is the name of something it could ask with.
+pub fn Run.start(label: str, code: str, function: str, given: str) -> (Run, Went) {
     let whole: str = "const __label = \"$label\";\n$BEFORE\ntry { return JSON.stringify([await (() => { $code\nreturn $function })()($given)]) } catch (e) { return JSON.stringify({ why: String(e?.message ?? e), again: !!e?.again, missing: !!e?.missing }) }"
-    let out = provide { Reach, ps.InternalSecrets, ps.NoCodeStore, ps.NoOs, std.sys.Clock.Fixed } { ps.run_pure(spec, ps.Script { name: "connector.js", code: whole }) }
-    match out.result {
-        .Done { value } => .Ok(ps.Value.text(value) ?? ""),
-        .Failed { error } => .Failed { why: "${error.message}", again: false, missing: false },
+    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, Later, std.sys.Clock.Fixed } {
+        let held = ps.rt_new()
+        let limits = ps.diag_limits_default()
+        // Steps are a limit that comes out the same on any computer.
+        limits.has_max_steps = true
+        limits.max_steps = 20_000_000
+        limits.has_max_heap_bytes = true
+        limits.max_heap_bytes = MOST_BYTES
+        limits.has_max_result_bytes = true
+        limits.max_result_bytes = 8_000_000
+        limits.max_source_bytes = 2_000_000
+        let _ = ps.rt_set_limits(mut held, limits)
+        for name in ["__get", "__feed", "__data"] { ps.rt_register_host_fn(mut held, name, 2u32, ps.HOST_FLAG_ASYNC | ps.HOST_FLAG_DURABLE, A_FUNCTION, 0) }
+        let out = ps.rt_eval_resumable_batch(mut held, whole)
+        let went = got(held, out)
+        (Run { held }, went)
     }
+}
+
+/// Goes on with the answers to all that it asked.
+pub fn Run.hear(mut r: Run, answers: Vec<(u64, Answer)>) -> Went {
+    provide { ps.NoHost, ps.InternalSecrets, ps.NoCodeStore, Later, std.sys.Clock.Fixed } {
+        for i in 0..answers.len() {
+            let a = answers[i].1
+            let json: str = "{\"status\":${a.status},\"body\":${quoted(a.body)},\"next\":${quoted(a.next)},\"why\":${quoted(a.why)},\"again\":${a.again},\"missing\":${a.missing}}"
+            let out = ps.rt_resume_call(mut r.held, answers[i].0, false, "", json)
+            let went = got(r.held, out)
+            // One that ends doesn't wait for the rest.
+            if i + 1 == answers.len() || went is .Ends { .. } { return went }
+        }
+        .Asks { all: [] }
+    }
+}
+
+priv fn quoted(s: str) -> str { "${std.json.Value.Str { value: s.clone() }}" }
+
+priv fn text_of(v: std.json.Value) -> str { v.as_str() ?? "" }
+
+priv fn got(held: ps.Runtime, out: ps.OutcomeData) -> Went {
+    let waiting = std.json.Value.parse(ps.rt_pending_calls_json(held)) catch { _ => std.json.Value.Null }
+    if waiting is .List { items } {
+        if items.len() > 0 {
+            let all: Vec<Question> = []
+            for i in 0..items.len() { if question_in(items.get(i)) is .Some(q) { all.push(q) } }
+            return .Asks { all }
+        }
+    }
+    if !out.ok { return .Ends { said: .Failed { why: out.error.message.clone(), again: false, missing: false } } }
+    let said = std.json.Value.parse(out.value_json) catch { _ => std.json.Value.Null }
+    .Ends { said: .Ok(text_of(said)) }
+}
+
+priv fn question_in(v: std.json.Value) -> Option<Question> {
+    let .Object { keys, values } = v else { return .None }
+    let id: u64 = 0
+    let path: str = ""
+    let args: Vec<str> = []
+    for i in 0..keys.len() {
+        match keys.get(i) {
+            "call_id" => { id = (values.get(i).as_i64() ?? 0).to_u64() }
+            "path" => { path = text_of(values.get(i)) }
+            "args" => { if values.get(i) is .List { items } { for k in 0..items.len() { args.push(text_of(items.get(k))) } } }
+            _ => {}
+        }
+    }
+    let first: str = if args.len() > 0 { args[0].clone() } else { "" }
+    .Some(Question { id, what: match path {
+        "__get" => .Get { url: first },
+        "__feed" => .Feed { url: first },
+        _ => .Data { what: first, given: if args.len() > 1 { args[1].clone() } else { "" } },
+    } })
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+/// The same, for what isn't a state machine yet.
+pub service Ask {
+    fn get(url: str) -> Answer;
+    fn feed(url: str) -> Answer;
+    fn data(what: str, given: str) -> Answer;
+}
+
+/// Runs a function from start to end.
+pub fn call(label: str, code: str, function: str, given: str) -> Said needs { Ask } {
+    let (run, went) = Run.start(label, code, function, given)
+    while true {
+        let answers: Vec<(u64, Answer)> = []
+        match went {
+            .Ends { said } => return said.clone(),
+            .Asks { all } => {
+                for q in all { answers.push((q.id, match q.what { .Get { url } => Ask.get(url), .Feed { url } => Ask.feed(url), .Data { what, given } => Ask.data(what, given) })) }
+            }
+        }
+        went = run.hear(answers)
+    }
+    .Failed { why: "It never ended.", again: false, missing: false }
 }

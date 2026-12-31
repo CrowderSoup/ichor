@@ -1,6 +1,6 @@
 // Builds the Worker's module into build/, and starts or deploys it with cf:
 //
-//     node tools/build.mjs            build/app.wasm and build/worker.js
+//     node tools/build.mjs            build/app.wasm
 //     node tools/build.mjs dev        and serves it, building again when a .blood file changes
 //     node tools/build.mjs deploy     and puts it online; what follows goes to cf
 import { spawn } from "node:child_process";
@@ -27,15 +27,6 @@ function put(name, bytes) {
 	renameSync(`${file}.new`, file);
 }
 
-// Work in the background has an instance to itself, so that a crash there stops no reader.
-const WORKER = `// Written by tools/build.mjs.
-import module from "./app.wasm";
-import { appOf } from "../host/app.js";
-
-export const app = appOf(module);
-export const background = appOf(module);
-`;
-
 async function make() {
 	mkdirSync(build, { recursive: true });
 	const made = join(build, `app.${process.pid}.tmp`);
@@ -45,7 +36,6 @@ async function make() {
 	} finally {
 		rmSync(made, { force: true });
 	}
-	put("worker.js", Buffer.from(WORKER));
 	return true;
 }
 

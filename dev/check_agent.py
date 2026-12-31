@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Work on the site through the MCP tools the way its owner's agent does: posts, pages, menus, redirects,
-settings, projects, goals, messages, pictures and numbers. check_mcp.py does the same for themes.
+settings, projects, goals, messages, pictures. check_mcp.py does the same for themes.
 
     python3 dev/check_agent.py [http://localhost:8787]
 
@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from checks import BASE, THERE, check, database, db, done, got, http_, one, plugins_ready, pages, png, until
 
-ALL = "read draft create update delete undelete media site moderate analytics themes"
+ALL = "read draft create update delete undelete media site moderate themes"
 calls = 0
 
 
@@ -63,8 +63,8 @@ def page(path):
 # --- The protocol ---
 plugins_ready()
 names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
-check("every tool is there", len(names) == 41, names)
-check("few for one who only reads", (few := {t["name"] for t in rpc("tools/list", scopes="read")["result"]["tools"]}) >= {"get_site", "search_posts", "list_goals", "strava_recent"} and not few & {"create_post", "analytics", "list_pages", "moderate"}, few)
+check("every tool is there", len(names) == 40, names)
+check("few for one who only reads", (few := {t["name"] for t in rpc("tools/list", scopes="read")["result"]["tools"]}) >= {"get_site", "search_posts", "list_goals", "strava_recent"} and not few & {"create_post", "list_pages", "moderate"}, few)
 refused("a hidden tool says what it needs", "list_pages", "`site` scope", scopes="read")
 start = rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]
 check("it says what it can do", set(start["capabilities"]) == {"tools", "prompts", "resources"} and "get_site first" in start["instructions"], start)
@@ -302,25 +302,6 @@ refused("once", "moderate", "Only pending", kind="webmention", id=wm, action="re
 social = [m for m in call("list_mentions", kind="social", limit=100)["mentions"] if m["response_type"] == "reply"][0]
 check("a reply from elsewhere", call("moderate", kind="social", id=social["id"], action="reject")["status"] == "rejected")
 refused("needs its scope", "moderate", "`moderate` scope", scopes="read site", kind="comment", id=ids[0], action="spam")
-
-# --- Numbers ---
-today = datetime.now(timezone.utc)
-db.execute("DELETE FROM visits")
-for path, bot, days, country in [("/", 0, 1, "US")] * 3 + [("/a/", 0, 2, "DE"), ("/a/", 1, 1, ""), ("/admin/", 0, 1, "US"), ("/old/", 0, 200, "US")]:
-    db.execute("INSERT INTO visits (path, is_bot, country, status, started_at) VALUES (?, ?, ?, 200, ?)", (path, bot, country, (today - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000+00:00")))
-n = call("analytics")
-check("visits", n["total"] == 4 and n["groups"] == [{"path": "/", "count": 3}, {"path": "/a/", "count": 1}] and not n["truncated"], n)
-check("with bots", call("analytics", include_bots=True)["total"] == 5)
-check("by country, cut off", call("analytics", group_by="country", limit=1)["truncated"])
-d = call("analytics", group_by="day")
-check("every day", len(d["groups"]) == 30 and sum(g["count"] for g in d["groups"]) == 4, d)
-d = call("analytics", since="2020-01-01", until="2099-01-01", group_by="day")
-check("90 days at most", len(d["groups"]) == 90 and "clamped" in d["message"] and "Future" in d["message"], d["message"])
-refused("backwards", "analytics", "since is after until", since="2026-12-02", until="2026-12-01")
-refused("no such day", "analytics", "ISO date", since="soon")
-refused("needs its scope", "analytics", "`analytics` scope", scopes="read")
-runs = call("strava_recent", limit=1)
-check("activities", len(runs["activities"]) == 1 and runs["activities"][0]["has_post"] and runs["connected"] is False, runs)
 
 # --- Prompts ---
 listed = [p["name"] for p in rpc("prompts/list")["result"]["prompts"]]

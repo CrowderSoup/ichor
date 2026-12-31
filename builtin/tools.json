@@ -954,50 +954,6 @@
   ]
  },
  {
-  "name": "analytics",
-  "title": "Visit counts",
-  "description": "Count visits, grouped by path, referrer, country, or day. Bots (is_suspected_bot) are excluded unless include_bots is true. The range defaults to the last 30 days, future dates move to today, and a range longer than 90 days is clamped. Paths under /admin, /analytics, /mcp, and /strava/webhook are left out, same as the admin dashboard. limit caps path, referrer, and country groups (default 20); day returns every day in the range. Needs the analytics scope.",
-  "inputSchema": {
-   "type": "object",
-   "properties": {
-    "since": {
-     "type": "string",
-     "description": "First day, YYYY-MM-DD. Default is 30 days before until."
-    },
-    "until": {
-     "type": "string",
-     "description": "Last day, YYYY-MM-DD. Default is today."
-    },
-    "group_by": {
-     "type": "string",
-     "enum": [
-      "path",
-      "referrer",
-      "country",
-      "day"
-     ]
-    },
-    "include_bots": {
-     "type": "boolean"
-    },
-    "limit": {
-     "type": "integer",
-     "minimum": 1,
-     "maximum": 50
-    }
-   },
-   "additionalProperties": false
-  },
-  "annotations": {
-   "title": "Visit counts",
-   "readOnlyHint": true,
-   "openWorldHint": false
-  },
-  "scopes": [
-   "analytics"
-  ]
- },
- {
   "name": "strava_recent",
   "title": "Recent imported Strava activities",
   "description": "Strava activities already imported onto this site, newest import first. Each row says whether it already has a post (the importer always links one, including a deleted post). Activities that were never imported are not listed; this does not call Strava. Needs the read scope.",

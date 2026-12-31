@@ -1,4 +1,4 @@
-/// The ways in: signing in, the bar on the public site, and what is on this device when there is no connection.
+/// The ways in: signing in and the bar on the public site.
 namespace desk
 
 /// For someone who isn't signed in, so there is no menu and no palette. `problem` is what was wrong with the key, or "".
@@ -34,40 +34,6 @@ pub fn login_page(f: Frame, next: str, problem: str) -> str {
                     }
                 }
                 for x in f.files.scripts { script(mut v, x) }
-            }
-        }
-    }
-}
-
-/// What the app saved, and what still has to go out. A script fills it in.
-pub fn device_page(f: Frame) -> Vec<u8> {
-    f.page { v =>
-        v.div(class: "wb-narrow wb-stack") { v =>
-            mark(mut v, "data-device")
-            v.header(class: "wb-head") { v =>
-                put(mut v, "h1", "", "On this device")
-                v.p { v =>
-                    mark(mut v, "data-lead")
-                    v.text("What you can read and write without a connection. Logging out clears it.")
-                }
-            }
-            v.section(class: "wb-card", hidden: true) { v =>
-                mark(mut v, "data-waiting-list")
-                put(mut v, "h2", "", "Not sent yet")
-                v.div { _v => () }
-            }
-            v.section(class: "wb-card") { v =>
-                mark(mut v, "data-saved-list")
-                put(mut v, "h2", "", "To read")
-                v.div { _v => () }
-                v.p(class: "wb-muted") { v =>
-                    mark(mut v, "data-empty")
-                    v.text("Nothing yet. The newest edition is saved a moment after you open the admin.")
-                }
-            }
-            v.section(class: "wb-card wb-bar") { v =>
-                put(mut v, "p", "wb-grow", "Write something. It's saved here, and becomes a draft on your site later.")
-                link(mut v, "/admin/posts/new/", "wb-btn wb-hot", "Write")
             }
         }
     }

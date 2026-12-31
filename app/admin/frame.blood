@@ -7,7 +7,7 @@ priv fn admin_icon(name: str) -> str { ichor.builtin.admin_icon("$name.svg") ?? 
 pub fn admin_files() -> desk.Files {
     desk.Files {
         icon: "/static/site_admin/favicon.svg", styles: ichor.builtin.asset("css/workbench.css"), theme: ichor.builtin.asset("js/theme.js"), manifest: ichor.builtin.asset("app/ichor.webmanifest"), apple: "/static/site_admin/app/apple-180.png"
-        scripts: [ichor.builtin.asset("js/admin.js"), ichor.builtin.asset("js/outbox.js"), ichor.builtin.asset("js/offline.js")]
+        scripts: [ichor.builtin.asset("js/admin.js")]
     }
 }
 

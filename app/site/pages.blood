@@ -23,8 +23,6 @@ pub fn as_preview(status: u16, body: str, banner: str) -> cf.Response {
     if (try small.find("<body")).ok() is .Some(i) { at = ((try small.find_from(">", i)).ok() ?? i) + 1 }
     let res = html(status, "${dtl.sub(body, 0, at)}$banner${dtl.sub(body, at, body.len())}")
     res.headers.set("x-robots-tag", "noindex, nofollow")
-    // worker.js takes this as not to count it as a visit.
-    res.headers.set("x-ichor-uncounted", "1")
     res.headers.set("cache-control", "private, no-store")
     res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
     // Whoever has a token for drafts or themes wrote this, and it is the owner who opens it. In a sandbox its
