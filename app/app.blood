@@ -8,12 +8,14 @@ pub enum Machine {
     Comment { steps: posts.CommentSteps }
     File { steps: site.FileSteps }
     Admin { steps: admin.AdminSteps }
+    Door { steps: apps.Steps }
 }
 
 /// An answer that takes no steps at all.
 priv fn done(req: cf.Request, move res: cf.Response) -> Option<(Machine, core.Part<cf.Response>)> { .Some((.Page { steps: site.PageSteps.start(req, .Missing).0 }, .Done { value: res })) }
 
 pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)> {
+    if apps.Steps.open(req) is .Some((steps, part)) { return .Some((.Door { steps }, part)) }
     let path = req.path()
     if path.starts_with("/admin/") && path.ends_with("/") {
         if admin.screen_at(req) is .Some(screen) {
@@ -56,6 +58,10 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
             let part = steps.hear(outcome)?
             (.Admin { steps }, part)
         }
+        .Door { steps } => {
+            let part = steps.hear(outcome)?
+            (.Door { steps }, part)
+        }
     }
 }
 
@@ -93,25 +99,11 @@ priv fn answer_account(req: cf.Request) -> cf.Response needs { core.Db, core.Fil
 priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     match req.path() {
-        "/indieauth/authorize" => return apps.authorize(req)?,
-        "/indieauth/token" => return apps.token(req)?,
-        "/indieauth/introspect" => return apps.introspect(req)?,
-        "/indieauth/revoke" => return apps.revoke(req)?,
-        "/indieauth/userinfo" => return apps.userinfo(req)?,
-        "/indieauth/login" => return apps.visitor_login(req)?,
-        "/micropub" | "/micropub/media" => return apps.micropub(req)?,
-        "/admin/login/" => return apps.login(req)?,
-        "/admin/logout/" => return apps.logout(req)?,
         "/_ichor/work" => { if posted { return jobs.work(req)? } }
         "/blog/tags/suggest-for-content/" => { if posted { return admin.tags_for_text(req)? } }
         "/collect/forge" => { if posted { return plugins.plugin_hook(req, "projects", "")? } }
         "/strava/auth/start/" | "/strava/auth/callback/" => return networks.strava_auth(req)?,
-        "/webmention" => { if posted { return posts.receive_webmention(req)? } }
-        "/webmention/submit" => { if posted { return apps.submit_webmention(req)? } }
-        "/indieauth/callback" => { if !posted { return apps.visitor_callback(req)? } }
-        "/indieauth/metadata" | "/.well-known/oauth-authorization-server" => { if !posted { return apps.auth_metadata(req) } }
-        "/.well-known/oauth-protected-resource" => { if !posted { return apps.resource_metadata(req, true)? } }
-        "/.well-known/oauth-protected-resource/mcp" => { if !posted { return apps.resource_metadata(req, false)? } }
+
         _ => {}
     }
     if req.path().starts_with(networks.HOOK) { return networks.strava_hook(req)? }

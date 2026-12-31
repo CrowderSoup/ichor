@@ -15,11 +15,8 @@ priv fn visitor_me(value: str) -> Option<str> {
     .Some(u.show())
 }
 
-/// Text sealed for a cookie.
-priv fn sealed(what: str, value: str, seconds: i64) -> str needs { core.Db } fails { cf.BindingError } {
-    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
-    dtl.quote(core.seal(s[0].text("secret"), "$what:$value", s[0].int("now") + seconds), "")
-}
+/// What the site seals a cookie with, and when that is.
+pub fn ask_seal() -> cf.Statement { cf.Statement { sql: "SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site" } }
 
 /// What `sealed` was given, unless it has expired or was made for something else.
 pub fn opened(secret: str, now: i64, what: str, cookie: str) -> Option<str> {
@@ -28,15 +25,19 @@ pub fn opened(secret: str, now: i64, what: str, cookie: str) -> Option<str> {
     if v.starts_with("$what:") { .Some(dtl.sub(v, what.len() + 1, v.len())) } else { .None }
 }
 
-priv fn cookie_text(req: cf.Request, name: str, what: str) -> Option<str> needs { core.Db } fails { cf.BindingError } {
-    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
-    opened(s[0].text("secret"), s[0].int("now"), what, get_cookie(req, name))
+priv fn seal_of(rows: Vec<cf.Row>, what: str, value: str, seconds: i64) -> str {
+    if rows.len() == 0 { return "" }
+    dtl.quote(core.seal(rows[0].text("secret"), "$what:$value", rows[0].int("now") + seconds), "")
 }
 
-/// Where a page's owner is asked, and where the code is traded.
-priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
-    let page = jobs.get_page(me)
-    if page.status != 200 { return ("", "") }
+priv fn open_of(rows: Vec<cf.Row>, what: str, cookie: str) -> Option<str> {
+    if rows.len() == 0 { return .None }
+    opened(rows[0].text("secret"), rows[0].int("now"), what, cookie)
+}
+
+/// Where a page's owner is asked, from the links on it.
+priv fn ends_of(page: jobs.Reply) -> (str, str, str) {
+    if page.status != 200 { return ("", "", "") }
     let doc = if page.content_type.contains("html") { site_html.parse(page.body) } else { site_html.parse("") }
     let found: Vec<str> = []
     for rel in ["indieauth-metadata", "authorization_endpoint", "token_endpoint"] {
@@ -44,58 +45,21 @@ priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
         let at: str = site_html.link_header(page.link, rel) ?? (if links.len() > 0 { links[0].clone() } else { "" })
         found.push(if at.len() > 0 { site_html.join_url(page.url, at) } else { "" })
     }
-    if found[0].len() > 0 {
-        let h = dtl.Heap.new()
-        let d = core.from_json(mut h, jobs.get_page(found[0]).body)
-        let ask_at = core.text_at(h, d, "authorization_endpoint")
-        if ask_at.len() > 0 { return (ask_at, core.text_at(h, d, "token_endpoint")) }
-    }
-    (found[1].clone(), found[2].clone())
+    (found[0].clone(), found[1].clone(), found[2].clone())
 }
 
-pub fn visitor_login(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
-    // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
-    if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return forbidden() }
-    let given = if req.method == "POST" { core.form_of(req) } else { site.parse_query(req.query_string()) }
-    let next = safe_next(req, core.field(given, "next"))
-    if core.field(given, "me").trim().len() == 0 {
-        let c = site.open_site(req)?
-        c.prepare("micropub/indieauth_login.html")?
-        c.set_text("next", next)
-        return site.finish(mut c, "micropub/indieauth_login.html", 200)?
-    }
-    let .Some(me) = visitor_me(core.field(given, "me")) else { return site.moved(302, next) }
-    let ends = endpoints_of(me)
-    if !site_html.is_web(ends.0) { return site.moved(302, next) }
-    let state = random_text()?
-    let verifier = random_text()?
-    let origin = site.origin_of(req.url)
-    let o: Vec<str> = [state.clone(), verifier.clone(), me.clone(), next, if ends.1.len() > 0 { ends.1.clone() } else { ends.0.clone() }]
-    let res = site.moved(302, with_params(ends.0, [("me", me), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("state", state), ("response_type", "code"), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]))
-    set_cookie(req, mut res, "ichor_login", sealed("login", core.text_array(o), 1800)?, 1800)
-    res
-}
-
-pub fn visitor_callback(req: cf.Request) -> cf.Response needs { core.Db, cf.Fetch } fails { cf.BindingError } {
-    let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return site.moved(302, "/") }
+priv fn ends_from_meta(body: str, fallback: (str, str)) -> (str, str) {
     let h = dtl.Heap.new()
-    let list = core.from_json(mut h, kept)
-    let v: Vec<str> = []
-    for i in 0..h.list_len(list) { v.push(h.str_of(h.at(list, i))) }
-    if v.len() != 5 { return site.moved(302, "/") }
-    let res = site.moved(302, safe_next(req, v[3]))
-    set_cookie(req, mut res, "ichor_login", "", 0)
-    let given = site.parse_query(req.query_string())
-    let code = core.field(given, "code")
-    if code.len() == 0 || !std.crypto.ct_eq(core.field(given, "state"), v[0]) { return res }
-    let origin = site.origin_of(req.url)
-    let answer = jobs.post_form(v[4], [("grant_type", "authorization_code"), ("code", code), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("code_verifier", v[1].clone())])
-    if answer.status != 200 { return res }
-    let said: str = ""
-    if answer.content_type.contains("json") { said = core.text_at(h, core.from_json(mut h, answer.body), "me") } else { said = core.field(site.parse_query(answer.body), "me") }
-    // The site that was asked may only speak for the address it was found at.
-    if visitor_me(said) == .Some(v[2].clone()) { set_cookie(req, mut res, "ichor_visitor", sealed("visitor", v[2], 1209600)?, 1209600) }
-    res
+    let d = core.from_json(mut h, body)
+    let ask_at = core.text_at(h, d, "authorization_endpoint")
+    if ask_at.len() == 0 { return (fallback.0.clone(), fallback.1.clone()) }
+    (ask_at, core.text_at(h, d, "token_endpoint"))
+}
+
+priv fn page_request(url: str) -> cf.Request {
+    let req = cf.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", "text/html, */*;q=0.5")
+    req
 }
 
 /// Whether an address is on the website that a visitor signed in with.
@@ -105,15 +69,235 @@ pub fn is_theirs(me: str, source: str) -> bool {
     site_html.is_web(source) && mine.len() > 0 && (host == mine || host.ends_with(".$mine"))
 }
 
+// --- Signing in ---------------------------------------------------------------------------------
+
+priv enum VisitAt {
+    /// The form, or the page that says where to sign in.
+    Page { page: ThemePage }
+    /// Their page, for the addresses it links to.
+    PageOf { me: str, next: str }
+    /// The document those links named.
+    Meta { me: str, next: str, auth: str, token: str }
+    /// The cookie, sealed.
+    Seal { me: str, next: str, auth: str, token: str }
+    /// The cookie they came back with.
+    Back
+    /// Their site, asked for who the code belongs to. The seal is what the first read gave.
+    Trade { next: str, me: str, secret: str, now: i64 }
+    /// A mention from the form, checked before it is kept.
+    Mention { source: str, target: str, kind: str, next: str }
+    /// It is kept.
+    Kept { next: str }
+    Held
+}
+
+pub struct Visit {
+    req: cf.Request
+    at: VisitAt = .Held
+}
+
+/// A visitor who isn't going anywhere. For a method this address doesn't answer.
+pub fn Visit.held(req: cf.Request) -> Visit { Visit { req: req.clone(), at: .Held } }
+
+/// `back` is the return from their site. Otherwise it is the form, or the start of signing in.
+pub fn Visit.start(req: cf.Request, back: bool) -> (Visit, core.Part<cf.Response>) {
+    if back { return callback_start(req) }
+    login_start(req)
+}
+
+priv fn login_start(req: cf.Request) -> (Visit, core.Part<cf.Response>) {
+    let s = Visit { req: req.clone() }
+    // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
+    if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return (s, .Done { value: forbidden() }) }
+    let given = if req.method == "POST" { core.form_of(req) } else { site.parse_query(req.query_string()) }
+    let next = safe_next(req, core.field(given, "next"))
+    if core.field(given, "me").trim().len() == 0 {
+        let o = core.Obj.new()
+        o.text("next", next)
+        let (page, part) = ThemePage.start(req, "micropub/indieauth_login.html", 200, o.done(), [], "")
+        return (Visit { req: req.clone(), at: .Page { page } }, part)
+    }
+    let .Some(me) = visitor_me(core.field(given, "me")) else { return (s, .Done { value: site.moved(302, next) }) }
+    (Visit { req: req.clone(), at: .PageOf { me: me.clone(), next } }, .Ask { what: jobs.ask_other(page_request(me)) })
+}
+
+priv fn callback_start(req: cf.Request) -> (Visit, core.Part<cf.Response>) {
+    (Visit { req: req.clone(), at: .Back }, .Ask { what: core.ask_all([ask_seal()]) })
+}
+
 /// The form on a post's page.
-pub fn submit_webmention(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if !is_own_form(req) { return forbidden() }
+pub fn Visit.submit(req: cf.Request) -> (Visit, core.Part<cf.Response>) {
+    let s = Visit { req: req.clone() }
+    if !is_own_form(req) { return (s, .Done { value: forbidden() }) }
     let form = core.form_of(req)
     let next = safe_next(req, core.field(form, "next"))
-    let source: str = core.field(form, "source").trim()
-    // The website they have shown to be theirs.
-    let me = cookie_text(req, "ichor_visitor", "visitor")? ?? ""
-    if me.len() == 0 || !is_theirs(me, source) { return site.moved(302, next) }
-    let why = posts.take_in(req, source, core.field(form, "target").trim(), core.field(form, "mention_type").trim())?
-    if why.is_some() { site.moved(302, next) } else { core.with_work(site.moved(302, next)) }
+    let source = core.field(form, "source").trim()
+    let target = core.field(form, "target").trim()
+    let kind = core.field(form, "mention_type").trim()
+    let why = posts.mention_why(source, target)
+    if why.len() > 0 { return (s, .Done { value: site.moved(302, next) }) }
+    let asked = posts.target_ask(req, target)
+    if asked is .No { why: _ } { return (s, .Done { value: site.moved(302, next) }) }
+    let all: Vec<cf.Statement> = [ask_seal()]
+    if posts.ask_target(asked) is .Some(q) { all.push(q) }
+    all.push(posts.ask_waiting(source, target))
+    (Visit { req: req.clone(), at: .Mention { source, target, kind, next } }, .Ask { what: core.ask_all(all) })
+}
+
+pub fn Visit.hear(mut v: Visit, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    match std.mem.replace(mut v.at, .Held) {
+        .Page { page } => {
+            let part = page.hear(outcome)?
+            v.at = .Page { page }
+            part
+        }
+        .PageOf { me, next } => v.found(outcome, me, next)?,
+        .Meta { me, next, auth, token } => v.meta(outcome, me, next, auth, token)?,
+        .Seal { me, next, auth, token } => v.sealed(outcome, me, next, auth, token)?,
+        .Back => v.back(outcome)?,
+        .Trade { next, me, secret, now } => v.traded(outcome, next, me, secret, now)?,
+        .Mention { source, target, kind, next } => v.mention(outcome, source, target, kind, next)?,
+        .Kept { next } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: site.moved(302, next) }
+        }
+        .Held => .Done { value: site.moved(302, "/") },
+    }
+}
+
+priv fn Visit.found(mut v: Visit, outcome: web.worker.Outcome, move me: str, move next: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let page = jobs.reply_of(me, try cf.answer_of(outcome))
+    let ends = ends_of(page)
+    if ends.0.len() > 0 && site_html.is_web(ends.0) {
+        v.at = .Meta { me, next, auth: ends.1.clone(), token: ends.2.clone() }
+        return .Ask { what: jobs.ask_other(page_request(ends.0)) }
+    }
+    v.go(move me, move next, ends.1, ends.2)
+}
+
+priv fn Visit.meta(mut v: Visit, outcome: web.worker.Outcome, move me: str, move next: str, move auth: str, move token: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let page = jobs.reply_of("", try cf.answer_of(outcome))
+    let ends = if page.status == 200 { ends_from_meta(page.body, (auth, token)) } else { (auth, token) }
+    v.go(move me, move next, ends.0, ends.1)
+}
+
+priv fn Visit.go(mut v: Visit, move me: str, move next: str, move auth: str, move token: str) -> core.Part<cf.Response> {
+    if !site_html.is_web(auth) { return .Done { value: site.moved(302, next) } }
+    let at = if token.len() > 0 { token.clone() } else { auth.clone() }
+    v.at = .Seal { me: me.clone(), next: next.clone(), auth: auth.clone(), token: at }
+    .Ask { what: core.ask_all([ask_seal(), ask_pair()]) }
+}
+
+priv fn Visit.sealed(v: Visit, outcome: web.worker.Outcome, me: str, next: str, auth: str, token: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let sealed = answers.next()
+    let pair = answers.next()
+    if pair.len() == 0 { return .Done { value: site.moved(302, next) } }
+    let state = pair[0].text("a")
+    let verifier = pair[0].text("b")
+    let origin = site.origin_of(v.req.url)
+    let kept = core.text_array([state.clone(), verifier.clone(), me.clone(), next.clone(), token.clone()])
+    let res = site.moved(302, with_params(auth, [("me", me.clone()), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("state", state), ("response_type", "code"), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]))
+    set_cookie(v.req, mut res, "ichor_login", seal_of(sealed, "login", kept, 1800), 1800)
+    .Done { value: res }
+}
+
+priv fn Visit.back(mut v: Visit, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let rows = answers.next()
+    let .Some(kept) = open_of(rows, "login", get_cookie(v.req, "ichor_login")) else { return .Done { value: site.moved(302, "/") } }
+    let h = dtl.Heap.new()
+    let list = core.from_json(mut h, kept)
+    let values: Vec<str> = []
+    for i in 0..h.list_len(list) { values.push(h.str_of(h.at(list, i))) }
+    if values.len() != 5 { return .Done { value: site.moved(302, "/") } }
+    let given = site.parse_query(v.req.query_string())
+    let code = core.field(given, "code")
+    let next = safe_next(v.req, values[3])
+    if code.len() == 0 || !std.crypto.ct_eq(core.field(given, "state"), values[0]) { return v.forget(next) }
+    let origin = site.origin_of(v.req.url)
+    let secret = if rows.len() > 0 { rows[0].text("secret") } else { "" }
+    let now: i64 = if rows.len() > 0 { rows[0].int("now") } else { 0 }
+    v.at = .Trade { next: next.clone(), me: values[2].clone(), secret, now }
+    .Ask { what: jobs.ask_other(jobs.form_to(values[4], [("grant_type", "authorization_code"), ("code", code), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("code_verifier", values[1].clone())])) }
+}
+
+priv fn Visit.traded(v: Visit, outcome: web.worker.Outcome, next: str, me: str, secret: str, now: i64) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answer = jobs.reply_of("", try cf.answer_of(outcome))
+    let res = site.moved(302, next)
+    set_cookie(v.req, mut res, "ichor_login", "", 0)
+    if answer.status != 200 { return .Done { value: res } }
+    let h = dtl.Heap.new()
+    let said: str = if answer.content_type.contains("json") { core.text_at(h, core.from_json(mut h, answer.body), "me") } else { core.field(site.parse_query(answer.body), "me") }
+    // The site that was asked may only speak for the address it was found at.
+    if visitor_me(said) == .Some(me.clone()) { set_cookie(v.req, mut res, "ichor_visitor", dtl.quote(core.seal(secret, "visitor:$me", now + 1209600), ""), 1209600) }
+    .Done { value: res }
+}
+
+priv fn Visit.forget(v: Visit, next: str) -> core.Part<cf.Response> {
+    let res = site.moved(302, next)
+    set_cookie(v.req, mut res, "ichor_login", "", 0)
+    .Done { value: res }
+}
+
+priv fn Visit.mention(mut v: Visit, outcome: web.worker.Outcome, source: str, target: str, kind: str, next: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let sealed = answers.next()
+    let me = open_of(sealed, "visitor", get_cookie(v.req, "ichor_visitor")) ?? ""
+    if me.len() == 0 || !is_theirs(me, source) { return .Done { value: site.moved(302, next) } }
+    let asked = posts.target_ask(v.req, target)
+    let found = answers.next()
+    let waiting = answers.next()
+    let .Ok(id) = posts.target_in(asked, found) else { return .Done { value: site.moved(302, next) } }
+    if posts.too_many(waiting) { return .Done { value: site.moved(302, next) } }
+    v.at = .Kept { next: next.clone() }
+    .Ask { what: core.ask_all([posts.ask_keep(source, target, kind, id)]) }
+}
+
+// --- A mention from another site ---------------------------------------------------------------
+
+priv enum MentionAt {
+    Read { source: str, target: str, kind: str, asked: posts.TargetAsk }
+    Kept
+}
+
+pub struct Mention {
+    req: cf.Request
+    at: MentionAt = .Kept
+}
+
+pub fn Mention.start(req: cf.Request) -> (Mention, core.Part<cf.Response>) {
+    let form = core.form_of(req)
+    let source = core.field(form, "source")
+    let target = core.field(form, "target")
+    let kind = core.field(form, "wm-property")
+    let why = posts.mention_why(source, target)
+    if why.len() > 0 { return (Mention { req: req.clone() }, .Done { value: cf.Response.text(400, why) }) }
+    let asked = posts.target_ask(req, target)
+    if asked is .No { why } { return (Mention { req: req.clone() }, .Done { value: cf.Response.text(400, why) }) }
+    let all: Vec<cf.Statement> = []
+    if posts.ask_target(asked) is .Some(q) { all.push(q) }
+    all.push(posts.ask_waiting(source, target))
+    (Mention { req: req.clone(), at: .Read { source, target, kind, asked } }, .Ask { what: core.ask_all(all) })
+}
+
+pub fn Mention.hear(mut m: Mention, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+    match std.mem.replace(mut m.at, .Kept) {
+        .Read { source, target, kind, asked } => {
+            let answers = core.Answers.from(outcome)?
+            let found = answers.next()
+            let waiting = answers.next()
+            let id = match posts.target_in(asked, found) {
+                .Err(why) => return .Done { value: cf.Response.text(400, why) },
+                .Ok(n) => n,
+            }
+            if posts.too_many(waiting) { return .Done { value: cf.Response.text(400, "Too many mentions are waiting to be checked. Try again later") } }
+            m.at = .Kept
+            .Ask { what: core.ask_all([posts.ask_keep(source, target, kind, id)]) }
+        }
+        .Kept => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: cf.Response.text(202, "") }
+        }
+    }
 }

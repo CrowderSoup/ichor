@@ -26,37 +26,6 @@ priv fn failed(status: u16, error: str) -> cf.Response {
 
 priv fn no_scope() -> cf.Response { failed(403, "insufficient_scope") }
 
-pub fn micropub(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    let media = req.path() == "/micropub/media"
-    if media && req.method != "POST" { return cf.Response.text(405, "") }
-    let form = if req.method == "POST" { core.read_form(req) } else { core.Form { fields: [], files: [] } }
-    let h = dtl.Heap.new()
-    let data = h.dict()
-    let is_json = (req.header("content-type") ?? "").lower().contains("json")
-    if req.method == "POST" { read_properties(mut h, data, form, if is_json { req.text() } else { "" }) }
-
-    // One token, wherever it is.
-    let tokens: Vec<str> = []
-    for t in [bearer(req), first(h, data, "access_token")] { if t.len() > 0 && !tokens.contains(t) { tokens.push(t.clone()) } }
-    if tokens.len() > 1 { return failed(400, "invalid_request") }
-    let row = token_row(if tokens.len() > 0 { tokens[0].clone() } else { "" })?
-    let .Some(token) = row else { return failed(401, "unauthorized") }
-    // One for the MCP endpoint is for nothing else.
-    if token.text("resource").len() > 0 { return failed(401, "unauthorized") }
-    note_use(token)?
-    let a = Asking { scopes: dtl.words_of(token.text("scopes")), who: posts.Actor { source: "micropub", token_id: token.int("id"), client_id: token.text("client_id") }, origin: site.origin_of(req.url) }
-
-    if media { return upload_media(a, form)? }
-    if req.method != "POST" { return ask_micropub(req, a)? }
-    match first(h, data, "action") {
-        "delete" => remove_post(a, first(h, data, "url"))?,
-        "undelete" => restore_post(a, first(h, data, "url"))?,
-        "update" => change_post(a, mut h, data)?,
-        "" | "create" => create_post(a, mut h, data, form)?,
-        _ => bad("Unsupported action"),
-    }
-}
-
 // --- What was sent --------------------------------------------------------------------------
 
 /// Whatever way it was sent, a dict of lists: the properties, and the commands beside them.
@@ -164,71 +133,7 @@ pub fn set_checkin(mut h: dtl.Heap, mf2: dtl.Value, geo: (str, str), name: str) 
     h.set(mf2, "checkin", c)
 }
 
-// --- Creating -------------------------------------------------------------------------------
-
-priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    if !a.can(["create", "draft"]) { return no_scope() }
-    if names(h, data).len() == 0 && form.files.len() == 0 { return bad("There is no post in this request") }
-    let status = first(h, data, "post-status")
-    if status.len() == 0 { status = "published" }
-    if status != "draft" && status != "published" { return bad("post-status must be one of: draft, published") }
-    // Who can only draft always drafts.
-    if !a.can(["create"]) { status = "draft" }
-    let files: Vec<(Vec<u8>, str)> = []
-    for f in form.files {
-        if f.field != "photo" && f.field != "photo[]" { continue }
-        let kind = jobs.image_extension(f.bytes)
-        if kind.len() == 0 { return bad("A photo is not an image this site can show") }
-        files.push((f.bytes.clone(), kind))
-    }
-    let name = first(h, data, "name")
-    let geo = read_geo(first(h, data, "location"))
-    let about: [(str, str, str); 4] = [("bookmark", "bookmark_of", "bookmark-of"), ("like", "like_of", "like-of"), ("repost", "repost_of", "repost-of"), ("reply", "in_reply_to", "in-reply-to")]
-    let kind: str = ""
-    let what: str = ""
-    for x in about {
-        let v = first(h, data, x.2)
-        if v.len() > 0 && kind.len() == 0 {
-            kind = x.0.clone()
-            what = v
-        }
-    }
-    let photos = h.get(data, "photo") ?? dtl.Value.None
-    if kind.len() == 0 { kind = if geo.is_some() { "checkin" } else if files.len() > 0 || h.list_len(photos) > 0 { "photo" } else if name.len() > 0 { "article" } else { "note" } }
-
-    let content = first(h, data, "content")
-    let code = networks.code_problem(a.scopes, "", content)
-    if code.len() > 0 { return bad(code) }
-    let d = posts.new_post(kind)?
-    d.put("title", name)
-    d.put("content", if content.len() > 0 { content } else { posts.default_content(kind, what) })
-    for x in about { d.put(x.1, first(h, data, x.2)) }
-    let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
-    if data is .Dict(id) {
-        // Things with properties of their own are kept as they came.
-        for k in h.dicts[id].keys() {
-            let kept: Vec<str> = []
-            let v = h.get(data, k) ?? dtl.Value.None
-            for i in 0..h.list_len(v) { if core.true_at(h, h.at(v, i), "type") && core.true_at(h, h.at(v, i), "properties") { kept.push(dtl.json_text(h, h.at(v, i))) } }
-            if kept.len() == 0 { continue }
-            let list = core.from_json(mut d.h, core.array(kept))
-            if networks.has_code(d.h, list) && !a.can(["themes"]) { return bad("$k has code in it, or an address that runs some") }
-            d.h.set(mf2, k, list)
-        }
-    }
-    if kind == "checkin" { if geo is .Some(g) { set_checkin(mut d.h, mf2, g, name) } }
-    d.set_tags(texts(h, data, "category"))
-    if status == "published" { d.publish_at(first(h, data, "published")) }
-    d.want_slug(first(h, data, "mp-slug"))
-    for f in files { d.attach(jobs.store_image(f.0, f.1, "")?, "photo") }
-    add_photos(mut d, h, photos)?
-    d.save(a.who, "create", "create $kind as $status")?
-    let res = core.with_work(cf.Response.text(201, ""))
-    res.headers.set("location", "${a.origin}/blog/post/${d.text("slug")}/")
-    res
-}
-
-pub fn add_photos(mut d: posts.Draft, h: dtl.Heap, photos: dtl.Value) needs { core.Db } fails { cf.BindingError } {
+pub fn add_photos(mut d: posts.Draft, h: dtl.Heap, photos: dtl.Value) {
     for i in 0..h.list_len(photos) {
         let p = h.at(photos, i)
         if p.is_text() { d.add_photo(h.str_of(p), "") } else { d.add_photo(one(h, p, "url"), one(h, p, "alt")) }
@@ -236,12 +141,6 @@ pub fn add_photos(mut d: posts.Draft, h: dtl.Heap, photos: dtl.Value) needs { co
 }
 
 // --- Changing -------------------------------------------------------------------------------
-
-/// The post an address is for, by the last part of its path.
-priv fn post_at(url: str) -> Option<posts.Draft> needs { core.Db } fails { cf.BindingError } {
-    let slug = slug_of(url)
-    if slug.len() == 0 { .None } else { posts.post_to_change(slug)? }
-}
 
 priv fn slug_of(url: str) -> str {
     let out: str = ""
@@ -258,20 +157,6 @@ priv fn no_post(a: Asking, url: str, scope: str, status: u16) -> cf.Response {
     if url.len() == 0 { return bad("Missing url for $scope") }
     if slug_of(url).len() == 0 { return bad("Invalid url for $scope") }
     if status == 400 { bad("Post not found for $scope") } else { cf.Response.text(status, "") }
-}
-
-priv fn remove_post(a: Asking, url: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let .Some(d) = post_at(url)? else { return no_post(a, url, "delete", 404) }
-    if !a.may(d, "delete") { return no_scope() }
-    d.set_deleted(a.who, true)?
-    cf.Response.text(204, "")
-}
-
-priv fn restore_post(a: Asking, url: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if !a.can(["undelete"]) { return no_scope() }
-    let .Some(d) = post_at(url)? else { return no_post(a, url, "undelete", 404) }
-    d.set_deleted(a.who, false)?
-    core.with_work(cf.Response.text(204, ""))
 }
 
 /// The changes of one kind, each a list of values as `append` leaves them. A bare list of names,
@@ -297,28 +182,8 @@ priv fn names(h: dtl.Heap, d: dtl.Value) -> str {
     std.text.join(out, ", ")
 }
 
-priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let url = first(h, data, "url")
-    let .Some(d) = post_at(url)? else { return no_post(a, url, "update", 400) }
-    if !a.may(d, "update") { return no_scope() }
-    let .Some(replace) = changes(mut h, data, "replace") else { return bad("Invalid replace payload") }
-    let .Some(add) = changes(mut h, data, "add") else { return bad("Invalid add payload") }
-    let .Some(delete) = changes(mut h, data, "delete") else { return bad("Invalid delete payload") }
-    let status = first(h, replace, "post-status")
-    // Going live, or away, takes more than changing it.
-    if status.len() > 0 && status != d.status() && !a.can(["create"]) { return no_scope() }
-    let was = d.text("content")
-    let why = apply_changes(mut d, mut h, replace, add, delete)?
-    if why.len() == 0 { why = networks.code_problem(a.scopes, was, d.text("content")) }
-    if why.len() > 0 { return bad(why) }
-    let said: Vec<str> = []
-    for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }
-    d.save(a.who, "update", std.text.join(said, "; "))?
-    core.with_work(cf.Response.text(204, ""))
-}
-
 /// Changes a post as Micropub describes it. Returns why it can't be, or "".
-pub fn apply_changes(mut d: posts.Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { core.Db } fails { cf.BindingError } {
+pub fn apply_changes(mut d: posts.Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str {
     let place = h.get(replace, "location")
     if place.is_some() && d.text("kind") != "checkin" { return "location is only editable on check-in posts" }
     let has_status = h.get(replace, "post-status").is_some() && h.list_len(h.get(replace, "post-status") ?? dtl.Value.None) > 0
@@ -355,9 +220,9 @@ pub fn apply_changes(mut d: posts.Draft, mut h: dtl.Heap, replace: dtl.Value, ad
     }
     if h.get(replace, "photo") is .Some(photos) {
         d.remove_photos([])
-        add_photos(mut d, h, photos)?
+        add_photos(mut d, h, photos)
     }
-    if h.get(add, "photo") is .Some(photos) { add_photos(mut d, h, photos)? }
+    if h.get(add, "photo") is .Some(photos) { add_photos(mut d, h, photos) }
 
     if status == "draft" { d.unpublish() }
     // One that is out already keeps its date.
@@ -365,48 +230,13 @@ pub fn apply_changes(mut d: posts.Draft, mut h: dtl.Heap, replace: dtl.Value, ad
     ""
 }
 
-// --- Asking ---------------------------------------------------------------------------------
+/// The properties of a post as Micropub has them, each a list as JSON.
+pub fn ask_photos(id: i64) -> cf.Statement { cf.Statement { sql: "SELECT f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND f.kind = 'image' ORDER BY a.sort_order, a.id", params: [core.int(id)] } }
 
-priv fn ask_micropub(req: cf.Request, a: Asking) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    match req.query("q") ?? "" {
-        "config" => {
-            let kinds: Vec<str> = []
-            for k in [("article", "Article"), ("note", "Note"), ("photo", "Photo"), ("like", "Like"), ("repost", "Repost"), ("reply", "Reply"), ("bookmark", "Bookmark")] {
-                let o = core.Obj.new()
-                o.text("type", k.0)
-                o.text("name", k.1)
-                kinds.push(o.done())
-            }
-            let o = core.Obj.new()
-            o.text("media-endpoint", "${a.origin}/micropub/media")
-            o.raw("post-types", core.array(kinds))
-            o.raw("syndicate-to", "[]")
-            cf.Response.json(200, o.done())
-        }
-        "syndicate-to" => cf.Response.json(200, "{\"syndicate-to\": []}"),
-        "source" => source_of(req, a)?,
-        _ => bad("Unsupported query"),
-    }
-}
-
-/// A post as Micropub sees it.
-priv fn source_of(req: cf.Request, a: Asking) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if !a.can(["read"]) { return no_scope() }
-    let url = req.query("url") ?? ""
-    if url.len() == 0 { return bad("Missing url for source query") }
-    if slug_of(url).len() == 0 { return bad("Invalid url for source query") }
-    let .Some(d) = post_at(url)? else { return cf.Response.text(404, "") }
-    if d.status() == "deleted" { return cf.Response.text(404, "") }
-    let wanted: Vec<str> = []
-    for p in site.parse_query(req.query_string()) { if p.0 == "properties[]" || p.0 == "properties" { wanted.push(p.1.clone()) } }
-    let all = properties_of(d, a.origin)?
-    let o = core.Obj.new()
-    for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
-    cf.Response.json(200, "{${if wanted.len() == 0 { "\"type\": [\"h-entry\"], " } else { "" }}\"properties\": ${o.done()}}")
-}
+pub fn ask_photos_of(slug: str) -> cf.Statement { cf.Statement { sql: "SELECT f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = (SELECT id FROM post_states WHERE slug = ?) AND f.kind = 'image' ORDER BY a.sort_order, a.id", params: [core.text(slug)] } }
 
 /// The properties of a post as Micropub has them, each a list as JSON.
-pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } {
+pub fn properties_in(d: posts.Draft, origin: str, rows: Vec<cf.Row>) -> Vec<(str, str)> {
     let all: Vec<(str, str)> = []
     let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
     for i in 0..words.len() {
@@ -421,7 +251,7 @@ pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { cor
     let checkin = d.h.get(d.h.get(d.state, "mf2") ?? dtl.Value.None, "checkin") ?? dtl.Value.None
     if d.h.get(checkin, "latitude") is .Some(lat) { if d.h.get(checkin, "longitude") is .Some(long) { all.push(("location", core.text_array(["geo:${d.h.show(lat)},${d.h.show(long)}"]))) } }
     let photos: Vec<str> = []
-    for row in core.Db.query("SELECT f.key, f.alt_text FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND f.kind = 'image' ORDER BY a.sort_order, a.id", [core.int(d.id)])? {
+    for row in rows {
         let at = "${origin}/media/${row.text("key")}"
         let o = core.Obj.new()
         o.text("value", at)
@@ -432,19 +262,313 @@ pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { cor
     all
 }
 
-priv fn upload_media(a: Asking, form: core.Form) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
-    if !a.can(["media", "create"]) { return no_scope() }
+// --- Where functions still wait -----------------------------------------------------------------
+
+pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } { properties_in(d, origin, core.ask_now(ask_photos(d.id))?) }
+
+// --- The machine --------------------------------------------------------------------------------
+
+priv fn touch_mp(raw: str) -> cf.Statement {
+    cf.Statement {
+        sql: "UPDATE tokens SET last_used_at = ${core.NOW} WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > ${core.NOW}) AND (resource IS NULL OR resource = '') AND (last_used_at IS NULL OR last_used_at < ${jobs.in_minutes(-1)})"
+        params: [core.text(core.sha256_hex(raw))]
+    }
+}
+
+priv fn parsed(req: cf.Request) -> (dtl.Heap, dtl.Value, core.Form, str) {
+    let form = if req.method == "POST" { core.read_form(req) } else { core.Form { fields: [], files: [] } }
+    let h = dtl.Heap.new()
+    let data = h.dict()
+    let is_json = (req.header("content-type") ?? "").lower().contains("json")
+    if req.method == "POST" { read_properties(mut h, data, form, if is_json { req.text() } else { "" }) }
+    let raw: str = ""
+    let tokens: Vec<str> = []
+    for t in [bearer(req), first(h, data, "access_token")] { if t.len() > 0 && !tokens.contains(t) { tokens.push(t.clone()) } }
+    if tokens.len() == 1 { raw = tokens[0].clone() }
+    (h, data, form, if tokens.len() > 1 { "*" } else { raw })
+}
+
+priv fn config_json(origin: str) -> str {
+    let kinds: Vec<str> = []
+    for k in [("article", "Article"), ("note", "Note"), ("photo", "Photo"), ("like", "Like"), ("repost", "Repost"), ("reply", "Reply"), ("bookmark", "Bookmark")] {
+        let o = core.Obj.new()
+        o.text("type", k.0.clone())
+        o.text("name", k.1.clone())
+        kinds.push(o.done())
+    }
+    let o = core.Obj.new()
+    o.text("media-endpoint", "$origin/micropub/media")
+    o.raw("post-types", core.array(kinds))
+    o.raw("syndicate-to", "[]")
+    o.done()
+}
+
+priv fn source_json(req: cf.Request, d: posts.Draft, origin: str, photos: Vec<cf.Row>) -> cf.Response {
+    if d.status() == "deleted" { return cf.Response.text(404, "") }
+    let wanted: Vec<str> = []
+    for p in site.parse_query(req.query_string()) { if p.0 == "properties[]" || p.0 == "properties" { wanted.push(p.1.clone()) } }
+    let all = properties_in(d, origin, photos)
+    let o = core.Obj.new()
+    for p in all { if wanted.len() == 0 || wanted.contains(p.0) { o.raw(p.0, p.1) } }
+    cf.Response.json(200, "{${if wanted.len() == 0 { "\"type\": [\"h-entry\"], " } else { "" }}\"properties\": ${o.done()}}")
+}
+
+/// A post built from the request, the files to store first, and what to say was done. Or why it can't.
+priv fn prepare_create(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form, rows: Vec<cf.Row>) -> Result<(posts.Draft, Vec<posts.Upload>, str), cf.Response> {
+    if !a.can(["create", "draft"]) { return .Err(no_scope()) }
+    if names(h, data).len() == 0 && form.files.len() == 0 { return .Err(bad("There is no post in this request")) }
+    let status = first(h, data, "post-status")
+    if status.len() == 0 { status = "published" }
+    if status != "draft" && status != "published" { return .Err(bad("post-status must be one of: draft, published")) }
+    if !a.can(["create"]) { status = "draft" }
+    let files: Vec<posts.Upload> = []
+    for f in form.files {
+        if f.field != "photo" && f.field != "photo[]" { continue }
+        let kind = jobs.image_extension(f.bytes)
+        if kind.len() == 0 { return .Err(bad("A photo is not an image this site can show")) }
+        files.push(posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: "" })
+    }
+    let name = first(h, data, "name")
+    let geo = read_geo(first(h, data, "location"))
+    let about: [(str, str, str); 4] = [("bookmark", "bookmark_of", "bookmark-of"), ("like", "like_of", "like-of"), ("repost", "repost_of", "repost-of"), ("reply", "in_reply_to", "in-reply-to")]
+    let kind: str = ""
+    let what: str = ""
+    for x in about {
+        let v = first(h, data, x.2)
+        if v.len() > 0 && kind.len() == 0 {
+            kind = x.0.clone()
+            what = v
+        }
+    }
+    let photos = h.get(data, "photo") ?? dtl.Value.None
+    if kind.len() == 0 { kind = if geo.is_some() { "checkin" } else if files.len() > 0 || h.list_len(photos) > 0 { "photo" } else if name.len() > 0 { "article" } else { "note" } }
+    let content = first(h, data, "content")
+    let code = networks.code_problem(a.scopes, "", content)
+    if code.len() > 0 { return .Err(bad(code)) }
+    if rows.len() == 0 { return .Err(bad("There is no post in this request")) }
+    let d = posts.new_draft(kind, rows)
+    d.put("title", name)
+    d.put("content", if content.len() > 0 { content } else { posts.default_content(kind, what) })
+    for x in about { d.put(x.1, first(h, data, x.2)) }
+    let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
+    if data is .Dict(id) {
+        for k in h.dicts[id].keys() {
+            let kept: Vec<str> = []
+            let v = h.get(data, k) ?? dtl.Value.None
+            for i in 0..h.list_len(v) { if core.true_at(h, h.at(v, i), "type") && core.true_at(h, h.at(v, i), "properties") { kept.push(dtl.json_text(h, h.at(v, i))) } }
+            if kept.len() == 0 { continue }
+            let list = core.from_json(mut d.h, core.array(kept))
+            if networks.has_code(d.h, list) && !a.can(["themes"]) { return .Err(bad("$k has code in it, or an address that runs some")) }
+            d.h.set(mf2, k, list)
+        }
+    }
+    if kind == "checkin" { if geo is .Some(g) { set_checkin(mut d.h, mf2, g, name) } }
+    d.set_tags(texts(h, data, "category"))
+    if status == "published" { d.publish_at(first(h, data, "published")) }
+    d.want_slug(first(h, data, "mp-slug"))
+    add_photos(mut d, h, photos)
+    .Ok((d, files, "create $kind as $status"))
+}
+
+priv enum WriteAt {
+    /// The token, and what the action can read with it.
+    Token { kind: str }
+    Files { keep: posts.KeepSteps, draft: posts.Draft, who: posts.Actor, origin: str, summary: str, media: bool, alt: str }
+    Save { save: posts.SaveSteps, origin: str, created: bool }
+    Key { origin: str }
+    Wrote { status: u16 }
+}
+
+pub struct Write {
+    req: cf.Request
+    at: WriteAt = .Wrote { status: 500 }
+}
+
+pub fn Write.start(req: cf.Request) -> (Write, core.Part<cf.Response>) {
+    let w = Write { req: req.clone() }
+    let media = req.path() == "/micropub/media"
+    if media && req.method != "POST" { return (w, .Done { value: cf.Response.text(405, "") }) }
+    let (h, data, _, raw) = parsed(req)
+    if raw == "*" { return (w, .Done { value: failed(400, "invalid_request") }) }
+    if raw.len() == 0 { return (w, .Done { value: failed(401, "unauthorized") }) }
+    let kind: str = if media { "media" } else if req.method != "POST" { req.query("q") ?? "" } else { first(h, data, "action") }
+    let all: Vec<cf.Statement> = [ask_token(raw), touch_mp(raw)]
+    if kind == "source" || kind == "delete" || kind == "undelete" || kind == "update" {
+        let url = if kind == "source" { req.query("url") ?? "" } else { first(h, data, "url") }
+        let slug = slug_of(url)
+        if slug.len() > 0 {
+            all.push(posts.ask_draft(slug))
+            if kind == "source" { all.push(ask_photos_of(slug)) }
+        }
+    }
+    if kind == "" || kind == "create" { all.push(posts.ask_new()) }
+    (Write { req: req.clone(), at: .Token { kind: if kind.len() == 0 { "create" } else { kind } } }, .Ask { what: core.ask_all(all) })
+}
+
+pub fn Write.hear(mut w: Write, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+    match std.mem.replace(mut w.at, .Wrote { status: 500 }) {
+        .Token { kind } => w.token(outcome, kind)?,
+        .Files { keep, draft, who, origin, summary, media, alt } => {
+            let answers = core.Answers.from(outcome)?
+            let part = keep.hear(mut answers)?
+            match part {
+                .Ask { what } => {
+                    w.at = .Files { keep, draft, who, origin, summary, media, alt }
+                    .Ask { what }
+                }
+                .Done { value } => w.kept(value, move draft, who, origin, summary, media),
+            }
+        }
+        .Save { save, origin, created } => {
+            let answers = core.Answers.from(outcome)?
+            let part = save.hear(mut answers)
+            match part {
+                .Ask { what } => {
+                    w.at = .Save { save, origin, created }
+                    .Ask { what }
+                }
+                .Done { value } => w.saved(value, origin, created),
+            }
+        }
+        .Key { origin } => {
+            let answers = core.Answers.from(outcome)?
+            let rows = answers.next()
+            let res = cf.Response.text(201, "")
+            if rows.len() > 0 { res.headers.set("location", "$origin/media/${rows[0].text("key")}") }
+            .Done { value: res }
+        }
+        .Wrote { status } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: cf.Response.text(status, "") }
+        }
+    }
+}
+
+priv fn Write.token(mut w: Write, outcome: web.worker.Outcome, kind: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let .Some(token) = token_in(answers.next()) else { return .Done { value: failed(401, "unauthorized") } }
+    let _ = answers.next()
+    if token.text("resource").len() > 0 { return .Done { value: failed(401, "unauthorized") } }
+    let a = Asking { scopes: dtl.words_of(token.text("scopes")), who: posts.Actor { source: "micropub", token_id: token.int("id"), client_id: token.text("client_id") }, origin: site.origin_of(w.req.url) }
+    match kind {
+        "config" => .Done { value: cf.Response.json(200, config_json(a.origin)) },
+        "syndicate-to" => .Done { value: cf.Response.json(200, "{\"syndicate-to\": []}") },
+        "source" => w.source(a, mut answers),
+        "media" => w.media(a),
+        "delete" => w.remove(a, mut answers, true),
+        "undelete" => w.remove(a, mut answers, false),
+        "update" => w.update(a, mut answers),
+        "create" => w.create(a, mut answers),
+        _ => if w.req.method != "POST" { .Done { value: bad("Unsupported query") } } else { .Done { value: bad("Unsupported action") } },
+    }
+}
+
+priv fn Write.source(w: Write, a: Asking, mut answers: core.Answers) -> core.Part<cf.Response> {
+    if !a.can(["read"]) { return .Done { value: no_scope() } }
+    let url = w.req.query("url") ?? ""
+    if url.len() == 0 { return .Done { value: bad("Missing url for source query") } }
+    if slug_of(url).len() == 0 { return .Done { value: bad("Invalid url for source query") } }
+    let .Some(d) = posts.draft_in(answers.next()) else { return .Done { value: cf.Response.text(404, "") } }
+    .Done { value: source_json(w.req, d, a.origin, answers.next()) }
+}
+
+priv fn Write.media(mut w: Write, a: Asking) -> core.Part<cf.Response> {
+    if !a.can(["media", "create"]) { return .Done { value: no_scope() } }
+    let form = core.read_form(w.req)
     for name in ["file", "photo"] {
         for f in form.files {
             if f.field != name { continue }
             let kind = jobs.image_extension(f.bytes)
-            if kind.len() == 0 { return bad("That file is not an image this site can show") }
-            let id = jobs.store_image(f.bytes, kind, core.field(form.fields, "alt"))?
-            let row = core.Db.query("SELECT key FROM files WHERE id = ?", [core.int(id)])?
-            let res = cf.Response.text(201, "")
-            res.headers.set("location", "${a.origin}/media/${row[0].text("key")}")
-            return res
+            if kind.len() == 0 { return .Done { value: bad("That file is not an image this site can show") } }
+            let (keep, part) = posts.KeepSteps.start([posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: core.field(form.fields, "alt") }])
+            w.at = .Files { keep, draft: posts.Draft { id: 0, h: dtl.Heap.new(), state: dtl.Value.None, now: "", at: 0, clock: dtl.Heap.new(), site_url: "" }, who: a.who.clone(), origin: a.origin.clone(), summary: "", media: true, alt: "" }
+            let empty = w_draft_none()
+            return match part {
+                .Ask { what } => .Ask { what },
+                .Done { value } => w.kept(value, move empty, a.who, a.origin, "", true),
+            }
         }
     }
-    bad("No file provided")
+    .Done { value: bad("No file provided") }
 }
+
+priv fn w_draft_none() -> posts.Draft { posts.Draft { id: 0, h: dtl.Heap.new(), state: dtl.Value.None, now: "", at: 0, clock: dtl.Heap.new(), site_url: "" } }
+
+priv fn Write.remove(mut w: Write, a: Asking, mut answers: core.Answers, deleted: bool) -> core.Part<cf.Response> {
+    let scope: str = if deleted { "delete" } else { "undelete" }
+    let url = first_url(w.req)
+    if !deleted && !a.can(["undelete"]) { return .Done { value: no_scope() } }
+    let .Some(d) = posts.draft_in(answers.next()) else { return .Done { value: no_post(a, url, scope, 404) } }
+    if deleted && !a.may(d, "delete") { return .Done { value: no_scope() } }
+    let all = d.trash(a.who, deleted)
+    if all.len() == 0 { return .Done { value: cf.Response.text(204, "") } }
+    w.at = .Wrote { status: 204 }
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn first_url(req: cf.Request) -> str {
+    let (h, data, _, _) = parsed(req)
+    first(h, data, "url")
+}
+
+priv fn Write.update(mut w: Write, a: Asking, mut answers: core.Answers) -> core.Part<cf.Response> {
+    let (h, data, _, _) = parsed(w.req)
+    let url = first(h, data, "url")
+    let .Some(d) = posts.draft_in(answers.next()) else { return .Done { value: no_post(a, url, "update", 400) } }
+    if !a.may(d, "update") { return .Done { value: no_scope() } }
+    let .Some(replace) = changes(mut h, data, "replace") else { return .Done { value: bad("Invalid replace payload") } }
+    let .Some(add) = changes(mut h, data, "add") else { return .Done { value: bad("Invalid add payload") } }
+    let .Some(delete) = changes(mut h, data, "delete") else { return .Done { value: bad("Invalid delete payload") } }
+    let status = first(h, replace, "post-status")
+    if status.len() > 0 && status != d.status() && !a.can(["create"]) { return .Done { value: no_scope() } }
+    let was = d.text("content")
+    let why = apply_changes(mut d, mut h, replace, add, delete)
+    if why.len() == 0 { why = networks.code_problem(a.scopes, was, d.text("content")) }
+    if why.len() > 0 { return .Done { value: bad(why) } }
+    let said: Vec<str> = []
+    for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }
+    w.save(d, a.who, "update", std.text.join(said, "; "), a.origin, false)
+}
+
+priv fn Write.create(mut w: Write, a: Asking, mut answers: core.Answers) -> core.Part<cf.Response> {
+    let (h, data, form, _) = parsed(w.req)
+    let rows = answers.next()
+    let (draft, files, summary) = match prepare_create(a, mut h, data, form, rows) {
+        .Err(res) => return .Done { value: res },
+        .Ok(made) => made,
+    }
+    if files.len() == 0 { return w.save(draft, a.who, "create", summary, a.origin, true) }
+    let (keep, part) = posts.KeepSteps.start(files)
+    w.at = .Files { keep, draft: draft.clone(), who: a.who.clone(), origin: a.origin.clone(), summary: summary.clone(), media: false, alt: "" }
+    match part {
+        .Ask { what } => .Ask { what },
+        .Done { value } => w.kept(value, move draft, a.who, a.origin, summary, false),
+    }
+}
+
+priv fn Write.save(mut w: Write, move draft: posts.Draft, who: posts.Actor, action: str, summary: str, origin: str, created: bool) -> core.Part<cf.Response> {
+    let (save, part) = posts.SaveSteps.start(move draft, who, action, summary, [])
+    w.at = .Save { save, origin: origin.clone(), created }
+    match part {
+        .Ask { what } => .Ask { what },
+        .Done { value } => w.saved(value, origin, created),
+    }
+}
+
+priv fn Write.kept(mut w: Write, ids: Vec<i64>, move draft: posts.Draft, who: posts.Actor, origin: str, summary: str, media: bool) -> core.Part<cf.Response> {
+    if media {
+        let id: i64 = if ids.len() > 0 { ids[0] } else { 0 }
+        w.at = .Key { origin: origin.clone() }
+        return .Ask { what: core.ask_all([cf.Statement { sql: "SELECT key FROM files WHERE id = ?", params: [core.int(id)] }]) }
+    }
+    for id in ids { draft.attach(id, "photo") }
+    w.save(move draft, who, "create", summary, origin, true)
+}
+
+priv fn Write.saved(w: Write, d: posts.Draft, origin: str, created: bool) -> core.Part<cf.Response> {
+    if !created { return .Done { value: cf.Response.text(204, "") } }
+    let res = cf.Response.text(201, "")
+    res.headers.set("location", "$origin/blog/post/${d.text("slug")}/")
+    .Done { value: res }
+}
+

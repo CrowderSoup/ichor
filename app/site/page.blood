@@ -28,6 +28,8 @@ pub enum Page {
     Moved { to: str }
     /// It has a slash at its end, if the theme has it.
     NoSlash { name: str }
+    /// A page whose template, status and variables are given. `vars` is a JSON object.
+    Given { template: str, status: u16, vars: str }
     Missing
 }
 
@@ -85,6 +87,7 @@ pub enum Opened {
     Feed { page: Feed }
     Sitemap { page: Sitemap }
     TagsLike { asked: bool }
+    Given { template: str, status: u16, vars: str }
     Missing
 }
 
@@ -122,6 +125,7 @@ pub fn Page.asks(p: Page, req: cf.Request) -> Vec<cf.Statement> {
         .Writing => [ask_project(param_of(parse_query(req.query_string()), "project").trim())],
         .Tag { tag } => [cf.Statement { sql: "SELECT 1 AS n FROM tags t WHERE t.tag = ? AND $TAG_IS_OUT LIMIT 1", params: [core.text(tag)] }],
         .Icon => [themes.ask_live_files()],
+        .Given { .. } => [],
         _ => [],
     }
 }
@@ -172,6 +176,7 @@ pub fn Page.open(p: Page, c: Ctx, mut a: core.Answers) -> Opens {
             .Page { page: .Missing }
         }
         .Missing => .Page { page: .Missing },
+        .Given { template, status, vars } => .Page { page: .Given { template: template.clone(), status, vars: vars.clone() } },
     }
 }
 
@@ -187,6 +192,7 @@ pub fn Opened.template(p: Opened) -> str {
         .OfPlugin { page } => page.template.clone(),
         .Feed { .. } => "blog/feed_item.html",
         .Sitemap { .. } | .TagsLike { .. } => "",
+        .Given { template, .. } => template.clone(),
         .Missing => "404.html",
     }
 }
@@ -240,6 +246,12 @@ pub fn Opened.hear(move p: Opened, mut c: Ctx, mut a: core.Answers) -> (Opened, 
             (.Sitemap { page }, turn)
         }
         .TagsLike { asked } => (.TagsLike { asked: true }, if asked { .Sends { res: tags_like(a.next()) } } else { .Asks { all: [ask_tags_like(c)] } }),
+        .Given { template, status, vars } => {
+            let parsed = std.json.Value.parse(vars) catch { _ => std.json.Value.Null }
+            let v = c.r.heap.from_json(parsed)
+            c.r.set_all(v)
+            (.Given { template, status, vars }, .Shows { rest: Rest { status } })
+        }
         .Missing => {
             c.set_text("request_path", c.path.clone())
             (.Missing, .Shows { rest: Rest { status: 404 } })
