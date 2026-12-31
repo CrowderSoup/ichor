@@ -127,8 +127,13 @@ pub fn choices_json(all: Vec<(str, str)>) -> str {
 }
 
 /// Writes down what was found out about a followed site.
+pub fn ask_keep(id: i64, s: Site) -> cf.Statement {
+    cf.Statement { sql: "UPDATE feeds SET site_url = ?2, feed_url = ?3, kind = ?4, name = iif(is_named OR ?5 = '', name, ?5), photo = ?6, choices = ?7 WHERE id = ?1", params: [core.int(id), core.text(s.home), core.text(s.feed), core.text(s.kind), core.text(s.name), core.text(s.photo), core.text(choices_json(s.choices))] }
+}
+
 pub fn keep_site(id: i64, s: Site) needs { core.Db } fails { cf.BindingError } {
-    let _ = core.Db.run("UPDATE feeds SET site_url = ?2, feed_url = ?3, kind = ?4, name = iif(is_named OR ?5 = '', name, ?5), photo = ?6, choices = ?7 WHERE id = ?1", [core.int(id), core.text(s.home), core.text(s.feed), core.text(s.kind), core.text(s.name), core.text(s.photo), core.text(choices_json(s.choices))])?
+    let q = ask_keep(id, s)
+    let _ = core.Db.run(q.sql, q.params)?
 }
 
 // --- What a post is -------------------------------------------------------------------------
@@ -364,11 +369,8 @@ pub fn look_one() -> bool needs { core.Db, cf.Fetch } fails { cf.BindingError } 
     true
 }
 
-/// Forgets old posts. One without a date leaves its name behind, or it would come back as new.
-pub fn forget_entries() -> bool needs { core.Db } fails { cf.BindingError } {
-    let old = "out_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-$KEEP_DAYS days') AND kept_at IS NULL"
-    let gone = core.Db.run("DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE $old AND published_at IS NOT NULL LIMIT 500)", [])?.changes
-    gone += core.Db.run("UPDATE entries SET html = '', lead = '' WHERE $old AND published_at IS NULL AND (html <> '' OR lead <> '')", [])?.changes
-    gone += core.Db.run("DELETE FROM feeds WHERE level = 'gone' AND NOT EXISTS (SELECT 1 FROM entries WHERE feed_id = feeds.id)", [])?.changes
-    gone > 0
+/// The same, where the jobs still wait.
+pub fn forget_now() -> bool needs { core.Db } fails { cf.BindingError } {
+    let s = forget_entries()
+    core.Db.query(s.sql, s.params)?[0].int("n") > 0
 }

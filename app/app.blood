@@ -15,7 +15,7 @@ priv fn done(req: cf.Request, move res: cf.Response) -> Option<(Machine, core.Pa
 
 pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)> {
     let path = req.path()
-    if path.starts_with("/admin/") && path.ends_with("/") {
+    if path.starts_with("/admin/") && (path.ends_with("/") || path == "/admin/reader/following.opml") {
         if admin.screen_at(req) is .Some(screen) {
             let (steps, part) = admin.AdminSteps.start(req, screen)
             return .Some((.Admin { steps }, part))

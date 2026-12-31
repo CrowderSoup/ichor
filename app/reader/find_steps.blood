@@ -1,0 +1,127 @@
+/// Finding a site's feed, one page at a time. Each redirect is looked at like the first address.
+namespace reader
+
+const GUESSES: [str; 5] = ["/feed", "/feed.xml", "/rss.xml", "/atom.xml", "/index.xml"]
+
+priv enum FindAt {
+    Page
+    Home
+    Guess { n: u64 }
+    Author
+}
+
+pub struct FindSteps {
+    found: Site
+    /// The page whose links and posts are being read.
+    at: str
+    feed_title: str
+    home_name: str
+    home_title: str
+    home_photo: str
+    where: FindAt = .Page
+}
+
+pub fn FindSteps.start(address: str) -> (FindSteps, core.Part<Site>) {
+    let s = FindSteps { found: Site { home: address.clone() }, at: address.clone(), feed_title: "", home_name: "", home_title: "", home_photo: "" }
+    (s, .Ask { what: ask_page(address) })
+}
+
+pub fn FindSteps.hear(mut s: FindSteps, mut a: core.Answers) -> core.Part<Site> {
+    let page = jobs.reply_of("", a.site_or_not())
+    match std.mem.replace(mut s.where, .Page) {
+        .Page => s.after_page(page),
+        .Home => s.from_home(if page.status == 200 { page.body.clone() } else { "" }, s.found.home.clone()),
+        .Guess { n } => s.after_guess(n, page),
+        .Author => s.named(page),
+    }
+}
+
+priv fn ask_page(url: str) -> web.worker.Call {
+    let req = cf.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", "text/html, */*;q=0.5")
+    jobs.ask_other(req)
+}
+
+priv fn FindSteps.after_page(mut s: FindSteps, page: jobs.Reply) -> core.Part<Site> {
+    if page.status != 200 {
+        s.found.problem = no_answer(page)
+        return .Done { value: s.found.clone() }
+    }
+    if site_html.read_feed(page.body, page.url) is .Some(f) {
+        s.found.feed = page.url.clone()
+        s.found.name = f.author.clone()
+        s.found.photo = f.photo.clone()
+        s.feed_title = f.title.clone()
+        s.found.home = if site_html.is_web(f.home) && f.home != page.url { f.home.clone() } else { "${site.origin_of(page.url)}/" }
+        s.at = s.found.home.clone()
+        s.where = .Home
+        return .Ask { what: ask_page(s.found.home) }
+    }
+    s.found.home = page.url.clone()
+    s.from_home(page.body, page.url)
+}
+
+priv fn FindSteps.from_home(mut s: FindSteps, source: str, at: str) -> core.Part<Site> {
+    s.at = at.clone()
+    let home = site_html.read_home(source, at)
+    for f in home.feeds {
+        let what: str = "${f.0} ${f.1}".lower()
+        if what.contains("comment") { continue }
+        let called: str = f.1.replace("RSS", "").replace("Atom", "").replace("JSON Feed", "").replace("JSON", "").replace("()", "").trim()
+        let known = false
+        for c in s.found.choices { if c.1 == called || c.0 == f.0 { known = true } }
+        if !known && s.found.choices.len() < 12 { s.found.choices.push((f.0.clone(), called)) }
+    }
+    if s.found.feed.len() == 0 && s.found.choices.len() > 0 { s.found.feed = s.found.choices[0].0.clone() }
+    if s.found.feed.len() == 0 && site_html.read_page(source, at).is_some() {
+        s.found.kind = "page"
+        s.found.feed = at.clone()
+    }
+    s.home_name = home.name.clone()
+    s.home_title = home.title.clone()
+    s.home_photo = home.photo.clone()
+    if s.found.feed.len() == 0 { return s.guess(0) }
+    s.finish()
+}
+
+priv fn FindSteps.guess(mut s: FindSteps, n: u64) -> core.Part<Site> {
+    if n >= GUESSES.len() {
+        s.found.problem = "it has no feed, and its page doesn't mark up its posts"
+        return s.finish()
+    }
+    s.where = .Guess { n }
+    .Ask { what: ask_page(site_html.join_url(s.at, GUESSES[n])) }
+}
+
+priv fn FindSteps.after_guess(mut s: FindSteps, n: u64, page: jobs.Reply) -> core.Part<Site> {
+    if page.status == 200 && site_html.read_feed(page.body, page.url) is .Some(f) {
+        s.found.feed = page.url.clone()
+        s.feed_title = f.title.clone()
+        return s.finish()
+    }
+    s.guess(n + 1)
+}
+
+priv fn FindSteps.finish(mut s: FindSteps) -> core.Part<Site> {
+    if s.home_name.len() > 0 { s.found.name = s.home_name.clone() }
+    if s.home_photo.len() > 0 { s.found.photo = s.home_photo.clone() }
+    if s.found.name.len() == 0 && s.found.kind == "feed" && s.found.problem.len() == 0 && s.found.feed.len() > 0 {
+        s.where = .Author
+        return .Ask { what: ask_page(s.found.feed) }
+    }
+    s.name_of()
+}
+
+priv fn FindSteps.named(mut s: FindSteps, page: jobs.Reply) -> core.Part<Site> {
+    if site_html.read_feed(page.body, page.url) is .Some(f) {
+        s.found.name = dtl.truncate_chars(f.author, 60)
+        if s.feed_title.len() == 0 { s.feed_title = f.title.clone() }
+    }
+    s.name_of()
+}
+
+priv fn FindSteps.name_of(mut s: FindSteps) -> core.Part<Site> {
+    if s.found.name.len() == 0 { s.found.name = name_from(if s.home_title.len() > 0 { s.home_title.clone() } else { s.feed_title.clone() }) }
+    if s.found.name.len() == 0 { s.found.name = short_host(s.found.home) }
+    .Done { value: s.found.clone() }
+}

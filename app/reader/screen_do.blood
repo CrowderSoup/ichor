@@ -1,0 +1,368 @@
+/// What the reader screens do once their first answers are here.
+namespace reader
+
+priv fn show_kept(v: admin.Visit, rows: Vec<cf.Row>) -> core.Part<cf.Response> fails { dtl.Error } {
+    let posts: Vec<desk.ReaderPost> = []
+    for r in rows {
+        let post = reader_post(v.c, r)?
+        if post.title.len() == 0 { post.title = dtl.truncate_chars(post.lead, 90) }
+        posts.push(post)
+    }
+    page(v, desk.reader_kept_page(frame_of(v, "Kept", KEPT), desk.ReaderKept { posts }), false)
+}
+
+priv fn show_following(v: admin.Visit, mut a: core.Answers) -> core.Part<cf.Response> fails { dtl.Error } {
+    let feeds = a.next()
+    let warm = warmth_in(a.next())
+    let t = timetable_in(a.next())
+    let rows: Vec<(i64, cf.Row)> = []
+    for r in feeds { rows.push((rank_of(warm, "", r.text("site_url"), r.text("address")), r.clone())) }
+    rows.sort_by { a, b => b.0.cmp(a.0) }
+    let levels: Vec<desk.FollowedLevel> = []
+    let waiting = false
+    for l in LEVELS {
+        let sites: Vec<desk.FollowedSite> = []
+        for x in rows {
+            let r = x.1.clone()
+            if r.text("level") != l.0 { continue }
+            let often: str = if r.is_null("newest") { "" } else { pace_of(r, v.c.now) }
+            if often.len() == 0 && !r.is_null("newest") {
+                let last = v.c.when(r.text("newest"), "M j")?
+                if last.len() > 0 { often = "last posted $last" }
+            }
+            if r.is_null("fetched_at") && r.text("last_error").len() == 0 {
+                often = "looking…"
+                if l.0 != "paused" { waiting = true }
+            } else if r.is_null("fetched_at") { often = "nothing yet" }
+            else if often.len() == 0 { often = if r.int("kept") > 0 { "doesn't say when it posts" } else { "nothing new in ${KEEP_DAYS} days" } }
+            if r.text("kind") == "page" { often.push(", read from the page itself") }
+            sites.push(desk.FollowedSite {
+                id: r.int("id"), name: r.text("name"), host: short_host(r.text("site_url")), url: r.text("site_url"), photo: r.text("photo"), initial: initial_of(r.text("name")), often
+                problem: if r.is_null("fetched_at") || r.int("tries") >= 3 { r.text("last_error") } else { "" }, feed: r.text("feed_url"), feeds: feeds_in(r.text("choices"))
+            })
+        }
+        levels.push(desk.FollowedLevel { key: l.0.clone(), label: l.1.clone(), about: l.2.clone(), none: l.3.clone(), sites })
+    }
+    let times: Vec<desk.Choice> = []
+    for i in 0i64..24 { times.push(desk.Choice { value: "${i * 60}", label: admin.clock_text(i * 60) }) }
+    let p = desk.Following { levels, count: rows.len().to_i64(), is_coming: waiting, days: t.days.clone(), minute: "${t.minute}", times }
+    page(v, desk.following_page(frame_of(v, "Following", FOLLOWING), p), waiting)
+}
+
+priv fn opml_of(rows: Vec<cf.Row>) -> cf.Response {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head><title>Following</title></head>\n  <body>\n"
+    for l in LEVELS {
+        let body: str = ""
+        for r in rows {
+            if r.text("level") != l.0 { continue }
+            let feed: str = if r.text("feed_url").len() > 0 { r.text("feed_url") } else { r.text("address") }
+            body.push("      <outline type=\"rss\" text=\"${dtl.escape(r.text("name"))}\" xmlUrl=\"${dtl.escape(feed)}\" htmlUrl=\"${dtl.escape(r.text("site_url"))}\"/>\n")
+        }
+        if body.len() == 0 { continue }
+        out.push("    <outline text=\"${dtl.escape_xml(l.1)}\">\n$body    </outline>\n")
+    }
+    out.push("  </body>\n</opml>\n")
+    let res = cf.Response.text(200, out)
+    res.headers.set("content-type", "text/x-opml; charset=utf-8")
+    res.headers.set("content-disposition", "attachment; filename=\"following.opml\"")
+    res.headers.set("cache-control", "private, no-store")
+    res
+}
+
+priv fn first_asks() -> cf.Statement {
+    cf.Statement { sql: """
+        SELECT x.value AS url, COALESCE(t.data ->> '$$.author_name', '') AS name, COALESCE(t.data ->> '$$.author_photo', '') AS photo
+        FROM posts p, json_each(json_array(p.like_of, p.repost_of, p.in_reply_to)) x LEFT JOIN link_targets t ON t.url = x.value WHERE p.deleted = 0 AND x.value LIKE 'http%' ORDER BY p.id DESC
+        """ }
+}
+
+priv fn show_first(v: admin.Visit, mut a: core.Answers) -> core.Part<cf.Response> fails { dtl.Error } {
+    let named = a.next()
+    let warm = warmth_in(a.next())
+    let own: Vec<str> = [short_host(v.c.origin), short_host(v.c.setting("site_url"))]
+    let networks: Set<str> = Set.new()
+    let names: Map<str, (str, str)> = Map.new()
+    for r in named {
+        let host = short_host(r.text("url"))
+        let path = site_html.split_url(r.text("url")).path
+        if path.starts_with("/@") || path.starts_with("/users/") || path.starts_with("/notice/") { let _ = networks.insert(host.clone()) }
+        let before = names.lookup(host) ?? ("", "")
+        let name: str = if before.0.len() == 0 { r.text("name") } else { before.0.clone() }
+        let photo: str = if before.1.len() == 0 && site_html.is_web(r.text("photo")) { r.text("photo") } else { before.1.clone() }
+        names.insert(host, (name, photo))
+    }
+    let found: Vec<(i64, str, Warmth)> = []
+    warm.for_each { host, w => found.push((w.score(), host.clone(), w)) }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { b.0.cmp(a.0) } }
+    let sites: Vec<desk.KnownSite> = []
+    for x in found {
+        let host = x.1.clone()
+        if x.0 < 3 || sites.len() >= 40 || own.contains(host) || networks.contains(host) || !host.contains(".") { continue }
+        let known = false
+        for n in NOT_BLOGS { if n == host { known = true } }
+        if known { continue }
+        let w = x.2
+        let past: Vec<str> = []
+        if w.likes > 0 { past.push(counted(w.likes, "like", "likes")) }
+        if w.replies > 0 { past.push(counted(w.replies, "reply", "replies")) }
+        if w.reposts > 0 { past.push(counted(w.reposts, "repost", "reposts")) }
+        let called = names.lookup(host) ?? ("", "")
+        let name: str = if called.0.len() > 0 { dtl.truncate_chars(called.0, 60) } else { host.clone() }
+        sites.push(desk.KnownSite { host, initial: initial_of(name), name, photo: called.1.clone(), past: std.text.join(past, ", "), is_ticked: w.likes + w.replies + w.reposts >= 3 })
+    }
+    page(v, desk.reader_start_page(frame_of(v, "Reader", READER), desk.ReaderStart { sites }), false)
+}
+
+priv fn welcome(v: admin.Visit, t: admin.Timetable, rows: Vec<cf.Row>, said: Vec<cf.Row>, warm: Map<str, Warmth>) -> core.Part<cf.Response> fails { dtl.Error } {
+    let all = items_in(v.c, rows, said, warm)?
+    let latest = t.latest(v.c.r.heap, v.c.now)
+    let picks: Vec<desk.ReaderPost> = []
+    let picked: Set<i64> = Set.new()
+    for x in all { if x.post.shape == "long" && picks.len() < 8 && picked.insert(x.post.feed) { picks.push(x.post.clone()) } }
+    let people: Vec<desk.ReaderCatchUp> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let first = i
+        let feed = all[i].post.feed
+        let n: Map<str, i64> = Map.new()
+        while i < all.len() && all[i].post.feed == feed {
+            n.insert(all[i].post.shape.clone(), (n.lookup(all[i].post.shape) ?? 0) + 1)
+            i += 1
+        }
+        let said_bits: Vec<str> = []
+        if n.lookup("long") is .Some(k) { said_bits.push(counted(k, "long read", "long reads")) }
+        if n.lookup("note") is .Some(k) { said_bits.push(counted(k, "note", "notes")) }
+        if n.lookup("passing") is .Some(k) { said_bits.push("$k in passing") }
+        people.push(desk.ReaderCatchUp { feed, who: all[first].post.who.clone(), face: all[first].post.face.clone(), initial: all[first].post.initial.clone(), said: std.text.join(said_bits, " · ") })
+    }
+    let body = desk.reader_back_page(frame_of(v, "Welcome back", READER), desk.ReaderBack {
+        read_on: v.c.when(t.read_at, "F j")?, since: core.day_text(v.c.day(t.read_at)), newest_url: "$READER${core.day_text(latest.day)}/", post_count: counted(all.len().to_i64(), "post", "posts")
+        person_count: counted(people.len().to_i64(), "person", "people"), picks, people
+    })
+    page(v, body, false)
+}
+
+// --- Following ----------------------------------------------------------------------------------
+
+priv fn add_of(address: str, feed: str, name: str, level: str) -> Vec<cf.Statement> {
+    let params: Vec<cf.Value> = [core.text(address), core.text(feed), core.text(name), core.text(level)]
+    [
+        cf.Statement { sql: "UPDATE feeds SET level = ?4, tries = 0, next_try_at = ${core.NOW} WHERE level = 'gone' AND (address = ?1 OR (feed_url <> '' AND feed_url IN (?1, ?2))) RETURNING id", params: params.clone() },
+        cf.Statement { sql: "INSERT INTO feeds (address, site_url, feed_url, name, level, added_at, next_try_at) SELECT ?1, ?1, ?2, ?3, ?4, ${core.NOW}, ${core.NOW} WHERE NOT EXISTS (SELECT 1 FROM feeds WHERE address = ?1 OR (feed_url <> '' AND feed_url IN (?1, ?2))) RETURNING id", params },
+    ]
+}
+
+priv fn follow_many(v: admin.Visit) -> (ReaderScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    let all: Vec<cf.Statement> = []
+    let n: u64 = 0
+    for s in core.all_of(form, "site") {
+        let url = whole_address(s)
+        if url.len() == 0 || n >= 100 { continue }
+        n += 1
+        for q in add_of(url, "", dtl.truncate_chars(core.field(form, "name:$s"), 60), "edition") { all.push(q.clone()) }
+    }
+    if all.len() == 0 { return (.Start, v.cant(form, READER, "Tick someone first, or paste an address below.")) }
+    (.Counted { to: READER, statements: all.len(), kind: "start" }, .Ask { what: core.ask_all(all) })
+}
+
+priv fn begin_follow(v: admin.Visit) -> (ReaderScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    let url = whole_address(core.field(form, "address"))
+    if url.len() == 0 { return (.Follow, v.cant(form, FOLLOWING, "That isn't the address of a site.")) }
+    let (steps, part) = FindSteps.start(url)
+    match part {
+        .Ask { what } => (.Finding { url, steps }, .Ask { what }),
+        .Done { value } => found_site(v, url, value),
+    }
+}
+
+priv fn found_site(v: admin.Visit, url: str, site: Site) -> (ReaderScreen, core.Part<cf.Response>) {
+    if site.problem.len() > 0 { return (.Follow, v.cant(v.form(), FOLLOWING, "Couldn't follow ${short_host(url)}: ${site.problem}.")) }
+    let all = add_of(url, site.feed, site.name, "edition")
+    (.Adding { url: url.clone(), site: site.clone() }, .Ask { what: core.ask_all(all) })
+}
+
+priv fn added(v: admin.Visit, url: str, site: Site, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) {
+    let revived = a.next()
+    let made = a.next()
+    if revived.len() == 0 && made.len() == 0 { return (.Follow, v.cant(v.form(), FOLLOWING, "You already follow ${site.name}.")) }
+    let id = if revived.len() > 0 { revived[0].int("id") } else { made[0].int("id") }
+    let more: str = if site.choices.len() > 1 { " The site has ${site.choices.len()} feeds. This is ${if site.choices[0].1.len() > 0 { site.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if site.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
+    let text = "Following ${site.name}.$more"
+    let _ = url
+    (.Said { to: FOLLOWING, text, undo: [] }, .Ask { what: core.ask_all([ask_keep(id, site)]) })
+}
+
+priv fn bring_in(v: admin.Visit) -> (ReaderScreen, core.Part<cf.Response>) {
+    let form = core.read_form(v.req)
+    if form.files.len() == 0 { return (.Import, v.cant(form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.")) }
+    let d = site_html.parse_xml(core.lossy_text(form.files[0].bytes))
+    let all: Vec<cf.Statement> = []
+    let found: i64 = 0
+    for i in d.all("outline") {
+        let feed = whole_address(d.attr(i, "xmlurl") ?? "")
+        if feed.len() == 0 { continue }
+        found += 1
+        if found > 500 { break }
+        let level: str = "edition"
+        let above = d.attr(d.nodes[i].parent, "text") ?? ""
+        for l in LEVELS { if l.1 == above { level = l.0.clone() } }
+        let name = d.attr(i, "text") ?? d.attr(i, "title") ?? ""
+        for q in add_of(feed, "", dtl.truncate_chars(if name.len() > 0 { name } else { short_host(feed) }, 60), level) { all.push(q.clone()) }
+    }
+    if found == 0 { return (.Import, v.cant(form.fields, FOLLOWING, "There are no feeds in that file.")) }
+    (.Counted { to: FOLLOWING, statements: all.len(), kind: "import" }, .Ask { what: core.ask_all(all) })
+}
+
+priv fn set_when(v: admin.Visit) -> (ReaderScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    let days = core.field(form, "days")
+    let minute = std.num.parse_i64(core.field(form, "minute")) ?? -1
+    if !(days == "daily" || days == "weekdays" || days == "sundays") || minute < 0 || minute > 1439 { return (.When, v.cant(form, FOLLOWING, "Pick a day and a time.")) }
+    let t = admin.Timetable { days: days.clone(), minute, read_at: "" }
+    let next = t.after(t.latest(v.c.r.heap, v.c.now).day)
+    let text = "The next edition is out on ${admin.day_name(next)} at ${admin.clock_text(minute)}."
+    (.Said { to: FOLLOWING, text, undo: [] }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE reader SET days = ?, minute = ?", params: [core.text(days), core.int(minute)] }]) })
+}
+
+priv fn change(v: admin.Visit, id: i64, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) {
+    let rows = a.next()
+    let t = timetable_in(a.next())
+    if rows.len() == 0 { return (.Place { id }, admin.NOT_THERE) }
+    let form = v.form()
+    let name = rows[0].text("name")
+    let before = rows[0].text("level")
+    let level = core.field(form, "level")
+    if core.field(form, "less") == "1" { level = if before == "front" { "edition" } else { "passing" } }
+    if level.len() > 0 {
+        let known = level == "gone"
+        for l in LEVELS { if l.0 == level { known = true } }
+        if !known { return (.Place { id }, v.cant(form, FOLLOWING, "There's no such place.")) }
+        let text: str = if level == "gone" { "You don't follow $name any more. What you kept stays." } else { "$name: ${level_label(level).lower()}." }
+        let undo: Vec<(str, str)> = if level == before { [] } else { [("level", before)] }
+        return (.Said { to: FOLLOWING, text, undo }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE feeds SET level = ?1, next_try_at = iif(level IN ('paused', 'gone'), ${core.NOW}, next_try_at) WHERE id = ?2", params: [core.text(level), core.int(id)] }]) })
+    }
+    let feed = core.field(form, "feed")
+    if feed.len() > 0 && feed != rows[0].text("feed_url") {
+        let h = dtl.Heap.new()
+        let choices = core.from_json(mut h, rows[0].text("choices"))
+        for i in 0..h.list_len(choices) {
+            if h.str_of(h.at(h.at(choices, i), 0)) != feed { continue }
+            let to = t.latest(v.c.r.heap, v.c.now).to
+            return (.Said { to: FOLLOWING, text: "$name: another feed from now on.", undo: [] }, .Ask { what: core.ask_all([
+                cf.Statement { sql: "DELETE FROM entries WHERE feed_id = ? AND kept_at IS NULL AND out_at > ?", params: [core.int(id), core.text(to)] },
+                cf.Statement { sql: "UPDATE feeds SET feed_url = ?, kind = 'feed', etag = '', modified = '', digest = '', fetched_at = NULL, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", params: [core.text(feed), core.int(id)] },
+            ]) })
+        }
+        return (.Place { id }, v.cant(form, FOLLOWING, "The site doesn't offer that feed."))
+    }
+    let called: str = core.field(form, "name").trim()
+    if called.len() == 0 { return (.Place { id }, v.cant(form, FOLLOWING, "A name can't be empty.")) }
+    (.Said { to: FOLLOWING, text: "Saved.", undo: [] }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE feeds SET name = ?, is_named = 1 WHERE id = ?", params: [core.text(dtl.truncate_chars(called, 60)), core.int(id)] }]) })
+}
+
+// --- Saying something back ---------------------------------------------------------------------
+
+priv fn act_asks(req: cf.Request, id: i64, what: str) -> Vec<cf.Statement> {
+    let form = core.form_of(req)
+    let field: str = if what == "like" || what == "repost" || what == "bookmark" || what == "reply" { field_of(what) } else { "url" }
+    let content = dtl.normalize_newlines(core.field(form, "content")).trim()
+    [
+        cf.Statement { sql: "SELECT e.url, e.title FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE e.id = ?", params: [core.int(id)] },
+        cf.Statement { sql: "SELECT slug, deleted FROM posts WHERE kind = ?1 AND $field = (SELECT url FROM entries WHERE id = ?2) ORDER BY deleted, id DESC", params: [core.text(what), core.int(id)] },
+        cf.Statement { sql: "SELECT p.id, p.state, s.clock_changes, s.site_url, ${core.NOW} AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at FROM site s, post_states p WHERE p.slug IN (SELECT slug FROM posts WHERE kind = ?1 AND $field = (SELECT url FROM entries WHERE id = ?2))", params: [core.text(what), core.int(id)] },
+        posts.ask_new(),
+        cf.Statement { sql: "SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = (SELECT url FROM entries WHERE id = ?) AND content = ? AND deleted = 0 LIMIT 1", params: [core.int(id), core.text(content)] },
+        cf.Statement { sql: "SELECT p.id, p.state, s.clock_changes, s.site_url, ${core.NOW} AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at FROM site s, post_states p WHERE p.slug = ?1 AND p.slug IN (SELECT slug FROM posts WHERE in_reply_to = (SELECT url FROM entries WHERE id = ?2) AND deleted = 0)", params: [core.text(core.field(form, "slug")), core.int(id)] },
+    ]
+}
+
+priv fn keep(v: admin.Visit, id: i64, rows: Vec<cf.Row>) -> (ReaderScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    if rows.len() == 0 { return (.Act { id, what: "keep" }, v.cant(form, READER, "That post isn't here any more.")) }
+    let on = core.field(form, "on") != "0"
+    let text: str = if on { "Kept for later." } else { "Taken out." }
+    let undo: Vec<(str, str)> = [("on", if on { "0" } else { "1" })]
+    (.Said { to: KEPT, text, undo }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE entries SET kept_at = ${if on { "COALESCE(kept_at, ${core.NOW})" } else { "NULL" }} WHERE id = ?", params: [core.int(id)] }]) })
+}
+
+priv fn act(v: admin.Visit, id: i64, what: str, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    let entry = a.next()
+    let existing = a.next()
+    let drafts = a.next()
+    let fresh = a.next()
+    let same = a.next()
+    let undo_draft = a.next()
+    let form = v.form()
+    if entry.len() == 0 { return (.Act { id, what: what.clone() }, v.cant(form, READER, "That post isn't here any more.")) }
+    let url = entry[0].text("url")
+    let on = core.field(form, "on") != "0"
+    if what == "reply" { return reply(v, id, url, on, form, same, fresh, undo_draft) }
+    if what != "like" && what != "repost" && what != "bookmark" { return (.Act { id, what: what.clone() }, admin.NOT_THERE) }
+    let did: str = match what { "like" => "Liked", "repost" => "Reposted", _ => "Bookmarked" }
+    let text: str = if on { "$did, on your site." } else { "Taken back." }
+    let undo: Vec<(str, str)> = if on { [("on", "0")] } else { [] }
+    if on && existing.len() == 0 {
+        if fresh.len() == 0 { return (.Act { id, what: what.clone() }, v.cant(form, READER, "That post isn't here any more.")) }
+        return create_response(v, what, url, entry[0].text("title"), fresh, text, undo, false)
+    }
+    let writes = respond_writes(on, existing, drafts)
+    if writes.len() == 0 { return (.Said { to: READER, text: text.clone(), undo: undo.clone() }, v.says(form, READER, said(v, text, undo))) }
+    (.Said { to: READER, text, undo }, .Ask { what: core.ask_all(writes) })
+}
+
+priv fn respond_writes(on: bool, existing: Vec<cf.Row>, drafts: Vec<cf.Row>) -> Vec<cf.Statement> {
+    if !on {
+        let all: Vec<cf.Statement> = []
+        for r in existing {
+            if r.int("deleted") != 0 { continue }
+            for drow in drafts {
+                let d = posts.draft_of(drow)
+                if d.text("slug") == r.text("slug") { for s in d.trash(admin.ADMIN, true) { all.push(s.clone()) } }
+            }
+        }
+        return all
+    }
+    if existing.len() == 0 || existing[0].int("deleted") != 1 { return [] }
+    for drow in drafts {
+        let d = posts.draft_of(drow)
+        if d.text("slug") == existing[0].text("slug") { return d.trash(admin.ADMIN, false) }
+    }
+    []
+}
+
+priv fn create_response(v: admin.Visit, kind: str, url: str, title: str, fresh: Vec<cf.Row>, text: str, move undo: Vec<(str, str)>, needs_slug: bool) -> (ReaderScreen, core.Part<cf.Response>) {
+    let d = posts.new_draft(kind, fresh)
+    d.put(field_of(kind), url)
+    let about: str = if title.len() > 0 { title.clone() } else { url.clone() }
+    if kind == "reply" { d.put("content", title.clone()) } else { d.put("content", posts.default_content(kind, about)) }
+    d.publish_at("")
+    let summary: str = if kind == "reply" { "create reply from the reader" } else { "create $kind from the reader" }
+    let (steps, part) = posts.SaveSteps.start(move d, admin.ADMIN, "create", summary, [])
+    match part {
+        .Ask { what } => (.Saving { to: READER, text: text.clone(), undo, needs_slug, steps }, .Ask { what }),
+        .Done { value } => {
+            if needs_slug { undo.push(("slug", value.text("slug"))) }
+            (.Said { to: READER, text: text.clone(), undo: undo.clone() }, v.says(v.form(), READER, said(v, text, undo)))
+        }
+    }
+}
+
+priv fn reply(v: admin.Visit, id: i64, url: str, on: bool, form: Vec<(str, str)>, same: Vec<cf.Row>, fresh: Vec<cf.Row>, undo_draft: Vec<cf.Row>) -> (ReaderScreen, core.Part<cf.Response>) {
+    if !on {
+        if undo_draft.len() == 0 { return (.Said { to: READER, text: "Taken back.", undo: [] }, v.says(form, READER, admin.Outcome { text: "Taken back." })) }
+        let d = posts.draft_of(undo_draft[0])
+        let writes = d.trash(admin.ADMIN, true)
+        if writes.len() == 0 { return (.Said { to: READER, text: "Taken back.", undo: [] }, v.says(form, READER, admin.Outcome { text: "Taken back." })) }
+        return (.Said { to: READER, text: "Taken back.", undo: [] }, .Ask { what: core.ask_all(writes) })
+    }
+    let said_text: str = dtl.normalize_newlines(core.field(form, "content")).trim()
+    if said_text.len() == 0 { return (.Act { id, what: "reply" }, v.cant(form, READER, "Write something first.")) }
+    if same.len() > 0 {
+        let undo: Vec<(str, str)> = [("on", "0"), ("slug", same[0].text("slug"))]
+        return (.Said { to: READER, text: "Your reply is on your site.", undo: undo.clone() }, v.says(form, READER, said(v, "Your reply is on your site.", undo)))
+    }
+    if fresh.len() == 0 { return (.Act { id, what: "reply" }, v.cant(form, READER, "Write something first.")) }
+    create_response(v, "reply", url, said_text, fresh, "Your reply is on your site.", [("on", "0")], true)
+}

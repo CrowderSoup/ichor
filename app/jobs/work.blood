@@ -13,7 +13,7 @@ pub fn work(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetc
     let spare = req.query("spare") == .Some("1")
     // First, or they'd wait for all else that does. And last, for what that changed.
     if spare { plugins.settle_plugins()? }
-    let did = posts.post_gone_live()? || posts.send_one()? || posts.check_one()? || photo_one()? || job_one(spare)? || reader.poll_one()? || reader.look_one()? || ask_one(spare)? || (spare && (reader.forget_entries()? || posts.forget_mentions()?))
+    let did = posts.post_gone_live()? || posts.send_one()? || posts.check_one()? || photo_one()? || job_one(spare)? || reader.poll_one()? || reader.look_one()? || ask_one(spare)? || (spare && (reader.forget_now()? || posts.forget_mentions()?))
     if !did { plugins.show_plugins("")? }
     cf.Response.text(200, if did { "more" } else { "done" })
 }

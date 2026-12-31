@@ -55,6 +55,12 @@ pub fn Answers.deleted(a: Answers) fails { cf.BindingError } { cf.done_of("FILES
 /// What another site said.
 pub fn Answers.site(a: Answers) -> cf.Response fails { cf.BindingError } { cf.answer_of(a.outcome()?)? }
 
+/// The same, when not being reached is an answer and not a failure.
+pub fn Answers.site_or_not(a: Answers) -> Result<cf.Response, cf.BindingError> {
+    let .Some(o) = a.other else { return .Err(cf.unexpected("answers")) }
+    try cf.answer_of(o.clone())
+}
+
 /// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
 pub fn with_work(move res: cf.Response) -> cf.Response {
     res.headers.set("x-ichor-work", "1")

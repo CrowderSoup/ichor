@@ -28,15 +28,26 @@ pub struct Warmth {
 
 pub fn Warmth.score(w: Warmth) -> i64 { w.likes + 2 * w.reposts + 3 * w.replies }
 
-/// Likes, reposts and replies by the host they went to.
-priv fn warmths() -> Map<str, Warmth> needs { core.Db } fails { cf.BindingError } {
-    let all: Map<str, Warmth> = Map.new()
-    for row in core.Db.query("""
+pub fn ask_warmth() -> cf.Statement {
+    cf.Statement { sql: """
         WITH a (kind, u) AS (
           SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of ELSE in_reply_to END FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply')
         ), b AS (SELECT kind, lower(substr(u, instr(u, '://') + 3)) || '/' AS rest FROM a WHERE u LIKE 'http%')
         SELECT kind, substr(rest, 1, instr(rest, '/') - 1) AS host, COUNT(*) AS n FROM b GROUP BY 1, 2
-        """, [])? {
+        """ }
+}
+
+pub fn ask_timetable() -> cf.Statement { cf.Statement { sql: "SELECT days, minute, read_at FROM reader" } }
+
+pub fn timetable_in(rows: Vec<cf.Row>) -> admin.Timetable {
+    if rows.len() == 0 { return admin.Timetable { days: "daily", minute: 360, read_at: "" } }
+    admin.Timetable { days: rows[0].text("days"), minute: rows[0].int("minute"), read_at: if rows[0].is_null("read_at") { "" } else { rows[0].text("read_at") } }
+}
+
+/// Likes, reposts and replies by the host they went to.
+pub fn warmth_in(rows: Vec<cf.Row>) -> Map<str, Warmth> {
+    let all: Map<str, Warmth> = Map.new()
+    for row in rows {
         let host = short_host("https://${row.text("host")}/")
         let w = all.lookup(host) ?? Warmth {}
         match row.text("kind") {
@@ -48,6 +59,8 @@ priv fn warmths() -> Map<str, Warmth> needs { core.Db } fails { cf.BindingError 
     }
     all
 }
+
+priv fn warmths() -> Map<str, Warmth> needs { core.Db } fails { cf.BindingError } { warmth_in(core.ask_now(ask_warmth())?) }
 
 /// Where someone stands: people up front first, then whoever was answered most. A site that moved keeps
 /// what its old address had.
@@ -103,14 +116,10 @@ priv fn reader_post(c: site.Ctx, r: cf.Row) -> desk.ReaderPost fails { dtl.Error
 }
 
 /// Posts, with what the owner already said to them. Those of the warmest people come first.
-priv fn items(c: site.Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs { core.Db } fails { cf.BindingError, dtl.Error } {
-    let rows = core.Db.query("$ENTRY_OF $rest", params)?
+priv fn items_in(c: site.Ctx, rows: Vec<cf.Row>, said_rows: Vec<cf.Row>, warm: Map<str, Warmth>) -> Vec<Item> fails { dtl.Error } {
     if rows.len() == 0 { return [] }
-    let warm = warmths()?
-    let urls: Vec<str> = []
-    for r in rows { urls.push(r.text("url")) }
     let said: Map<str, str> = Map.new()
-    for r in core.Db.query("SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of WHEN 'bookmark' THEN bookmark_of ELSE in_reply_to END AS url, content FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply', 'bookmark') AND url IN (SELECT value FROM json_each(?)) ORDER BY id", [core.text(core.text_array(urls))])? { said.insert("${r.text("kind")} ${r.text("url")}", r.text("content")) }
+    for r in said_rows { said.insert("${r.text("kind")} ${r.text("url")}", r.text("content")) }
     let out: Vec<Item> = []
     let seen: Set<str> = Set.new()
     for r in rows {
@@ -129,6 +138,15 @@ priv fn items(c: site.Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs 
     // What has the same rank stays with its own person, and in the order it came.
     out.sort_by { a, b => if a.rank != b.rank { b.rank.cmp(a.rank) } else { a.post.feed.cmp(b.post.feed) } }
     out
+}
+
+priv fn items(c: site.Ctx, rest: str, params: Vec<cf.Value>) -> Vec<Item> needs { core.Db } fails { cf.BindingError, dtl.Error } {
+    let rows = core.Db.query("$ENTRY_OF $rest", params)?
+    if rows.len() == 0 { return [] }
+    let urls: Vec<str> = []
+    for r in rows { urls.push(r.text("url")) }
+    let said = core.Db.query("SELECT kind, CASE kind WHEN 'like' THEN like_of WHEN 'repost' THEN repost_of WHEN 'bookmark' THEN bookmark_of ELSE in_reply_to END AS url, content FROM posts WHERE deleted = 0 AND kind IN ('like', 'repost', 'reply', 'bookmark') AND url IN (SELECT value FROM json_each(?)) ORDER BY id", [core.text(core.text_array(urls))])?
+    items_in(c, rows, said, warmths()?)?
 }
 
 priv fn initial_of(name: str) -> str {
