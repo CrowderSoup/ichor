@@ -83,7 +83,7 @@ priv fn older_act(req: cf.Request, what: str) -> Option<cf.Response> needs { cor
             core.set_text(mut c.h, c.d, "since", if day.len() > 0 { core.moment(site.r.heap, core.day_in(day), 0) } else { "1970-01-01T00:00:00.000+00:00" })
             c.keep()?
             jobs.add_job("social-look", name, "{}")?
-            .Some(ichor.with_work(done(req, form, OLDER_PAGE, Outcome { text: "Counting. Nothing is added yet." })))
+            .Some(core.with_work(done(req, form, OLDER_PAGE, Outcome { text: "Counting. Nothing is added yet." })))
         }
         "take" => {
             if core.text_at(c.h, c.d, "stage") != "found" { return .Some(cant(req, form, OLDER_PAGE, "Look for them first.")) }
@@ -91,7 +91,7 @@ priv fn older_act(req: cf.Request, what: str) -> Option<cf.Response> needs { cor
             c.keep()?
             // A run that is under way goes on, and the next one goes back.
             let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) VALUES ('social', ?, ${core.NOW})", [core.text(name)])?
-            .Some(ichor.with_work(done(req, form, OLDER_PAGE, Outcome { text: "Bringing them in. You can leave this page." })))
+            .Some(core.with_work(done(req, form, OLDER_PAGE, Outcome { text: "Bringing them in. You can leave this page." })))
         }
         "forget" => {
             forget_older(name)?

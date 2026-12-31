@@ -14,11 +14,30 @@ priv struct Entry {
     ids: Vec<i64>
 }
 
-pub fn stream(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
-    c.prepare("blog/stream.html")?
-    let visible = posts.visible_kinds(c)
-    let main = posts.main_kinds(c)
-    let tags = c.filter_values("tag")
+pub struct StreamPage {
+    visible: Vec<str>
+    main: Vec<str>
+    tags: Vec<str>
+    picked: Vec<str> = []
+    everything: bool
+    listed: Vec<str>
+    /// Those on this page, and which page that is.
+    shown: Vec<Entry> = []
+    number: i64 = 1
+    count: i64 = 0
+    found: Vec<dtl.Value> = []
+    at: StreamAt = .First
+}
+
+priv enum StreamAt {
+    First
+    Entries
+    Posts
+    Targets
+}
+
+pub fn StreamPage.new(c: Ctx) -> StreamPage {
+    let (visible, main, tags) = (posts.visible_kinds(c), posts.main_kinds(c), c.filter_values("tag"))
     let by_name = false
     let picked: Vec<str> = []
     for k in c.filter_values("kind") {
@@ -28,44 +47,83 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { c
     let everything = c.param("all") == "1" || (tags.len() > 0 && !by_name)
     let listed: Vec<str> = if by_name { picked.clone() } else if everything { visible.clone() } else { main.clone() }
     for k in picked { if !main.contains(k) { everything = true } }
+    StreamPage { visible, main, tags, picked, everything, listed }
+}
 
-    let entries = entries_of(c, listed, tags)?
-    let count = entries.len().to_i64()
-    let last = std.num.max((count + PER_PAGE - 1) / PER_PAGE, 1)
-    let number = page_number(c, last)
-    let from = ((number - 1) * PER_PAGE).to_u64()
-    let until = std.num.min(from + PER_PAGE.to_u64(), entries.len())
+pub fn StreamPage.hear(mut p: StreamPage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    match p.at {
+        .First => {
+            p.at = .Entries
+            return .Asks { all: p.asks() }
+        }
+        .Entries => {
+            let entries = entries_of(c, a.next())
+            p.set_filters(mut c, a.next())
+            p.count = entries.len().to_i64()
+            p.number = page_number(c, p.last())
+            let ids: Vec<str> = []
+            let from = ((p.number - 1) * PER_PAGE).to_u64()
+            for i in from..std.num.min(from + PER_PAGE.to_u64(), entries.len()) {
+                for id in entries[i].ids { ids.push("$id") }
+                p.shown.push(entries[i].clone())
+            }
+            p.at = .Posts
+            return .Asks { all: [cf.Statement { sql: "${posts.POST} WHERE p.id IN (SELECT value FROM json_each(?))", params: [core.text(core.array(ids))] }] }
+        }
+        .Posts => {
+            p.at = .Targets
+            p.found = posts_in(mut c, a.next())
+            let more = posts.ask_targets(c, p.found, false)
+            if more.len() > 0 { return .Asks { all: more } }
+        }
+        .Targets => {}
+    }
+    posts.set_targets(mut c, p.found, mut a)
+    p.show(mut c)
+    .Shows { rest: Rest {} }
+}
 
-    // Every post of the page, in one query.
-    let ids: Vec<str> = []
-    for i in from..until { for id in entries[i].ids { ids.push("$id") } }
-    let found: Vec<dtl.Value> = if ids.len() > 0 { posts_where(mut c, "p.id IN (SELECT value FROM json_each(?))", [core.text(core.array(ids))])? } else { [] }
-    posts.attach_interactions(mut c, found)?
+priv fn StreamPage.last(p: StreamPage) -> i64 { std.num.max((p.count + PER_PAGE - 1) / PER_PAGE, 1) }
+
+priv fn StreamPage.asks(p: StreamPage) -> Vec<cf.Statement> {
+    let l = posts.listing(p.listed, p.tags)
+    [
+        cf.Statement {
+            sql: """
+            SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
+            FROM ${posts.POSTS} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
+            """
+            params: l.1
+        },
+        cf.Statement { sql: "SELECT p.kind, COUNT(*) AS n FROM ${posts.POSTS} WHERE ${posts.LIVE} GROUP BY p.kind" },
+    ]
+}
+
+priv fn StreamPage.show(p: StreamPage, mut c: Ctx) {
     let by_id: Map<i64, dtl.Value> = Map.new()
-    for p in found { if c.r.heap.get(p, "id") is .Some(.Int(id)) { by_id.insert(id, p) } }
-
+    for x in p.found { if c.r.heap.get(x, "id") is .Some(.Int(id)) { by_id.insert(id, x) } }
     let shown: Vec<dtl.Value> = []
     let groups: Vec<dtl.Value> = []
     let group: Vec<dtl.Value> = []
     let label: str = ""
-    for i in from..until {
+    for entry in p.shown {
         let e = c.r.heap.dict()
-        core.set_text(mut c.r.heap, e, "kind", entries[i].kind.clone())
-        if dtl.DateTime.parse(entries[i].at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(c.r.heap.local(at))) }
+        core.set_text(mut c.r.heap, e, "kind", entry.kind.clone())
+        if dtl.DateTime.parse(entry.at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(c.r.heap.local(at))) }
         let post = dtl.Value.None
         let week = dtl.Value.None
-        if entries[i].kind == "activity" {
+        if entry.kind == "activity" {
             let runs: Vec<dtl.Value> = []
-            for id in entries[i].ids { if by_id.lookup(id) is .Some(p) { runs.push(p) } }
+            for id in entry.ids { if by_id.lookup(id) is .Some(x) { runs.push(x) } }
             week = week_of(mut c, runs)
         } else {
-            post = by_id.lookup(entries[i].ids[0]) ?? dtl.Value.None
+            post = by_id.lookup(entry.ids[0]) ?? dtl.Value.None
         }
         // Deleted since the first query.
         if post is .None && week is .None { continue }
         c.r.heap.set(e, "post", post)
         c.r.heap.set(e, "week", week)
-        let its = group_label(c.day(entries[i].at), c.today())
+        let its = group_label(c.day(entry.at), c.today())
         if its != label && group.len() > 0 { groups.push(group_of(mut c.r.heap, label, std.mem.take(mut group))) }
         label = its
         group.push(e)
@@ -73,52 +131,48 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { c
     }
     if group.len() > 0 { groups.push(group_of(mut c.r.heap, label, move group)) }
     set_list(mut c, "groups", move groups)
-    let page = page_of(mut c, move shown, number, last, count, PER_PAGE)
+    let page = page_of(mut c, move shown, p.number, p.last(), p.count, PER_PAGE)
     c.r.set("entries", page)
+}
 
+/// Sets what can be picked, how many there are of each kind, and what is picked now.
+priv fn StreamPage.set_filters(p: StreamPage, mut c: Ctx, kinds: Vec<cf.Row>) {
     let counts: Map<str, i64> = Map.new()
-    for row in core.Db.query("SELECT p.kind, COUNT(*) AS n FROM ${posts.POSTS} WHERE ${posts.LIVE} GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
+    for row in kinds { counts.insert(row.text("kind"), row.int("n")) }
     let filters: Vec<dtl.Value> = []
-    for k in visible {
+    for k in p.visible {
         let .Some(n) = counts.lookup(k) else { continue }
         let d = c.r.heap.dict()
         core.set_text(mut c.r.heap, d, "value", k.clone())
         core.set_text(mut c.r.heap, d, "label", posts.kind_label(k))
         c.r.heap.set(d, "count", dtl.Value.Int(n))
-        c.r.heap.set(d, "selected", dtl.Value.Bool(picked.contains(k)))
-        c.r.heap.set(d, "in_main_feed", dtl.Value.Bool(main.contains(k)))
+        c.r.heap.set(d, "selected", dtl.Value.Bool(p.picked.contains(k)))
+        c.r.heap.set(d, "in_main_feed", dtl.Value.Bool(p.main.contains(k)))
         filters.push(d)
     }
     set_list(mut c, "kind_filters", move filters)
-    set_texts(mut c, "selected_kinds", picked)
-    set_texts(mut c, "selected_tags", tags)
-    c.set_text("feed", if everything { "all" } else { "main" })
+    set_texts(mut c, "selected_kinds", p.picked)
+    set_texts(mut c, "selected_tags", p.tags)
+    c.set_text("feed", if p.everything { "all" } else { "main" })
 
     let query: Vec<(str, str)> = []
-    if picked.len() > 0 { query.push(("kind", std.text.join(picked, ","))) }
-    if tags.len() > 0 { query.push(("tag", std.text.join(tags, ","))) }
+    if p.picked.len() > 0 { query.push(("kind", std.text.join(p.picked, ","))) }
+    if p.tags.len() > 0 { query.push(("tag", std.text.join(p.tags, ","))) }
     // The feed only needs all=1 without kinds.
-    if everything && picked.len() == 0 { query.push(("all", "1")) }
+    if p.everything && p.picked.len() == 0 { query.push(("all", "1")) }
     c.set_text("feed_filter_query", query_of(query))
-    if everything && picked.len() > 0 { query.push(("all", "1")) }
+    if p.everything && p.picked.len() > 0 { query.push(("all", "1")) }
     c.set_text("filter_query", query_of(query))
     let title = c.setting("title")
     c.set_text("og_title", if title.len() > 0 { "$title stream" } else { "Stream" })
     c.set_text("og_description", c.setting("tagline"))
     c.set_text("og_url", "${c.origin}/stream/")
-    finish(mut c, "blog/stream.html", 200)?
 }
 
 /// Everything listed, newest first, with one entry for each week of activities.
-priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { core.Db } fails { cf.BindingError } {
+priv fn entries_of(c: Ctx, rows: Vec<cf.Row>) -> Vec<Entry> {
     let out: Vec<Entry> = []
-    if kinds.len() == 0 { return out }
-    let l = posts.listing(kinds, tags)
     let weeks: Map<i64, u64> = Map.new()
-    let rows = core.Db.query("""
-        SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
-        FROM ${posts.POSTS} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
-        """, l.1)?
     for row in rows {
         let kind = row.text("kind")
         let id = row.int("id")

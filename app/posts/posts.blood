@@ -246,18 +246,18 @@ pub fn ask_own_targets(urls: Vec<str>, origin: str) -> cf.Statement {
 /// Asks what pages elsewhere say about themselves, as far as they have been asked.
 pub fn ask_other_targets(urls: Vec<str>) -> cf.Statement { cf.Statement { sql: "SELECT url, data FROM link_targets WHERE url IN (SELECT value FROM json_each(?)) AND data IS NOT NULL", params: [core.text(core.text_array(urls))] } }
 
-/// The same as `set_interactions`, where functions can still wait.
-pub fn attach_interactions(mut c: site.Ctx, posts: Vec<dtl.Value>) needs { core.Db } fails { cf.BindingError } {
+/// Asks about everything that some posts respond to: those of this site and, with `others`, what pages elsewhere say about themselves.
+pub fn ask_targets(c: site.Ctx, all: Vec<dtl.Value>, others: bool) -> Vec<cf.Statement> {
     let urls: Vec<str> = []
-    for p in posts {
-        if interaction_kind(core.text_at(c.r.heap, p, "kind")) is .Some(k) {
-            let url = core.text_at(c.r.heap, p, k.0)
-            if local_slug(url, c.origin).len() > 0 { urls.push(url) }
-        }
-    }
-    let own: Vec<cf.Row> = []
-    if urls.len() > 0 { own = core.ask_now(ask_own_targets(urls, c.origin))? }
-    set_interactions(mut c, posts, own)
+    for p in all { if interaction_kind(core.text_at(c.r.heap, p, "kind")) is .Some(k) { urls.push(core.text_at(c.r.heap, p, k.0)) } }
+    if urls.len() == 0 { return [] }
+    if others { [ask_own_targets(urls, c.origin), ask_other_targets(urls)] } else { [ask_own_targets(urls, c.origin)] }
+}
+
+/// Sets what they respond to, from the answers to that.
+pub fn set_targets(mut c: site.Ctx, all: Vec<dtl.Value>, mut a: core.Answers) {
+    set_interactions(mut c, all, a.next())
+    set_other_targets(mut c, all, a.next())
 }
 
 /// Sets `post.interaction` on likes, replies and such, with details of posts of this site.
@@ -295,13 +295,6 @@ pub fn set_interactions(mut c: site.Ctx, posts: Vec<dtl.Value>, own: Vec<cf.Row>
         c.r.heap.set(d, "show_content", dtl.Value.Bool(content.len() > 0 && (url.len() == 0 || content != stock)))
         c.r.heap.set(p, "interaction", d)
     }
-}
-
-/// The same as `set_other_targets`, where functions can still wait.
-pub fn ask_about(mut c: site.Ctx, posts: Vec<dtl.Value>) needs { core.Db } fails { cf.BindingError } {
-    let urls: Vec<str> = []
-    for p in posts { if interaction_kind(core.text_at(c.r.heap, p, "kind")) is .Some(k) { urls.push(core.text_at(c.r.heap, p, k.0)) } }
-    if urls.len() > 0 { set_other_targets(mut c, posts, core.ask_now(ask_other_targets(urls))?) }
 }
 
 /// Adds what the pages elsewhere say about themselves.
@@ -358,4 +351,16 @@ pub fn listing(kinds: Vec<str>, tags: Vec<str>) -> (str, Vec<cf.Value>) {
         params.push(core.text(t))
     }
     (where_, params)
+}
+
+/// Asks how many posts there are where `rest` holds, and for one page of them, newest first. The page depends on how many there are,
+/// so the database works that out too, and it stays one trip. One that isn't there is the last page, as in `site.page_number`.
+pub fn ask_page(rest: str, params: Vec<cf.Value>, per: i64, page: str) -> Vec<cf.Statement> {
+    let number = std.num.parse_i64(page) ?? 1
+    let twice: Vec<cf.Value> = params.clone()
+    for p in params { twice.push(p.clone()) }
+    [
+        cf.Statement { sql: "SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params: params.clone() },
+        cf.Statement { sql: "$POST WHERE $rest ORDER BY p.published_on DESC, p.id DESC LIMIT $per OFFSET (SELECT $per * (iif($number BETWEEN 1 AND last, $number, last) - 1) FROM (SELECT max((COUNT(*) + $per - 1) / $per, 1) AS last FROM $POSTS WHERE $rest))", params: twice },
+    ]
 }

@@ -373,7 +373,7 @@ pub fn plugin_hook(req: cf.Request, plugin: str, which: str) -> cf.Response need
                 if all.len() > 0 { core.Db.batch(all)? }
             }
         }
-        return ichor.with_work(admin.private_json(202, "{\"ok\": true}"))
+        return core.with_work(admin.private_json(202, "{\"ok\": true}"))
     }
     refused
 }

@@ -127,7 +127,7 @@ priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.F
         _ => rpc_error(id, -32601, "Method not found: $method"),
     }
     let res = cf.Response.json(200, answer)
-    if works { ichor.with_work(res) } else { res }
+    if works { core.with_work(res) } else { res }
 }
 
 /// Whether a tool call worked, and what it said.

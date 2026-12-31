@@ -9,15 +9,22 @@ pub enum Machine {
     File { steps: site.FileSteps }
 }
 
+/// An answer that takes no steps at all.
+priv fn done(req: cf.Request, move res: cf.Response) -> Option<(Machine, core.Part<cf.Response>)> { .Some((.Page { steps: site.PageSteps.start(req, .Missing).0 }, .Done { value: res })) }
+
 pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)> {
     let path = req.path()
     if req.method == "GET" || req.method == "HEAD" {
         if site.FileSteps.start(req) is .Some((steps, part)) { return .Some((.File { steps }, part)) }
-        let .Some(slug) = one_part(path, "/blog/post/", if path.ends_with("/") { "/" } else { "" }) else { return .None }
-        let (steps, part) = site.PageSteps.start(req, .Post { slug, form: posts.CommentForm {} })
+        // Over the bridge until each has its steps.
+        if path == "/mcp" || is_account(path) { return .None }
+        if path == "/healthz" { return done(req, cf.Response.text(200, "ok")) }
+        if path == "/microsub" || path.starts_with("/microsub/") { return done(req, cf.Response.text(410, "Microsub is no longer available on this site.\n")) }
+        if path == "/collect/forge" || path.starts_with("/hooks/") { return done(req, cf.Response.text(405, "Method Not Allowed\n")) }
+        let (steps, part) = site.PageSteps.start(req, site.page_at(path))
         return .Some((.Page { steps }, part))
     }
-    if req.method == "POST" && one_part(path, "/blog/post/", "/comment/") is .Some(slug) {
+    if req.method == "POST" && site.between(path, "/blog/post/", "/comment/") is .Some(slug) {
         let (steps, part) = posts.CommentSteps.start(req, slug)
         return .Some((.Comment { steps }, part))
     }
@@ -45,23 +52,15 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
 pub fn answer_request(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } {
     let path = req.path()
     match req.method {
-        "GET" | "HEAD" => if path == "/mcp" { agents.mcp(req) } else if is_account(path) { answer_account(req) } else { answer(req) },
+        "GET" | "HEAD" => if path == "/mcp" { agents.mcp(req) } else { answer_account(req) },
         "POST" => if path == "/mcp" { agents.mcp(req) } else { answer_account(req) },
         _ => {
-            let signed = one_part(path, "/mcp/uploads/", "")
+            let signed = site.between(path, "/mcp/uploads/", "")
             if req.method == "PUT" && signed is .Some(s) { return agents.upload(req, cf.url_decode(s, false)) }
             let res = cf.Response.text(405, "Method Not Allowed\n")
             res.headers.set("allow", if signed.is_some() { "GET, HEAD, POST, PUT" } else { "GET, HEAD, POST" })
             res
         }
-    }
-}
-
-/// Answers a GET. What fails becomes a 500 with the reason in the Worker's log, never on the page.
-priv fn answer(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Vars } {
-    try { route(req)? } catch {
-        dtl.Error { kind, message, template, line } => broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()),
-        cf.BindingError { binding, reason } => broken("$binding: $reason"),
     }
 }
 
@@ -106,7 +105,7 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
     }
     if req.path().starts_with(networks.HOOK) { return networks.strava_hook(req)? }
     for end in ["/auth/start/", "/auth/callback/"] {
-        if one_part(req.path(), "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in { return networks.connector_auth(req, c)? } } }
+        if site.between(req.path(), "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in { return networks.connector_auth(req, c)? } } }
     }
     if req.path() == "/admin" { return site.moved(302, "/admin/") }
     if req.path().starts_with("/admin/") { return admin.admin(req)? }
@@ -115,15 +114,11 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { core.Db, core.File
         if parts.len() == 2 { return plugins.plugin_hook(req, parts[0].clone(), parts[1].clone())? }
     }
     if posted {
-        if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
+        if site.between(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
     }
-    if posted { cf.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
-}
-
-/// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
-pub fn with_work(move res: cf.Response) -> cf.Response {
-    res.headers.set("x-ichor-work", "1")
-    res
+    if posted { return cf.Response.text(405, "Method Not Allowed\n") }
+    let c = site.open_site(req)?
+    site.not_found(mut c)?
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.
@@ -133,67 +128,6 @@ pub fn broken(reason: str) -> cf.Response {
     res
 }
 
-/// Where the theme keeps an icon, for apps that only ask for /favicon.ico and never see its <link>.
-priv fn theme_icon(theme: themes.Theme) -> Option<str> needs { core.Db } fails { cf.BindingError } {
-    if theme.is_builtin() { return .None }
-    let rows = core.Db.query("SELECT files FROM theme_revisions WHERE id = ?", [core.int(theme.revision)])?
-    if rows.len() == 0 { return .None }
-    let files = themes.files_of(rows[0].text("files"))
-    for name in ["favicon.ico", "favicon.svg", "favicon.png"] {
-        for folder in ["", "img/", "images/", "icons/"] {
-            for f in files { if f.path == "static/$folder$name" { return .Some("${theme.static_prefix}$folder$name") } }
-        }
-    }
-    .None
-}
-
-priv fn route(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let path = req.path()
-    if path == "/healthz" { return cf.Response.text(200, "ok") }
-    if path == "/microsub" || path.starts_with("/microsub/") { return cf.Response.text(410, "Microsub is no longer available on this site.\n") }
-    if path == "/collect/forge" || path.starts_with("/hooks/") { return cf.Response.text(405, "Method Not Allowed\n") }
-    let c = site.open_site(req)?
-    if c.setting("is_unsettled") == "1" {
-        plugins.settle_plugins()?
-        c = site.open_site(req)?
-    }
-    c.mirror = site.forge_mirror(c)
-    if site.redirect_of(c, core.ask_now(site.ask_redirect(path))?) is .Some(res) { return res }
-
-    if plugins.plugin_page(mut c)? is .Some(page) { return page }
-    match path {
-        "/" => return site.home(mut c)?,
-        "/blog/" => return site.posts(mut c)?,
-        "/blog/feed/" | "/blog/feed" => return site.feed(mut c)?,
-        "/blog/tags/suggest/" | "/blog/tags/suggest" => return site.suggest_tags(c)?,
-        "/sitemap.xml" => return site.sitemap(mut c)?,
-        "/llms.txt" => return site.about_for_machines(c),
-        "/robots.txt" => return cf.Response.text(200, c.setting("robots_txt")),
-        "/favicon.ico" => {
-            let key = c.setting("favicon_key")
-            return site.moved(302, if key.len() > 0 { "/media/$key" } else { theme_icon(c.theme)? ?? "/static/favicon.svg" })
-        }
-        "/writing/" => { if c.is_on("writing") { return site.writing(mut c)? } }
-        "/now/" => { if c.is_on("now") { return site.theme_page(mut c, "now")? } }
-        "/about/" => { if c.is_on("about") { return site.theme_page(mut c, "about")? } }
-        "/stream/" => { if c.is_on("stream") { return site.stream(mut c)? } }
-        _ => {}
-    }
-    if path == "/stream/" || path == "/stream" && !c.is_on("stream") { return c.redirect_keeping(c.posts_index(), ["kind", "tag"]) }
-    for name in site.THEME_PAGES { if path == "/$name" && c.is_on(name) { return site.moved(302, "$path/${c.query}") } }
-    if c.is_on("project") {
-        if one_part(path, "/projects/", "").is_some() { return site.moved(302, "$path/${c.query}") }
-    }
-    if one_part(path, "/page/", "/") is .Some(slug) { return site.page(mut c, slug)? }
-    if one_part(path, "/blog/tag/", "") is .Some(tag) {
-        let rows = core.Db.query("SELECT 1 AS n FROM tags t WHERE t.tag = ? AND ${site.TAG_IS_OUT} LIMIT 1", [core.text(tag)])?
-        if rows.len() > 0 { return site.moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") }
-    }
-    // Django adds a missing last slash when that address exists.
-    if path == "/blog" || one_part(path, "/page/", "").is_some() { return site.moved(301, "$path/") }
-    site.not_found(mut c)?
-}
-
 /// The owner's button on a post.
 priv fn trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
     if !apps.is_own_form(req) { return apps.forbidden() }
@@ -201,11 +135,4 @@ priv fn trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db, core.F
     let .Some(d) = site.post_to_change(slug)? else { return cf.Response.not_found() }
     d.set_deleted(site.Actor { source: "admin" }, true)?
     site.moved(302, site.open_site(req)?.posts_index())
-}
-
-/// The one path segment between two texts.
-priv fn one_part(path: str, before: str, after: str) -> Option<str> {
-    if !path.starts_with(before) || !path.ends_with(after) || path.len() <= before.len() + after.len() { return .None }
-    let part = dtl.sub(path, before.len(), path.len() - after.len())
-    if part.contains("/") { .None } else { .Some(part) }
 }

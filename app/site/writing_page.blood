@@ -1,0 +1,129 @@
+/// /writing/: every article by year, with a search over titles and text.
+namespace site
+
+/// The project that `?project=` names, if everyone may know of it.
+pub fn ask_project(slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT id, name, name AS __str__, slug, details ->> 'color' AS color FROM subjects su WHERE slug = ? AND ${posts.NAMED}", params: [core.text(slug)] }
+}
+
+pub struct WritingPage {
+    query: str
+    tag: str
+    project: Vec<cf.Row>
+    asked: bool = false
+}
+
+pub fn WritingPage.new(c: Ctx, project: Vec<cf.Row>) -> WritingPage {
+    let letters = dtl.chars(std.text.join(dtl.words_of(c.param("q")), " "))
+    WritingPage { query: dtl.from_chars(letters, 0, std.num.min(letters.len(), 100)).trim(), tag: std.text.join(dtl.words_of(c.param("tag")), " ").lower(), project: project.clone() }
+}
+
+pub fn WritingPage.hear(mut p: WritingPage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    if p.asked {
+        p.show(mut c, mut a)
+        return .Shows { rest: Rest {} }
+    }
+    p.asked = true
+    .Asks { all: p.asks(c) }
+}
+
+priv fn WritingPage.asks(p: WritingPage, c: Ctx) -> Vec<cf.Statement> {
+    let base: str = if posts.visible_kinds(c).contains("article") { "${posts.LIVE} AND p.kind = 'article'" } else { "0" }
+    let rest = base.clone()
+    let params: Vec<cf.Value> = []
+    let used: u64 = 0
+    for w in dtl.words_of(p.query) {
+        if used >= 8 { break }
+        used += 1
+        rest.push(" AND (instr(lower(p.title), lower(?)) > 0 OR instr(lower(p.content), lower(?)) > 0)")
+        params.push(core.text(w))
+        params.push(core.text(w))
+    }
+    if p.tag.len() > 0 {
+        rest.push(" AND EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id AND t.tag = ?)")
+        params.push(core.text(p.tag))
+    }
+    if p.project.len() > 0 {
+        rest.push(" AND p.subject_id = ?")
+        params.push(core.int(p.project[0].int("id")))
+    }
+    // Titles only: the text isn't needed, and there can be a lot of it.
+    let titles = posts.POST.replace("p.content,", "'' AS content,").replace("p.mf2 AS", "'{}' AS")
+    let all: Vec<cf.Statement> = [
+        cf.Statement { sql: "$titles WHERE $rest ORDER BY p.published_on DESC, p.id DESC", params },
+        cf.Statement { sql: "SELECT COUNT(*) AS n FROM ${posts.POSTS} WHERE $base" },
+        cf.Statement { sql: "SELECT t.tag, COUNT(*) AS n FROM ${posts.POSTS} JOIN post_tags pt ON pt.post_id = p.id JOIN tags t ON t.id = pt.tag_id WHERE $base AND t.tag <> 'start-here' GROUP BY t.id ORDER BY n DESC, t.tag COLLATE NOCASE, t.tag DESC" },
+        cf.Statement { sql: "SELECT su.id, su.name, su.slug, COUNT(*) AS n FROM ${posts.POSTS} WHERE $base AND ${posts.NAMED} GROUP BY su.id ORDER BY n DESC, su.name" },
+    ]
+    if ask_start_here(c) is .Some(s) { all.push(s) }
+    all
+}
+
+priv fn WritingPage.show(p: WritingPage, mut c: Ctx, mut a: core.Answers) {
+    c.set_none(["selected_project"])
+    let selected = dtl.Value.None
+    if p.project.len() > 0 {
+        selected = core.from_row(mut c.r.heap, p.project[0])
+        c.r.set("selected_project", selected)
+    }
+    let years: Vec<dtl.Value> = []
+    let articles: Vec<dtl.Value> = []
+    let year: str = ""
+    let count: i64 = 0
+    let parts = c.parts()
+    for row in a.next() {
+        let its = dtl.sub(core.day_text(c.day(row.text("published_on__at"))), 0, 4)
+        if its != year && articles.len() > 0 { years.push(year_of(mut c, year, std.mem.take(mut articles))) }
+        year = its
+        articles.push(posts.post_of(mut c, row, parts))
+        count += 1
+    }
+    if articles.len() > 0 { years.push(year_of(mut c, year, move articles)) }
+    set_list(mut c, "years", move years)
+    c.r.set("found_count", dtl.Value.Int(count))
+    c.r.set("article_count", dtl.Value.Int(count_in(a.next())))
+
+    let tags: Vec<dtl.Value> = []
+    let most: i64 = 0
+    for row in a.next() {
+        let n = row.int("n")
+        if most == 0 { most = n }
+        let d = c.r.heap.dict()
+        core.set_text(mut c.r.heap, d, "tag", row.text("tag"))
+        c.r.heap.set(d, "count", dtl.Value.Int(n))
+        c.r.heap.set(d, "size", dtl.Value.Int((n * 4 + most - 1) / most))
+        tags.push(d)
+    }
+    set_list(mut c, "tags", move tags)
+    let projects: Vec<dtl.Value> = []
+    for row in a.next() {
+        let d = c.r.heap.dict()
+        // Templates compare it with selected_project, and only the same dict is equal.
+        let it = if p.project.len() > 0 && row.int("id") == p.project[0].int("id") { selected } else { core.from_row(mut c.r.heap, row) }
+        c.r.heap.set(d, "project", it)
+        c.r.heap.set(d, "count", dtl.Value.Int(row.int("n")))
+        projects.push(d)
+    }
+    set_list(mut c, "projects", move projects)
+    let start = posts_in(mut c, a.next())
+    set_list(mut c, "start_here", move start)
+
+    let chosen: Vec<str> = []
+    if p.query.len() > 0 { chosen.push("q=${dtl.quote(p.query, " ").replace(" ", "+")}") }
+    if p.tag.len() > 0 { chosen.push("tag=${dtl.quote(p.tag, " ").replace(" ", "+")}") }
+    if p.project.len() > 0 { chosen.push("project=${p.project[0].text("slug")}") }
+    c.set_text("query", p.query.clone())
+    c.set_text("selected_tag", p.tag.clone())
+    c.set_text("filter_query", std.text.join(chosen, "&"))
+    c.set_text("og_title", "Writing")
+    c.set_text("og_description", c.setting("tagline"))
+    c.set_text("og_url", "${c.origin}/writing/")
+}
+
+priv fn year_of(mut c: Ctx, year: str, move articles: Vec<dtl.Value>) -> dtl.Value {
+    let d = c.r.heap.dict()
+    let list = c.r.heap.list(move articles)
+    c.r.heap.set(d, "year", dtl.Value.Int(std.num.parse_i64(year) ?? 0))
+    c.r.heap.set(d, "articles", list)
+    d
+}

@@ -145,7 +145,7 @@ pub fn moderate(req: cf.Request, kind: str, id: i64) -> cf.Response needs { core
         o.text = "${o.text} The spam filter couldn't be told."
         o.level = "warning"
     }
-    ichor.with_work(done(req, form, here, o))
+    core.with_work(done(req, form, here, o))
 }
 
 /// Gives a message another status, and tells Akismet where it was wrong. False when that couldn't be reached.

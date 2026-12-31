@@ -178,7 +178,7 @@ pub fn strava_import(req: cf.Request) -> cf.Response needs { core.Db, core.Files
             jobs.add_job("strava", "import:$id", "{\"by_hand\":true}")?
             n += 1
         }
-        return ichor.with_work(admin.done(req, form, STRAVA_IMPORT, admin.Outcome { text: "Bringing in $n activit${if n == 1 { "y" } else { "ies" }}." }))
+        return core.with_work(admin.done(req, form, STRAVA_IMPORT, admin.Outcome { text: "Bringing in $n activit${if n == 1 { "y" } else { "ies" }}." }))
     }
     let c = admin.open_admin(req)?
     let page = std.num.clamp(std.num.parse_i64(c.param("page")) ?? 1, 1, 10000)
@@ -250,7 +250,7 @@ pub fn strava_hook(req: cf.Request) -> cf.Response needs { core.Db, cf.Vars } fa
         let what: str = match core.text_at(h, d, "aspect_type") { "create" => "import", "update" | "delete" => "update", _ => "" }
         if what.len() > 0 {
             jobs.add_job("strava", "$what:$id", "{}")?
-            return ichor.with_work(admin.private_json(200, "{}"))
+            return core.with_work(admin.private_json(200, "{}"))
         }
     }
     admin.private_json(200, "{}")

@@ -25,7 +25,7 @@ pub fn plugin_section(req: cf.Request, name: str, rest: Vec<str>) -> Option<cf.R
         return .Some(match here.p.undo(core.field(sent.fields, "undo"))? {
             .Done { .. } => {
                 show_plugins(name)?
-                ichor.with_work(admin.done(req, [], here.base, admin.Outcome { text: "Put back." }))
+                core.with_work(admin.done(req, [], here.base, admin.Outcome { text: "Put back." }))
             }
             .Refused { why } => admin.cant(req, [], here.base, why),
             .Stale => admin.cant(req, [], here.base, "It was changed since."),
@@ -509,7 +509,7 @@ priv fn Place.does(here: Place, req: cf.Request, c: site.Ctx, got: core.Form) ->
                     let fields: Vec<(str, str)> = if undo.len() > 0 { [("undo", undo.clone())] } else { [] }
                     let level: str = if yes_in(v, "warn") { "warning" } else { "success" }
                     let res = admin.done(req, [], to, admin.Outcome { text: text_in(v, "say"), level, undo: if undo.len() > 0 { "${here.base}undo/" } else { "" }, undo_fields: fields })
-                    return .Some(if list_in(v, "later").len() > 0 { ichor.with_work(res) } else { res })
+                    return .Some(if list_in(v, "later").len() > 0 { core.with_work(res) } else { res })
                 }
             }
         }

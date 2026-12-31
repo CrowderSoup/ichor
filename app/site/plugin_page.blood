@@ -1,0 +1,24 @@
+/// The page that a plugin has at an address, with the theme's template for it.
+namespace site
+
+pub struct PluginPage {
+    plugin: str
+    template: str
+    page: std.json.Value
+    asked: bool = false
+}
+
+pub fn PluginPage.hear(mut p: PluginPage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    let all = plugins.on_page(p.plugin, p.page)
+    if !p.asked {
+        p.asked = true
+        let more = plugins.ask_shown_posts(c, all)
+        if more.len() > 0 { return .Asks { all: more } }
+    }
+    plugins.set_shown_by(mut c, all, mut a)
+    let about = plugins.text_in(p.page, "text")
+    c.set_text("og_title", plugins.text_in(p.page, "title"))
+    c.set_text("og_description", if about.len() > 0 { about } else { c.setting("tagline") })
+    c.set_text("og_url", "${c.origin}${c.path}")
+    .Shows { rest: Rest {} }
+}

@@ -115,5 +115,5 @@ pub fn submit_webmention(req: cf.Request) -> cf.Response needs { core.Db } fails
     let me = cookie_text(req, "ichor_visitor", "visitor")? ?? ""
     if me.len() == 0 || !is_theirs(me, source) { return site.moved(302, next) }
     let why = posts.take_in(req, source, core.field(form, "target").trim(), core.field(form, "mention_type").trim())?
-    if why.is_some() { site.moved(302, next) } else { ichor.with_work(site.moved(302, next)) }
+    if why.is_some() { site.moved(302, next) } else { core.with_work(site.moved(302, next)) }
 }

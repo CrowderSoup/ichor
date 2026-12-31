@@ -270,7 +270,7 @@ priv fn show_edition(req: cf.Request, c: site.Ctx, t: admin.Timetable, e: admin.
     let p = desk.ReaderEdition { day: day_of_edition(t, e, latest)?, posts: arrange(move all), has_posts, coming, kept: admin.count("FROM entries WHERE kept_at IS NOT NULL", [])?, tells: sends_webmentions()? }
     if e.day == latest.day && coming == 0 { let _ = core.Db.run("UPDATE reader SET read_at = ${core.NOW}", [])? }
     let res = admin.admin_page(req, desk.reader_edition_page(reader_frame(req, c, p.day.name, READER)?, p))
-    if coming > 0 { ichor.with_work(move res) } else { res }
+    if coming > 0 { core.with_work(move res) } else { res }
 }
 
 /// After some days away: a few long reads, and a line for each person. Nothing if nobody wrote.
@@ -402,7 +402,7 @@ priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs
         "like" | "repost" | "bookmark" => {
             respond(what, url, rows[0].text("title"), on)?
             let did: str = match what { "like" => "Liked", "repost" => "Reposted", _ => "Bookmarked" }
-            .Some(ichor.with_work(admin.done(req, form, READER, undo_with(req, back, if on { "$did, on your site." } else { "Taken back." }, on))))
+            .Some(core.with_work(admin.done(req, form, READER, undo_with(req, back, if on { "$did, on your site." } else { "Taken back." }, on))))
         }
         "keep" => {
             let _ = core.Db.run("UPDATE entries SET kept_at = ${if on { "COALESCE(kept_at, ${core.NOW})" } else { "NULL" }} WHERE id = ?", [core.int(id)])?
@@ -413,7 +413,7 @@ priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs
                 // Only one that was a reply to this post.
                 let mine = core.Db.query("SELECT slug FROM posts WHERE slug = ? AND in_reply_to = ? AND deleted = 0", [core.text(core.field(form, "slug")), core.text(url)])?
                 if mine.len() > 0 { if site.post_to_change(mine[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } }
-                return .Some(ichor.with_work(admin.done(req, form, READER, admin.Outcome { text: "Taken back." })))
+                return .Some(core.with_work(admin.done(req, form, READER, admin.Outcome { text: "Taken back." })))
             }
             let said: str = dtl.normalize_newlines(core.field(form, "content")).trim()
             if said.len() == 0 { return .Some(admin.cant(req, form, READER, "Write something first.")) }
@@ -427,7 +427,7 @@ priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs
                 d.save(admin.ADMIN, "create", "create reply from the reader")?
                 d.text("slug")
             }
-            .Some(ichor.with_work(admin.done(req, form, READER, undo_with(req, [("on", "0"), ("slug", slug)], "Your reply is on your site.", true))))
+            .Some(core.with_work(admin.done(req, form, READER, undo_with(req, [("on", "0"), ("slug", slug)], "Your reply is on your site.", true))))
         }
         _ => .None,
     }

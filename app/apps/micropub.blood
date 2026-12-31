@@ -223,7 +223,7 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form
     for f in files { d.attach(jobs.store_image(f.0, f.1, "")?, "photo") }
     add_photos(mut d, h, photos)?
     d.save(a.who, "create", "create $kind as $status")?
-    let res = ichor.with_work(cf.Response.text(201, ""))
+    let res = core.with_work(cf.Response.text(201, ""))
     res.headers.set("location", "${a.origin}/blog/post/${d.text("slug")}/")
     res
 }
@@ -271,7 +271,7 @@ priv fn restore_post(a: Asking, url: str) -> cf.Response needs { core.Db } fails
     if !a.can(["undelete"]) { return no_scope() }
     let .Some(d) = post_at(url)? else { return no_post(a, url, "undelete", 404) }
     d.set_deleted(a.who, false)?
-    ichor.with_work(cf.Response.text(204, ""))
+    core.with_work(cf.Response.text(204, ""))
 }
 
 /// The changes of one kind, each a list of values as `append` leaves them. A bare list of names,
@@ -314,7 +314,7 @@ priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> cf.Response 
     let said: Vec<str> = []
     for x in [("replace", names(h, replace)), ("add", names(h, add)), ("delete", names(h, delete))] { if x.1.len() > 0 { said.push("${x.0} ${x.1}") } }
     d.save(a.who, "update", std.text.join(said, "; "))?
-    ichor.with_work(cf.Response.text(204, ""))
+    core.with_work(cf.Response.text(204, ""))
 }
 
 /// Changes a post as Micropub describes it. Returns why it can't be, or "".

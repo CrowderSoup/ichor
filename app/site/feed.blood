@@ -1,0 +1,103 @@
+/// /blog/feed/: the newest posts of the main feed's kinds. `?kind=` picks kinds, `?all=1` takes every kind that isn't hidden, and
+/// `?tag=` narrows either.
+namespace site
+
+pub struct Feed {
+    found: Vec<dtl.Value> = []
+    at: ListAt = .First
+}
+
+pub fn Feed.hear(mut f: Feed, mut c: Ctx, mut a: core.Answers) -> Turn fails { dtl.Error } {
+    match f.at {
+        .First => {
+            f.at = .Posts
+            return .Asks { all: [ask_feed(c)] }
+        }
+        .Posts => {
+            f.at = .Targets
+            f.found = posts_in(mut c, a.next())
+            let more = posts.ask_targets(c, f.found, false)
+            if more.len() > 0 { return .Asks { all: more } }
+        }
+        .Targets => {}
+    }
+    posts.set_targets(mut c, f.found, mut a)
+    .Sends { res: rss(mut c, f.found)? }
+}
+
+priv fn ask_feed(c: Ctx) -> cf.Statement {
+    let visible = posts.visible_kinds(c)
+    let known = false
+    let kinds: Vec<str> = []
+    for k in c.filter_values("kind") {
+        for x in posts.KINDS { if x.0 == k { known = true } }
+        if visible.contains(k) { kinds.push(k.clone()) }
+    }
+    if !known { kinds = if c.param("all") == "1" { visible } else { posts.main_kinds(c) } }
+    let l = posts.listing(kinds, c.filter_values("tag"))
+    cf.Statement { sql: "${posts.POST} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 50", params: l.1 }
+}
+
+priv fn rss(mut c: Ctx, found: Vec<dtl.Value>) -> cf.Response fails { dtl.Error } {
+    let title: str = dtl.escape_xml("${c.setting("title")} posts")
+    let self_url: str = dtl.escape_xml("${c.origin}${c.path}${c.query}")
+    let newest: str = if found.len() > 0 { rfc_date(c, found[0]) } else { dtl.format_date(dtl.shift(c.r.now, 0), "r") ?? "" }
+    let out: str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\"><channel><title>$title</title><link>${c.absolute(c.posts_index())}</link>${element("description", c.setting("tagline"))}<atom:link href=\"$self_url\" rel=\"self\"/><language>en-us</language><lastBuildDate>$newest</lastBuildDate>"
+    for p in found {
+        let url = c.absolute(core.text_at(c.r.heap, p, "get_absolute_url"))
+        let body = feed_item(mut c, p, url)?
+        // Something from another site of the owner's says so, or two sites that read each other would never stop.
+        let first = posts.first_seen(c.r.heap, p)
+        let source: str = if first.len() > 0 { "<source url=\"${dtl.escape_xml(first)}\">${dtl.escape_xml(reader.short_host(first))}</source>" } else { "" }
+        // Only `content:encoded` says that this is all of it. The description is for readers that show the start.
+        out.push("<item>${element("title", core.text_at(c.r.heap, p, "title"))}<link>$url</link>${element("description", dtl.truncate_with(posts.plain(body), 500, "…"))}<content:encoded>${dtl.escape_xml(body)}</content:encoded><pubDate>${rfc_date(c, p)}</pubDate><guid>$url</guid>$source</item>")
+    }
+    out.push("</channel></rss>")
+    let res = cf.Response.text(200, out)
+    res.headers.set("content-type", "application/rss+xml; charset=utf-8")
+    res
+}
+
+priv fn element(name: str, text: str) -> str { if text.len() == 0 { "<$name/>" } else { "<$name>${dtl.escape_xml(text)}</$name>" } }
+
+/// A feed's times are in UTC.
+priv fn rfc_date(c: Ctx, p: dtl.Value) -> str {
+    if c.r.heap.get(p, "published_on") is .Some(.Date(d)) { dtl.format_date(dtl.shift(d, 0), "r") ?? "" } else { "" }
+}
+
+priv fn feed_item(mut c: Ctx, p: dtl.Value, url: str) -> str fails { dtl.Error } {
+    let r = c.r.heap.get(p, "interaction") ?? dtl.Value.None
+    let kind = core.text_at(c.r.heap, p, "kind")
+    let shown = kind == "like" || kind == "repost" || kind == "reply"
+    if shown && !(r is .None) {
+        core.set_text(mut c.r.heap, r, "target_url", c.absolute(core.text_at(c.r.heap, r, "target_url")))
+        let target = c.r.heap.get(r, "target") ?? dtl.Value.None
+        if !(target is .None) { core.set_text(mut c.r.heap, target, "original_url", c.absolute(core.text_at(c.r.heap, target, "original_url"))) }
+    }
+    let media: Vec<dtl.Value> = []
+    let track: str = ""
+    let all = c.r.heap.get(p, "attachments") ?? dtl.Value.None
+    for i in 0..c.r.heap.list_len(all) {
+        let a = c.r.heap.at(all, i)
+        let file = c.absolute(posts.file_url(c.r.heap, a))
+        if core.text_at(c.r.heap, a, "role") == "gpx" {
+            track = file
+            continue
+        }
+        let asset = c.r.heap.get(a, "asset") ?? dtl.Value.None
+        let d = c.r.heap.dict()
+        for pair in [("kind", "kind"), ("alt", "alt_text"), ("caption", "caption")] { core.set_text(mut c.r.heap, d, pair.0, core.text_at(c.r.heap, asset, pair.1)) }
+        let parts = file.split("/")
+        core.set_text(mut c.r.heap, d, "name", parts[parts.len() - 1].clone())
+        core.set_text(mut c.r.heap, d, "url", file)
+        media.push(d)
+    }
+    c.r.set("post", p)
+    c.set_text("post_url", url.clone())
+    c.r.set("interaction", if shown { r } else { dtl.Value.None })
+    set_list(mut c, "media_items", move media)
+    c.set_text("track_url", track)
+    // Links and uploads in the text have no host, and a feed reader wouldn't know which.
+    let html = provide { dtl.Site.Ichor } { c.loaded.render(mut c.r, "blog/feed_item.html")? }
+    site_html.absolute_links(html, url)
+}

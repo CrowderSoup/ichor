@@ -150,7 +150,7 @@ priv fn check_now(req: cf.Request) -> cf.Response needs { core.Db, cf.Vars } fai
     // One that is already at it just goes on.
     let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', value, ${core.NOW} FROM json_each(?)", [core.text(core.text_array(networks.connected_networks()?))])?
     let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', ${core.NOW} FROM accounts WHERE network = 'strava' AND auto_post = 1", [])?
-    ichor.with_work(done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
+    core.with_work(done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
 }
 
 pub fn connector_home(c: networks.Connector) -> str { "$CONNECTIONS${c.name}/" }
@@ -179,13 +179,13 @@ priv fn connect(req: cf.Request, by: networks.Connector) -> cf.Response needs { 
             .Err(why) => cant(req, form, connector_home(by), why),
             .Ok(id) => {
                 jobs.add_job("social", "${by.name}:$id", "{}")?
-                ichor.with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
+                core.with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
             }
         }
     }
     if networks.connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
     jobs.add_job("social", by.name, "{}")?
-    ichor.with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
+    core.with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
 }
 
 /// What agents changed lately, newest first, each with a way to look or go back.
@@ -341,7 +341,7 @@ priv fn mention_retry(req: cf.Request) -> cf.Response needs { core.Db } fails { 
     let form = core.form_of(req)
     if !posts.is_sending()? { return cant(req, form, CONNECTIONS, OFF) }
     let n = core.Db.run("UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE incoming = 0 AND status = 'timed_out'", [])?.changes
-    ichor.with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
+    core.with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
 }
 
 priv fn mention_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {

@@ -391,7 +391,7 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db
 
     let words = said(c, d, before)
     let edit: str = "/admin/posts/${d.text("slug")}/"
-    if !wants_json(req) { return .Some(ichor.with_work(done(req, [], edit, Outcome { text: words }))) }
+    if !wants_json(req) { return .Some(core.with_work(done(req, [], edit, Outcome { text: words }))) }
     // The buttons depend on whether it is out, so then the page is loaded again.
     let again = !auto && (d.status() != before || words != "Saved." || track.is_some())
     let out = core.Obj.new()
@@ -407,7 +407,7 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db
     out.text("trash_url", "${edit}trash/")
     let res = private_json(200, out.done())
     if again { say(req, mut res, "success", words) }
-    .Some(ichor.with_work(move res))
+    .Some(core.with_work(move res))
 }
 
 priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {

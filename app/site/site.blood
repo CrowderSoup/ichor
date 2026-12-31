@@ -113,7 +113,7 @@ pub fn ask_site(req: cf.Request) -> Vec<cf.Statement> {
         cf.Statement { sql: HCARD },
         apps.ask_session(req),
         ask_redirect(req.path()),
-        plugins.ask_shown(["live_commit"]),
+        plugins.ask_shown(plugins.FROM_PLUGINS.to_vec()),
     ]
 }
 

@@ -126,7 +126,7 @@ priv fn post_trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db } 
     let .Some(d) = site.post_to_change(slug)? else { return cf.Response.not_found() }
     let restore = core.field(form, "restore").len() > 0
     d.set_deleted(ADMIN, !restore)?
-    if restore { return ichor.with_work(done(req, form, "/admin/posts/", Outcome { text: "Put back." })) }
+    if restore { return core.with_work(done(req, form, "/admin/posts/", Outcome { text: "Put back." })) }
     done(req, form, "/admin/posts/", Outcome { text: "Moved to the trash.", undo: "/admin/posts/$slug/trash/", undo_fields: [("restore", "1")] })
 }
 

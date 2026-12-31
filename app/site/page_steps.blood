@@ -1,73 +1,10 @@
-/// How every public page is made. A page itself never waits: it only says what it asks (`Page.asks`), which template it
-/// has, and what that gets (`Page.show`).
+/// The way of every public page. What each asks and shows is in `page.blood`, and none of them waits.
 ///
-/// 1. The site, its theme and what the page asks, in one trip.
-/// 2. The page's templates, which are in the Worker's memory nearly always.
-/// 3. What only the first answers told to ask, in one trip more. Most pages have nothing.
-/// 4. Then it is written. One that turns out to need another template gets that and is written again.
+/// 1. The site, its theme, and what the page can ask before those are known, in one trip.
+/// 2. The page's templates, which are in the Worker's memory nearly always. They say what else is needed.
+/// 3. What the page asks then, until it asks nothing more. Most take one trip, or none.
+/// 4. It is written. One that turns out to need another template gets that and is written again.
 namespace site
-
-pub enum Page {
-    Post { slug: str, form: posts.CommentForm }
-    Missing
-}
-
-/// The first answers, as the page reads them.
-priv enum Answered {
-    Post { rows: PostRows, form: posts.CommentForm }
-    Missing
-}
-
-/// What a page is besides its text.
-pub struct Rest {
-    status: u16 = 200
-    headers: cf.Headers = cf.Headers.new()
-    /// The template of a banner above it. A page with one is only for whoever has its address.
-    banner: str = ""
-}
-
-priv fn Page.asks(p: Page, origin: str) -> Vec<cf.Statement> {
-    match p {
-        .Post { slug, .. } => ask_post(slug, origin),
-        .Missing => [],
-    }
-}
-
-priv fn Page.reads(p: Page, c: Ctx, mut answers: core.Answers) -> Answered {
-    match p {
-        .Post { form, .. } => match post_in(mut answers) {
-            .Some(rows) => if rows.is_open(c) { .Post { rows, form: form.clone() } } else { .Missing },
-            .None => .Missing,
-        }
-        .Missing => .Missing,
-    }
-}
-
-priv fn Answered.template(f: Answered) -> str {
-    match f {
-        .Post { .. } => "blog/post.html",
-        .Missing => "404.html",
-    }
-}
-
-priv fn Answered.asks_more(f: Answered, c: Ctx) -> Vec<cf.Statement> {
-    match f {
-        .Post { rows, .. } => rows.asks_more(c),
-        .Missing => [],
-    }
-}
-
-priv fn Answered.show(f: Answered, mut c: Ctx, mut more: core.Answers) -> Rest needs { cf.Vars } {
-    match f {
-        .Post { rows, form } => show_post(mut c, rows, mut more, form),
-        .Missing => {
-            c.set_text("request_path", c.path.clone())
-            Rest { status: 404 }
-        }
-    }
-}
-
-// --- The steps ---------------------------------------------------------------------------------
 
 /// Plugins have to be made ready before this page can be shown. Then it can start again.
 pub struct NotSettled {}
@@ -76,12 +13,15 @@ pub struct NotSettled {}
 priv struct Work {
     c: Ctx
     site: SiteRows
-    answered: Answered
+    page: Opened
     /// The template that is being written, and how often that was tried.
     name: str
     tries: u64 = 0
+    /// What plugins have for it. Until their posts are here it is in `waits`.
     from_plugins: Vec<plugins.FromPlugin> = []
-    rest: Rest = Rest {}
+    waits: bool = false
+    /// Set once the page asks nothing more.
+    rest: Option<Rest> = .None
     /// The page, while its banner is being written.
     body: Option<str> = .None
 }
@@ -91,7 +31,8 @@ priv enum PageAt {
     /// Asked for another theme than the active one.
     Theme { site: SiteRows, answers: core.Answers }
     Templates { work: Work, steps: themes.TemplateSteps }
-    More { work: Work }
+    /// The page asked something, or what plugins have for it did.
+    Page { work: Work }
     /// Asked for a template that only came up while writing.
     Another { work: Work, steps: themes.TemplateSteps }
     Over
@@ -101,11 +42,13 @@ pub struct PageSteps {
     req: cf.Request
     page: Page
     at: PageAt = .First
+    /// Whether it had a question of the page itself.
+    is_asked: bool = false
 }
 
 pub fn PageSteps.start(req: cf.Request, move page: Page) -> (PageSteps, core.Part<cf.Response>) {
     let all = ask_site(req)
-    for s in page.asks(origin_of(req.url)) { all.push(s.clone()) }
+    for s in page.asks(req) { all.push(s.clone()) }
     (PageSteps { req: req.clone(), page }, .Ask { what: core.ask_all(all) })
 }
 
@@ -133,7 +76,7 @@ pub fn PageSteps.hear(mut p: PageSteps, outcome: web.worker.Outcome) -> core.Par
             let part = steps.hear(outcome)?
             p.with_templates(work, steps, part)?
         }
-        .More { work } => p.fill(work, core.Answers.from(outcome)?)?,
+        .Page { work } => p.goes_on(work, core.Answers.from(outcome)?)?,
         .Another { work, steps } => {
             let part = steps.hear(outcome)?
             p.with_another(work, steps, part)?
@@ -149,9 +92,16 @@ priv fn PageSteps.open(mut p: PageSteps, move site: SiteRows, move answers: core
     c.previewing = preview.is_some()
     c.mirror = forge_mirror(c)
     if redirect_of(c, site.redirect) is .Some(res) { return .Done { value: res } }
-    let answered = p.page.reads(c, mut answers)
-    let name = answered.template()
-    p.get_templates(Work { c, site, answered, name })?
+    match p.page.open(c, mut answers) {
+        .Answer { res } => .Done { value: as_shown(c, res) },
+        .Page { page } => p.begin(c, site, page)?,
+    }
+}
+
+priv fn PageSteps.begin(mut p: PageSteps, move c: Ctx, move site: SiteRows, move page: Opened) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let work = Work { c, site, page, name: page.template() }
+    if work.name.len() == 0 { return p.goes_on(work, core.Answers.none())? }
+    p.get_templates(work)?
 }
 
 /// Gets the templates for `work.name`, as a page of its own.
@@ -175,22 +125,45 @@ priv fn PageSteps.with_templates(mut p: PageSteps, move work: Work, move steps: 
         .Done { value } => {
             work.take(value)
             if work.body.is_some() { return p.write(work)? }
-            work.from_plugins = plugins.shown_in(work.c, work.site.from_plugins)
-            let more = work.answered.asks_more(work.c)
-            for s in plugins.ask_shown_posts(work.c, work.from_plugins) { more.push(s.clone()) }
-            if more.len() == 0 { return p.fill(work, core.Answers.none())? }
-            p.at = .More { work }
-            .Ask { what: core.ask_all(more) }
+            if posts.is_thanked(p.req) { posts.say_thanks(mut work.c) }
+            every_page(mut work.c, owner_in(work.c, work.site.card))
+            let names = work.page.shows()
+            names.push("live_commit")
+            work.from_plugins = plugins.shown_in(work.c, work.site.from_plugins, names)
+            work.waits = work.from_plugins.len() > 0
+            p.goes_on(work, core.Answers.none())?
         }
     }
 }
 
-priv fn PageSteps.fill(mut p: PageSteps, move work: Work, move more: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
-    if posts.is_thanked(p.req) { posts.say_thanks(mut work.c) }
-    work.rest = work.answered.show(mut work.c, mut more)
-    every_page(mut work.c, owner_in(work.c, work.site.card))
-    plugins.set_shown_by(mut work.c, work.from_plugins, mut more)
-    p.write(work)?
+/// Hands the page its answers, until it asks nothing more. What plugins have for it goes along with its first question.
+priv fn PageSteps.goes_on(mut p: PageSteps, move work: Work, move answers: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    if p.is_asked && work.waits {
+        work.waits = false
+        plugins.set_shown_by(mut work.c, work.from_plugins, mut answers)
+        if work.rest.is_some() { return p.write(work)? }
+    }
+    let all: Vec<cf.Statement> = []
+    let (page, turn) = std.mem.replace(mut work.page, .Missing).hear(mut work.c, mut answers)?
+    work.page = page
+    match turn {
+        .Sends { res } => return .Done { value: as_shown(work.c, res) },
+        .Shows { rest } => { work.rest = .Some(rest) }
+        .Asks { all: more } => { all = more }
+    }
+    if work.waits {
+        let first = plugins.ask_shown_posts(work.c, work.from_plugins)
+        for s in all { first.push(s.clone()) }
+        all = first
+        if all.len() == 0 {
+            work.waits = false
+            plugins.set_shown_by(mut work.c, work.from_plugins, mut answers)
+        }
+    }
+    if all.len() == 0 { return p.write(work)? }
+    p.is_asked = true
+    p.at = .Page { work }
+    .Ask { what: core.ask_all(all) }
 }
 
 priv fn PageSteps.write(mut p: PageSteps, move work: Work) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
@@ -209,8 +182,9 @@ priv fn PageSteps.write(mut p: PageSteps, move work: Work) -> core.Part<cf.Respo
         return p.with_another(work, steps, part)?
     }
     if work.body is .Some(body) { return .Done { value: p.answer(work, body, text) } }
-    if work.rest.banner.len() == 0 { return .Done { value: p.answer(work, text, "") } }
-    work.name = work.rest.banner.clone()
+    let banner: str = if work.rest is .Some(r) { r.banner.clone() } else { "" }
+    if banner.len() == 0 { return .Done { value: p.answer(work, text, "") } }
+    work.name = banner
     work.tries = 0
     work.body = .Some(text)
     p.get_templates(work)?
@@ -232,16 +206,24 @@ priv fn PageSteps.with_another(mut p: PageSteps, move work: Work, move steps: th
 
 priv fn PageSteps.answer(p: PageSteps, work: Work, body: str, banner: str) -> cf.Response {
     let c = work.c
-    let status = work.rest.status
+    let rest = work.rest.clone() ?? Rest {}
+    let status = rest.status
     let shown = c.mirror.shown(body)
     let res = html(status, shown)
     if c.previewing { res = as_preview(status, shown, theme_banner(c)) }
     if banner.len() > 0 { res = as_preview(status, res.text_body(), banner) }
     res.log = c.problem.clone()
-    res.headers.set_all(work.rest.headers)
+    res.headers.set_all(rest.headers)
     if posts.is_thanked(p.req) {
         apps.set_cookie(p.req, mut res, "ichor_said", "", 0)
         res.headers.set("cache-control", "private, no-store")
     }
+    res
+}
+
+/// An answer without a template: a feed says where visitors see the code too.
+priv fn as_shown(c: Ctx, move res: cf.Response) -> cf.Response {
+    if c.mirror.from.len() > 0 && res.body.len() > 0 { res.body = std.bytes.Bytes.from_vec(std.bytes.of_str(c.mirror.shown(res.text_body()))) }
+    res.log = c.problem.clone()
     res
 }

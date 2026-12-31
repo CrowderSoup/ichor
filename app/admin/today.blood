@@ -105,5 +105,5 @@ pub fn quick_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files } 
     d.save(ADMIN, "create", "create ${d.text("kind")} as ${if draft { "draft" } else { "published" }}")?
     let slug = d.text("slug")
     if draft { return done(req, form, "/admin/", Outcome { text: "Saved as a draft.", link: [("/admin/posts/$slug/", "Open it")] }) }
-    ichor.with_work(done(req, form, "/admin/", Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] }))
+    core.with_work(done(req, form, "/admin/", Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] }))
 }

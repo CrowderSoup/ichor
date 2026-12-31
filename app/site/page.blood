@@ -1,0 +1,248 @@
+/// The public pages: which one an address is, and what each asks and shows. A page never waits. `page_steps.blood` has the way that
+/// all of them go.
+namespace site
+
+pub enum Page {
+    Home
+    /// /blog/
+    Posts
+    Stream
+    Writing
+    Post { slug: str, form: posts.CommentForm }
+    /// One that the owner wrote, at /page/<slug>/.
+    Own { slug: str }
+    /// /now/ and /about/, which a theme has a template for.
+    OfTheme { name: str }
+    OfPlugin { plugin: str, at: str, template: str }
+    Feed
+    Sitemap
+    /// /llms.txt
+    ForMachines
+    Robots
+    Icon
+    /// /blog/tags/suggest/
+    TagsLike
+    /// The old address of a tag.
+    Tag { tag: str }
+    /// It is at another address, always.
+    Moved { to: str }
+    /// It has a slash at its end, if the theme has it.
+    NoSlash { name: str }
+    Missing
+}
+
+/// Which page an address is. Whether the site has it is seen later.
+pub fn page_at(path: str) -> Page {
+    for x in ichor.builtin.plugin_pages() { if plugins.fits_address(path, x.1) { return .OfPlugin { plugin: x.0.clone(), at: path.clone(), template: x.2.clone() } } }
+    match path {
+        "/" => return .Home,
+        "/blog/" => return .Posts,
+        "/stream/" => return .Stream,
+        "/writing/" => return .Writing,
+        "/now/" => return .OfTheme { name: "now" },
+        "/about/" => return .OfTheme { name: "about" },
+        "/blog/feed/" | "/blog/feed" => return .Feed,
+        "/sitemap.xml" => return .Sitemap,
+        "/llms.txt" => return .ForMachines,
+        "/robots.txt" => return .Robots,
+        "/favicon.ico" => return .Icon,
+        "/blog/tags/suggest/" | "/blog/tags/suggest" => return .TagsLike,
+        "/blog" => return .Moved { to: "/blog/" },
+        _ => {}
+    }
+    for name in THEME_PAGES { if path == "/$name" { return .NoSlash { name: name.clone() } } }
+    if between(path, "/projects/", "").is_some() { return .NoSlash { name: "project" } }
+    if between(path, "/blog/post/", if path.ends_with("/") { "/" } else { "" }) is .Some(slug) { return .Post { slug, form: posts.CommentForm {} } }
+    if between(path, "/page/", "/") is .Some(slug) { return .Own { slug } }
+    if between(path, "/page/", "").is_some() { return .Moved { to: "$path/" } }
+    if between(path, "/blog/tag/", "") is .Some(tag) { return .Tag { tag } }
+    .Missing
+}
+
+/// The one path segment between two texts.
+pub fn between(path: str, before: str, after: str) -> Option<str> {
+    if !path.starts_with(before) || !path.ends_with(after) || path.len() <= before.len() + after.len() { return .None }
+    let part = dtl.sub(path, before.len(), path.len() - after.len())
+    if part.contains("/") { .None } else { .Some(part) }
+}
+
+test "which page an address is" {
+    assert page_at("/") is .Home && page_at("/blog/feed") is .Feed && page_at("/nothing") is .Missing
+    assert page_at("/blog/post/a/") is .Post { slug: "a", .. } && page_at("/blog/post/a") is .Post { slug: "a", .. } && page_at("/blog/post/a/b/") is .Missing
+    assert page_at("/page/a/") is .Own { slug: "a" } && page_at("/page/a") is .Moved { to: "/page/a/" }
+    assert page_at("/stream") is .NoSlash { name: "stream" } && page_at("/blog/tag/a") is .Tag { tag: "a" }
+}
+
+/// A page that its first answers are here for. Each kind keeps what it still needs of them.
+pub enum Opened {
+    Home { page: HomePage }
+    Posts { page: PostsPage }
+    Stream { page: StreamPage }
+    Writing { page: WritingPage }
+    Post { page: PostPage }
+    Own { page: OwnPage }
+    OfPlugin { page: PluginPage }
+    Feed { page: Feed }
+    Sitemap { page: Sitemap }
+    TagsLike { asked: bool }
+    Missing
+}
+
+/// What came of opening it.
+pub enum Opens {
+    Page { page: Opened }
+    /// It needs no template, or it is somewhere else.
+    Answer { res: cf.Response }
+}
+
+/// What a page does with the answers that it got. The first time there are none.
+pub enum Turn {
+    Asks { all: Vec<cf.Statement> }
+    /// Every variable of its template is set.
+    Shows { rest: Rest }
+    /// It isn't made with a template of its own.
+    Sends { res: cf.Response }
+}
+
+/// What a page is besides its text.
+pub struct Rest {
+    status: u16 = 200
+    headers: cf.Headers = cf.Headers.new()
+    /// The template of a banner above it. A page with one is only for whoever has its address.
+    banner: str = ""
+}
+
+/// What it can ask before anything is known about the site, so that this goes along with the site's own questions.
+pub fn Page.asks(p: Page, req: cf.Request) -> Vec<cf.Statement> {
+    match p {
+        .Post { slug, .. } => ask_post(slug, origin_of(req.url)),
+        .Own { slug } => [ask_own(slug)],
+        .OfTheme { name } => [ask_own(name)],
+        .OfPlugin { plugin, at, .. } => [plugins.ask_page(plugin, at)],
+        .Writing => [ask_project(param_of(parse_query(req.query_string()), "project").trim())],
+        .Tag { tag } => [cf.Statement { sql: "SELECT 1 AS n FROM tags t WHERE t.tag = ? AND $TAG_IS_OUT LIMIT 1", params: [core.text(tag)] }],
+        .Icon => [themes.ask_live_files()],
+        _ => [],
+    }
+}
+
+/// The site is known now, and which theme it has.
+pub fn Page.open(p: Page, c: Ctx, mut a: core.Answers) -> Opens {
+    match p {
+        .Home => .Page { page: .Home { page: HomePage.new(c) } },
+        .Posts => {
+            if c.is_on("stream") { return .Answer { res: c.redirect_keeping("/stream/", ["kind", "tag"]) } }
+            if c.home_feed() && core.true_at(c.r.heap, c.settings, "home_feed_redirect") { return .Answer { res: moved(301, "/${c.query}") } }
+            .Page { page: .Posts { page: PostsPage { list: Listing.new(c) } } }
+        }
+        .Stream => if c.is_on("stream") { .Page { page: .Stream { page: StreamPage.new(c) } } } else { .Answer { res: c.redirect_keeping(c.posts_index(), ["kind", "tag"]) } },
+        .Writing => {
+            let project = a.next()
+            // The same answer for a private project as for one that doesn't exist.
+            if !c.is_on("writing") || c.param("project").trim().len() > 0 && project.len() == 0 { return .Page { page: .Missing } }
+            .Page { page: .Writing { page: WritingPage.new(c, project) } }
+        }
+        .Post { form, .. } => if post_in(mut a) is .Some(rows) && rows.is_open(c) { .Page { page: .Post { page: PostPage { rows, form: form.clone() } } } } else { .Page { page: .Missing } },
+        .Own { slug } => {
+            if c.has_moved(slug) { return .Answer { res: c.redirect_keeping("/$slug/", []) } }
+            let rows = a.next()
+            .Page { page: if rows.len() > 0 { .Own { page: OwnPage { template: "core/page.html", name: "", url: "/page/$slug/", rows } } } else { .Missing } }
+        }
+        .OfTheme { name } => .Page { page: if c.is_on(name) { .Own { page: OwnPage { template: "core/$name.html", name: name.clone(), url: "/$name/", rows: a.next() } } } else { .Missing } },
+        .OfPlugin { plugin, template, .. } => {
+            let given = a.next()
+            if !c.theme.has(template) || given.len() == 0 { return .Page { page: .Missing } }
+            let page = std.json.Value.parse(given[0].text("value")) catch { _ => return .Page { page: .Missing } }
+            .Page { page: .OfPlugin { page: PluginPage { plugin: plugin.clone(), template: template.clone(), page } } }
+        }
+        .Feed => .Page { page: .Feed { page: Feed {} } },
+        .Sitemap => .Page { page: .Sitemap { page: Sitemap {} } },
+        .TagsLike => .Page { page: .TagsLike { asked: false } },
+        .ForMachines => .Answer { res: about_for_machines(c) },
+        .Robots => .Answer { res: cf.Response.text(200, c.setting("robots_txt")) },
+        .Icon => {
+            let key = c.setting("favicon_key")
+            .Answer { res: moved(302, if key.len() > 0 { "/media/$key" } else { themes.icon_of(c.theme, a.next()) ?? "/static/favicon.svg" }) }
+        }
+        .Tag { tag } => if a.next().len() > 0 { .Answer { res: moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") } } else { .Page { page: .Missing } },
+        .Moved { to } => .Answer { res: moved(301, to) },
+        .NoSlash { name } => {
+            if c.is_on(name) { return .Answer { res: moved(302, "${c.path}/${c.query}") } }
+            if name == "stream" { return .Answer { res: c.redirect_keeping(c.posts_index(), ["kind", "tag"]) } }
+            .Page { page: .Missing }
+        }
+        .Missing => .Page { page: .Missing },
+    }
+}
+
+/// The template that it is made with, or "".
+pub fn Opened.template(p: Opened) -> str {
+    match p {
+        .Home { .. } => "core/index.html",
+        .Posts { .. } => "blog/posts.html",
+        .Stream { .. } => "blog/stream.html",
+        .Writing { .. } => "blog/archive.html",
+        .Post { .. } => "blog/post.html",
+        .Own { page } => page.template.clone(),
+        .OfPlugin { page } => page.template.clone(),
+        .Feed { .. } => "blog/feed_item.html",
+        .Sitemap { .. } | .TagsLike { .. } => "",
+        .Missing => "404.html",
+    }
+}
+
+/// What it has a place for that plugins show, besides what every page has. Its template may still leave it out.
+pub fn Opened.shows(p: Opened) -> Vec<str> {
+    match p {
+        .Home { .. } => ["goals", "project_cards", "project_totals"],
+        .Own { page } => match page.name { "now" => ["goals"], "about" => ["project_cards"], _ => [] },
+        _ => [],
+    }
+}
+
+/// Goes on with the answers to what it asked last.
+pub fn Opened.hear(move p: Opened, mut c: Ctx, mut a: core.Answers) -> (Opened, Turn) needs { cf.Vars } fails { dtl.Error } {
+    match move p {
+        .Home { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Home { page }, turn)
+        }
+        .Posts { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Posts { page }, turn)
+        }
+        .Stream { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Stream { page }, turn)
+        }
+        .Writing { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Writing { page }, turn)
+        }
+        .Post { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Post { page }, turn)
+        }
+        .Own { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.Own { page }, turn)
+        }
+        .OfPlugin { page } => {
+            let turn = page.hear(mut c, mut a)
+            (.OfPlugin { page }, turn)
+        }
+        .Feed { page } => {
+            let turn = page.hear(mut c, mut a)?
+            (.Feed { page }, turn)
+        }
+        .Sitemap { page } => {
+            let turn = page.hear(c, mut a)
+            (.Sitemap { page }, turn)
+        }
+        .TagsLike { asked } => (.TagsLike { asked: true }, if asked { .Sends { res: tags_like(a.next()) } } else { .Asks { all: [ask_tags_like(c)] } }),
+        .Missing => {
+            c.set_text("request_path", c.path.clone())
+            (.Missing, .Shows { rest: Rest { status: 404 } })
+        }
+    }
+}

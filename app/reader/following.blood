@@ -73,7 +73,7 @@ priv fn start(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.Bindi
         if url.len() > 0 && n < 100 { if add_feed(url, "", dtl.truncate_chars(core.field(form, "name:$s"), 60), "edition")? { n += 1 } }
     }
     if n == 0 { return admin.cant(req, form, READER, "Tick someone first, or paste an address below.") }
-    ichor.with_work(admin.done(req, form, READER, admin.Outcome { text: "Following ${counted(n, "site", "sites")}." }))
+    core.with_work(admin.done(req, form, READER, admin.Outcome { text: "Following ${counted(n, "site", "sites")}." }))
 }
 
 /// Follows a site by its address, or by that of its feed.
@@ -87,7 +87,7 @@ priv fn follow(req: cf.Request) -> cf.Response needs { core.Db, cf.Fetch } fails
     let row = core.Db.query("SELECT id FROM feeds WHERE address = ?1 OR feed_url = ?2 ORDER BY id DESC LIMIT 1", [core.text(url), core.text(site.feed)])?
     keep_site(row[0].int("id"), site)?
     let more: str = if site.choices.len() > 1 { " The site has ${site.choices.len()} feeds. This is ${if site.choices[0].1.len() > 0 { site.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if site.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
-    ichor.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "Following ${site.name}.$more" }))
+    core.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "Following ${site.name}.$more" }))
 }
 
 /// Moves a site, names it, picks another of its feeds, or stops following it.
@@ -117,7 +117,7 @@ priv fn change_site(req: cf.Request, id: i64) -> Option<cf.Response> needs { cor
             // What isn't out yet comes from the new one. The other feed's older posts stay in their editions.
             let _ = core.Db.run("DELETE FROM entries WHERE feed_id = ? AND kept_at IS NULL AND out_at > ?", [core.int(id), core.text(admin.timetable()?.latest(core.site_clock()?.0, core.site_clock()?.1).to)])?
             let _ = core.Db.run("UPDATE feeds SET feed_url = ?, kind = 'feed', etag = '', modified = '', digest = '', fetched_at = NULL, tries = 0, next_try_at = ${core.NOW} WHERE id = ?", [core.text(feed), core.int(id)])?
-            return .Some(ichor.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "$name: another feed from now on." })))
+            return .Some(core.with_work(admin.done(req, form, FOLLOWING, admin.Outcome { text: "$name: another feed from now on." })))
         }
         return .Some(admin.cant(req, form, FOLLOWING, "The site doesn't offer that feed."))
     }
@@ -178,7 +178,7 @@ priv fn following_page(req: cf.Request) -> cf.Response needs { core.Db, core.Fil
     for i in 0i64..24 { times.push(desk.Choice { value: "${i * 60}", label: admin.clock_text(i * 60) }) }
     let p = desk.Following { levels, count: rows.len().to_i64(), is_coming: waiting, days: t.days.clone(), minute: "${t.minute}", times }
     let res = admin.admin_page(req, desk.following_page(reader_frame(req, c, "Following", FOLLOWING)?, p))
-    if waiting { ichor.with_work(move res) } else { res }
+    if waiting { core.with_work(move res) } else { res }
 }
 
 /// The feeds to choose from, when a site has several.
@@ -251,5 +251,5 @@ priv fn opml_in(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.Bin
         if add_feed(feed, "", dtl.truncate_chars(if name.len() > 0 { name } else { short_host(if site.len() > 0 { site } else { feed.clone() }) }, 60), level)? { new += 1 }
     }
     if found == 0 { return admin.cant(req, form.fields, FOLLOWING, "There are no feeds in that file.") }
-    ichor.with_work(admin.done(req, form.fields, FOLLOWING, admin.Outcome { text: if new == 0 { "You already follow everyone on it." } else { "Following ${counted(new, "more site", "more sites")}. Their posts are on the way." } }))
+    core.with_work(admin.done(req, form.fields, FOLLOWING, admin.Outcome { text: if new == 0 { "You already follow everyone on it." } else { "Following ${counted(new, "more site", "more sites")}. Their posts are on the way." } }))
 }

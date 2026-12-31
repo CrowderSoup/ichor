@@ -1,0 +1,60 @@
+/// A page that the owner wrote: at an address of its own, or as /now/ and /about/, which a theme has a template for.
+namespace site
+
+const PAGE: str = """
+    SELECT g.id, g.id AS pk, g.title, g.title AS __str__, g.slug, g.content, g.published_on AS published_on__at, COALESCE(g.updated_at, g.published_on) AS updated__at,
+      g.is_gallery AS is_gallery__is,
+      (SELECT json_group_array(json_object('id', a.id, 'role', a.role, 'asset', json_object('id', f.id, 'kind', f.kind, 'alt_text', f.alt_text,
+          'caption', f.caption, 'file', json_object('url', '/media/' || f.key, 'name', f.key))) ORDER BY a.sort_order, a.id)
+        FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'page' AND a.owner_id = g.id) AS attachments__json,
+      CASE WHEN u.id IS NOT NULL THEN json_object('id', u.id, 'username', u.username, '__str__', u.username, 'get_full_name', trim(u.first_name || ' ' || u.last_name),
+          'hcards', (SELECT json_group_array(json_object('name', name) ORDER BY id) FROM hcards WHERE user_id = u.id)) END AS author__json
+    FROM pages g LEFT JOIN users u ON u.id = g.author_id
+    """
+
+pub fn ask_own(slug: str) -> cf.Statement { cf.Statement { sql: "$PAGE WHERE g.slug = ?", params: [core.text(slug)] } }
+
+/// The page as templates see it, or None.
+priv fn page_in(mut c: Ctx, rows: Vec<cf.Row>) -> dtl.Value {
+    if rows.len() == 0 { return dtl.Value.None }
+    let it = core.from_row(mut c.r.heap, rows[0])
+    let body = c.r.heap.safe(posts.markdown(rows[0].text("content")))
+    c.r.heap.set(it, "html", body)
+    it
+}
+
+pub struct OwnPage {
+    template: str
+    /// `now` or `about`. Those are there without a page of that name too.
+    name: str
+    url: str
+    rows: Vec<cf.Row>
+    asked: bool = false
+}
+
+pub fn OwnPage.hear(mut p: OwnPage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    if !p.asked {
+        p.asked = true
+        let it = page_in(mut c, p.rows)
+        let title: str = if !(it is .None) { core.text_at(c.r.heap, it, "title") } else if p.name == "now" { "Now" } else { "About" }
+        let image = posts.first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? dtl.Value.None)
+        if image.0.len() == 0 { image = posts.first_picture(core.text_at(c.r.heap, it, "html")) }
+        c.r.set("page", it)
+        c.open_graph(title, posts.summarize(core.text_at(c.r.heap, it, "content"), 200), image.0, image.1, p.url, "article")
+        if p.name.len() > 0 {
+            c.set_empty(["start_here", "project_cards", "goals"])
+            if c.loaded.uses("start_here") { if ask_start_here(c) is .Some(s) { return .Asks { all: [s] } } }
+        }
+        return .Shows { rest: Rest {} }
+    }
+    let found = posts_in(mut c, a.next())
+    set_list(mut c, "start_here", move found)
+    .Shows { rest: Rest {} }
+}
+
+/// Up to three articles tagged start-here, for a new reader.
+pub fn ask_start_here(c: Ctx) -> Option<cf.Statement> {
+    if !posts.visible_kinds(c).contains("article") { return .None }
+    let l = posts.listing(["article"], ["start-here"])
+    .Some(cf.Statement { sql: "${posts.POST} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 3", params: l.1 })
+}

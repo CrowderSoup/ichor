@@ -109,6 +109,6 @@ pub fn go_back(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.D
     if core.Db.query("SELECT 1 AS n FROM post_revisions WHERE id = ? AND post_id = ?", [core.int(revision), core.int(d.id)])?.len() == 0 { return .None }
     match d.go_back(ADMIN, revision)? {
         .Err(why) => .Some(cant(req, [], "/admin/posts/$slug/history/", "That didn't work: $why.")),
-        .Ok(gone) => .Some(ichor.with_work(done(req, [], "/admin/posts/${d.text("slug")}/", Outcome { text: if gone > 0 { "Went back to the earlier version. Some of its photos have been deleted since." } else { "Went back to the earlier version." } }))),
+        .Ok(gone) => .Some(core.with_work(done(req, [], "/admin/posts/${d.text("slug")}/", Outcome { text: if gone > 0 { "Went back to the earlier version. Some of its photos have been deleted since." } else { "Went back to the earlier version." } }))),
     }
 }

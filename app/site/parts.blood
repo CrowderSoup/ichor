@@ -1,0 +1,98 @@
+/// Small parts that pages and their answers are made of.
+namespace site
+
+pub fn html(status: u16, body: str) -> cf.Response { cf.Response.html(status, body) }
+
+/// The banner is private to the site, so it is written here and not looked up in the theme.
+pub fn theme_banner(c: Ctx) -> str { (ichor.builtin.site_template("core/_theme_preview_banner.html") ?? "").replace("{{ slug }}", dtl.escape(c.theme.slug)) }
+
+/// A page with a banner at its top, kept out of caches, search engines and referrers.
+pub fn as_preview(status: u16, body: str, banner: str) -> cf.Response {
+    // Only ASCII, so that places in it are places in the page.
+    let small = std.text.ascii_lower_str(body)
+    let at: u64 = 0
+    if (try small.find("<body")).ok() is .Some(i) { at = ((try small.find_from(">", i)).ok() ?? i) + 1 }
+    let res = html(status, "${dtl.sub(body, 0, at)}$banner${dtl.sub(body, at, body.len())}")
+    res.headers.set("x-robots-tag", "noindex, nofollow")
+    res.headers.set("cache-control", "private, no-store")
+    res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
+    // Whoever has a token for drafts or themes wrote this, and it is the owner who opens it. In a sandbox its
+    // scripts still run, but as another site: they can't read the admin or send its forms.
+    res.headers.set("content-security-policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
+    res
+}
+
+pub fn moved(status: u16, to: str) -> cf.Response {
+    let res = cf.Response.redirect(to)
+    res.status = status
+    res
+}
+
+/// Rows of POST as templates see them.
+pub fn posts_in(mut c: Ctx, rows: Vec<cf.Row>) -> Vec<dtl.Value> {
+    let out: Vec<dtl.Value> = []
+    let parts = c.parts()
+    for row in rows { out.push(posts.post_of(mut c, row, parts)) }
+    out
+}
+
+/// The number that a COUNT gave.
+pub fn count_in(rows: Vec<cf.Row>) -> i64 { if rows.len() > 0 { rows[0].int("n") } else { 0 } }
+
+pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
+    let v = c.r.heap.list(move items)
+    c.r.set(name, v)
+}
+
+pub fn set_texts(mut c: Ctx, name: str, items: Vec<str>) {
+    let out: Vec<dtl.Value> = []
+    for s in items { out.push(c.r.heap.text(s.clone())) }
+    set_list(mut c, name, move out)
+}
+
+/// `?page=`. One that isn't there is the last page.
+pub fn page_number(c: Ctx, last: i64) -> i64 {
+    let number = std.num.parse_i64(c.param("page")) ?? 1
+    if number < 1 || number > last { last } else { number }
+}
+
+/// One page of a list, which templates loop over and ask for its neighbours.
+pub fn page_of(mut c: Ctx, move items: Vec<dtl.Value>, number: i64, last: i64, total: i64, size: i64) -> dtl.Value {
+    let page = c.r.heap.dict()
+    let paginator = c.r.heap.dict()
+    c.r.heap.set(paginator, "num_pages", dtl.Value.Int(last))
+    c.r.heap.set(paginator, "count", dtl.Value.Int(total))
+    c.r.heap.set(paginator, "per_page", dtl.Value.Int(size))
+    let shown = items.len().to_i64()
+    let list = c.r.heap.list(move items)
+    c.r.heap.set(page, "__iter__", list)
+    c.r.heap.set(page, "object_list", list)
+    c.r.heap.set(page, "paginator", paginator)
+    c.r.heap.set(page, "number", dtl.Value.Int(number))
+    c.r.heap.set(page, "has_previous", dtl.Value.Bool(number > 1))
+    c.r.heap.set(page, "has_next", dtl.Value.Bool(number < last))
+    c.r.heap.set(page, "has_other_pages", dtl.Value.Bool(last > 1))
+    c.r.heap.set(page, "start_index", dtl.Value.Int(if total == 0 { 0 } else { (number - 1) * size + 1 }))
+    c.r.heap.set(page, "end_index", dtl.Value.Int((number - 1) * size + shown))
+    if number > 1 { c.r.heap.set(page, "previous_page_number", dtl.Value.Int(number - 1)) }
+    if number < last { c.r.heap.set(page, "next_page_number", dtl.Value.Int(number + 1)) }
+    page
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+/// Renders a page, and marks it when it is a theme preview.
+pub fn finish(mut c: Ctx, name: str, status: u16) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
+    let body = c.mirror.shown(c.render(name)?)
+    if c.previewing { return as_preview(status, body, theme_banner(c)) }
+    let res = html(status, body)
+    res.log = c.problem.clone()
+    res
+}
+
+pub fn not_found(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
+    c.loaded = themes.Loaded.new()
+    c.prepare("404.html")?
+    c.set_text("request_path", c.path.clone())
+    finish(mut c, "404.html", 404)?
+}

@@ -186,3 +186,18 @@ pub fn Loaded.render(l: Loaded, mut r: dtl.Render, name: str) -> str needs { dtl
     let .Some(p) = l.program else { fail dtl.Error { kind: .MissingTemplate, message: name.clone(), line: 0 } }
     p.render(mut r, name)?
 }
+
+/// Asks for the names of the files of the theme that visitors see.
+pub fn ask_live_files() -> cf.Statement { cf.Statement { sql: "SELECT v.files FROM site s JOIN themes t ON t.slug = s.active_theme JOIN theme_revisions v ON v.id = t.published_revision_id WHERE s.id = 1" } }
+
+/// Where the theme keeps an icon, for apps that only ask for /favicon.ico and never see its <link>.
+pub fn icon_of(theme: Theme, rows: Vec<cf.Row>) -> Option<str> {
+    if theme.is_builtin() || rows.len() == 0 { return .None }
+    let files = files_of(rows[0].text("files"))
+    for name in ["favicon.ico", "favicon.svg", "favicon.png"] {
+        for folder in ["", "img/", "images/", "icons/"] {
+            for f in files { if f.path == "static/$folder$name" { return .Some("${theme.static_prefix}$folder$name") } }
+        }
+    }
+    .None
+}

@@ -1,0 +1,88 @@
+/// The homepage. What it asks is what its template mentions.
+namespace site
+
+pub struct HomePage {
+    /// The whole list of posts is on it.
+    list: Option<Listing>
+    /// Which of the parts below it asked for, in order.
+    asked: Vec<str> = []
+    at: ListAt = .First
+}
+
+pub fn HomePage.new(c: Ctx) -> HomePage { HomePage { list: if c.home_feed() { .Some(Listing.new(c)) } else { .None } } }
+
+pub fn HomePage.hear(mut p: HomePage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    match p.at {
+        .First => {
+            c.set_empty(["recent_posts", "lately", "release_radar", "project_cards", "goals"])
+            c.set_none(["home_page", "on_foot", "project_totals"])
+            c.r.set("articles_this_year", dtl.Value.Int(0))
+            let all: Vec<cf.Statement> = []
+            for name in ["recent_posts", "articles_this_year", "lately", "release_radar", "on_foot", "home_page"] {
+                if !c.loaded.uses(name) { continue }
+                if ask_part(c, name) is .Some(s) {
+                    p.asked.push(name.clone())
+                    all.push(s)
+                }
+            }
+            if p.list is .Some(l) { for s in l.asks(c) { all.push(s.clone()) } }
+            p.at = .Posts
+            if all.len() > 0 { return .Asks { all } }
+        }
+        .Posts => {
+            for name in p.asked { set_part(mut c, name, a.next()) }
+            if p.list is .Some(found) {
+                let l = found.clone()
+                let more = l.takes(mut c, mut a)
+                p.list = .Some(l.clone())
+                p.at = .Targets
+                if more.len() > 0 { return .Asks { all: more } }
+                l.ends(mut c, mut a)
+            }
+        }
+        .Targets => { if p.list is .Some(l) { l.ends(mut c, mut a) } }
+    }
+    .Shows { rest: Rest {} }
+}
+
+/// Asks for one part of it. None when that is of a kind that this site hides.
+priv fn ask_part(c: Ctx, name: str) -> Option<cf.Statement> {
+    let visible = posts.visible_kinds(c)
+    let kind: str = match name { "recent_posts" | "articles_this_year" => "article", "release_radar" => "release", "on_foot" => "activity", _ => "" }
+    if kind.len() > 0 && !visible.contains(kind) { return .None }
+    match name {
+        "recent_posts" => .Some(cf.Statement { sql: "${posts.POST} WHERE ${posts.LIVE} AND p.kind = 'article' ORDER BY p.published_on DESC LIMIT 5" }),
+        "articles_this_year" => {
+            let first = core.day_in("${dtl.sub(core.day_text(c.today()), 0, 4)}-01-01")
+            .Some(cf.Statement { sql: "SELECT COUNT(*) AS n FROM ${posts.POSTS} WHERE ${posts.LIVE} AND p.kind = 'article' AND p.published_on >= ?", params: [c.midnight(first)] })
+        }
+        "lately" => {
+            let kinds: Vec<str> = []
+            for k in ["note", "photo"] { if visible.contains(k) { kinds.push(k.clone()) } }
+            if kinds.len() == 0 { return .None }
+            let l = posts.listing(kinds, [])
+            .Some(cf.Statement { sql: "${posts.POST} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC LIMIT 6", params: l.1 })
+        }
+        "release_radar" => .Some(cf.Statement { sql: "${posts.POST} WHERE ${posts.LIVE} AND p.kind = 'release' ORDER BY p.published_on DESC, p.id DESC LIMIT 5" }),
+        "on_foot" => .Some(posts.ask_on_foot(c)),
+        _ => if core.true_at(c.r.heap, c.settings, "home_page_id") { .Some(cf.Statement { sql: "$PAGE WHERE g.id = (SELECT home_page_id FROM site)" }) } else { .None },
+    }
+}
+
+priv fn set_part(mut c: Ctx, name: str, rows: Vec<cf.Row>) {
+    match name {
+        "articles_this_year" => c.r.set(name, dtl.Value.Int(count_in(rows))),
+        "on_foot" => {
+            let month = posts.on_foot(mut c, rows)
+            c.r.set(name, month)
+        }
+        "home_page" => {
+            let page = page_in(mut c, rows)
+            c.r.set(name, page)
+        }
+        _ => {
+            let found = posts_in(mut c, rows)
+            set_list(mut c, name, move found)
+        }
+    }
+}

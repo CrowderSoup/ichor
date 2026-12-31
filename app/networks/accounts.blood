@@ -255,7 +255,7 @@ pub fn connector_auth(req: cf.Request, c: Connector) -> cf.Response needs { core
         [core.text(c.name), core.text(who.id), core.text(who.name), core.text(username), core.text(who.photo), core.text(server), core.text(conceal(token)?)])?
     let _ = core.Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [core.text(c.name)])?
     jobs.add_job("social", c.name, "{}")?
-    ichor.with_work(back_with(req, home, "success", "Connected to ${c.label} as @$username. New posts show up here from now on."))
+    core.with_work(back_with(req, home, "success", "Connected to ${c.label} as @$username. New posts show up here from now on."))
 }
 
 /// Why another site didn't do as asked, without what it said: that may have secrets in it.

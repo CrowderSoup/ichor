@@ -29,3 +29,9 @@ pub fn Answers.next(mut a: Answers) -> Vec<cf.Row> {
     a.at += 1
     a.all[a.at - 1].clone()
 }
+
+/// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
+pub fn with_work(move res: cf.Response) -> cf.Response {
+    res.headers.set("x-ichor-work", "1")
+    res
+}

@@ -57,16 +57,29 @@ pub fn PostRows.is_open(p: PostRows, c: Ctx) -> bool {
     apps.opened(c.secret, at.seconds(), "post", c.param("preview")) == .Some("${p.id}")
 }
 
-/// Asks for the post of this site that it is a like of, or a reply to. Only its address says whether there is one.
-pub fn PostRows.asks_more(p: PostRows, c: Ctx) -> Vec<cf.Statement> { if p.is_to_own(c) { [posts.ask_own_targets([posts.responds_to(p.row)], c.origin)] } else { [] } }
-
 priv fn PostRows.is_to_own(p: PostRows, c: Ctx) -> bool { posts.local_slug(posts.responds_to(p.row), c.origin).len() > 0 }
 
-/// Sets the page's variables. `form` is a comment that couldn't be taken, to be put right.
-pub fn show_post(mut c: Ctx, p: PostRows, mut more: core.Answers, form: posts.CommentForm) -> Rest needs { cf.Vars } {
+pub struct PostPage {
+    rows: PostRows
+    /// A comment that couldn't be taken, to be put right.
+    form: posts.CommentForm
+    asked: bool = false
+}
+
+pub fn PostPage.hear(mut p: PostPage, mut c: Ctx, mut a: core.Answers) -> Turn needs { cf.Vars } {
+    // Only the address of what it is a like of, or a reply to, says whether that is a post of this site.
+    if !p.asked && p.rows.is_to_own(c) {
+        p.asked = true
+        return .Asks { all: [posts.ask_own_targets([posts.responds_to(p.rows.row)], c.origin)] }
+    }
+    .Shows { rest: show_post(mut c, p.rows, a.next(), p.form) }
+}
+
+/// Sets the page's variables. `own` is what it responds to, if that is a post of this site.
+priv fn show_post(mut c: Ctx, p: PostRows, own: Vec<cf.Row>, form: posts.CommentForm) -> Rest needs { cf.Vars } {
     let it = posts.post_of(mut c, p.row, posts.Parts { on_github: c.mirror.on_github() })
     let kind = p.kind.clone()
-    posts.set_interactions(mut c, [it], if p.is_to_own(c) { more.next() } else { [] })
+    posts.set_interactions(mut c, [it], own)
     posts.set_other_targets(mut c, [it], p.target)
     c.r.set("post", it)
     for name in ["activity", "event_data", "rsvp_value", "checkin_data"] { c.r.set(name, c.r.heap.get(it, name) ?? dtl.Value.None) }

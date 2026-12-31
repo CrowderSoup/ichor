@@ -174,7 +174,7 @@ pub fn take_in(req: cf.Request, source: str, target: str, kind: str) -> Option<s
 pub fn receive_webmention(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     let form = core.form_of(req)
     if take_in(req, core.field(form, "source"), core.field(form, "target"), core.field(form, "wm-property"))? is .Some(why) { return cf.Response.text(400, why) }
-    ichor.with_work(cf.Response.text(202, ""))
+    core.with_work(cf.Response.text(202, ""))
 }
 
 /// Deletes mentions that turned out not to be any, after a while. What the owner turned down stays, so that it isn't asked again.

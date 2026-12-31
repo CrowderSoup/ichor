@@ -1,0 +1,108 @@
+/// The list of posts, with `?kind=`, `?tag=` and pages: at /blog/, or on the homepage.
+namespace site
+
+pub struct Listing {
+    visible: Vec<str>
+    /// What `?kind=` picked, and whether any of it is a kind at all.
+    picked: Vec<str> = []
+    is_picked: bool = false
+    tags: Vec<str>
+    /// The posts on this page.
+    found: Vec<dtl.Value> = []
+}
+
+const PER_LIST: i64 = 10
+
+pub fn Listing.new(c: Ctx) -> Listing {
+    let l = Listing { visible: posts.visible_kinds(c), tags: c.filter_values("tag") }
+    for k in c.filter_values("kind") {
+        for x in posts.KINDS { if x.0 == k { l.is_picked = true } }
+        if l.visible.contains(k) { l.picked.push(k.clone()) }
+    }
+    l
+}
+
+/// Asks which kinds that collectors write there are, and for the posts.
+pub fn Listing.asks(l: Listing, c: Ctx) -> Vec<cf.Statement> {
+    let listed: Vec<str> = if l.is_picked { l.picked.clone() } else if l.tags.len() > 0 { l.visible.clone() } else { posts.main_kinds(c) }
+    let which = posts.listing(listed, l.tags)
+    let out: Vec<cf.Statement> = [cf.Statement { sql: "SELECT DISTINCT p.kind FROM ${posts.POSTS} WHERE ${posts.LIVE} AND p.kind IN ('release', 'digest')" }]
+    for s in posts.ask_page(which.0, which.1, PER_LIST, c.param("page")) { out.push(s.clone()) }
+    out
+}
+
+/// Sets everything about the list, and asks what its posts respond to.
+pub fn Listing.takes(mut l: Listing, mut c: Ctx, mut a: core.Answers) -> Vec<cf.Statement> {
+    // Kinds that collectors write are only offered once the site has some.
+    let used: Vec<str> = []
+    for row in a.next() { used.push(row.text("kind")) }
+    let offered: Vec<dtl.Value> = []
+    let defaults: Vec<str> = []
+    for k in posts.KINDS {
+        let unused = (k.0 == "release" || k.0 == "digest") && !used.contains(k.0)
+        if unused || !l.visible.contains(k.0) { continue }
+        let (value, label) = (c.r.heap.text(k.0.clone()), c.r.heap.text(k.1.clone()))
+        offered.push(c.r.heap.list([value, label]))
+        if posts.placement(c, k.0) == "main_feed" { defaults.push(k.0.clone()) }
+    }
+    set_list(mut c, "post_kinds", move offered)
+
+    let total = count_in(a.next())
+    let last = std.num.max((total + PER_LIST - 1) / PER_LIST, 1)
+    l.found = posts_in(mut c, a.next())
+    let has_activity = false
+    for p in l.found { if core.text_at(c.r.heap, p, "kind") == "activity" { has_activity = true } }
+    let page = page_of(mut c, l.found.clone(), page_number(c, last), last, total, PER_LIST)
+    c.r.set("posts", page)
+
+    let shown: Vec<str> = if l.is_picked { l.picked.clone() } else if l.tags.len() > 0 { [] } else { defaults.clone() }
+    let query: Vec<(str, str)> = []
+    if shown.len() > 0 { query.push(("kind", std.text.join(shown, ","))) }
+    if l.tags.len() > 0 { query.push(("tag", std.text.join(l.tags, ","))) }
+    let filter = query_of(query)
+    set_texts(mut c, "selected_kinds", shown)
+    set_texts(mut c, "selected_tags", l.tags)
+    set_texts(mut c, "default_kinds", defaults)
+    // A tag alone lists every visible kind; the feed needs all=1 to match.
+    c.set_text("feed_filter_query", if l.tags.len() > 0 && shown.len() == 0 { "$filter&all=1" } else { filter.clone() })
+    c.set_text("filter_query", filter)
+    c.r.set("has_active_filters", dtl.Value.Bool(c.filter_values("kind").len() > 0 || l.tags.len() > 0))
+    c.r.set("has_activity", dtl.Value.Bool(has_activity))
+    posts.ask_targets(c, l.found, true)
+}
+
+pub fn Listing.ends(l: Listing, mut c: Ctx, mut a: core.Answers) { posts.set_targets(mut c, l.found, mut a) }
+
+/// /blog/
+pub struct PostsPage {
+    list: Listing
+    at: ListAt = .First
+}
+
+/// How far a page with a list is.
+pub enum ListAt {
+    First
+    Posts
+    Targets
+}
+
+pub fn PostsPage.hear(mut p: PostsPage, mut c: Ctx, mut a: core.Answers) -> Turn {
+    match p.at {
+        .First => {
+            p.at = .Posts
+            return .Asks { all: p.list.asks(c) }
+        }
+        .Posts => {
+            let title = c.setting("title")
+            c.set_text("og_title", if title.len() > 0 { "$title posts" } else { "Posts" })
+            c.set_text("og_description", c.setting("tagline"))
+            c.set_text("og_url", "${c.origin}${c.path}${c.query}")
+            p.at = .Targets
+            let more = p.list.takes(mut c, mut a)
+            if more.len() > 0 { return .Asks { all: more } }
+            p.list.ends(mut c, mut a)
+        }
+        .Targets => p.list.ends(mut c, mut a),
+    }
+    .Shows { rest: Rest {} }
+}
