@@ -318,9 +318,11 @@ pub struct PluginToday {
     said: std.json.Value
 }
 
-pub fn plugins_today() -> Vec<PluginToday> needs { core.Db } fails { cf.BindingError } {
+pub fn ask_plugins_today() -> cf.Statement { cf.Statement { sql: "SELECT name, today FROM plugins WHERE $IS_ON AND today != 'null' ORDER BY name" } }
+
+pub fn plugins_today_in(rows: Vec<cf.Row>) -> Vec<PluginToday> {
     let out: Vec<PluginToday> = []
-    for row in core.Db.query("SELECT name, today FROM plugins WHERE $IS_ON AND today != 'null' ORDER BY name", [])? {
+    for row in rows {
         let name = row.text("name")
         let .Some(p) = own_plugin(name) else { continue }
         let said = std.json.Value.parse(row.text("today")) catch { _ => continue }
@@ -328,6 +330,9 @@ pub fn plugins_today() -> Vec<PluginToday> needs { core.Db } fails { cf.BindingE
     }
     out
 }
+
+/// The same, where functions still wait.
+pub fn plugins_today() -> Vec<PluginToday> needs { core.Db } fails { cf.BindingError } { plugins_today_in(core.ask_now(ask_plugins_today())?) }
 
 /// The addresses of posts, one per line. Only the owner sees this, so drafts are among them.
 priv fn slugs_of(ids: std.json.Value) -> str needs { core.Db } fails { cf.BindingError } {

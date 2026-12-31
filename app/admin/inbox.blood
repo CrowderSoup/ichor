@@ -34,13 +34,16 @@ priv fn messages_sql() -> str {
 pub fn waiting_count() -> i64 needs { core.Db } fails { cf.BindingError } { core.ask_now(ask_waiting())?[0].int("n") }
 
 /// Messages as the screens show them, newest first.
-pub fn messages_for(c: site.Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<desk.Message> needs { core.Db } fails { cf.BindingError, dtl.Error } {
-    let out: Vec<desk.Message> = []
-    let rows = core.Db.query("""
+pub fn ask_messages(status: str, query: str, limit: i64, offset: i64) -> cf.Statement {
+    cf.Statement { sql: """
         SELECT m.*, p.title, p.kind AS post_kind, substr(p.content, 1, 300) AS post_content, p.slug FROM (${messages_sql()}) m LEFT JOIN posts p ON p.id = m.post_id
         WHERE m.status = ?1 AND (?2 = '' OR instr(lower(m.who), lower(?2)) OR instr(lower(m.email), lower(?2)) OR instr(lower(m.text), lower(?2)) OR instr(lower(m.source), lower(?2)) OR instr(lower(p.title), lower(?2)))
         ORDER BY m.at DESC, m.kind, m.pk DESC LIMIT ?3 OFFSET ?4
-        """, [core.text(status), core.text(query), core.int(limit), core.int(offset)])?
+        """, params: [core.text(status), core.text(query), core.int(limit), core.int(offset)] }
+}
+
+pub fn messages_in(c: site.Ctx, rows: Vec<cf.Row>) -> Vec<desk.Message> fails { dtl.Error } {
+    let out: Vec<desk.Message> = []
     for row in rows {
         let who: str = if row.text("kind") == "webmention" { posts.host_of(row.text("source")) } else { row.text("who") }
         let m = desk.Message {
@@ -55,6 +58,11 @@ pub fn messages_for(c: site.Ctx, status: str, query: str, limit: i64, offset: i6
         out.push(m)
     }
     out
+}
+
+/// The same, where functions still wait.
+pub fn messages_for(c: site.Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<desk.Message> needs { core.Db } fails { cf.BindingError, dtl.Error } {
+    messages_in(c, core.ask_now(ask_messages(status, query, limit, offset))?)?
 }
 
 /// What stands for someone without a picture: the first letter or digit of their name.
