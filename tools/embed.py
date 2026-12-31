@@ -41,8 +41,6 @@ icons |= {f"{p.parent.name}.svg": p.read_text() for p in sorted((ROOT / "plugins
 out += lookup("admin_icon", "An icon of the admin's menu.", icons)
 out += lookup("site_static", "A file under /static/.", files(SOURCE / "static"))
 assets = "".join(f"        {literal(p.relative_to(SOURCE / 'static' / 'site_admin').as_posix())} => {literal(version({1: p.relative_to(SOURCE / 'static').as_posix()}))},\n" for p in sorted((SOURCE / "static/site_admin").rglob("*")) if p.is_file())
-# The writer has this one from the site's own.
-assets += f"        \"tag_input.js\" => {literal(version({1: 'js/tag_input.js'}))},\n"
 out += f"/// The address of a file of the admin, which changes when the file does.\npub fn asset(name: str) -> str {{\n    match name {{\n{assets}        _ => \"\",\n    }}\n}}\n\n"
 pictures = {p.relative_to(SOURCE / "static").as_posix(): base64.b64encode(p.read_bytes()).decode() for p in sorted((SOURCE / "static").rglob("*.png"))}
 out += lookup("site_picture", "A PNG under /static/, in base64.", pictures)

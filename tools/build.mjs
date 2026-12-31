@@ -5,7 +5,7 @@
 //     node tools/build.mjs deploy     and puts it online; what follows goes to cf
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -20,12 +20,13 @@ const run = (command, given, options = {}) =>
 		child.on("close", (code) => resolve(code ?? 1));
 	});
 
-/** Replaces a file only if it changed, so that cf reloads once. */
+/** Replaces a file only if it changed, so that cf reloads once. Whether it did. */
 function put(name, bytes) {
 	const file = join(build, name);
-	if (existsSync(file) && readFileSync(file).equals(bytes)) return;
+	if (existsSync(file) && readFileSync(file).equals(bytes)) return false;
 	writeFileSync(`${file}.new`, bytes);
 	renameSync(`${file}.new`, file);
+	return true;
 }
 
 /** The module that a package makes, or null. */
@@ -50,8 +51,8 @@ function publish(islands) {
 	mkdirSync(join(all, version), { recursive: true });
 	for (const [name, bytes] of files) put(`public/islands/${version}/${name}`, bytes);
 	put("public/_headers", Buffer.from("/islands/*\n  Cache-Control: public, max-age=31536000, immutable\n"));
-	// cloudflare.config.ts tells the app which one it is.
-	put("islands.json", Buffer.from(JSON.stringify({ at: `/islands/${version}/` })));
+	// cloudflare.config.ts tells the app which one it is. cf only reads that again when it is newer itself.
+	if (put("islands.json", Buffer.from(JSON.stringify({ at: `/islands/${version}/` }))) && what === "dev") utimesSync(join(root, "cloudflare.config.ts"), new Date(), new Date());
 	for (const old of readdirSync(all)) if (old !== version) rmSync(join(all, old), { recursive: true });
 }
 

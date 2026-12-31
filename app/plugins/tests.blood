@@ -1,0 +1,122 @@
+/// Signing in for a plugin and keeping its token, with made-up answers and without a server.
+namespace plugins
+
+priv const VARS: [(str, str); 1] = [("CONNECTION_KEY", "a-connection-key-only-for-the-tests")]
+
+priv fn said(status: u16, body: str) -> core.Answers { core.Answers.from(.Fetch(web.worker.FetchReply { status, headers: [], body: std.bytes.of_str(body), error: "" })) catch { _ => core.Answers.none() } }
+
+priv fn found(all: Vec<str>) -> core.Answers {
+    let out: Vec<web.worker.D1Result> = []
+    for x in all { out.push(web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: x.clone(), error: "" }) }
+    core.Answers.from(.D1Batch(out)) catch { _ => core.Answers.none() }
+}
+
+/// What a part asks: SQL, or the address of another site and what goes there.
+priv fn asked_by<T: std.Storable>(part: core.Part<T>) -> str {
+    match part {
+        .Ask { what: .D1Batch { stmts, .. } } => stmts[0].sql.clone(),
+        .Ask { what: .Fetch(f) } => "${f.method} ${f.url} ${core.lossy_text(f.body)}",
+        .Ask { .. } => "something else",
+        .Done { .. } => "nothing",
+    }
+}
+
+/// Strava, connected with a token that is good for `left` more seconds.
+priv fn connected(left: i64) -> Option<Ready> needs { cf.Vars } {
+    let .Some(seal) = networks.seal() else { return .None }
+    let owner = core.Obj.new()
+    for x in [("id", "7"), ("name", "Ann"), ("token", seal.closes("old", "a")), ("renews", seal.closes("again", "b")), ("told", "55"), ("word", "in-address-x")] { owner.text(x.0, x.1) }
+    owner.int("left", left)
+    let row = cf.Row { columns: ["name", "owner", "random", "now", "clock_changes", "version", "is_on", "kept", "subjects", "settings"], values: [core.text("strava"), core.text(owner.done()), core.text("r"), core.text("2026-01-02T03:04:05.000+00:00"), core.text(""), core.text(""), core.int(1), core.text("{}"), core.text("{}"), core.text("{\"client_id\":\"1\",\"client_secret\":\"shh\"}")] }
+    ready_in(row)
+}
+
+priv fn due(left: i64) -> Option<Token> needs { cf.Vars } {
+    let .Some(r) = connected(left) else { return .None }
+    r.token()
+}
+
+test "a token that still works is used, and one that ends soon is renewed first" {
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let .Some(fresh) = due(3600) else { assert false; return }
+        let (_, part) = TokenSteps.start(fresh)
+        assert part is .Done { value: .Ok("old") }
+        let .Some(old) = due(60) else { assert false; return }
+        let (s, part) = TokenSteps.start(old)
+        assert asked_by(part).contains("refresh_token=again") && asked_by(part).contains("grant_type=refresh_token")
+        let kept = s.hear(mut said(200, "{\"access_token\":\"new\",\"refresh_token\":\"next\",\"expires_in\":21600}"))
+        assert asked_by(kept).starts_with("UPDATE accounts SET token = ?, refresh_token = ?")
+        // Neither is ever written down as it is.
+        let .Ask { what: .D1Batch { stmts, .. } } = kept else { assert false; return }
+        for x in stmts[0].params { assert !"$x".contains("next") && !"$x".contains("new") }
+        assert s.hear(mut found(["[]"])) is .Done { value: .Ok("new") }
+    }
+}
+
+test "a token that something else just renewed is used, and otherwise it says what to do" {
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let .Some(t) = due(60) else { assert false; return }
+        let .Some(seal) = networks.seal() else { assert false; return }
+        let theirs = core.Obj.new()
+        theirs.text("token", seal.closes("theirs", "c"))
+        theirs.text("refresh_token", seal.closes("another", "d"))
+        theirs.int("left", 9000)
+        let (s, _) = TokenSteps.start(t)
+        assert asked_by(s.hear(mut said(400, "{}"))).starts_with("SELECT token")
+        assert s.hear(mut found(["[${theirs.done()}]"])) is .Done { value: .Ok("theirs") }
+        for x in [(400u16, "Reconnect it.", false), (503u16, "doesn't answer", true)] {
+            let (s, _) = TokenSteps.start(t)
+            let _ = s.hear(mut said(x.0, "{}"))
+            let .Done { value: .Err(why) } = s.hear(mut found(["[]"])) else { assert false; return }
+            assert why.why.contains(x.1) && why.again == x.2
+        }
+    }
+}
+
+test "a token that can't be read asks nobody" {
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let .Some(r) = connected(60) else { assert false; return }
+        provide { cf.Vars.Given([("CONNECTION_KEY", "another-key-than-the-one-it-was")]) } {
+            let .Some(t) = r.token() else { assert false; return }
+            let (_, part) = TokenSteps.start(t)
+            assert part is .Done { value: .Err(_) }
+        }
+    }
+}
+
+test "the word is kept before the server is told, and disconnecting takes everything back" {
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let .Some(r) = connected(3600) else { assert false; return }
+        let (s, part) = AccountSteps.start(r.clone(), .Listen, "https://a.test")
+        assert asked_by(part).starts_with("UPDATE accounts SET webhook_token")
+        let next = s.hear(mut found(["[]"]))
+        assert asked_by(next).contains("callback_url=https%3A%2F%2Fa.test%2Fhooks%2Fstrava%2F") && asked_by(next).contains("in-address-r")
+        assert asked_by(s.hear(mut said(201, "{\"id\":55}"))).starts_with("UPDATE accounts SET webhook_id")
+        assert s.hear(mut found(["[]"])) is .Done { value: .Ok(_) }
+
+        let (s, part) = AccountSteps.start(r, .Leave, "https://a.test")
+        assert asked_by(part).starts_with("DELETE ") && asked_by(part).contains("/55?")
+        // It goes on, whatever the server says.
+        assert asked_by(s.hear(mut said(500, ""))).contains("access_token=old")
+        assert asked_by(s.hear(mut said(500, ""))).contains("accounts")
+        assert s.hear(mut found(["[]"])) is .Done { value: .Ok(_) }
+    }
+}
+
+test "only the owner signs in, for a plugin that has a door, from a form of this site" {
+    assert SignInSteps.start(cf.Request { url: "https://a.test/projects/auth/start/" }, "projects").is_none()
+    let .Some((_, part)) = SignInSteps.start(cf.Request { url: "https://a.test/strava/auth/start/" }, "strava") else { assert false; return }
+    assert part is .Done { value } && value.status == 302
+    let req = cf.Request { method: "POST", url: "https://a.test/strava/auth/start/" }
+    req.headers.set("cookie", "__Host-ichor_session=abc")
+    req.headers.set("sec-fetch-site", "cross-site")
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let .Some((s, part)) = SignInSteps.start(req, "strava") else { assert false; return }
+        assert asked_by(part) != "nothing"
+        let row = "[{\"name\":\"strava\",\"owner\":null,\"random\":\"r\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"clock_changes\":\"\",\"version\":\"\",\"is_on\":0,\"kept\":\"{}\",\"subjects\":\"{}\",\"settings\":\"{}\"}]"
+        let .Done { value } = s.hear(mut found(["[{\"n\":1}]", "[{\"secret\":\"s\",\"now\":1767323045}]", row]))? else { assert false; return }
+        assert value.status == 403
+    }
+}
+
+test "what the plugin hears of a sign-in has no tokens" { assert without_tokens("{\"access_token\":\"a\",\"refresh_token\":\"b\",\"athlete\":{\"id\":7}}") == "{\"athlete\":{\"id\":7}}" }
