@@ -24,7 +24,7 @@ const EVERY_MESSAGE: str = """
     """
 
 /// That, with the names that the connectors give themselves.
-priv fn messages_sql() -> str {
+fn messages_sql() -> str {
     let names: str = "CASE r.network"
     for name in ichor.builtin.connectors() { names.push(" WHEN '$name' THEN '${networks.source_label(name).replace("'", "''")}'") }
     EVERY_MESSAGE.replace("{network}", "$names ELSE r.network END")

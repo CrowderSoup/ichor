@@ -6,6 +6,7 @@ pub enum Screen {
     Themes { at: ThemesScreen }
     Today { at: TodayScreen }
     History { at: HistoryScreen }
+    Inbox { at: InboxScreen }
     Nothing
 }
 
@@ -19,6 +20,7 @@ pub fn screen_at(req: cf.Request) -> Option<Screen> {
         "posts" => if history_screen(at, posted) is .Some(x) { .Some(.History { at: x }) } else if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None },
         "trash" => .Some(.Posts { at: .Gone }),
         "site" => if themes_screen(at, posted) is .Some(x) { .Some(.Themes { at: x }) } else { .None },
+        "inbox" => if inbox_screen(at, posted) is .Some(x) { .Some(.Inbox { at: x }) } else { .None },
         _ => .None,
     }
 }
@@ -30,6 +32,7 @@ pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
         .Themes { at } => at.asks(req),
         .Today { at } => at.asks(req),
         .History { at } => at.asks(req),
+        .Inbox { at } => at.asks(req),
         .Nothing => [],
     }
 }
@@ -51,6 +54,10 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .History { at } => {
             let (next, part) = at.hear(v, mut a)?
             (.History { at: next }, part)
+        }
+        .Inbox { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Inbox { at: next }, part)
         }
         .Nothing => (.Nothing, NOT_THERE),
     }
