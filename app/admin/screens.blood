@@ -28,6 +28,8 @@ pub enum Screen {
     Photos { at: PhotosScreen }
     Nearby
     Link { at: LinkScreen }
+    /// Shared from another app.
+    Share { at: ShareScreen }
     Find
     Bar
     /// Tags for a text, at /blog/tags/suggest-for-content/.
@@ -64,7 +66,7 @@ priv fn part_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
         "files" => if media_screen(at, posted) is .Some(x) { .Some(.Media { at: x }) } else { .None },
         "find" => .Some(.Find),
         "bar" => .Some(.Bar),
-        "write" => if at.len() != 2 || posted { .None } else if at[1] == "commits" { .Some(.Commits { at: .First }) } else if at[1] == "link" { .Some(.Link { at: .Ask }) } else { .None },
+        "write" => if at.len() == 2 && posted && at[1] == "share" { .Some(.Share { at: .Sent }) } else if at.len() != 2 || posted { .None } else if at[1] == "commits" { .Some(.Commits { at: .First }) } else if at[1] == "link" { .Some(.Link { at: .Ask }) } else { .None },
         "site" => site_part(at, posted),
         "connections" => connections_screen(at, posted),
         _ => if ichor.builtin.plugins().contains(at[0]) { if plugins.plugin_screen(at[0], at[1..at.len()].to_vec(), posted) is .Some(x) { .Some(.Plugin { at: x }) } else { .None } } else { .None },
@@ -176,6 +178,7 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Media { at } => { let x = at.hear(v, mut a)?; (.Media { at: x.0 }, x.1) }
         .Photos { at } => { let x = at.hear(v, mut a)?; (.Photos { at: x.0 }, x.1) }
         .Link { at } => { let x = at.hear(v, a)?; (.Link { at: x.0 }, x.1) }
+        .Share { at } => { let x = at.hear(v, mut a)?; (.Share { at: x.0 }, x.1) }
         .Nearby => (.Nearby, nearby_hear(v, mut a)),
         .Find => (.Find, find_hear(v, mut a)),
         .Bar => (.Bar, bar_hear(v)?),

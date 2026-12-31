@@ -112,6 +112,20 @@ page, headers = send(NEW, 302, {"kind": "photo", "content": "No scripts", "publi
 row = one("SELECT p.* FROM posts p JOIN attachments a ON a.owner_type = 'post' AND a.owner_id = p.id WHERE p.content = 'No scripts'")
 check("without scripts", row and row["published_on"] and headers["Location"] == f"/admin/posts/{row['slug']}/", row)
 
+# --- Shared from a phone
+SHARE = "/admin/write/share/"
+_, headers = send(SHARE, 303, {"title": "A page", "text": "look https://a.example/x?y=1"}, [], "text/html")
+same_place = lambda said, wanted: check(said, headers["Location"] == NEW + "?" + wanted, headers["Location"])
+same_place("a link becomes a bookmark", "kind=bookmark&about=https%3A%2F%2Fa.example%2Fx%3Fy%3D1")
+_, headers = send(SHARE, 303, {"title": "A thought", "text": "A thought"}, [], "text/html")
+same_place("words become a note, once", "kind=note&text=A%20thought")
+_, headers = send(SHARE, 303, {"text": "Look at this"}, [("photos", "a.png", png()), ("photos", "phone.jpg", taken_somewhere())], "text/html")
+shared = re.search(r"photos=(\d+)%2C(\d+)&text=Look%20at%20this$", headers["Location"])
+check("pictures wait in the writer", shared and "kind=photo" in headers["Location"], headers["Location"])
+page = http_(headers["Location"], headers=owner)[1]
+check("which shows them in their order", re.search(rf'"kind":\s*"uploaded",\s*"id":\s*{shared[1]}.*"uploaded",\s*"id":\s*{shared[2]}', page.replace("&quot;", '"').replace("&#34;", '"')) and "Look at this" in page, page[-3000:])
+send(SHARE, 302, {"text": "x"}, [("photos", "a.svg", b"<svg/>")], "text/html")
+
 # --- Publishing
 now = save(content="x", title="Out", publishing_action="publish", tags_text="Red Soup, soup,, red-soup", project="1")
 check("it says where it went", now["text"] == "Published to the main feed." and http_("/blog/post/" + now["slug"] + "/")[0] == 200, now)

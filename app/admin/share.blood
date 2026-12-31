@@ -1,0 +1,50 @@
+/// /admin/write/share/: something shared from another app on a phone. Pictures are kept and wait in the writer, and an address becomes a bookmark.
+namespace admin
+
+pub enum ShareScreen {
+    Sent
+    /// Pictures are being put with the uploads. What was said with them is for the writer.
+    Keeping { steps: posts.KeepSteps, said: str }
+}
+
+pub fn ShareScreen.hear(move s: ShareScreen, v: Visit, mut a: core.Answers) -> (ShareScreen, core.Part<cf.Response>) fails { cf.BindingError } {
+    match move s {
+        .Sent => {
+            let sent = core.read_form(v.req)
+            let about = core.field(sent.fields, "url").trim()
+            let text = core.field(sent.fields, "text").trim()
+            // Many apps put the address in the text.
+            if about.len() == 0 { for word in dtl.words_of(text) { if about.len() == 0 && site_html.is_web(word) { about = word.clone() } } }
+            let said = shared_text(core.field(sent.fields, "title").trim(), if about.len() > 0 { text.replace(about, "").trim() } else { text })
+            let f = Filled { values: [] }
+            let files: Vec<posts.Upload> = []
+            for p in sent_photos(sent, mut f) { files.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone() }) }
+            if files.len() > 0 {
+                let (steps, part) = posts.KeepSteps.start(move files)
+                return after_keeping(steps, shared_text(said, about), part)
+            }
+            if f.problems.len() > 0 { return (.Sent, v.cant([], "/admin/posts/new/", f.problems[0].1)) }
+            (.Sent, to_writer(if about.len() > 0 { [("kind", "bookmark"), ("about", about)] } else { [("kind", "note"), ("text", said)] }))
+        }
+        .Keeping { steps, said } => {
+            let part = steps.hear(mut a)?
+            after_keeping(steps, said, part)
+        }
+    }
+}
+
+/// The two under each other, or one if they are the same.
+priv fn shared_text(first: str, second: str) -> str { if first.len() == 0 || first == second { second.clone() } else if second.len() == 0 { first.clone() } else { "$first\n\n$second" } }
+
+priv fn after_keeping(move steps: posts.KeepSteps, said: str, move part: core.Part<Vec<i64>>) -> (ShareScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Keeping { steps, said: said.clone() }, .Ask { what }),
+        .Done { value: ids } => {
+            let all: Vec<str> = []
+            for id in ids { all.push("$id") }
+            (.Sent, to_writer([("kind", "photo"), ("photos", std.text.join(all, ",")), ("text", said.clone())]))
+        }
+    }
+}
+
+priv fn to_writer(with: Vec<(str, str)>) -> core.Part<cf.Response> { .Done { value: site.moved(303, apps.with_params("/admin/posts/new/", with)) } }

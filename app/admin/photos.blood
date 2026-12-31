@@ -55,12 +55,19 @@ pub fn ask_photos_at(owner: str, slug: str) -> cf.Statement {
     cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ?1 AND a.owner_id = (SELECT id FROM ${owner}s WHERE slug = ?2) AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(owner), core.text(slug)] }
 }
 
-/// Those rows, for the writer's script.
-pub fn photos_in(rows: Vec<cf.Row>) -> str {
+/// Pictures that are only uploaded yet: "1,2".
+pub fn ask_photos_of(ids: str) -> cf.Statement {
+    let all: Vec<str> = []
+    for id in ids.split(",") { if (try std.num.parse_i64(id)).ok() is .Some(n) { all.push("$n") } }
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM json_each(?) j JOIN files f ON f.id = j.value WHERE f.kind = 'image' ORDER BY j.key", params: [core.text(core.array(all))] }
+}
+
+/// Those rows, for the writer's script. `are_new` when no post has them yet.
+pub fn photos_in(rows: Vec<cf.Row>, are_new: bool) -> str {
     let out: Vec<str> = []
     for row in rows {
         let o = core.Obj.new()
-        o.text("kind", "existing")
+        o.text("kind", if are_new { "uploaded" } else { "existing" })
         o.int("id", row.int("id"))
         o.text("url", "/media/${row.text("key")}")
         o.text("alt", row.text("alt_text"))

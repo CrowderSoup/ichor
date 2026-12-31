@@ -86,7 +86,7 @@ priv fn ask_form(slug: str, req: cf.Request) -> Vec<cf.Statement> {
 priv fn form_on(v: Visit, slug: str, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     let rows = if slug.len() > 0 { a.next() } else { [] }
     let version = if slug.len() > 0 { page_hash(a.next()) } else { "" }
-    let photos = if slug.len() > 0 { photos_in(a.next()) } else { "[]" }
+    let photos = if slug.len() > 0 { photos_in(a.next(), false) } else { "[]" }
     if slug.len() > 0 && rows.len() == 0 { return (.Form { slug: slug.clone() }, NOT_THERE) }
     let id: i64 = if rows.len() > 0 { rows[0].int("id") } else { 0 }
     let title_was: str = if rows.len() > 0 { rows[0].text("title") } else { "" }
@@ -170,7 +170,7 @@ priv fn written_on(v: Visit, plan: Plan, mut a: core.Answers) -> (PageWrite, cor
     let removed = ids_of(a.next(), "file_id")
     if plan.added.len() > 0 { let _ = a.next() }
     if plan.places.len() > 0 || plan.added.len() > 0 { let _ = a.next() }
-    let saved = Saved { json: plan.json, is_new: plan.is_new, edit: "/admin/pages/${plan.slug}/", slug: plan.slug.clone(), version: page_hash(a.next()), photos: photos_in(a.next()), form: plan.form.clone() }
+    let saved = Saved { json: plan.json, is_new: plan.is_new, edit: "/admin/pages/${plan.slug}/", slug: plan.slug.clone(), version: page_hash(a.next()), photos: photos_in(a.next(), false), form: plan.form.clone() }
     if removed.len() == 0 { return (.Gone { saved: saved.clone() }, say_saved(v, saved)) }
     let asks = plugins.use_asks(plan.made)
     let all = plugins.statements_of(asks.clone())

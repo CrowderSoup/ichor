@@ -43,7 +43,7 @@ pub fn WriterScreen.hear(move s: WriterScreen, v: Visit, mut a: core.Answers) ->
                 .Done { value } => finish(v, move value, work),
             }
         }
-        .After { saved } => (.Form { slug: saved.draft.text("slug") }, .Done { value: saved_json(v, saved, version_in(a.next()), photos_in(a.next())) }),
+        .After { saved } => (.Form { slug: saved.draft.text("slug") }, .Done { value: saved_json(v, saved, version_in(a.next()), photos_in(a.next(), false)) }),
     }
 }
 
@@ -94,7 +94,7 @@ priv fn questions(req: cf.Request, slug: str) -> Questions {
     q.all.push(cf.Statement { sql: "SELECT f.key FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = (SELECT id FROM posts WHERE slug = ?) AND a.role = 'gpx' LIMIT 1", params: [here.clone()] })
     q.all.push(cf.Statement { sql: "$ENTRY WHERE r.post_id = (SELECT id FROM posts WHERE slug = ?) ORDER BY r.id DESC LIMIT 1", params: [here.clone()] })
     q.all.push(cf.Statement { sql: "SELECT COUNT(*) AS n FROM post_revisions WHERE post_id = (SELECT id FROM posts WHERE slug = ?)", params: [here.clone()] })
-    q.all.push(ask_photos_at("post", slug))
+    q.all.push(if slug.len() == 0 { ask_photos_of(asked(req, "photos")) } else { ask_photos_at("post", slug) })
     if q.has_project { q.all.push(cf.Statement { sql: "SELECT 1 AS n FROM subjects WHERE id = ?", params: [core.text(project)] }) }
     // Those of the others.
     let other: str = "FROM posts WHERE id <> COALESCE((SELECT id FROM posts WHERE slug = ?1), 0)"
@@ -132,7 +132,7 @@ priv fn first_of(mut a: core.Answers, slug: str, q: Questions) -> First {
     let gpx = a.next()
     let last = a.next()
     let count = a.next()
-    let photos = photos_in(a.next())
+    let photos = photos_in(a.next(), slug.len() == 0)
     let has_project = !q.has_project || a.next().len() > 0
     let taken: Vec<str> = []
     if !(q.wish is .None) { for row in a.next() { taken.push(row.text("slug")) } }
