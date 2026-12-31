@@ -1,5 +1,8 @@
-/// Hearing from other servers: POST /hooks/<plugin>/<name>, and /collect/forge. The signature is looked at before anything else, and an
-/// answer never says what this site has. The plugin only says what to do later, so that whoever sent it doesn't wait.
+/// Hearing from other servers: /hooks/<plugin>/<name>, and /collect/forge. The signature is looked at before anything else, and an answer
+/// never says what this site has. The plugin only says what to do later, so that whoever sent it doesn't wait.
+///
+/// A server that this site asked to say when something happens doesn't sign it. It is told /hooks/<plugin>/<name>/<word>/, with a word that
+/// nobody else knows, and first calls there to see whether this site really wants that.
 namespace plugins
 
 const MOST_HOOK_BYTES: u64 = 5242880
@@ -10,21 +13,27 @@ priv enum HookAt {
     Written
 }
 
+/// Which hook an address is.
+pub struct HookAddress {
+    plugin: str
+    /// Without a name it is the hook whose header says that something happened.
+    name: str = ""
+    word: Option<str> = .None
+}
+
 pub struct HookSteps {
     req: cf.Request
-    plugin: str
-    which: str
+    to: HookAddress
     /// The hook's name, once it is known.
     name: str = ""
     at: HookAt = .First
 }
 
-/// Without a name, `which`, it is the hook whose header says that something happened.
-pub fn HookSteps.start(req: cf.Request, plugin: str, which: str) -> (HookSteps, core.Part<cf.Response>) {
-    let s = HookSteps { req: req.clone(), plugin: plugin.clone(), which: which.clone() }
+pub fn HookSteps.start(req: cf.Request, to: HookAddress) -> (HookSteps, core.Part<cf.Response>) {
+    let s = HookSteps { req: req.clone(), to: to.clone() }
     if req.body.len() > MOST_HOOK_BYTES { return (s, says(413, "The payload is too large.")) }
-    if own_plugin(plugin).is_none() { return (s, refused()) }
-    (s, .Ask { what: core.ask_all([ask_ready(plugin)]) })
+    if own_plugin(to.plugin).is_none() { return (s, refused()) }
+    (s, .Ask { what: core.ask_all([ask_ready(to.plugin)]) })
 }
 
 priv fn says(status: u16, text: str) -> core.Part<cf.Response> { .Done { value: cf.Response.text(status, text) } }
@@ -35,9 +44,11 @@ pub fn HookSteps.hear(mut s: HookSteps, mut a: core.Answers) -> core.Part<cf.Res
     match std.mem.replace(mut s.at, .Written) {
         .First => {
             let .Some(r) = ready_in(a.next()[0]) else { return refused() }
+            if s.to.word is .Some(word) { return s.hears(r, word) }
             for h in list_in(r.p.about(), "hooks") {
+                if text_in(h, "subscribe").len() > 0 { continue }
                 let event = heard_in(s.req, names_in(h, "event"))
-                if if s.which.len() > 0 { s.which != text_in(h, "name") } else { event.len() == 0 } { continue }
+                if if s.to.name.len() > 0 { s.to.name != text_in(h, "name") } else { event.len() == 0 } { continue }
                 let secret = r.setting_named(text_in(h, "secret"))
                 let signature = heard_in(s.req, names_in(h, "signature"))
                 let starts = text_in(h, "starts")
@@ -56,8 +67,29 @@ pub fn HookSteps.hear(mut s: HookSteps, mut a: core.Answers) -> core.Part<cf.Res
             let part = run.hear(mut a)?
             s.after_hook(run, part)
         }
-        .Written => .Done { value: admin.private_json(202, "{\"ok\": true}") },
+        .Written => s.thanks(),
     }
+}
+
+priv fn HookSteps.thanks(s: HookSteps) -> core.Part<cf.Response> { .Done { value: if s.to.word.is_some() { admin.private_json(200, "{}") } else { admin.private_json(202, "{\"ok\": true}") } } }
+
+/// From a server that was told the word.
+priv fn HookSteps.hears(mut s: HookSteps, r: Ready, word: str) -> core.Part<cf.Response> {
+    let (.Some(o), .Some(hook)) = (r.owner.clone(), r.p.subscribes()) else { return refused() }
+    let is_it = if o.word.starts_with(IN_ADDRESS) { std.crypto.ct_eq(word, o.word) } else { o.word.len() > 0 && word.len() == 0 }
+    if !r.is_on || hook.0 != s.to.name || !is_it { return refused() }
+    if s.req.method != "POST" {
+        let challenge = s.req.query("hub.challenge") ?? ""
+        if s.req.query("hub.mode") != .Some("subscribe") || challenge.len() == 0 || !std.crypto.ct_eq(s.req.query("hub.verify_token") ?? "", o.word) { return refused() }
+        let answer = core.Obj.new()
+        answer.text("hub.challenge", challenge)
+        return .Done { value: admin.private_json(200, answer.done()) }
+    }
+    let body = std.json.Value.parse(core.lossy_text(s.req.body)) catch { _ => NOTHING }
+    if !(body is .Object { .. }) { return says(400, "The payload isn't a JSON object.") }
+    s.name = hook.0.clone()
+    let (run, part) = r.asks("hook", "{\"site\":${r.site()},\"name\":${core.quoted(s.name)},\"subscription\":${core.quoted(o.told)},\"body\":$body}")
+    s.after_hook(run, part)
 }
 
 priv fn HookSteps.after_hook(mut s: HookSteps, move run: RunSteps, move part: core.Part<script.Said>) -> core.Part<cf.Response> {
@@ -67,8 +99,8 @@ priv fn HookSteps.after_hook(mut s: HookSteps, move run: RunSteps, move part: co
             .Ask { what }
         }
         .Done { value: said } => {
-            let all: Vec<cf.Statement> = match returned("hook", said) { .Err(t) => [jobs.went_wrong(job_state(s.plugin, s.name), t.why)], .Ok(v) => jobs_of(s.plugin, member(v, "later") ?? std.json.Value.Null) }
-            if all.len() == 0 { return .Done { value: admin.private_json(202, "{\"ok\": true}") } }
+            let all: Vec<cf.Statement> = match returned("hook", said) { .Err(t) => [jobs.went_wrong(job_state(s.to.plugin, s.name), t.why)], .Ok(v) => jobs_of(s.to.plugin, member(v, "later") ?? std.json.Value.Null) }
+            if all.len() == 0 { return s.thanks() }
             .Ask { what: core.ask_all(all) }
         }
     }

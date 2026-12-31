@@ -22,7 +22,9 @@ pub struct JobSteps {
     at: JobAt = .First
 }
 
-pub fn JobSteps.start(job: cf.Row) -> (JobSteps, core.Part<jobs.Step>) { (JobSteps { job: job.clone() }, .Ask { what: core.ask_all([ask_ready(job.text("key").split("/")[0])]) }) }
+pub fn JobSteps.start(job: cf.Row) -> (JobSteps, core.Part<jobs.Step>) { (JobSteps { job: job.clone() }, .Ask { what: core.ask_all([
+    ask_ready(job.text("key").split("/")[0]), cf.Statement { sql: "SELECT last_success_at AS at FROM collector_states WHERE name = ? AND last_success_at IS NOT NULL", params: [core.text(state_of_job(job.text("key")))] },
+]) }) }
 
 /// Whether a refusal by the database is an answer now, and no fault.
 pub fn JobSteps.can_be_refused(s: JobSteps) -> bool { s.at is .Saving }
@@ -33,9 +35,10 @@ pub fn JobSteps.hear(mut s: JobSteps, mut a: core.Answers) -> core.Part<jobs.Ste
             let .Some(r) = ready_in(a.next()[0]) else { return .Done { value: .Done } }
             if !r.is_on { return .Done { value: .Done } }
             if !r.has_tables { return stuck(jobs.Trouble { why: NOT_READY, again: true }) }
+            let last = a.next()
             // What it finds goes to everyone, so what is private isn't there.
             r.p.for_all = true
-            let (run, part) = r.asks_out("work", "{\"site\":${r.site()},\"job\":${s.job.text("data")},\"id\":${s.job.int("id")},\"so_far\":${s.job.text("progress")}}")
+            let (run, part) = r.asks_out("work", "{\"site\":${r.site()},\"job\":${s.job.text("data")},\"id\":${s.job.int("id")},\"so_far\":${s.job.text("progress")},\"last\":${core.quoted(if last.len() > 0 { last[0].text("at") } else { "" })}}")
             s.r = .Some(r)
             s.after_work(run, part)
         }
@@ -186,9 +189,29 @@ pub fn plugin_job(state: str) -> (str, i64) {
     ("", 1)
 }
 
-/// Puts what a plugin does every day in line, once it is that late on the site's clock.
+/// Its jobs that are done every so often: their names, and after how many minutes. None while nobody signed in for it.
+pub fn Ready.every(r: Ready) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    if !r.is_on || r.p.signs_in() && r.owner.is_none() { return out }
+    if member(r.p.about(), "every") is .Some(.Object { keys, values }) { for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).as_i64() ?? 60)) } }
+    out
+}
+
+/// Puts one of those in line, if it wasn't tried for so long, whether or not that went well.
+pub fn Ready.again(r: Ready, name: str, minutes: i64) -> cf.Statement {
+    cf.Statement {
+        sql: """
+            INSERT OR IGNORE INTO jobs (kind, key, data, next_try_at) SELECT 'plugin', ?, ?, ${core.NOW}
+            WHERE NOT EXISTS (SELECT 1 FROM collector_states WHERE name = ? AND MAX(COALESCE(last_success_at, ''), COALESCE(last_error_at, '')) > ${jobs.in_minutes(0 - minutes)})
+            """
+        params: [core.text("${r.p.name}/$name/every"), core.text("{\"name\":${core.quoted(name)},\"key\":\"every\"}"), core.text(job_state(r.p.name, name))]
+    }
+}
+
+/// Puts what a plugin does by itself in line: what it does every so often, and every day once it is that late on the site's clock.
 fn Ready.daily(r: Ready) -> Vec<cf.Statement> {
     let out: Vec<cf.Statement> = []
+    for x in r.every() { out.push(r.again(x.0, x.1)) }
     let (.Some(at), .Some(.Object { keys, values })) = (dtl.DateTime.parse(r.now), member(r.p.about(), "daily")) else { return out }
     let here = r.clock.local(at)
     for i in 0..keys.len() {

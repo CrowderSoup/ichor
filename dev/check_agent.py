@@ -61,6 +61,7 @@ def page(path):
 
 
 # --- The protocol ---
+db.execute("INSERT OR REPLACE INTO plugins (name, version, is_on) VALUES ('strava', '', 1)")
 plugins_ready()
 names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
 check("every tool is there", len(names) == 40, names)

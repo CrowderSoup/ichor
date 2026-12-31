@@ -62,6 +62,7 @@ priv fn PluginScreen.goes(mut s: PluginScreen, v: admin.Visit, mut a: core.Answe
         .First => {
             let .Some(r) = ready_in(a.next()[0]) else { return admin.NOT_THERE }
             if !r.is_on { return admin.NOT_THERE }
+            if r.p.signs_in() && r.owner.is_none() { return .Done { value: networks.back_with(v.req, settings_home(s.name), "error", "Connect ${r.p.label} first.") } }
             s.r = .Some(r.clone())
             if !v.is_post() { return s.page(v, r)? }
             if !r.has_tables { return v.cant([], plugin_home(s.name), NOT_READY) }
@@ -250,7 +251,7 @@ priv fn PluginScreen.page(mut s: PluginScreen, v: admin.Visit, r: Ready) -> core
     given.raw("site", r.site(v.c.origin))
     given.text("path", path)
     given.raw("query", query.done())
-    let (run, part) = r.asks("page", given.done())
+    let (run, part) = if names_in(r.p.about(), "asks").contains("page") { r.asks_out("page", given.done()) } else { r.asks("page", given.done()) }
     s.after_page(v, run, part)?
 }
 

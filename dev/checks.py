@@ -201,7 +201,7 @@ def plugins_ready():
     """Has the site decide which plugins are on, make their tables, and ask them what to show. It does that every minute."""
     for _ in range(80):
         cron()
-        if one("SELECT COUNT(*) AS n FROM plugins WHERE is_on = 0 OR (is_on = 1 AND shown_day != '' AND seen = changes)")["n"] == 2:
+        if not one("SELECT 1 FROM plugins WHERE is_on = 1 AND (shown_day = '' OR seen <> changes) UNION ALL SELECT 1 WHERE (SELECT COUNT(*) FROM plugins) < 2"):
             return
         time.sleep(0.25)
     sys.exit(f"The plugins weren't made ready: {[tuple(r) for r in db.execute('SELECT name, version, is_on, changes, seen, shown_day FROM plugins')]} {[tuple(r) for r in db.execute('SELECT name, last_error FROM collector_states')]}")

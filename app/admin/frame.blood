@@ -15,7 +15,7 @@ pub fn admin_files() -> desk.Files {
 pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
     let c = v.c
     let on = sections(v.on)
-    let tabs_of = all_tabs()
+    let tabs_of = all_tabs(v.on)
     let place: str = ""
     for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
     // What the palette offers before anyone types.
@@ -26,7 +26,7 @@ pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
     let every: Vec<(str, str, bool)> = []
     for p in PLACES {
         every.push((p.0.clone(), p.1.clone(), p.2))
-        if p.0 == "content" { for s in on { every.push((s.key.clone(), s.label.clone(), false)) } }
+        if p.0 == "content" { for s in on { if !s.is_quiet { every.push((s.key.clone(), s.label.clone(), false)) } } }
     }
     let places: Vec<desk.Place> = []
     let tabs: Vec<desk.Tab> = []

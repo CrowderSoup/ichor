@@ -1,0 +1,111 @@
+/// What the owner does with the account of a plugin: having its server say when something happens there, or no longer, and disconnecting it.
+///
+/// Such a server doesn't sign what it sends. So it is told an address with a word in it that nobody else knows, and what comes in there is
+/// only a hint.
+namespace plugins
+
+/// Starts such a word. Words from before, which are in no address, don't have it.
+const IN_ADDRESS: str = "in-address-"
+
+/// The hook that this site subscribes to by itself: its name, and where that is done.
+fn Plugin.subscribes(p: Plugin) -> Option<(str, str)> {
+    for h in list_in(p.about(), "hooks") { if text_in(h, "subscribe").len() > 0 { return .Some((text_in(h, "name"), text_in(h, "subscribe"))) } }
+    .None
+}
+
+@derive(Eq)
+pub enum AccountAct { Listen, Unlisten, Leave }
+
+priv enum AccountAt {
+    /// The word is kept first, because the server calls here with it while it is being asked.
+    Word
+    Subscribing
+    Unsubscribing
+    /// The token is given back, if it still works.
+    Token { steps: TokenSteps }
+    Returning
+    Written { say: str }
+}
+
+pub struct AccountSteps {
+    r: Ready
+    act: AccountAct
+    origin: str
+    word: str
+    at: AccountAt = .Word
+}
+
+/// Ends with what to say: that it is done, or why not.
+pub fn AccountSteps.start(r: Ready, move act: AccountAct, origin: str) -> (AccountSteps, core.Part<Result<str, str>>) needs { cf.Vars } {
+    let s = AccountSteps { r: r.clone(), act, origin: origin.clone(), word: "$IN_ADDRESS${r.random}" }
+    let .Some(o) = r.owner else { return (s, .Done { value: .Err("Nothing is connected.") }) }
+    if s.act == .Listen {
+        return (s, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE accounts SET webhook_token = ? WHERE network = ?", params: [core.text(s.word), core.text(r.p.name)] }]) })
+    }
+    if o.told.len() == 0 {
+        let part = s.is_unheard()
+        return (s, part)
+    }
+    s.at = .Unsubscribing
+    let (.Some(hook), .Some(door)) = (r.p.subscribes(), r.door()) else {
+        let part = s.is_unheard()
+        return (s, part)
+    }
+    (s, .Ask { what: jobs.ask_other(cf.Request { method: "DELETE", url: apps.with_params("${hook.1}/${dtl.quote(o.told, "")}", [("client_id", door.id.clone()), ("client_secret", door.secret.clone())]) }) })
+}
+
+pub fn AccountSteps.hear(mut s: AccountSteps, mut a: core.Answers) -> core.Part<Result<str, str>> needs { cf.Vars } {
+    match move std.mem.replace(mut s.at, .Word) {
+        .Word => {
+            let (.Some(hook), .Some(door)) = (s.r.p.subscribes(), s.r.door()) else { return .Done { value: .Err("${s.r.p.label} can't tell this site anything.") } }
+            s.at = .Subscribing
+            .Ask { what: jobs.ask_form(hook.1, [("client_id", door.id.clone()), ("client_secret", door.secret.clone()), ("callback_url", "${s.origin}/hooks/${s.r.p.name}/${hook.0}/${s.word}/"), ("verify_token", s.word.clone())]) }
+        }
+        .Subscribing => {
+            let got = jobs.reply_of("", a.site_or_not())
+            let id = plain_text(member(std.json.Value.parse(got.body) catch { _ => NOTHING }, "id") ?? NOTHING)
+            if got.status < 200 || got.status > 299 || id.len() == 0 { return .Done { value: .Err("${s.r.p.label} said no. ${networks.why_not(got)}") } }
+            s.at = .Written { say: "${s.r.p.label} tells this site right away now." }
+            .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE accounts SET webhook_id = ? WHERE network = ?", params: [core.text(id), core.text(s.r.p.name)] }]) }
+        }
+        // It is forgotten here even if the server can't be told.
+        .Unsubscribing => s.is_unheard(),
+        .Token { steps } => {
+            let part = steps.hear(mut a)
+            s.after_token(steps, part)
+        }
+        .Returning => s.forgets(),
+        .Written { say } => .Done { value: .Ok(say) },
+    }
+}
+
+priv fn AccountSteps.is_unheard(mut s: AccountSteps) -> core.Part<Result<str, str>> needs { cf.Vars } {
+    if s.act != .Leave {
+        s.at = .Written { say: "This site looks at ${s.r.p.label} by itself now." }
+        return .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE accounts SET webhook_id = '', webhook_token = '' WHERE network = ?", params: [core.text(s.r.p.name)] }]) }
+    }
+    let .Some(t) = s.r.token() else { return s.forgets() }
+    let (steps, part) = TokenSteps.start(t)
+    s.after_token(steps, part)
+}
+
+priv fn AccountSteps.after_token(mut s: AccountSteps, move steps: TokenSteps, move part: core.Part<Result<str, script.Answer>>) -> core.Part<Result<str, str>> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Token { steps }
+            .Ask { what }
+        }
+        .Done { value: .Ok(token) } => {
+            s.at = .Returning
+            .Ask { what: jobs.ask_form(steps.t.door.revoke, [("access_token", token)]) }
+        }
+        .Done { value: .Err(_) } => s.forgets(),
+    }
+}
+
+priv fn AccountSteps.forgets(mut s: AccountSteps) -> core.Part<Result<str, str>> {
+    s.at = .Written { say: "Disconnected ${s.r.p.label}. What was copied stays." }
+    let all = networks.forget_account(s.r.p.name)
+    all.push(cf.Statement { sql: "DELETE FROM jobs WHERE kind = 'plugin' AND substr(key, 1, length(?1) + 1) = ?1 || '/'", params: [core.text(s.r.p.name)] })
+    .Ask { what: core.ask_all(all) }
+}

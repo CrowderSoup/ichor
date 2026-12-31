@@ -47,6 +47,10 @@ pub fn ShowSteps.hear(mut s: ShowSteps, mut a: core.Answers) -> core.Part<()> fa
 priv fn ShowSteps.shows(mut s: ShowSteps, move r: Ready) -> core.Part<()> {
     // Its tables are made first.
     if !r.has_tables { return .Done { value: () } }
+    if r.p.shows.len() == 0 && r.p.pages.len() == 0 && r.p.subjects.is_none() && !r.p.today {
+        s.r = .Some(r)
+        return s.keeps("null")
+    }
     // What it shows is for the public, so it gets none of what is private.
     let public = r.clone()
     public.p.for_all = true

@@ -10,6 +10,7 @@ pub enum Machine {
     Admin { steps: admin.AdminSteps }
     Hook { steps: plugins.HookSteps }
     SignIn { steps: networks.SignInSteps }
+    PluginSignIn { steps: plugins.SignInSteps }
     Door { steps: apps.Steps }
     Agent { steps: agents.McpSteps }
     Upload { steps: agents.UploadSteps }
@@ -46,13 +47,16 @@ pub fn machine_for(req: cf.Request) -> (Machine, core.Part<cf.Response>) {
         return (.Admin { steps }, part)
     }
     for end in ["/auth/start/", "/auth/callback/"] {
-        if site.between(path, "/", end) is .Some(name) { if networks.connector(name) is .Some(c) { if c.signs_in {
-            let (steps, part) = networks.SignInSteps.start(req, c)
-            return (.SignIn { steps }, part)
-        } } }
+        if site.between(path, "/", end) is .Some(name) {
+            if networks.connector(name) is .Some(c) { if c.signs_in {
+                let (steps, part) = networks.SignInSteps.start(req, c)
+                return (.SignIn { steps }, part)
+            } }
+            if plugins.SignInSteps.start(req, name) is .Some((steps, part)) { return (.PluginSignIn { steps }, part) }
+        }
     }
-    if req.method == "POST" { if hook_at(path) is .Some(which) {
-        let (steps, part) = plugins.HookSteps.start(req, which.0, which.1)
+    if hook_at(path) is .Some(to) { if req.method == "POST" || to.word.is_some() {
+        let (steps, part) = plugins.HookSteps.start(req, to)
         return (.Hook { steps }, part)
     } }
     if req.method == "GET" || req.method == "HEAD" {
@@ -106,6 +110,11 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
             let part = steps.hear(mut answers)?
             (.SignIn { steps }, part)
         }
+        .PluginSignIn { steps } => {
+            let answers = core.Answers.from(outcome)?
+            let part = steps.hear(mut answers)?
+            (.PluginSignIn { steps }, part)
+        }
         .Door { steps } => {
             let part = steps.hear(outcome)?
             (.Door { steps }, part)
@@ -123,11 +132,15 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
 }
 
 /// The plugin and the hook that another server calls.
-priv fn hook_at(path: str) -> Option<(str, str)> {
-    if path == "/collect/forge" { return .Some(("projects", "")) }
+priv fn hook_at(path: str) -> Option<plugins.HookAddress> {
+    if path == "/collect/forge" { return .Some(plugins.HookAddress { plugin: "projects" }) }
+    // Where Strava was told to call before its hook was a plugin's.
+    if path.starts_with("/strava/webhook/") { return .Some(plugins.HookAddress { plugin: "strava", name: "strava", word: .Some(dtl.sub(path, 16, path.len()).replace("/", "")) }) }
     if !path.starts_with("/hooks/") { return .None }
     let parts = dtl.sub(path, 7, path.len()).split("/")
-    if parts.len() == 2 { .Some((parts[0].clone(), parts[1].clone())) } else { .None }
+    let to = plugins.HookAddress { plugin: parts[0].clone(), name: if parts.len() > 1 { parts[1].clone() } else { "" } }
+    if parts.len() == 4 && parts[3].len() == 0 && parts[2].len() > 0 { to.word = .Some(parts[2].clone()) } else if parts.len() != 2 { return .None }
+    .Some(to)
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.

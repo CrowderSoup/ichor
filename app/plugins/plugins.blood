@@ -20,6 +20,12 @@ pub fn own_plugin(name: str) -> Option<Plugin> {
 /// Whether the owner signs in somewhere for it.
 pub fn Plugin.signs_in(p: Plugin) -> bool { member(p.about(), "signs_in").is_some() }
 
+/// Whether its pages are reached from its settings, and not from the menu.
+pub fn Plugin.is_quiet(p: Plugin) -> bool { text_in(p.about(), "opens").len() > 0 }
+
+/// What its first page is called where a quiet one leads to it.
+pub fn Plugin.opens(p: Plugin) -> str { if p.is_quiet() { text_in(p.about(), "opens") } else { "Open" } }
+
 const IS_ON: str = "is_on = 1"
 
 /// Asks for the names of those that are on.

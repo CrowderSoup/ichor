@@ -70,13 +70,13 @@ const PLACES: [(str, str, bool); 6] = [
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 20] = [
+const TABS: [(str, str, str, bool); 19] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
     ("connections", "Connections", "/admin/connections/", false), ("connections", "Webmentions", "/admin/connections/webmentions/", true),
     ("connections", "Apps and agents", "/admin/connections/apps/", true),
-    ("connections", "Strava", "/admin/connections/strava/", true), ("connections", "Older posts", "/admin/connections/older/", true), ("connections", "What agents did", "/admin/connections/agents/", true),
+    ("connections", "Older posts", "/admin/connections/older/", true), ("connections", "What agents did", "/admin/connections/agents/", true),
     ("connections", "Failed requests", "/admin/connections/requests/", true),
     ("site", "Site", "/admin/site/", false), ("site", "Themes", "/admin/site/themes/", true), ("site", "Redirects", "/admin/site/redirects/", true), ("site", "Sections", "/admin/site/sections/", true),
 ]
@@ -88,6 +88,8 @@ priv struct Section {
     /// What it is for.
     pitch: str
     is_on: bool
+    /// Whether it has no place in the menu.
+    is_quiet: bool
     /// What it has for the palette: a label, and where in its pages that is.
     offers: Vec<(str, str)>
 }
@@ -97,23 +99,26 @@ priv fn sections(on: Vec<str>) -> Vec<Section> {
     for p in plugins.own_plugins() {
         let offers: Vec<(str, str)> = []
         for x in plugins.list_in(p.about(), "offers") { offers.push((plugins.text_in(x, "label"), "${plugins.plugin_home(p.name)}${plugins.text_in(x, "to")}/")) }
-        out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), offers })
+        out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), is_quiet: p.is_quiet(), offers })
     }
     out
 }
 
-/// TABS, and a page for each connector and each plugin.
-priv fn all_tabs() -> Vec<(str, str, str, bool)> {
+/// TABS, and pages for each connector and each plugin.
+priv fn all_tabs(on: Vec<str>) -> Vec<(str, str, str, bool)> {
     let out: Vec<(str, str, str, bool)> = []
     for t in TABS { out.push((t.0.clone(), t.1.clone(), t.2.clone(), t.3)) }
     for name in ichor.builtin.connectors() { if networks.connector(name) is .Some(by) { out.push(("connections", by.label.clone(), connector_home(by), true)) } }
-    for p in plugins.own_plugins() { out.push((p.name.clone(), p.label.clone(), plugins.plugin_home(p.name), false)) }
+    for p in plugins.own_plugins() {
+        if p.wants().len() > 0 { out.push(("connections", p.label.clone(), plugins.settings_home(p.name), true)) }
+        if !p.is_quiet() { out.push((p.name.clone(), p.label.clone(), plugins.plugin_home(p.name), false)) } else if on.contains(p.name) { out.push(("connections", p.opens(), plugins.plugin_home(p.name), true)) }
+    }
     out
 }
 
 pub fn first_tab(place: str) -> str {
     for t in TABS { if t.0 == place { return t.2.clone() } }
-    if ichor.builtin.plugins().contains(place) { return plugins.plugin_home(place) }
+    if plugins.own_plugin(place) is .Some(p) { return if p.is_quiet() { plugins.settings_home(place) } else { plugins.plugin_home(place) } }
     "/admin/"
 }
 

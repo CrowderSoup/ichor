@@ -59,7 +59,7 @@ hasnt("the overview", body, "gh-secret", "fj-secret", "Check now")
 
 # --- Problems
 db.execute(f"INSERT INTO collector_states (name, last_error, last_error_at) VALUES ('projects-github', '<b>Down</b>', {NOW}))")
-for name in ("mastodon", "bluesky-reactions", "rss:4", "strava", "plugin-projects", "projects-digests"):
+for name in ("mastodon", "bluesky-reactions", "rss:4", "strava-activity", "plugin-projects", "projects-digests"):
     db.execute(f"INSERT OR REPLACE INTO collector_states (name, last_error, last_error_at) VALUES (?, 'Down too', {NOW}))", (name,))
 body = get(HOME)
 has("the overview", body, "Mastodon isn't working", "Weekly digests isn't working", "Strava isn't working")

@@ -25,6 +25,8 @@ pub struct Ready {
     hidden: i64
     /// All of them: (row, id).
     subjects: Vec<(i64, i64)>
+    /// Who the owner signed in as for it.
+    owner: Option<Owner>
     /// Text that nobody can guess.
     random: str
 }
@@ -35,7 +37,9 @@ const PUBLIC: str = "(SELECT COALESCE(group_concat(id), '') FROM (SELECT id FROM
 const READY: str = """
     p.version, p.is_on, COALESCE(p.settings, '{}') AS settings, COALESCE(p.changes, 0) AS changes, COALESCE(p.seen, -1) AS seen, COALESCE(p.shown_day, '') AS shown_day, s.clock_changes, s.activity_units, ${core.NOW} AS now, lower(hex(randomblob(16))) AS random,
     (SELECT json_group_object(name, value) FROM plugin_settings WHERE plugin = p.name) AS kept, (SELECT COUNT(*) FROM subjects WHERE plugin = p.name AND is_public = 0) AS hidden,
-    (SELECT json_group_object(row_id, id) FROM subjects WHERE plugin = p.name) AS subjects, $PUBLIC AS public
+    (SELECT json_group_object(row_id, id) FROM subjects WHERE plugin = p.name) AS subjects, $PUBLIC AS public,
+    (SELECT json_object('id', account_id, 'name', name, 'username', username, 'photo', photo_url, 'token', token, 'renews', refresh_token, 'told', webhook_id, 'word', webhook_token,
+        'left', CAST(strftime('%s', expires_at) AS INTEGER) - CAST(strftime('%s', 'now') AS INTEGER)) FROM accounts WHERE network = p.name) AS owner
     """
 
 /// Asks for one of them, on or not.
@@ -60,7 +64,7 @@ pub fn ready_in(row: cf.Row) -> Option<Ready> {
     let has_tables = row.int("is_on") == 1 && row.text("version") == p.version
     .Some(Ready {
         p, code, is_on: row.int("is_on") == 1, has_tables, clock, now: row.text("now"), units: row.text("activity_units"), settings: row.text("settings"), kept
-        changes: row.int("changes"), seen: row.int("seen"), shown_day: row.text("shown_day"), public: row.text("public"), hidden: row.int("hidden"), subjects, random: row.text("random")
+        changes: row.int("changes"), seen: row.int("seen"), shown_day: row.text("shown_day"), public: row.text("public"), hidden: row.int("hidden"), subjects, owner: if row.is_null("owner") { .None } else { owner_in(row.text("owner")) }, random: row.text("random")
     })
 }
 
@@ -83,6 +87,7 @@ pub fn Ready.site(r: Ready, url: str = "") -> str {
     o.raw("settings", r.settings)
     // How many of its subjects are private is all that it is told of them, when it says what everyone sees.
     o.int("hidden", r.hidden)
+    if r.owner is .Some(x) { o.text("account", x.id) }
     o.done()
 }
 

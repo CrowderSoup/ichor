@@ -16,6 +16,7 @@ fn ConnectionsScreen.asks(s: ConnectionsScreen) -> Vec<cf.Statement> {
     match s {
         .Overview => ask_overview(),
         .Sending => [cf.Statement { sql: "SELECT site_url FROM site" }],
+        .CheckNow => [plugins.ask_all_ready()],
         _ => [],
     }
 }
@@ -29,10 +30,12 @@ fn ConnectionsScreen.hear(move s: ConnectionsScreen, v: Visit, mut a: core.Answe
             let write = cf.Statement { sql: "UPDATE site SET sends_webmentions = ?", params: [core.int(if on { 1 } else { 0 })] }
             (.Written { say: if on { "Sites you link to are told from now on." } else { "Nothing is sent any more." } }, .Ask { what: core.ask_all([write]) })
         }
-        // One that is already at it just goes on.
-        .CheckNow => (.Written { say: "Checking. Anything new shows up in a minute." }, .Ask { what: core.ask_all([
-            cf.Statement { sql: "INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', key, ${core.NOW} FROM (${networks.connected()})" },
-        ]) }),
+        .CheckNow => {
+            // One that is already at it just goes on.
+            let all: Vec<cf.Statement> = [cf.Statement { sql: "INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', key, ${core.NOW} FROM (${networks.connected()})" }]
+            for row in a.next() { if plugins.ready_in(row) is .Some(r) { for x in r.every() { all.push(r.again(x.0, 0)) } } }
+            (.Written { say: "Checking. Anything new shows up in a minute." }, .Ask { what: core.ask_all(all) })
+        }
         .Written { say } => (.Overview, v.says(v.form(), CONNECTIONS, Outcome { text: say })),
     }
 }
@@ -83,6 +86,17 @@ priv fn feeding(accounts: Vec<cf.Row>, extras: Vec<cf.Row>, mentioned: str) -> V
         }
         out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
+    // Those that one signs in for are there before anyone did.
+    for p in plugins.own_plugins() {
+        if !p.signs_in() { continue }
+        let one = Feeding { icon: dtl.sub(p.label, 0, 1), name: p.label.clone(), on: false, what: p.about.clone(), url: plugins.settings_home(p.name) }
+        for row in extras { if row.text("name") == p.name { if plugins.ready_in(row) is .Some(r) { if r.owner is .Some(o) {
+            one.on = r.is_on
+            one.who = if o.name.len() > 0 { o.name.clone() } else { "@${o.username}" }
+        } } } }
+        if plugins.member(p.about(), "jobs") is .Some(.Object { keys, .. }) { for i in 0..keys.len() { one.states.push("${p.name}-${keys.get(i)}") } }
+        out.push(one)
+    }
     for row in extras {
         let .Some(r) = plugins.ready_in(row) else { continue }
         if !r.is_on { continue }
@@ -99,8 +113,10 @@ priv fn overview(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> needs 
     let states = a.next()
     let extras = a.next()
     let has_networks = sums.int("connected") > 0
+    let has_more = false
+    for row in extras { if plugins.ready_in(row) is .Some(r) { if r.every().len() > 0 { has_more = true } } }
     let p = desk.Connections {
-        can_check: has_networks, has_older: has_networks, on: [], off: []
+        can_check: has_networks || has_more, has_older: has_networks, on: [], off: []
         sent: desk.Sent { delivered: sums.int("delivered"), refused: sums.int("refused"), timed_out: sums.int("timed_out"), queued: sums.int("queued") }, is_sending: sums.int("is_sending") == 1, apps: [], unused: [], problems: []
         failed_requests: sums.int("failed"), changes: []
     }

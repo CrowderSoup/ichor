@@ -1,0 +1,26 @@
+[
+ {
+  "name": "strava_recent",
+  "title": "Recent imported Strava activities",
+  "description": "Strava activities already imported onto this site, newest import first. Each row says whether it already has a post (the importer always links one, including a deleted post). Activities that were never imported are not listed; this does not call Strava. Needs the read scope.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "title": "Recent imported Strava activities",
+   "readOnlyHint": true,
+   "openWorldHint": false
+  },
+  "scopes": [
+   "read"
+  ]
+ }
+]

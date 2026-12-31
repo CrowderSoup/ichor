@@ -1,0 +1,133 @@
+/// The account that the owner signed in with for a plugin, and its token. A token can end after a few hours, and then it is renewed first.
+/// Each new one comes with a new text to renew it with, so both are kept together.
+namespace plugins
+
+/// Renewed when it has less than this left, in seconds.
+const SOON: i64 = 300
+
+/// As the database has it. Its token stays sealed.
+pub struct Owner {
+    id: str
+    name: str
+    username: str
+    photo: str
+    token: str
+    renews: str
+    /// How long its token is still good, in seconds. None is for good.
+    left: Option<i64>
+    /// What the server calls its promise to say when something happens, or "", and the word in the address that it was told.
+    told: str
+    word: str
+}
+
+fn owner_in(json: str) -> Option<Owner> {
+    let v = std.json.Value.parse(json) catch { _ => return .None }
+    if text_in(v, "id").len() == 0 { return .None }
+    .Some(Owner {
+        id: text_in(v, "id"), name: text_in(v, "name"), username: text_in(v, "username"), photo: text_in(v, "photo"), token: text_in(v, "token"), renews: text_in(v, "renews"), left: (member(v, "left") ?? NOTHING).as_i64()
+        told: text_in(v, "told"), word: text_in(v, "word")
+    })
+}
+
+/// Where the owner signs in, as plugin.json says it.
+pub struct Door {
+    authorize: str
+    token: str
+    revoke: str
+    scopes: str
+    /// The app that the owner made there.
+    id: str
+    secret: str
+}
+
+pub fn Ready.door(r: Ready) -> Option<Door> needs { cf.Vars } {
+    let .Some(v) = member(r.p.about(), "signs_in") else { return .None }
+    .Some(Door { authorize: text_in(v, "authorize"), token: text_in(v, "token"), revoke: text_in(v, "revoke"), scopes: text_in(v, "scopes"), id: r.setting_named(text_in(v, "id")), secret: r.setting_named(text_in(v, "secret")) })
+}
+
+/// All that it takes to let a plugin's questions in.
+pub struct Token {
+    plugin: str
+    label: str
+    door: Door
+    value: str
+    renews: str
+    is_due: bool
+    seal: Option<networks.Seal>
+    random: str
+}
+
+pub fn Ready.token(r: Ready) -> Option<Token> needs { cf.Vars } {
+    let (.Some(o), .Some(door)) = (r.owner.clone(), r.door()) else { return .None }
+    let is_due = if o.left is .Some(n) { n < SOON } else { false }
+    .Some(Token { plugin: r.p.name.clone(), label: r.p.label.clone(), door, value: networks.reveal(o.token), renews: networks.reveal(o.renews), is_due, seal: networks.seal(), random: r.random.clone() })
+}
+
+/// What a server said to a code or to `renews`.
+pub struct Granted {
+    value: str
+    renews: str
+    /// In SQL, and what goes in it.
+    ends: str
+    at: i64
+}
+
+/// None when there is no token in it.
+fn granted_in(got: jobs.Reply) -> Option<Granted> {
+    let v = std.json.Value.parse(got.body) catch { _ => return .None }
+    let value = text_in(v, "access_token")
+    if got.status != 200 || value.len() == 0 { return .None }
+    let (left, at) = (number_in(v, "expires_in", 0), number_in(v, "expires_at", 0))
+    let ends: str = if at > 0 { "?" } else if left > 0 { "strftime('%s', 'now') + ?" } else { "NULLIF(?, 0)" }
+    .Some(Granted { value, renews: text_in(v, "refresh_token"), ends: "strftime('%Y-%m-%dT%H:%M:%f+00:00', $ends, 'unixepoch')", at: if at > 0 { at } else { left } })
+}
+
+priv enum TokenAt {
+    Renewing
+    /// Someone else may have done it in the meantime.
+    Again { why: script.Answer }
+    Kept
+}
+
+pub struct TokenSteps {
+    t: Token
+    at: TokenAt = .Renewing
+}
+
+/// Ends with a token that still works for a while, or what to say to the plugin instead.
+pub fn TokenSteps.start(t: Token) -> (TokenSteps, core.Part<Result<str, script.Answer>>) {
+    let s = TokenSteps { t: t.clone() }
+    if t.value.len() == 0 { return (s, .Done { value: .Err(script.Answer { status: 0, why: "The token can't be read, because CONNECTION_KEY changed. Reconnect ${t.label}." }) }) }
+    if !t.is_due { return (s, .Done { value: .Ok(t.value.clone()) }) }
+    (s, .Ask { what: jobs.ask_form(t.door.token, [("client_id", t.door.id.clone()), ("client_secret", t.door.secret.clone()), ("refresh_token", t.renews.clone()), ("grant_type", "refresh_token")]) })
+}
+
+pub fn TokenSteps.hear(mut s: TokenSteps, mut a: core.Answers) -> core.Part<Result<str, script.Answer>> {
+    match std.mem.replace(mut s.at, .Kept) {
+        .Renewing => {
+            let got = jobs.reply_of(s.t.door.token, a.site_or_not())
+            if granted_in(got) is .Some(new) {
+                if s.t.seal is .Some(seal) {
+                    s.t.value = new.value.clone()
+                    let renews: str = if new.renews.len() > 0 { new.renews.clone() } else { s.t.renews.clone() }
+                    return .Ask { what: core.ask_all([cf.Statement {
+                        sql: "UPDATE accounts SET token = ?, refresh_token = ?, expires_at = ${new.ends} WHERE network = ?"
+                        params: [core.text(seal.closes(new.value, "${s.t.random}token")), core.text(seal.closes(renews, "${s.t.random}renews")), core.int(new.at), core.text(s.t.plugin)]
+                    }]) }
+                }
+            }
+            let is_away = got.problem.len() > 0 || got.status == 429 || got.status >= 500
+            let why = if is_away { script.Answer { status: 0, why: "${s.t.label} doesn't answer. ${networks.why_not(got)}", again: true } } else { script.Answer { status: 0, why: "${s.t.label} doesn't accept this connection any more. Reconnect it." } }
+            s.at = .Again { why }
+            .Ask { what: core.ask_all([cf.Statement { sql: "SELECT token, refresh_token, CAST(strftime('%s', expires_at) AS INTEGER) - CAST(strftime('%s', 'now') AS INTEGER) AS left FROM accounts WHERE network = ?", params: [core.text(s.t.plugin)] }]) }
+        }
+        .Again { why } => {
+            let rows = a.next()
+            if s.t.seal is .Some(seal) { for row in rows {
+                if seal.opens(row.text("refresh_token")) != s.t.renews && row.int("left") >= SOON { return .Done { value: .Ok(seal.opens(row.text("token"))) } }
+            } }
+            .Done { value: .Err(why) }
+        }
+        .Kept => .Done { value: .Ok(s.t.value.clone()) },
+    }
+}

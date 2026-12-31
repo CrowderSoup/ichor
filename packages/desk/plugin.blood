@@ -117,12 +117,17 @@ pub struct Table {
     pub order: str = ""
     /// Buttons that show only some rows, by their group.
     pub groups: Vec<(str, str)> = []
+    /// The action for the rows that someone ticks, and what its button says. "" when they can't be.
+    pub picks: str = ""
+    pub picks_label: str = ""
 }
 
 pub struct TableRow {
     pub id: str
     pub name: str
     pub group: str = ""
+    /// Whether it can be ticked, where rows can.
+    pub can_pick: bool = false
     pub cells: Vec<Cell>
 }
 
@@ -165,6 +170,9 @@ pub struct Page {
     pub form: Option<Form> = .None
     /// Cards next to the form.
     pub side: Vec<Card> = []
+    /// Days to choose by, which the page's address then has: (name, label, value).
+    pub days: Vec<(str, str, str)> = []
+    pub turn: Option<Turn> = .None
 }
 
 pub struct Empty {
@@ -266,6 +274,7 @@ pub fn draw_plugin(mut v: web.View<()>, h: Here, p: Page) {
     if p.warning.len() > 0 { put(mut v, "p", "wb-problems wb-below", p.warning) }
     if p.cards.len() > 0 { v.div(class: "wb-halves") { v => for c in p.cards { c.draw(mut v, h) } } }
     if p.table is .Some(t) { t.draw(mut v, h) }
+    if p.turn is .Some(t) { t.draw(mut v) }
     if p.empty is .Some(e) {
         v.section(class: "wb-card wb-nothing") { v =>
             put(mut v, "h2", "", e.title)
@@ -302,7 +311,7 @@ priv fn Page.words(p: Page, mut v: web.View<()>) {
 }
 
 priv fn Page.heading(p: Page, mut v: web.View<()>, h: Here) {
-    let has_bar = p.chips.len() > 0 || p.actions.len() > 0 || p.tags.len() > 0
+    let has_bar = p.days.len() > 0 || p.chips.len() > 0 || p.actions.len() > 0 || p.tags.len() > 0
     v.header(class: if has_bar { "wb-head wb-head-row" } else { "wb-head" }) { v =>
         if p.face is .Some(f) {
             v.div(class: "wb-title-row") { v =>
@@ -323,6 +332,13 @@ priv fn Page.heading(p: Page, mut v: web.View<()>, h: Here) {
                     }
                 }
                 for t in p.tags { tag_pill(mut v, t) }
+                if p.days.len() > 0 {
+                    v.el("form", class: "wb-bar wb-dates") { v =>
+                        v.attr("method", "get")
+                        for d in p.days { day_field(mut v, d.1, d.0, d.2) }
+                        send(mut v, "wb-btn wb-ghost wb-sm", "Show")
+                    }
+                }
                 for d in p.actions { h.does(mut v, d) }
             }
         }
@@ -457,10 +473,30 @@ priv fn Table.draw(t: Table, mut v: web.View<()>, h: Here) {
         }
     }
     let can_order = t.order.len() > 0
+    let can_pick = t.picks.len() > 0
+    if can_pick {
+        h.acts(mut v, t.picks, "", "") { v =>
+            v.attr("id", "bulk")
+            mark(mut v, "data-bulk")
+            v.div(class: "wb-savebar") { v =>
+                mark(mut v, "data-bulk-bar")
+                v.span { v =>
+                    mark(mut v, "data-bulk-count")
+                    v.text("With the ones you pick:")
+                }
+                put(mut v, "span", "wb-space", "")
+                send(mut v, "wb-btn wb-hot wb-sm", t.picks_label)
+            }
+        }
+    }
     v.section(class: "wb-card wb-scroll") { v =>
         v.el("table", class: "wb-table") { v =>
             v.el("thead") { v => v.el("tr") { v =>
                 if can_order { v.el("th") { v => put(mut v, "span", "sr-only", "Order") } }
+                if can_pick { v.el("th") { v => v.el("input", label: "Select all") { v =>
+                    v.attr("type", "checkbox")
+                    mark(mut v, "data-bulk-all")
+                } } }
                 for c in t.columns { put(mut v, "th", if c.is_wide { "wb-wide-only" } else { "" }, c.label) }
             } }
             v.el("tbody") { v =>
@@ -472,6 +508,10 @@ priv fn Table.draw(t: Table, mut v: web.View<()>, h: Here) {
                     v.attr("data-sort-id", r.id)
                     v.attr("data-group", r.group)
                     if can_order { v.el("td") { v => handle(mut v, r.name) } }
+                    let label = "Select ${r.name}"
+                    if can_pick { v.el("td") { v => if r.can_pick {
+                        v.el("input", label: label) { v => for x in [("type", "checkbox"), ("name", "picked[]"), ("value", r.id.clone()), ("form", "bulk")] { v.attr(x.0, x.1) } }
+                    } } }
                     for i in 0..r.cells.len() { r.cells[i].draw(mut v, h, i == 0, i < t.columns.len() && t.columns[i].is_wide) }
                 } }
             }

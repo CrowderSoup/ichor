@@ -1,7 +1,6 @@
 /// The admin's first page: what needs the owner, what came in, and what they were writing. And a note posted from it.
 namespace admin
 
-const CAME_FROM: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest', 'rss')"
 
 priv enum TodayAt {
     Page
@@ -28,7 +27,7 @@ pub fn TodayScreen.asks(s: TodayScreen, req: cf.Request) -> Vec<cf.Statement> {
             cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE p.deleted = 0 AND p.published_on IS NULL ORDER BY edited DESC, p.id DESC LIMIT 5" },
             cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE p.deleted = 0 AND p.published_on > ${core.NOW} ORDER BY p.published_on LIMIT 5" },
             cf.Statement { sql: "SELECT slug, name, is_public FROM subjects su WHERE ${posts.IS_ON_SUBJECT} ORDER BY name" },
-            cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE ${posts.LIVE} AND p.source IN $CAME_FROM AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8" },
+            cf.Statement { sql: "$OWN_POST_COLUMNS FROM ${posts.POSTS} WHERE ${posts.LIVE} AND p.source_id <> '' AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8" },
             plugins.ask_today(),
             ask_messages("pending", "", 4, 0),
             cf.Statement { sql: "SELECT COUNT(*) AS n FROM feeds WHERE level NOT IN ('paused', 'gone')" },

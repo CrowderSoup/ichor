@@ -128,11 +128,11 @@ priv fn Place.card_of(here: Place, v: std.json.Value) -> desk.Card fails { dtl.E
 }
 
 priv fn Place.table_of(here: Place, v: std.json.Value) -> desk.Table {
-    let t = desk.Table { columns: [], rows: [], order: text_in(v, "order"), groups: [] }
+    let t = desk.Table { columns: [], rows: [], order: text_in(v, "order"), groups: [], picks: text_in(v, "picks"), picks_label: text_in(v, "picks_label") }
     for x in list_in(v, "columns") { t.columns.push(desk.Column { label: text_in(x, "label"), is_wide: yes_in(x, "wide") }) }
     for x in list_in(v, "groups") { t.groups.push((text_in(x, "value"), text_in(x, "label"))) }
     for x in list_in(v, "rows") {
-        let r = desk.TableRow { id: plain_in(x, "id"), name: text_in(x, "name"), group: text_in(x, "group"), cells: [] }
+        let r = desk.TableRow { id: plain_in(x, "id"), name: text_in(x, "name"), group: text_in(x, "group"), can_pick: yes_in(x, "pick"), cells: [] }
         for y in list_in(x, "cells") {
             let cell = desk.Cell { text: plain_in(y, "text"), to: here.leads(y), toggle: toggle_in(y, "switch", false), is_mono: yes_in(y, "mono"), is_quiet: yes_in(y, "quiet") }
             if part_in(y, "face") is .Some(f) { cell.face = .Some(face_of(f)) }
@@ -229,6 +229,8 @@ fn Place.page_of(here: Place, v: std.json.Value, s: Sent) -> desk.Page fails { d
     for x in list_in(v, "cards") { p.cards.push(here.card_of(x)?) }
     for x in list_in(v, "side") { p.side.push(here.card_of(x)?) }
     if part_in(v, "table") is .Some(x) { p.table = .Some(here.table_of(x)) }
+    for x in list_in(v, "days") { p.days.push((text_in(x, "name"), text_in(x, "ask"), text_in(x, "value"))) }
+    if part_in(v, "turn") is .Some(x) { p.turn = .Some(desk.Turn { line: text_in(x, "line"), previous: if part_in(x, "previous") is .Some(y) { here.leads(y) } else { "" }, next: if part_in(x, "next") is .Some(y) { here.leads(y) } else { "" } }) }
     let has_some = p.cards.len() > 0 || p.table.is_some()
     if part_in(v, "empty") is .Some(x) { if !has_some { p.empty = .Some(desk.Empty { title: text_in(x, "title"), text: text_in(x, "text"), action: here.does_in(x, "action") }) } }
     if part_in(v, "form") is .Some(x) { p.form = .Some(here.form_of_page(x, s)) }

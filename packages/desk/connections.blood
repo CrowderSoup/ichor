@@ -63,7 +63,7 @@ pub fn confirm(mut v: web.View<()>, question: str) { v.attr("data-confirm", ques
 priv fn icon(mut v: web.View<()>, class: str, text: str) { v.span(class: class, decorative: true) { v => v.text(text) } }
 
 /// A switch in a form that saves itself. `label` is the id of what it is called.
-priv fn switch_input(mut v: web.View<()>, name: str, value: str, label: str, on: bool) {
+pub fn switch_input(mut v: web.View<()>, name: str, value: str, label: str, on: bool) {
     v.el("input", class: "wb-switch", role: "switch") { v =>
         for x in [("type", "checkbox"), ("name", name.clone())] { v.attr(x.0, x.1) }
         attr_if(mut v, "value", value)
@@ -270,7 +270,7 @@ pub struct Account {
     pub photo: str
 }
 
-priv fn Account.head(a: Account, mut v: web.View<()>, at: str, does: (mut web.View<()>) -> ()) {
+pub fn Account.head(a: Account, mut v: web.View<()>, at: str, does: (mut web.View<()>) -> ()) {
     v.section(class: "wb-card") { v => v.div(class: "wb-from") { v =>
         if a.photo.len() > 0 { picture(mut v, a.photo, "wb-face") }
         v.div(class: "wb-grow") { v =>
@@ -331,81 +331,10 @@ priv fn Network.draw(p: Network, mut v: web.View<()>) {
     }
 }
 
-// --- Strava ----------------------------------------------------------------------------------
+// --- Older posts ----------------------------------------------------------------------------
 
-pub struct Strava {
-    pub account: Option<Account>
-    pub posts_itself: bool = false
-    /// Whether Strava says when something happens, and whether it does so at an address that others could guess.
-    pub has_webhook: bool = false
-    pub is_old_webhook: bool = false
-}
-
-pub fn strava_page(f: Frame, p: Strava) -> Vec<u8> { f.page { v => p.draw(mut v) } }
-
-priv fn Strava.draw(p: Strava, mut v: web.View<()>) {
-    head_row(mut v, "Strava", "Your activities as posts, with maps and photos.", "") { v => if p.account.is_some() { link(mut v, "/admin/connections/strava/import/", "wb-btn", "Bring in older ones") } }
-    v.div(class: "wb-stack wb-narrow") { v =>
-        let .Some(a) = p.account else {
-            v.section(class: "wb-card") { v =>
-                put(mut v, "p", "wb-muted", "Not connected yet.")
-                form(mut v, "/strava/auth/start/", "wb-note") { v => send(mut v, "wb-btn wb-hot", "Connect Strava") }
-            }
-            return
-        }
-        a.head(mut v, "@") { v =>
-            form(mut v, "/admin/connections/strava/disconnect/", "") { v =>
-                confirm(mut v, "Disconnect Strava? What was copied stays.")
-                send(mut v, "wb-btn wb-ghost wb-sm", "Disconnect")
-            }
-        }
-        v.section(class: "wb-card") { v =>
-            form(mut v, "", "wb-row") { v =>
-                mark(mut v, "data-quick")
-                mark(mut v, "data-keep")
-                hidden(mut v, "action", "save_settings")
-                v.div(class: "wb-grow") { v =>
-                    v.h3(id: "auto") { v => v.text("Post new activities by themselves") }
-                    put(mut v, "p", "wb-muted wb-small", "Private ones never do. Bring those in by hand.")
-                }
-                switch_input(mut v, "auto_post_enabled", "", "auto", p.posts_itself)
-            }
-            form(mut v, "", "wb-row") { v =>
-                v.div(class: "wb-grow") { v =>
-                    put(mut v, "h3", "", if p.has_webhook { "Strava tells your site right away" } else { "Your site checks once an hour" })
-                    put(mut v, "p", "wb-muted wb-small", if !p.has_webhook { "Strava can tell it right away instead, if your site is public and on https." }
-                        else if p.is_old_webhook { "New, changed and deleted activities show up in seconds. Turn this off and on once: Strava then gets an address that nobody else knows." }
-                        else { "New, changed and deleted activities show up in seconds." })
-                }
-                send(mut v, "wb-btn wb-ghost wb-sm", if p.has_webhook { "Turn off" } else { "Turn on" }, "action", if p.has_webhook { "disable_webhook" } else { "enable_webhook" })
-            }
-        }
-    }
-}
-
-/// An activity to bring in.
-pub struct Activity {
-    pub id: str
-    pub name: str
-    pub kind: str
-    pub day: str
-    pub distance: str
-    pub is_here: bool
-}
-
-pub struct StravaImport {
-    /// Days that they are between, or "".
-    pub after: str
-    pub before: str
-    /// Why Strava couldn't be read, or "".
-    pub trouble: str
-    pub activities: Vec<Activity>
-    pub turn: Turn
-}
-
-pub fn strava_import_page(f: Frame, p: StravaImport) -> Vec<u8> { f.page { v => p.draw(mut v) } }
-
-priv fn day_field(mut v: web.View<()>, ask: str, name: str, value: str) {
+/// A form's field for a day.
+pub fn day_field(mut v: web.View<()>, ask: str, name: str, value: str) {
     v.label(class: "wb-field") { v =>
         put(mut v, "span", "", ask)
         v.el("input") { v =>
@@ -415,69 +344,6 @@ priv fn day_field(mut v: web.View<()>, ask: str, name: str, value: str) {
         }
     }
 }
-
-priv fn StravaImport.draw(p: StravaImport, mut v: web.View<()>) {
-    head_row(mut v, "Bring in activities", "Tick the ones to post. They keep their own dates.", "") { v =>
-        v.el("form", class: "wb-bar wb-dates") { v =>
-            v.attr("method", "get")
-            day_field(mut v, "After", "after", p.after)
-            day_field(mut v, "Before", "before", p.before)
-            send(mut v, "wb-btn wb-ghost wb-sm", "Show")
-        }
-    }
-    form(mut v, "", "") { v =>
-        v.attr("id", "bulk")
-        mark(mut v, "data-bulk")
-        v.div(class: "wb-savebar") { v =>
-            mark(mut v, "data-bulk-bar")
-            v.span { v =>
-                mark(mut v, "data-bulk-count")
-                v.text("With the ones you pick:")
-            }
-            put(mut v, "span", "wb-space", "")
-            send(mut v, "wb-btn wb-hot wb-sm", "Bring them in")
-        }
-    }
-    if p.trouble.len() > 0 {
-        v.section(class: "wb-card wb-nothing") { v =>
-            put(mut v, "h2", "", "Couldn't read from Strava.")
-            put(mut v, "p", "", p.trouble)
-        }
-    } else if p.activities.len() > 0 {
-        v.section(class: "wb-card wb-scroll") { v => v.el("table", class: "wb-table") { v =>
-            v.el("thead") { v => v.el("tr") { v =>
-                v.el("th") { v => v.el("input", label: "Select all") { v =>
-                    v.attr("type", "checkbox")
-                    mark(mut v, "data-bulk-all")
-                } }
-                for x in [("Activity", ""), ("Kind", "wb-wide-only"), ("Date", ""), ("Distance", "wb-wide-only")] { put(mut v, "th", x.1, x.0) }
-            } }
-            v.el("tbody") { v => for a in p.activities { a.draw(mut v) } }
-        } }
-    } else { v.section(class: "wb-card wb-nothing") { v => put(mut v, "h2", "", "Nothing in that time.") } }
-    p.turn.draw(mut v)
-}
-
-priv fn Activity.draw(a: Activity, mut v: web.View<()>) {
-    let label = "Select ${a.name}"
-    v.el("tr") { v =>
-        v.el("td") { v => if !a.is_here {
-            v.el("input", label: label) { v => for x in [("type", "checkbox"), ("name", "activity_id"), ("value", a.id.clone()), ("form", "bulk")] { v.attr(x.0, x.1) } }
-        } }
-        v.el("td", class: "wb-main-cell") { v => v.div { v =>
-            v.text(a.name)
-            if a.is_here {
-                v.text(" ")
-                put(mut v, "span", "wb-pill wb-go", "here already")
-            }
-        } }
-        put(mut v, "td", "wb-mono wb-wide-only", a.kind)
-        put(mut v, "td", "wb-mono", a.day)
-        put(mut v, "td", "wb-mono wb-wide-only", a.distance)
-    }
-}
-
-// --- Older posts ----------------------------------------------------------------------------
 
 /// A network, and how far bringing in its older posts is.
 pub struct Older {

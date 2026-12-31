@@ -113,7 +113,7 @@ pub fn SiteTool.asks(s: SiteTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statem
 }
 
 priv fn ask_linked() -> cf.Statement {
-    cf.Statement { sql: "SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT username FROM accounts WHERE network = 'bluesky') AS bluesky, (SELECT json_group_array(network) FROM accounts WHERE network IN (SELECT name FROM plugins)) AS connected, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site" }
+    cf.Statement { sql: "SELECT (SELECT username FROM accounts WHERE network = 'mastodon') AS mastodon, (SELECT username FROM accounts WHERE network = 'bluesky') AS bluesky, (SELECT json_group_array(network) FROM accounts WHERE network IN (SELECT name FROM plugins)) AS connected, (SELECT json_group_object(name, json(settings)) FROM plugins WHERE json_valid(settings)) AS chosen, sends_webmentions, comments_enabled, time_zone, (SELECT username FROM users WHERE id = site_author_id) AS author FROM site" }
 }
 
 priv fn menu_asks(h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
@@ -221,7 +221,15 @@ priv fn site_page(who: Caller, c: site.Ctx, mut a: core.Answers) -> str needs { 
     let its = core.Obj.new()
     its.raw("mastodon", toots.done())
     its.raw("bluesky", "{\"handle\":${nullable(l.text("bluesky"))}}")
-    for p in plugins.own_plugins() { if p.signs_in() { its.raw(p.name, "{\"connected\":${yes(l.text("connected").contains(core.quoted(p.name)))}}") } }
+    let chosen = std.json.Value.parse(l.text("chosen")) catch { _ => std.json.Value.Null }
+    for p in plugins.own_plugins() {
+        if !p.signs_in() { continue }
+        let one = core.Obj.new()
+        one.bool("connected", l.text("connected").contains(core.quoted(p.name)))
+        let set = plugins.member(chosen, p.name) ?? std.json.Value.Null
+        for s in p.wants() { if s.kind == "yes/no" { one.bool(s.name, plugins.text_in(set, s.name).len() > 0) } }
+        its.raw(p.name, one.done())
+    }
     its.raw("akismet", yes((cf.Vars.get("AKISMET_API_KEY") ?? "").len() > 0))
     its.raw("comments_enabled", yes(l.int("comments_enabled") == 1))
     its.raw("sends_webmentions", yes(l.int("sends_webmentions") == 1))

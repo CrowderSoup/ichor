@@ -26,10 +26,13 @@ pub struct SettleSteps {
 
 pub fn SettleSteps.start(now: str) -> (SettleSteps, core.Part<()>) { (SettleSteps { now: now.clone() }, .Ask { what: core.ask_all([ask_all_ready()]) }) }
 
-/// Turns a plugin on or off, and then has all be as they should.
-pub fn SettleSteps.turn(name: str, on: bool) -> (SettleSteps, core.Part<()>) {
+/// Turns a plugin on or off, with what is written together with that, and then has all be as they should.
+pub fn SettleSteps.turn(name: str, on: bool, move with: Vec<cf.Statement>) -> (SettleSteps, core.Part<()>) {
     let turns = cf.Statement { sql: "INSERT INTO plugins (name, version, is_on) VALUES (?1, '', ?2) ON CONFLICT DO UPDATE SET is_on = excluded.is_on", params: [core.text(name), core.int(if on { 1 } else { 0 })] }
-    (SettleSteps { now: if on { name.clone() } else { "" } }, .Ask { what: core.ask_all([turns, ask_all_ready()]) })
+    let all = with
+    all.push(turns)
+    all.push(ask_all_ready())
+    (SettleSteps { now: if on { name.clone() } else { "" } }, .Ask { what: core.ask_all(all) })
 }
 
 /// Whether a refusal by the database is an answer now, and no fault.

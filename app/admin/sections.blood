@@ -1,4 +1,4 @@
-/// The parts of Ichor that can be turned on and off: the plugins with a place in the menu.
+/// The parts of Ichor that can be turned on and off: the plugins that aren't only a connection.
 namespace admin
 
 const SECTIONS: str = "/admin/site/sections/"
@@ -22,8 +22,8 @@ fn SectionsScreen.hear(move s: SectionsScreen, v: Visit, mut a: core.Answers) ->
             let on = core.field(v.form(), "on") == "1"
             for x in sections(v.on) {
                 if x.key != core.field(v.form(), "section") { continue }
-                let (steps, part) = plugins.SettleSteps.turn(x.key, on)
-                let say: str = if on { "${x.label} is on. You'll find it in the menu from now on." } else { "${x.label} is off. Nothing was deleted, and it's all there when you turn it on again." }
+                let (steps, part) = plugins.SettleSteps.turn(x.key, on, [])
+                let say: str = if on { "${x.label} is on.${if x.is_quiet { "" } else { " You'll find it in the menu from now on." }}" } else { "${x.label} is off. Nothing was deleted, and it's all there when you turn it on again." }
                 return turned(v, Outcome { text: say }, if on { first_tab(x.key) } else { SECTIONS }, steps, part)
             }
             (.List, NOT_THERE)

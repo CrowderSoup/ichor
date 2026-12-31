@@ -1,0 +1,124 @@
+/// /<plugin>/auth/start/ and /<plugin>/auth/callback/, only for the owner: signing in for a plugin, with an app that the owner made there.
+/// The plugin says whose account it is, but never sees the token.
+namespace plugins
+
+priv enum SignInAt {
+    First
+    /// The code is changed into a token.
+    Code
+    Whose { run: RunSteps, new: Granted }
+    /// It is connected, and the plugin is turned on.
+    Turning { name: str, steps: SettleSteps }
+}
+
+pub struct SignInSteps {
+    req: cf.Request
+    p: Plugin
+    r: Option<Ready> = .None
+    at: SignInAt = .First
+}
+
+/// None when this isn't about a plugin that one signs in for.
+pub fn SignInSteps.start(req: cf.Request, name: str) -> Option<(SignInSteps, core.Part<cf.Response>)> {
+    let .Some(p) = own_plugin(name) else { return .None }
+    if !p.signs_in() { return .None }
+    let s = SignInSteps { req: req.clone(), p }
+    if apps.get_cookie(req, "ichor_session").len() == 0 { return .Some((s, .Done { value: apps.to_sign_in(req) })) }
+    .Some((s, .Ask { what: core.ask_all([apps.ask_session(req), cf.Statement { sql: "SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site" }, ask_ready(name)]) }))
+}
+
+pub fn SignInSteps.hear(mut s: SignInSteps, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            if !apps.has_session(s.req, a.next()) { return .Done { value: apps.to_sign_in(s.req) } }
+            let site_row = a.next()[0].clone()
+            let .Some(r) = ready_in(a.next()[0]) else { return .Done { value: apps.forbidden() } }
+            let .Some(door) = r.door() else { return .Done { value: apps.forbidden() } }
+            s.r = .Some(r)
+            if s.req.path().ends_with("/start/") { s.begins(door, site_row) } else { s.returns(door, site_row) }
+        }
+        .Code => {
+            let got = jobs.reply_of("", a.site_or_not())
+            let (.Some(new), .Some(r)) = (granted_in(got), s.r.clone()) else { return s.cant("${s.p.label} didn't finish the sign-in. ${networks.why_not(got)}") }
+            let (run, part) = r.asks("account", "{\"site\":${r.site()},\"said\":${without_tokens(got.body)}}")
+            s.after_asking(run, new, part)
+        }
+        .Whose { run, new } => {
+            let part = run.hear(mut a)?
+            s.after_asking(run, new, part)
+        }
+        .Turning { name, steps } => {
+            let part = steps.hear(mut a)?
+            s.after_turning(name, steps, part)
+        }
+    }
+}
+
+priv fn SignInSteps.cant(s: SignInSteps, why: str) -> core.Part<cf.Response> { .Done { value: networks.back_with(s.req, settings_home(s.p.name), "error", why) } }
+
+/// Where the owner is sent back to.
+priv fn SignInSteps.back(s: SignInSteps) -> str { "${site.origin_of(s.req.url)}/${s.p.name}/auth/callback/" }
+
+priv fn SignInSteps.begins(mut s: SignInSteps, door: Door, site_row: cf.Row) -> core.Part<cf.Response> needs { cf.Vars } {
+    if s.req.method != "POST" { return .Done { value: site.moved(302, settings_home(s.p.name)) } }
+    if !apps.is_own_form(s.req) { return .Done { value: apps.forbidden() } }
+    if door.id.len() == 0 || door.secret.len() == 0 { return s.cant("Fill in the app that you made at ${s.p.label} first.") }
+    if !networks.can_connect() { return s.cant(networks.NO_KEY) }
+    // With a text for the server to hand back, so that nobody can finish a sign-in that wasn't begun here.
+    .Done { value: site.moved(302, apps.with_params(door.authorize, [
+        ("client_id", door.id.clone()), ("redirect_uri", s.back()), ("response_type", "code"), ("approval_prompt", "auto"), ("scope", door.scopes.clone())
+        ("state", core.seal(site_row.text("secret"), "plugin:${s.p.name}", site_row.int("now") + 600)),
+    ])) }
+}
+
+priv fn SignInSteps.returns(mut s: SignInSteps, door: Door, site_row: cf.Row) -> core.Part<cf.Response> {
+    let refused = s.req.query("error") ?? ""
+    if refused.len() > 0 { return s.cant("${s.p.label} said no: ${dtl.truncate_with(networks.social_clean(refused, 100), 100, "")}") }
+    if (core.unseal(site_row.text("secret"), s.req.query("state") ?? "", site_row.int("now")) ?? "") != "plugin:${s.p.name}" { return s.cant("That took too long, or didn't start here. Try again.") }
+    let code = s.req.query("code") ?? ""
+    if code.len() == 0 { return s.cant("${s.p.label} sent nothing to sign in with. Try again.") }
+    s.at = .Code
+    .Ask { what: jobs.ask_form(door.token, [("client_id", door.id.clone()), ("client_secret", door.secret.clone()), ("code", code), ("grant_type", "authorization_code"), ("redirect_uri", s.back())]) }
+}
+
+/// What a server said, as the plugin gets it.
+priv fn without_tokens(body: str) -> str {
+    let o = core.Obj.new()
+    let v = std.json.Value.parse(body) catch { _ => NOTHING }
+    if v is .Object { keys, values } { for i in 0..keys.len() { if !keys.get(i).contains("token") { o.raw(keys.get(i), "${values.get(i)}") } } }
+    o.done()
+}
+
+priv fn SignInSteps.after_asking(mut s: SignInSteps, move run: RunSteps, new: Granted, move part: core.Part<script.Said>) -> core.Part<cf.Response> needs { cf.Vars } {
+    match move part {
+        .Ask { what } => {
+            s.at = .Whose { run, new: new.clone() }
+            .Ask { what }
+        }
+        .Done { value: said } => {
+            let who = match returned("account", said) { .Ok(v) => v, .Err(t) => return s.cant(t.why) }
+            let (id, name) = (text_in(who, "id"), networks.clean_name(text_in(who, "name")))
+            let (.Some(r), .Some(seal)) = (s.r.clone(), networks.seal()) else { return s.cant(networks.NO_KEY) }
+            if id.len() == 0 { return s.cant("${s.p.label} didn't say whose account it is.") }
+            let (steps, ask) = SettleSteps.turn(s.p.name, true, [
+                cf.Statement { sql: "INSERT INTO accounts (network, account_id, created_at) SELECT ?1, ?2, ${core.NOW} WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE network = ?1)", params: [core.text(s.p.name), core.text(id)] },
+                cf.Statement {
+                    sql: "UPDATE accounts SET account_id = ?, name = ?, username = ?, photo_url = ?, token = ?, refresh_token = ?, expires_at = ${new.ends} WHERE network = ?"
+                    params: [core.text(id), core.text(name), core.text(networks.clean_name(text_in(who, "username"))), core.text(networks.social_url(text_in(who, "photo"))), core.text(seal.closes(new.value, "${r.random}token")), core.text(seal.closes(new.renews, "${r.random}renews")), core.int(new.at), core.text(s.p.name)]
+                },
+                networks.works_again(s.p.name),
+            ])
+            s.after_turning(name, steps, ask)
+        }
+    }
+}
+
+priv fn SignInSteps.after_turning(mut s: SignInSteps, name: str, move steps: SettleSteps, move part: core.Part<()>) -> core.Part<cf.Response> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Turning { name: name.clone(), steps }
+            .Ask { what }
+        }
+        .Done { .. } => .Done { value: core.with_work(networks.back_with(s.req, settings_home(s.p.name), "success", "Connected to ${s.p.label} as $name.")) },
+    }
+}

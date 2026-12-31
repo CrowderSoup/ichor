@@ -9,14 +9,6 @@ pub struct Account {
     photo: str
     server: str
     token: str
-    refresh: str
-    /// Seconds since 1970, or 0.
-    expires: i64
-    now: i64
-    auto_post: bool
-    webhook: str
-    webhook_token: str
-    checked_at: str
 }
 
 pub const NO_KEY: str = "This site can't keep a token safe yet. Set CONNECTION_KEY on the Worker to a long random text first."
@@ -29,11 +21,16 @@ priv fn connection_key() -> Option<[u8; 32]> needs { cf.Vars } {
 
 pub fn can_connect() -> bool needs { cf.Vars } { connection_key().is_some() }
 
+/// What tokens are kept with.
+pub struct Seal { priv key: [u8; 32] }
+
+/// None without a key.
+pub fn seal() -> Option<Seal> needs { cf.Vars } { if connection_key() is .Some(key) { .Some(Seal { key }) } else { .None } }
+
 /// Encrypts a token for the database. Every one gets its own nonce.
 ///
 /// `random` is text that nobody can guess, and another one every time: the nonce is made of it.
-pub fn conceal(secret: str, random: str) -> str needs { cf.Vars } {
-    let .Some(key) = connection_key() else { return "" }
+pub fn Seal.closes(s: Seal, secret: str, random: str) -> str {
     let random = std.crypto.sha256(random)
     let nonce: [u8; 12] = [0; 12]
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -41,13 +38,12 @@ pub fn conceal(secret: str, random: str) -> str needs { cf.Vars } {
         nonce[i] = random[i]
         out.push_bytes([random[i]])
     }
-    std.crypto.chacha20_poly1305_seal(key, nonce, std.bytes.of_str(""), std.bytes.of_str(secret), mut out) catch { _ => return "" }
+    std.crypto.chacha20_poly1305_seal(s.key, nonce, std.bytes.of_str(""), std.bytes.of_str(secret), mut out) catch { _ => return "" }
     std.enc.base64_str(out.view_of(), .Standard)
 }
 
-/// What `conceal` was given, or "" if the key is another one by now.
-pub fn reveal(sealed: str) -> str needs { cf.Vars } {
-    let .Some(key) = connection_key() else { return "" }
+/// What `closes` was given, or "" if the key is another one by now.
+pub fn Seal.opens(s: Seal, sealed: str) -> str {
     let all = std.enc.base64_decode_vec(sealed, .Standard) catch { _ => return "" }
     if all.len() < 28 { return "" }
     let nonce: [u8; 12] = [0; 12]
@@ -55,21 +51,25 @@ pub fn reveal(sealed: str) -> str needs { cf.Vars } {
     let rest: Vec<u8> = []
     for i in 12..all.len() { rest.push(all[i]) }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    std.crypto.chacha20_poly1305_open(key, nonce, std.bytes.of_str(""), rest, mut out) catch { _ => return "" }
+    std.crypto.chacha20_poly1305_open(s.key, nonce, std.bytes.of_str(""), rest, mut out) catch { _ => return "" }
     core.lossy_text(out.view_of().to_vec())
 }
 
+/// The same with the key of this moment, or "" without one.
+pub fn conceal(secret: str, random: str) -> str needs { cf.Vars } { if seal() is .Some(s) { s.closes(secret, random) } else { "" } }
+
+pub fn reveal(sealed: str) -> str needs { cf.Vars } { if seal() is .Some(s) { s.opens(sealed) } else { "" } }
+
 /// Asks for one of them. `which` picks it.
 pub fn ask_account(which: str, params: Vec<cf.Value>) -> cf.Statement {
-    cf.Statement { sql: "SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE $which", params: params.clone() }
+    cf.Statement { sql: "SELECT * FROM accounts WHERE $which", params: params.clone() }
 }
 
 pub fn account_in(rows: Vec<cf.Row>) -> Option<Account> needs { cf.Vars } {
     if rows.len() == 0 { return .None }
     let r = rows[0]
     .Some(Account {
-        network: r.text("network"), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token")), refresh: reveal(r.text("refresh_token"))
-        expires: r.int("expires"), now: r.int("now"), auto_post: r.int("auto_post") == 1, webhook: r.text("webhook_id"), webhook_token: r.text("webhook_token"), checked_at: if r.is_null("checked_at") { "" } else { r.text("checked_at") }
+        network: r.text("network"), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token"))
     })
 }
 
@@ -85,7 +85,7 @@ pub fn forget_account(network: str) -> Vec<cf.Statement> {
 }
 
 /// Forgets what went wrong with a connector.
-fn works_again(network: str) -> cf.Statement { cf.Statement { sql: "UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", params: [core.text(network)] } }
+pub fn works_again(network: str) -> cf.Statement { cf.Statement { sql: "UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", params: [core.text(network)] } }
 
 /// Forgets one account of a connector that there can be more of. What was copied stays.
 pub fn forget_one(name: str, id: i64) -> Vec<cf.Statement> {

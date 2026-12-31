@@ -1,0 +1,76 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "strava",
+  "label": "Strava",
+  "about": "Your activities as posts, with maps and photos.",
+  "opens": "Bring in older ones",
+  "signs_in": {
+    "authorize": "https://www.strava.com/oauth/authorize",
+    "token": "https://www.strava.com/oauth/token",
+    "revoke": "https://www.strava.com/oauth/deauthorize",
+    "scopes": "activity:read_all",
+    "id": "client_id",
+    "secret": "client_secret"
+  },
+  "settings": {
+    "posts_itself": {
+      "ask": "Post new activities by themselves",
+      "hint": "Private ones never do. Bring those in by hand.",
+      "type": "yes/no"
+    },
+    "client_id": {
+      "ask": "Client ID",
+      "hint": "Make an app at strava.com/settings/api, with your site's domain as its callback domain.",
+      "worker": "STRAVA_CLIENT_ID"
+    },
+    "client_secret": {
+      "ask": "Client secret",
+      "secret": true,
+      "worker": "STRAVA_CLIENT_SECRET"
+    }
+  },
+  "hosts": [
+    {
+      "label": "Strava",
+      "host": "www.strava.com",
+      "account": true
+    }
+  ],
+  "asks": [
+    "page"
+  ],
+  "hooks": [
+    {
+      "name": "strava",
+      "label": "Strava",
+      "subscribe": "https://www.strava.com/api/v3/push_subscriptions"
+    }
+  ],
+  "every": {
+    "new": 60
+  },
+  "jobs": {
+    "new": {
+      "label": "Looking for new activities on Strava"
+    },
+    "activity": {
+      "label": "Strava"
+    }
+  },
+  "makes": {
+    "activity": [
+      "strava"
+    ]
+  },
+  "fills": [
+    "activity"
+  ],
+  "layer": {
+    "average_speed": "number",
+    "max_speed": "number",
+    "average_heartrate": "number",
+    "max_heartrate": "number",
+    "kudos": "number"
+  }
+}

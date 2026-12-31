@@ -1,4 +1,4 @@
-/// A plugin's page under Connections: what it asked to be told, and whether it hears from other servers.
+/// A plugin's page under Connections: the account that it reads, what it asked to be told, and whether it hears from other servers.
 namespace plugins
 
 pub fn settings_home(name: str) -> str { "${admin.CONNECTIONS}$name/" }
@@ -16,35 +16,50 @@ pub struct Heard {
 pub fn Ready.heard(r: Ready) -> Vec<Heard> needs { cf.Vars } {
     let out: Vec<Heard> = []
     for h in list_in(r.p.about(), "hooks") {
+        if text_in(h, "subscribe").len() > 0 { continue }
         let name = text_in(h, "name")
         out.push(Heard { label: text_in(h, "label"), is_on: r.setting_named(text_in(h, "secret")).len() > 0, state: job_state(r.p.name, name), name })
     }
     out
 }
 
-pub enum SettingsScreen {
-    First { name: str }
+priv enum SettingsAt {
+    First
     /// What was typed is being saved.
-    Saving { name: str, form: Vec<(str, str)> }
+    Saving
+    Account { steps: AccountSteps }
 }
 
-/// None when there is no such plugin, or it asks for nothing.
-pub fn settings_screen(name: str) -> Option<SettingsScreen> {
+pub struct SettingsScreen {
+    name: str
+    /// What is done with its account, or None for the settings.
+    act: Option<AccountAct>
+    at: SettingsAt = .First
+}
+
+/// None when there is no such plugin, or it asks for nothing. `act` is the rest of the address.
+pub fn settings_screen(name: str, act: str, posted: bool) -> Option<SettingsScreen> {
     let .Some(p) = own_plugin(name) else { return .None }
-    if p.wants().len() == 0 { .None } else { .Some(.First { name: name.clone() }) }
+    let does: Option<AccountAct> = match act { "listen" => .Some(.Listen), "unlisten" => .Some(.Unlisten), "disconnect" => .Some(.Leave), _ => .None }
+    if p.wants().len() == 0 || act.len() > 0 && (does.is_none() || !posted) { .None } else { .Some(SettingsScreen { name: name.clone(), act: does }) }
 }
 
-pub fn SettingsScreen.asks(s: SettingsScreen) -> Vec<cf.Statement> {
-    match s {
-        .First { name } => [ask_ready(name), cf.Statement { sql: "SELECT name, last_error, COALESCE(last_success_at, '') AS worked FROM collector_states WHERE substr(name, 1, length(?1) + 1) = ?1 || '-'", params: [core.text(name)] }],
-        .Saving { .. } => [],
-    }
-}
+pub fn SettingsScreen.asks(s: SettingsScreen) -> Vec<cf.Statement> { [ask_ready(s.name), cf.Statement { sql: "SELECT name, last_error, COALESCE(last_success_at, '') AS worked FROM collector_states WHERE substr(name, 1, length(?1) + 1) = ?1 || '-'", params: [core.text(s.name)] }] }
 
 pub fn SettingsScreen.hear(move s: SettingsScreen, v: admin.Visit, mut a: core.Answers) -> (SettingsScreen, core.Part<cf.Response>) needs { cf.Vars } {
-    match move s {
-        .First { name } => {
-            let .Some(r) = ready_in(a.next()[0]) else { return (.First { name }, admin.NOT_THERE) }
+    let part = s.goes(v, mut a)
+    (s, part)
+}
+
+priv fn SettingsScreen.goes(mut s: SettingsScreen, v: admin.Visit, mut a: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } {
+    let home = settings_home(s.name)
+    match move std.mem.replace(mut s.at, .First) {
+        .First => {
+            let .Some(r) = ready_in(a.next()[0]) else { return admin.NOT_THERE }
+            if s.act is .Some(act) {
+                let (steps, part) = AccountSteps.start(r, act.clone(), v.c.origin)
+                return s.after_account(v, steps, part)
+            }
             let f = admin.Filled { values: [] }
             if v.is_post() {
                 f.values = v.form()
@@ -53,31 +68,62 @@ pub fn SettingsScreen.hear(move s: SettingsScreen, v: admin.Visit, mut a: core.A
                     // Its settings are where it gets them within a minute, and right away for the next thing that someone does.
                     r.kept = kept_with(r, f)
                     if r.keeps_settings() is .Some(x) { all.push(x) }
-                    return (.Saving { name, form: f.values }, .Ask { what: core.ask_all(all) })
+                    s.at = .Saving
+                    return .Ask { what: core.ask_all(all) }
                 }
-                if admin.wants_json(v.req) { return (.First { name }, v.cant([], settings_home(r.p.name), f.problems[0].1)) }
+                if admin.wants_json(v.req) { return v.cant([], home, f.problems[0].1) }
             }
-            (.First { name }, v.shows(r.settings_page(v, f, a.next())))
+            v.shows(r.settings_page(v, f, a.next()))
         }
-        .Saving { name, form } => {
-            let part = v.says(form, settings_home(name), admin.Outcome { text: "Saved." })
-            (.Saving { name, form }, part)
+        .Saving => v.says(v.form(), home, admin.Outcome { text: "Saved." }),
+        .Account { steps } => {
+            let part = steps.hear(mut a)
+            s.after_account(v, steps, part)
         }
     }
 }
 
+priv fn SettingsScreen.after_account(mut s: SettingsScreen, v: admin.Visit, move steps: AccountSteps, move part: core.Part<Result<str, str>>) -> core.Part<cf.Response> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Account { steps }
+            .Ask { what }
+        }
+        .Done { value: .Ok(say) } => v.says(v.form(), settings_home(s.name), admin.Outcome { text: say }),
+        .Done { value: .Err(why) } => v.cant(v.form(), settings_home(s.name), why),
+    }
+}
+
+/// Whether a form changes this one. A switch is a form of its own, which names it.
+priv fn Setting.is_in(s: Setting, f: admin.Filled) -> bool { if s.kind == "yes/no" { f.of("_switch") == s.name } else { f.of("_switch").len() == 0 } }
+
 /// The settings that aren't secret, as they are once the form is saved.
 priv fn kept_with(r: Ready, f: admin.Filled) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    for s in r.p.wants() { if !s.secret { out.push((s.name.clone(), f.of(s.name).trim())) } }
+    for s in r.p.wants() {
+        if s.secret { continue }
+        if s.is_in(f) { out.push((s.name.clone(), f.of(s.name).trim())) } else { for x in r.kept { if x.0 == s.name { out.push(x.clone()) } } }
+    }
     out
+}
+
+/// How often it looks by itself: "once an hour".
+priv fn Plugin.how_often(p: Plugin) -> str {
+    let n: i64 = 60
+    if member(p.about(), "every") is .Some(.Object { values, .. }) { if values.len() > 0 { n = values.get(0).as_i64() ?? 60 } }
+    if n == 60 { "once an hour" } else if n % 60 == 0 { "every ${n / 60} hours" } else { "every $n minutes" }
 }
 
 priv fn Ready.settings_page(r: Ready, v: admin.Visit, f: admin.Filled, states: Vec<cf.Row>) -> Vec<u8> needs { cf.Vars } {
     let p = r.p.clone()
     let page = desk.PluginSettings {
-        label: p.label.clone(), about: p.about.clone(), to: settings_home(p.name), home: if r.is_on { plugin_home(p.name) } else { "" }, hooks: [], asked: []
+        label: p.label.clone(), about: p.about.clone(), to: settings_home(p.name), home: if r.is_on && (r.owner.is_some() || !p.signs_in()) { plugin_home(p.name) } else { "" }, opens: p.opens(), is_off: !r.is_on, hooks: [], asked: []
         no_secrets: if networks.can_connect() { "" } else { "Secrets are kept encrypted, and that needs CONNECTION_KEY on the Worker." }
+    }
+    if p.signs_in() {
+        page.sign_in = "/${p.name}/auth/start/"
+        if r.owner is .Some(o) { page.account = .Some(desk.Account { id: 0, name: o.name.clone(), username: o.username.clone(), photo: o.photo.clone() }) }
+        if p.subscribes().is_some() { page.told = .Some(desk.Told { is_on: if r.owner is .Some(o) { o.told.len() > 0 } else { false }, is_old: if r.owner is .Some(o) { !o.word.starts_with(IN_ADDRESS) } else { false }, how_often: p.how_often() }) }
     }
     for h in r.heard() {
         let line: str = if h.is_on { "Nothing has come in yet." } else { "It has no secret yet, so nothing from it is believed." }
@@ -91,6 +137,10 @@ priv fn Ready.settings_page(r: Ready, v: admin.Visit, f: admin.Filled, states: V
     }
     for s in p.wants() {
         let (value, is_workers) = r.setting(s)
+        if s.kind == "yes/no" {
+            page.switches.push(desk.Switch { name: s.name.clone(), label: s.ask.clone(), hint: s.hint.clone(), is_on: value.len() > 0 })
+            continue
+        }
         let shown: str = if s.secret { "" } else if v.is_post() && !is_workers { f.of(s.name) } else { value.clone() }
         let errors: Vec<str> = []
         for x in f.problems { if x.0 == s.name { errors.push(x.1.clone()) } }
@@ -107,7 +157,7 @@ priv fn Ready.to_set(r: Ready, mut f: admin.Filled) -> Vec<cf.Statement> needs {
     // Both the plugin and its settings are rows, and it has none of its own until it is decided whether it is on.
     let out: Vec<cf.Statement> = [cf.Statement { sql: "INSERT OR IGNORE INTO plugins (name, version) VALUES (?, '')", params: [core.text(r.p.name)] }]
     for s in r.p.wants() {
-        if r.setting(s).1 { continue }
+        if !s.is_in(f) || r.setting(s).1 { continue }
         let given: str = f.of(s.name).trim()
         if given.len() > 2000 { f.bad(s.name, "Use at most 2,000 characters.") }
         if s.kind == "url" && given.len() > 0 && !site_html.is_web(given) { f.bad(s.name, "Enter an address that starts with https://.") }

@@ -96,7 +96,7 @@ priv fn connections_screen(at: Vec<str>, posted: bool) -> Option<Screen> {
         _ => {}
     }
     if connector_screen(at, posted) is .Some(x) { return .Some(.Connector { at: x }) }
-    if at.len() == 2 { if plugins.settings_screen(at[1]) is .Some(x) { return .Some(.PluginSettings { at: x }) } }
+    if at.len() <= 3 { if plugins.settings_screen(at[1], if at.len() == 3 { at[2].clone() } else { "" }, posted) is .Some(x) { return .Some(.PluginSettings { at: x }) } }
     .None
 }
 

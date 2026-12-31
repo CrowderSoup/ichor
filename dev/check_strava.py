@@ -16,9 +16,9 @@ from checks import BASE, check, db, done, http_, one, png, sites
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 SETTINGS = "/admin/connections/strava/"
-IMPORT = SETTINGS + "import/"
+IMPORT = "/admin/strava/"
 db.execute("PRAGMA foreign_keys = ON")
-for table in ("jobs", "activities", "collected_posts", "collector_states", "accounts", "posts", "files"):
+for table in ("jobs", "photo_downloads", "collected_posts", "collector_states", "accounts", "posts", "files"):
     db.execute(f"DELETE FROM {table}")
 db.execute("INSERT INTO collector_states (name, last_success_at) VALUES ('projects-digests', '2999-01-01T00:00:00.000+00:00')")
 db.execute("UPDATE site SET site_url = 'https://blog.example', activity_units = 'imperial', sends_webmentions = 1")
@@ -103,21 +103,31 @@ def work(until=60):
     time.sleep(0.7)
     for _ in range(until):
         http_("/cdn-cgi/local/scheduled")
-        if not one("SELECT 1 FROM jobs"):
+        if not one("SELECT 1 FROM jobs UNION ALL SELECT 1 FROM photo_downloads WHERE tries <= 4"):
             return
-        db.execute("UPDATE jobs SET next_try_at = ?", (when(),))
+        for table in ("jobs", "photo_downloads"):
+            db.execute(f"UPDATE {table} SET next_try_at = ?", (when(),))
     check("the work ends", False, [dict(r) for r in db.execute("SELECT * FROM jobs")])
 
 
-def queue(key, by_hand=False):
-    db.execute("INSERT INTO jobs (kind, key, data, next_try_at) VALUES ('strava', ?, ?, ?)", (key, json.dumps({"by_hand": by_hand}), when()))
+def queue(id, by_hand=False):
+    add_job(id, by_hand)
     work()
 
 
+def add_job(id, by_hand=False):
+    db.execute("INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES ('plugin', ?, ?, ?)", (f"strava/activity/{id}", json.dumps({"name": "activity", "key": id, "id": str(id), "picked" if by_hand else "is_new": True}), when()))
+
+
+def looked(minutes_ago):
+    """When it last looked for new ones."""
+    db.execute("INSERT OR REPLACE INTO collector_states (name, last_success_at) VALUES ('strava-new', ?)", (when(minutes_ago),))
+
+
 def post_of(id):
-    row = one("SELECT p.*, a.activity_type, a.started_at, a.distance_m, a.moving_time_s, a.elevation_m, a.synced_photo_ids FROM activities a JOIN posts p ON p.id = a.post_id WHERE a.strava_id = ?", str(id))
+    row = one("SELECT p.*, c.data FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE c.source = 'strava' AND c.source_id = ?", str(id))
     check(f"activity {id} has a post", row, [dict(r) for r in db.execute("SELECT title, source, source_id FROM posts")])
-    return {**row, "facts": json.loads(row["mf2"]).get("activity", [{"properties": {}}])[0]["properties"]}
+    return {**row, "facts": {k: v for layer in json.loads(row["layers"]).values() for k, v in layer.items()}, "layers": json.loads(row["layers"]), "pictures": json.loads(row["data"]).get("pictures", [])}
 
 
 def posts():
@@ -129,7 +139,7 @@ def attached(post, role):
 
 
 def problem():
-    return (one("SELECT last_error FROM collector_states WHERE name = 'strava'") or {"last_error": ""})["last_error"]
+    return (one("SELECT last_error FROM collector_states WHERE name = 'strava-activity'") or {"last_error": ""})["last_error"]
 
 
 def act(path, expect=200, /, **fields):
@@ -146,11 +156,13 @@ def hook(**fields):
 
 
 # --- Connecting
+db.execute("DELETE FROM plugins WHERE name = 'strava'")
+db.execute("DELETE FROM plugin_settings WHERE plugin = 'strava'")
 for path in ("/strava/auth/start/", "/strava/auth/callback/", SETTINGS, IMPORT):
     check(f"{path} needs the owner", "/admin/login/" in http_(path)[2].get("Location", ""))
 check("another site can't start it", http_("/strava/auth/start/", {}, {**owner, "Sec-Fetch-Site": "cross-site"})[0] == 403)
 check("there is no webhook yet", http_("/strava/webhook/", b"{}")[0] == 403)
-check("nothing to bring in yet", http_(IMPORT, headers=owner)[2]["Location"].endswith(SETTINGS))
+check("nothing to bring in yet", http_(IMPORT, headers=owner)[0] == 404)
 check("the page offers to connect", "Connect Strava" in http_(SETTINGS, headers=owner)[1])
 to = urllib.parse.urlsplit(http_("/strava/auth/start/", b"", owner)[2]["Location"])
 sent = {k: v[0] for k, v in urllib.parse.parse_qs(to.query).items()}
@@ -161,50 +173,42 @@ for query in ({"code": "abc"}, {"code": "abc", "state": "x" + sent["state"]}, {"
     check(f"{query} doesn't connect", s == 302 and "error" in h["Set-Cookie"] and "secret" not in h["Set-Cookie"] and not one("SELECT 1 FROM accounts"), dict(h))
 http_(CALLBACK + urllib.parse.urlencode({"code": "abc", "state": sent["state"]}), headers=owner)
 account = one("SELECT * FROM accounts") or {}
-same("it is connected", (account.get("account_id"), account.get("name"), account.get("username"), account.get("auto_post")), ("42", "Alice Athlete", "alice", 0))
+same("it is connected", (account.get("account_id"), account.get("name"), account.get("username"), one("SELECT version <> '' AS n FROM plugins WHERE name = 'strava' AND is_on = 1")), ("42", "Alice Athlete", "alice", {"n": 1}))
 check("its tokens are encrypted", "token-1" not in json.dumps(account) and "refresh-1" not in json.dumps(account), account)
 page = http_(SETTINGS, headers=owner)[1]
 check("the page shows it", "Alice Athlete" in page and "Post new activities by themselves" in page and "once an hour" in page and account["token"] not in page, page[-3000:])
 page = http_("/admin/connections/", headers=owner)[1]
-check("so does the overview", "Alice Athlete" in page and "Check now" not in page, page[-3000:])
+check("so does the overview", "Alice Athlete" in page and "Check now" in page, page[-3000:])
 
 # --- An activity
 strava.add(1, distance=8368.6, moving_time=2531, elapsed_time=2600, total_elevation_gain=95.1, average_speed=3.3, max_speed=4.1, has_heartrate=True, average_heartrate=152.3, max_heartrate=178, start_latlng=[45.0, -122.0], end_latlng=[45.01, -122.01], kudos_count=7)
 path = [[45.0 + i * 0.0005, -122.0] for i in range(60)]
 strava.streams["1"] = {"latlng": {"data": path}, "altitude": {"data": [10.5] * 60}, "time": {"data": [i * 15 for i in range(60)]}}
 strava.photos["1"] = [{"unique_id": "photo-b", "urls": {"600": "https://files.example/small.png", "2000": "https://files.example/b.png"}}, {"unique_id": "photo-a", "urls": {"2000": "https://files.example/missing.png"}}, {"unique_id": "", "urls": {}}, {"unique_id": "photo-c", "urls": {"5": "https://files.example/c.png"}}]
-same("they are brought in", act(IMPORT, activity_id=["1", "x", "../2"]), "Bringing in 1 activity.")
+same("they are brought in", act(IMPORT + "do/", _act="import", **{"picked[]": ["1", "x", "../2"]}), "Bringing in 1 activity.")
 work()
 p = post_of(1)
 same("an activity becomes a post", (p["kind"], p["title"], p["content"], p["source"], p["source_id"], p["source_url"], p["deleted"]), ("activity", "Morning Run", "Felt good.", "strava", "1", "https://www.strava.com/activities/1", 0))
-same("it keeps its time", (datetime.fromisoformat(p["published_on"]), datetime.fromisoformat(p["started_at"])), (datetime(2026, 1, 15, 8, tzinfo=timezone.utc),) * 2)
-same("its numbers", (p["activity_type"], p["distance_m"], p["moving_time_s"], p["elevation_m"]), ("Run", 8368.6, 2531, 95.1))
+same("it keeps its time", (datetime.fromisoformat(p["published_on"]), datetime.fromisoformat(p["facts"]["began"])), (datetime(2026, 1, 15, 8, tzinfo=timezone.utc),) * 2)
 track = attached(p, "gpx")
-same("its facts", p["facts"], {
-    "activity-type": ["Run"], "name": ["Morning Run"], "track": [f"/media/{track[0]}"], "x-distance": ["8368.6"], "x-moving-time": ["2531"], "x-elapsed-time": ["2600"], "x-total-elevation-gain": ["95.1"],
-    "x-average-speed": ["3.3"], "x-max-speed": ["4.1"], "x-average-heartrate": ["152.3"], "x-max-heartrate": ["178"], "x-kudos-count": ["7"],
+same("its facts", p["layers"], {
+    "activity": {"name": "Morning Run", "sport": "Run", "began": "2026-01-15T08:00:00.000+00:00", "distance": 8368.6, "moving": 2531, "elapsed": 2600, "climb": 95.1},
+    "strava": {"average_speed": 3.3, "max_speed": 4.1, "average_heartrate": 152.3, "max_heartrate": 178, "kudos": 7},
 })
 gpx = http_(f"/media/{track[0]}")[1]
 points = [(float(a), float(b)) for a, b in re.findall(r'lat="([-\d.]+)" lon="([-\d.]+)"', gpx)]
 check("its track has heights and times", len(points) > 10 and "<ele>10.5</ele>" in gpx and "<time>2026-01-15T08:0" in gpx and "<name>Morning Run</name>" in gpx, gpx[:800])
 ends = [min(math.radians(abs(q[0] - e[0])) * 6371000 for q in points) for e in (path[0], path[-1])]
 check("and loses 500 meters at both ends", all(450 < e < 620 for e in ends), ends)
-same("photos are copied, and one that can't be had is left out", (len(attached(p, "photo")), json.loads(p["synced_photo_ids"]), "/small.png" in pictures), (2, ["photo-a", "photo-b", "photo-c"], False))
+same("photos are copied, and one that can't be had is left out", (len(attached(p, "photo")), sorted(p["pictures"]), "/small.png" in pictures), (2, ["photo-a", "photo-b", "photo-c"], False))
+check("without a link to it", "missing" not in post_of(1)["content"])
 page = http_(f"/blog/post/{p['slug']}/")[1]
 check("its page shows it but not where it began", "Morning Run" in page and "45.0,-122" not in page and "latlng" not in page, page[-3000:])
-db.execute("UPDATE posts SET mf2 = json_set(mf2, '$.activity[0].properties.\"x-start-latlng\"', json('[\"45.0,-122.0\"]')) WHERE id = ?", (p["id"],))
-check("nor does one that came from webstead", "45.0,-122" not in http_(f"/blog/post/{p['slug']}/")[1])
 before = len(strava.log)
-act(IMPORT, activity_id="1")
+act(IMPORT + "do/", _act="import", **{"picked[]": "1"})
 work()
 same("bringing it in again does nothing", (posts(), len(strava.log)), (1, before))
 same("nobody is told of links in it", one("SELECT COUNT(*) AS n FROM webmentions WHERE incoming = 0 AND source LIKE '%/' || ? || '/%'", p["slug"])["n"], 0)
-
-db.execute("DELETE FROM attachments WHERE role = 'photo'")
-db.execute("UPDATE activities SET synced_photo_ids = '[]'")
-db.execute("INSERT INTO jobs (kind, key, next_try_at, tries) VALUES ('strava', 'import:1', ?, 1)", (when(),))
-work()
-same("one that stopped halfway still gets its photos", len(attached(p, "photo")), 2)
 
 for id, fields, wanted in (
     (2, {"description": "", "distance": 8368.6, "moving_time": 2531, "total_elevation_gain": 95.1}, "Ran 5.2 mi in 42:11 (8:07/mi pace), 312 ft elevation gain."),
@@ -212,17 +216,17 @@ for id, fields, wanted in (
     (4, {"name": "", "description": "By **hand**", "start_date": None, "private": True}, "By **hand**"),
 ):
     strava.add(id, **fields)
-    queue(f"import:{id}", by_hand=True)
+    queue(id, by_hand=True)
     same(f"the words of {id}", post_of(id)["content"], wanted)
 p = post_of(4)
-check("what is unknown stays that way", (p["distance_m"], p["moving_time_s"], p["elevation_m"], p["started_at"]) == (None,) * 4 and p["title"].startswith("Activity: ") and attached(p, "gpx") == [], p)
+check("what is unknown stays that way", p["layers"] == {"activity": {"sport": "Run"}, "strava": {}} and p["title"].startswith("Activity: ") and attached(p, "gpx") == [], p)
 db.execute("UPDATE site SET activity_units = 'metric'")
 strava.add(5, description="", sport_type="Ride", distance=20000, moving_time=3600, total_elevation_gain=150)
-queue("import:5")
+queue(5)
 same("in the site's units", post_of(5)["content"], "Rode 20.0 km in 1:00:00 (3:00/km pace), 150 m elevation gain.")
 strava.add(6, name="A <b> & \"c\"")
 strava.streams["6"] = strava.streams["1"]
-queue("import:6")
+queue(6)
 check("a name can't break a track", "<name>A &lt;b&gt; &amp;" in http_(f"/media/{attached(post_of(6), 'gpx')[0]}")[1])
 
 # --- The page to pick from
@@ -241,14 +245,16 @@ strava.fail = {}
 check("a webhook that nobody asked for is refused", http_("/strava/webhook/", b"{}")[0] == 403)
 work()
 same("nothing posts itself yet", posts(), 6)
-same("it can", act(SETTINGS, action="save_settings", auto_post_enabled="on"), "New activities post themselves.")
+same("it can", act(SETTINGS, _switch="posts_itself", posts_itself="yes"), "Saved.")
 check("only Strava can check the webhook", http_("/strava/webhook/?hub.mode=subscribe&hub.challenge=x&hub.verify_token=")[0] == 403)
-same("Strava is asked to tell", act(SETTINGS, action="enable_webhook"), "Strava tells this site about new activities now.")
-word = strava.told.removeprefix(f"{BASE}/strava/webhook/")
-check("it knows where, and nobody else does", strava.told.startswith(f"{BASE}/strava/webhook/in-address-") and len(word) > 40, strava.told)
+same("Strava is asked to tell", act(SETTINGS + "listen/"), "Strava tells this site right away now.")
+word = strava.told.removeprefix(f"{BASE}/hooks/strava/strava/")
+check("it knows where, and nobody else does", strava.told.startswith(f"{BASE}/hooks/strava/strava/in-address-") and len(word) > 40, strava.told)
 event = json.dumps({"object_type": "activity", "aspect_type": "create", "object_id": 8, "owner_id": 42, "subscription_id": 7}).encode()
 for wrong in ("", "in-address-/", word[:-2] + "/", word + "x/", "x/"):
-    same(f"/strava/webhook/{wrong[:14]} is refused", http_("/strava/webhook/" + wrong, event, {"Content-Type": "application/json"})[0], 403)
+    for at in ("/strava/webhook/", "/hooks/strava/strava/"):
+        check(f"{at}{wrong[:14]} is refused", http_(at + wrong, event, {"Content-Type": "application/json"})[0] in (403, 405))
+same("the address from before the plugin works", http_("/strava/webhook/" + word, json.dumps({"object_type": "athlete"}).encode(), {"Content-Type": "application/json"})[0], 200)
 check("the page says nothing of an old address", "Turn this off and on once" not in http_(SETTINGS, headers=owner)[1])
 now_token = one("SELECT webhook_token AS t FROM accounts")["t"]
 db.execute("UPDATE accounts SET webhook_token = 'from-before'")
@@ -275,7 +281,7 @@ strava.photos["8"] = [{"unique_id": "a", "urls": {"2000": "https://files.example
 strava.activities["8"].update(name="Evening Run", description="Actually rough.", sport_type="TrailRun", distance=9000.0, moving_time=2600, total_elevation_gain=0)
 hook(object_id=8, aspect_type="update")
 p = post_of(8)
-same("changes are followed", (p["title"], p["content"], p["activity_type"], p["distance_m"], p["elevation_m"], p["facts"]["x-distance"], len(attached(p, "photo"))), ("Evening Run", "Actually rough.", "TrailRun", 9000.0, 0, ["9000.0"], 1))
+same("changes are followed", (p["title"], p["content"], p["facts"]["sport"], p["facts"]["distance"], p["facts"]["climb"], len(attached(p, "photo"))), ("Evening Run", "Actually rough.", "TrailRun", 9000, 0, 1))
 strava.photos["8"].append({"unique_id": "b", "urls": {"2000": "https://files.example/b2.png"}})
 seen = len(pictures)
 hook(object_id=8, aspect_type="update")
@@ -284,7 +290,7 @@ db.execute("UPDATE posts SET content = 'My own words' WHERE id = ?", (p["id"],))
 strava.activities["8"].update(name="Third name", distance=9100.0)
 hook(object_id=8, aspect_type="update")
 p = post_of(8)
-same("words changed here stay, and numbers follow", (p["title"], p["content"], p["distance_m"]), ("Evening Run", "My own words", 9100.0))
+same("words changed here stay, and numbers follow", (p["title"], p["content"], p["facts"]["distance"]), ("Evening Run", "My own words", 9100))
 hook(object_id=8, aspect_type="delete")
 same("a deletion that Strava doesn't confirm does nothing", post_of(8)["deleted"], 0)
 strava.activities["8"]["private"] = True
@@ -299,11 +305,12 @@ same("a deleted one goes", post_of(8)["deleted"], 1)
 db.execute("UPDATE posts SET deleted = 1 WHERE id = ?", (post_of(5)["id"],))
 hook(object_id=5, aspect_type="update")
 same("one that was deleted here stays deleted", post_of(5)["deleted"], 1)
-db.execute("DELETE FROM collected_posts WHERE source_id = '1'")
+db.execute("UPDATE collected_posts SET fingerprint = '', data = '{}' WHERE source_id = '1'")
+strava.photos.pop("1")
 strava.activities["1"]["name"] = "Renamed"
 hook(object_id=1, aspect_type="update")
 p = post_of(1)
-same("one from webstead follows too, and keeps its track", (p["title"], p["facts"]["track"], "x-start-latlng" in p["facts"]), ("Renamed", [f"/media/{track[0]}"], False))
+same("one from webstead follows too, and keeps its track", (p["title"], attached(p, "gpx")), ("Renamed", track))
 
 # --- Once an hour
 now = datetime.now(timezone.utc)
@@ -311,24 +318,23 @@ strava.add(20, name="Missed", start_date=(now - timedelta(hours=5)).isoformat())
 strava.add(21, name="Hidden", start_date=(now - timedelta(hours=5)).isoformat(), private=True)
 strava.add(22, name="Long ago", start_date=(now - timedelta(days=9)).isoformat())
 n = posts()
-db.execute("UPDATE accounts SET checked_at = ?", (when(30),))
+looked(30)
 work(1)
 same("not before it is time", posts(), n)
-db.execute("UPDATE accounts SET checked_at = ?", (when(61),))
+looked(61)
 work()
 same("what the webhook missed is found", (posts(), post_of(20)["title"]), (n + 1, "Missed"))
 db.execute("DELETE FROM posts WHERE id = ?", (post_of(20)["id"],))
-db.execute("UPDATE accounts SET checked_at = ?", (when(61),))
+looked(61)
 strava.fail, strava.log = {"/athlete/activities": 403}, []
 work()
 work()
 same("what goes wrong isn't tried again every minute", len([x for x in strava.log if "/athlete/activities" in x]), 1)
 strava.fail = {}
-db.execute("UPDATE collector_states SET last_error = ''")
-db.execute("UPDATE accounts SET checked_at = NULL")
+db.execute("DELETE FROM collector_states WHERE name = 'strava-new'")
 work()
 same("what was deleted here for good isn't", posts(), n)
-queue("import:20", by_hand=True)
+queue(20, by_hand=True)
 same("unless the owner picks it", posts(), n + 1)
 strava.add(23, name="Asked for", start_date=now.isoformat())
 check("it can be asked for", "Checking" in act("/admin/connections/check/"))
@@ -339,34 +345,34 @@ same("which works", post_of(23)["title"], "Asked for")
 db.execute("UPDATE accounts SET expires_at = ?", (when(1),))
 old = one("SELECT token, refresh_token FROM accounts")
 strava.add(30)
-queue("import:30")
+queue(30)
 new = one("SELECT token, refresh_token, expires_at FROM accounts")
 check("an old token is renewed, and both are kept", strava.token == "token-2" and new["token"] != old["token"] and new["refresh_token"] != old["refresh_token"] and new["expires_at"] > when(-300), new)
 before = strava.log.count("POST /oauth/token")
 strava.add(31)
-queue("import:31")
+queue(31)
 same("only when it has to be", strava.log.count("POST /oauth/token"), before)
 for fail, words in (({"/activities/32": 429}, "rate limit"), ({"/activities/32": 502}, "status 502")):
     strava.add(32)
     strava.fail = fail
-    db.execute("INSERT OR REPLACE INTO jobs (kind, key, next_try_at) VALUES ('strava', 'import:32', ?)", (when(),))
+    add_job(32)
     http_("/cdn-cgi/local/scheduled")
-    check(f"{fail} is tried again later", words in problem() and "secret" not in problem() and one("SELECT 1 FROM jobs WHERE key = 'import:32'"), problem())
+    check(f"{fail} is tried again later", words in problem() and "secret" not in problem() and one("SELECT 1 FROM jobs WHERE key = 'strava/activity/32'"), problem())
 strava.fail = {}
 work()
 check("and works then", post_of(32) and problem() == "", problem())
 db.execute("UPDATE accounts SET expires_at = ?", (when(1),))
 strava.refresh = "someone-elses"
 strava.add(33)
-queue("import:33")
-check("a connection that ended is explained", "Reconnect" in problem() and not one("SELECT 1 FROM activities WHERE strava_id = '33'"), problem())
+queue(33)
+check("a connection that ended is explained", "Reconnect" in problem() and not one("SELECT 1 FROM collected_posts WHERE source_id = '33'"), problem())
 check("on the overview too", "Reconnect" in http_("/admin/connections/", headers=owner)[1])
 strava.refresh = "refresh-2"
 work()
 
 # --- The end of it
-same("the webhook can go", (act(SETTINGS, action="disable_webhook"), strava.hook), ("This site checks Strava once an hour now.", None))
-act(SETTINGS, action="enable_webhook")
+same("the webhook can go", (act(SETTINGS + "unlisten/"), strava.hook), ("This site looks at Strava by itself now.", None))
+act(SETTINGS + "listen/")
 strava.log.clear()
 n = posts()
 act(SETTINGS + "disconnect/")
