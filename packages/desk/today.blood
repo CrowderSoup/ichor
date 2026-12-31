@@ -167,7 +167,7 @@ priv fn Message.short(m: Message, mut v: web.View<()>) {
             mark(mut v, "data-quick")
             send(mut v, "wb-btn wb-sm", "Approve", "action", "approve")
             v.text(" ")
-            link(mut v, "/admin/inbox/#${m.key()}", "wb-btn wb-ghost wb-sm", "Open")
+            link(mut v, "/admin/inbox/?open=${m.key()}", "wb-btn wb-ghost wb-sm", "Open")
         }
     }
 }

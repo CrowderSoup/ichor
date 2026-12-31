@@ -15,6 +15,8 @@ pub struct Visit {
     waiting: i64
     /// Whether this request has the owner's session. A screen that checks that itself reads it.
     signed_in: bool = true
+    /// Where the parts are that run in the browser.
+    islands: str = ""
 }
 
 pub fn Visit.param(v: Visit, name: str) -> str { v.c.param(name) }
@@ -89,7 +91,7 @@ pub fn AdminSteps.hear(mut s: AdminSteps, outcome: web.worker.Outcome) -> core.P
             let c = site.site_of(s.req, row, theme, signed_in)
             let owner = site.owner_in(c, a.next())
             let on = plugins.names_on(a.next())
-            s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n"), signed_in }, a)?
+            s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n"), signed_in, islands: cf.Vars.get("ISLANDS") ?? "" }, a)?
         }
         .Screen { visit } => s.goes_on(visit, core.Answers.of(outcome, s.screen.can_be_refused())?)?,
         .Missing { steps } => {

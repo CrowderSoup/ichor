@@ -72,8 +72,8 @@ for link in set(re.findall(r'(?:src|href)="(/static/[^"]+)"', body)):
 
 plugins_ready()
 # --- The frame
-offers = json.loads(re.search(r'id="admin-destinations"[^>]*>(.*?)</script>', body, re.S)[1])
-check("the palette", {"label": "Connections", "url": "/admin/connections/", "hint": "go"} in offers and len(offers) > 25, offers)
+offers = re.findall(r'<a [^>]*href="([^"]+)"[^>]*>([^<]+)<span[^>]*>([^<]*)</span></a>', body[body.index('id="admin-palette"'):])
+check("the palette", ("/admin/connections/", "Connections", "go") in offers and len(offers) > 25, offers)
 found = json.loads(get("/admin/find/?q=colo"))["results"]
 check("finding", found == [{"label": "Colophon", "url": "/admin/pages/colophon/", "hint": "page"}], found)
 for where in ("find", "posts", "pages", "files", "inbox", "site/redirects", "connections/webmentions", "connections/requests"):

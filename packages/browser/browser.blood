@@ -1,0 +1,10 @@
+/// What blood-web's script in the page calls, for every island. Each is drawn on the server first, and goes on here.
+namespace ichor.browser
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.host.dispatch_all({ m =>
+        m.mount(desk.palette_island())
+        m.mount(desk.inbox_island())
+    }, op, h, arg, input, mut out)
+}

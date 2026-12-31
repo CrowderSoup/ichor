@@ -96,11 +96,10 @@ priv fn inbox_of(v: Visit, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
     let last = std.num.max(1i64, (total + 39) / 40)
     let number = site.page_number(v.c, last)
     let f = v.frame("Inbox", INBOX)
-    f.files.scripts.push(ichor.builtin.asset("js/inbox.js"))
     let turn = turn(number, last, "Page $number of $last", "status=$status&q=${dtl.quote(query, "/")}")
     turn.previous_label = "← Newer"
     turn.next_label = "Older →"
-    desk.inbox_page(f, desk.Inbox { status, query, at: address_of(v.req), counts, reactions, messages, turn })
+    desk.inbox_page(f, desk.Inbox { status, query, at: address_of(v.req), open: v.param("open"), counts, reactions, messages, turn })
 }
 
 // --- One message -------------------------------------------------------------------------------

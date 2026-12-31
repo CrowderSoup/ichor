@@ -2,20 +2,21 @@
 namespace desk
 
 /// A comment, a webmention, or a reply from another network.
+@derive(Eq, Show, Default, web.Wire)
 pub struct Message {
     /// comment, social or webmention.
-    pub kind: str
-    pub id: i64
+    pub kind: str = ""
+    pub id: i64 = 0
     /// pending, approved, rejected or spam.
-    pub status: str
-    pub who: str
-    pub initial: str
+    pub status: str = ""
+    pub who: str = ""
+    pub initial: str = ""
     pub photo: str = ""
     /// What sort of message it is, for people.
-    pub label: str
-    pub text: str
-    pub when: str
-    pub ago: str
+    pub label: str = ""
+    pub text: str = ""
+    pub when: str = ""
+    pub ago: str = ""
     /// Their own site, and where the message is.
     pub url: str = ""
     pub source: str = ""
@@ -32,9 +33,8 @@ pub struct Message {
 
 pub fn Message.key(m: Message) -> str { "${m.kind}-${m.id}" }
 pub fn Message.does(m: Message) -> str { "/admin/inbox/${m.kind}/${m.id}/" }
-priv fn Message.can_spam(m: Message) -> bool { m.kind != "webmention" }
 
-pub fn Message.face(m: Message, mut v: web.View<()>) { if m.photo.len() > 0 { picture(mut v, m.photo, "wb-face") } else { v.span(class: "wb-face", decorative: true) { v => v.text(m.initial) } } }
+pub fn Message.face<M: std.Storable>(m: Message, mut v: web.View<M>) { if m.photo.len() > 0 { picture(mut v, m.photo, "wb-face") } else { v.span(class: "wb-face", decorative: true) { v => v.text(m.initial) } } }
 
 /// Likes and reposts of a post, which are shown without asking.
 pub struct Reaction {
@@ -51,6 +51,8 @@ pub struct Inbox {
     pub query: str
     /// Where forms lead back to.
     pub at: str
+    /// The message that a link asked for, or "".
+    pub open: str
     /// (status, how many)
     pub counts: Vec<(str, i64)>
     pub reactions: Vec<Reaction>
@@ -58,11 +60,11 @@ pub struct Inbox {
     pub turn: Turn
 }
 
-pub fn inbox_page(f: Frame, p: Inbox) -> Vec<u8> { f.page { v => p.draw(mut v) } }
+pub fn inbox_page(f: Frame, p: Inbox) -> Vec<u8> { f.page { v => p.draw(mut v, f) } }
 
 const STATUS_LABELS: [(str, str); 4] = [("pending", "To review "), ("approved", "On the site "), ("rejected", "Kept off "), ("spam", "Spam ")]
 
-priv fn Inbox.draw(p: Inbox, mut v: web.View<()>) {
+priv fn Inbox.draw(p: Inbox, mut v: web.View<()>, f: Frame) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", "Inbox")
@@ -102,22 +104,13 @@ priv fn Inbox.draw(p: Inbox, mut v: web.View<()>) {
             for r in p.reactions { r.draw(mut v) }
         }
     }
-    if p.messages.len() > 0 {
-        v.div(class: "wb-inbox") { v =>
-            mark(mut v, "data-inbox")
-            v.section(class: "wb-card wb-list", label: "Messages") { v => for m in p.messages { m.line(mut v) } }
-            v.div(class: "wb-details") { v => for m in p.messages { m.detail(mut v, p.at) } }
-        }
-        p.turn.draw(mut v)
-    }
-    v.section(class: "wb-card wb-nothing", hidden: p.messages.len() > 0) { v =>
-        mark(mut v, "data-inbox-empty")
-        if p.query.len() > 0 { put(mut v, "h2", "", "Nothing matches “${p.query}”.") } else if p.status == "pending" {
-            put(mut v, "h2", "", "All caught up.")
-            put(mut v, "p", "wb-muted", "Go write something.")
-        } else { put(mut v, "h2", "", "Nothing here.") }
-    }
+    let (nothing, hint) = p.nothing()
+    f.island(mut v, inbox_island().with(InboxStart { messages: p.messages.clone(), at: p.at.clone(), open: p.open.clone(), nothing, hint }))
+    if p.messages.len() > 0 { p.turn.draw(mut v) }
 }
+
+/// What it says when there is no message to show, and what to do then.
+priv fn Inbox.nothing(p: Inbox) -> (str, str) { if p.query.len() > 0 { ("Nothing matches “${p.query}”.", "") } else if p.status == "pending" { ("All caught up.", "Go write something.") } else { ("Nothing here.", "") } }
 
 priv fn Reaction.draw(r: Reaction, mut v: web.View<()>) {
     let some: Vec<str> = []
@@ -130,62 +123,5 @@ priv fn Reaction.draw(r: Reaction, mut v: web.View<()>) {
             put(mut v, "p", "wb-mono", "${r.networks} · ${r.ago}")
         }
         link(mut v, r.post_url, "wb-link", "View")
-    }
-}
-
-/// A message in the list, which shows its details.
-priv fn Message.line(m: Message, mut v: web.View<()>) {
-    v.el("button", class: "wb-msg") { v =>
-        for x in [("type", "button"), ("data-message", m.key()), ("aria-controls", m.key())] { v.attr(x.0, x.1) }
-        m.face(mut v)
-        v.span(class: "wb-grow") { v =>
-            put(mut v, "b", "", m.who)
-            v.text(" ")
-            put(mut v, "span", "wb-pill", m.label)
-            put(mut v, "span", "wb-clip", m.text)
-            put(mut v, "span", "wb-mono wb-clip", if m.post.len() > 0 { "${m.ago} · ${m.post}" } else { m.ago.clone() })
-        }
-    }
-}
-
-priv fn Message.detail(m: Message, mut v: web.View<()>, at: str) {
-    let label = "From ${m.who}"
-    let key = m.key()
-    v.section(class: "wb-card", id: key, label: label) { v =>
-        mark(mut v, "data-detail")
-        v.attr("tabindex", "-1")
-        v.div(class: "wb-from") { v =>
-            m.face(mut v)
-            v.div(class: "wb-grow") { v =>
-                v.h2 { v => if m.url.len() > 0 { outside(mut v, m.url, "", m.who) } else { v.text(m.who) } }
-                v.p(class: "wb-mono") { v =>
-                    v.text(m.label)
-                    if m.post.len() > 0 {
-                        v.text(" on ")
-                        link(mut v, m.post_url, "", m.post)
-                    }
-                    v.text(" · ${m.when}")
-                    if m.email.len() > 0 { v.text(" · ${m.email}") }
-                }
-            }
-        }
-        v.div(class: "wb-quote") { v => paragraphs(mut v, m.text) }
-        if m.note.len() > 0 { put(mut v, "p", "wb-note", m.note) }
-        form(mut v, m.does(), "") { v =>
-            mark(mut v, "data-quick")
-            hidden(mut v, "next", at)
-            if m.reply_hint.len() > 0 && m.status == "pending" {
-                v.el("textarea", label: "Reply") { v => for x in [("name", "reply"), ("rows", "3"), ("placeholder", "Reply if you like. It goes out when you approve.")] { v.attr(x.0, x.1) } }
-                put(mut v, "p", "wb-mono", m.reply_hint)
-            }
-            v.div(class: "wb-bar") { v =>
-                if m.status != "approved" { send(mut v, "wb-btn", if m.status == "spam" { "Not spam, show it" } else { "Approve" }, "action", "approve") }
-                if m.status == "pending" || m.status == "approved" { send(mut v, "wb-btn wb-ghost", if m.status == "approved" { "Take it off the site" } else { "Not this one" }, "action", "reject") }
-                if m.source.len() > 0 { outside(mut v, m.source, "wb-link", "${m.source_label} ↗") }
-                put(mut v, "span", "wb-space", "")
-                if m.can_spam() && m.status != "spam" { send(mut v, "wb-btn wb-ghost wb-hot-text", "Spam", "action", "spam") }
-                if m.can_spam() && m.status != "pending" && m.status != "approved" { send(mut v, "wb-btn wb-ghost wb-hot-text", "Delete", "action", "delete") }
-            }
-        }
     }
 }

@@ -1,0 +1,251 @@
+/// The messages of the inbox, one at a time, by mouse or with J, K, A and S.
+namespace desk
+
+/// What the page gives it.
+@derive(Eq, Show, Default, web.Wire)
+pub struct InboxStart {
+    pub messages: Vec<Message> = []
+    /// Where forms lead back to, without scripts.
+    pub at: str = ""
+    /// The message that a link asked for, or "".
+    pub open: str = ""
+    /// What to say when there is nothing to show.
+    pub nothing: str = ""
+    pub hint: str = ""
+}
+
+/// A message, and what the owner did with it here.
+@derive(Eq, Show, Default, web.Wire)
+pub struct InboxLine {
+    pub message: Message = Message {}
+    /// The answer that the owner is writing to it.
+    pub reply: str = ""
+    /// Something was done with it, so it doesn't show.
+    pub is_gone: bool = false
+    /// The site is being told.
+    pub asking: Option<web.RequestId> = .None
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct InboxState {
+    pub lines: Vec<InboxLine> = []
+    pub at: str = ""
+    /// The line that shows its message. When every line is gone, none does.
+    pub current: u64 = 0
+    pub nothing: str = ""
+    pub hint: str = ""
+    /// The details are below the list, so choosing a message has to bring them into view.
+    pub is_narrow: bool = false
+    /// The message was asked for by a link.
+    pub is_linked: bool = false
+    pub sayings: Sayings = Sayings {}
+}
+
+@derive(Eq, Show)
+pub enum InboxMsg {
+    Show(u64)
+    /// To the next message, or with -1 the one before.
+    Move(i64)
+    Reply(u64, str)
+    /// What to do with a message: approve, reject, spam or delete.
+    Decide(u64, str)
+    /// The same with the message that shows, if it has a button for that.
+    DecideHere(str)
+    Answer(web.RequestId, Result<web.Response, web.NetError>)
+    Narrow(bool)
+    Said(u64, Heard)
+}
+
+pub fn inbox_island() -> web.App<InboxState, InboxMsg, InboxStart> { web.App.from("inbox", inbox_starts, InboxState.draw, InboxState.on).listen(InboxState.listen) }
+
+fn inbox_starts(move p: InboxStart) -> InboxState {
+    let s = InboxState { at: p.at.clone(), nothing: p.nothing.clone(), hint: p.hint.clone() }
+    for m in p.messages {
+        if m.key() == p.open {
+            s.current = s.lines.len()
+            s.is_linked = true
+        }
+        s.lines.push(InboxLine { message: m.clone() })
+    }
+    s
+}
+
+/// Whether the message at `current` shows.
+fn InboxState.has_one(s: InboxState) -> bool { s.current < s.lines.len() && !s.lines[s.current].is_gone }
+
+/// The nearest line after `current` that isn't gone, or with `step` -1 the one before.
+fn InboxState.beside(s: InboxState, step: i64) -> Option<u64> {
+    let i = s.current.to_i64() + step
+    while i >= 0 && i < s.lines.len().to_i64() {
+        if !s.lines[i.to_u64()].is_gone { return .Some(i.to_u64()) }
+        i += step
+    }
+    .None
+}
+
+fn InboxState.on(mut s: InboxState, move msg: InboxMsg, mut cmds: web.Cmds<InboxMsg>) {
+    match move msg {
+        .Show(i) => {
+            s.current = i
+            if s.is_narrow { show_details(mut cmds) }
+        }
+        .Move(step) => if s.beside(step) is .Some(i) {
+            s.current = i
+            cmds.scroll_into_view(.Select(".wb-msg[aria-current]"))
+        }
+        .Reply(i, text) => { s.lines[i].reply = text }
+        .Decide(i, action) => s.decide(i, action, mut cmds),
+        .DecideHere(action) => if s.has_one() {
+            for x in s.lines[s.current].message.choices() { if x.action == action { cmds.send(.Decide(s.current, action.clone())) } }
+        }
+        .Answer(id, result) => s.answered(id, move result)
+        .Narrow(is_narrow) => {
+            s.is_narrow = is_narrow
+            if is_narrow && s.is_linked { show_details(mut cmds) }
+            s.is_linked = false
+        }
+        .Said(id, heard) => if s.sayings.hear(id, heard) is .Some(i) {
+            s.lines[i].is_gone = false
+            s.current = i
+        }
+    }
+}
+
+fn show_details(mut cmds: web.Cmds<InboxMsg>) { cmds.scroll_into_view(.Select(".wb-details"), block: .Start) }
+
+fn InboxState.decide(mut s: InboxState, i: u64, action: str, mut cmds: web.Cmds<InboxMsg>) {
+    if s.lines[i].asking.is_some() { return }
+    let form = web.Form.new()
+    form.set("action", action)
+    if s.lines[i].reply.len() > 0 { form.set("reply", s.lines[i].reply) }
+    s.lines[i].asking = .Some(cmds.fetch(ask_site(s.lines[i].message.does(), form)))
+}
+
+fn InboxState.answered(mut s: InboxState, id: web.RequestId, move result: Result<web.Response, web.NetError>) {
+    let .Some(i) = s.lines.find_index({ x => x.asking == .Some(id) }) else { return }
+    s.lines[i].asking = .None
+    if !s.sayings.say(i, move result) { return }
+    s.lines[i].is_gone = true
+    if s.current == i { s.current = s.beside(1) ?? s.beside(-1) ?? i }
+}
+
+fn InboxState.listen(s: InboxState, mut subs: web.Subs<InboxMsg>) {
+    subs.responses({ id, move result => .Answer(id, result) })
+    subs.media("(max-width: 1000px)") { on => .Narrow(on) }
+    if !s.has_one() { return }
+    subs.shortcut("j", .Move(1), repeat: true)
+    subs.shortcut("k", .Move(-1), repeat: true)
+    subs.shortcut("a", .DecideHere("approve"))
+    subs.shortcut("s", .DecideHere("spam"))
+}
+
+// --- How it looks ------------------------------------------------------------------------------
+
+/// What can be done with it, the way it is now.
+fn Message.choices(m: Message) -> Vec<Decision> {
+    let out: Vec<Decision> = []
+    let can_spam = m.kind != "webmention"
+    if m.status != "approved" { out.push(Decision { action: "approve", text: if m.status == "spam" { "Not spam, show it" } else { "Approve" }, class: "wb-btn" }) }
+    if m.status == "pending" || m.status == "approved" { out.push(Decision { action: "reject", text: if m.status == "approved" { "Take it off the site" } else { "Not this one" }, class: "wb-btn wb-ghost" }) }
+    if can_spam && m.status != "spam" { out.push(Decision { action: "spam", text: "Spam", class: HOT, is_last: true }) }
+    if can_spam && m.status != "pending" && m.status != "approved" { out.push(Decision { action: "delete", text: "Delete", class: HOT, is_last: true }) }
+    out
+}
+
+fn InboxState.draw(s: InboxState, mut v: web.View<InboxMsg>) {
+    let has_one = s.has_one()
+    v.div(class: "wb-inbox", hidden: !has_one) { v =>
+        v.section(class: "wb-card wb-list", label: "Messages") { v => for i in 0..s.lines.len() { s.line(i, mut v) } }
+        v.div(class: "wb-details") { v => for i in 0..s.lines.len() { s.detail(i, mut v) } }
+    }
+    v.section(class: "wb-card wb-nothing", hidden: has_one) { v =>
+        put(mut v, "h2", "", s.nothing)
+        if s.hint.len() > 0 { put(mut v, "p", "wb-muted", s.hint) }
+    }
+    s.sayings.draw(mut v) { id, heard => .Said(id, heard) }
+}
+
+/// A message in the list, which shows its details.
+fn InboxState.line(s: InboxState, i: u64, mut v: web.View<InboxMsg>) {
+    let m = s.lines[i].message
+    let key = m.key()
+    let line = "line-$key"
+    v.el("button", key: line, class: "wb-msg", hidden: s.lines[i].is_gone) { v =>
+        v.attr("type", "button")
+        v.attr("aria-controls", key)
+        if i == s.current { v.attr("aria-current", "true") }
+        v.on_click(.Show(i))
+        m.face(mut v)
+        v.span(class: "wb-grow") { v =>
+            put(mut v, "b", "", m.who)
+            v.text(" ")
+            put(mut v, "span", "wb-pill", m.label)
+            put(mut v, "span", "wb-clip", m.text)
+            put(mut v, "span", "wb-mono wb-clip", if m.post.len() > 0 { "${m.ago} · ${m.post}" } else { m.ago.clone() })
+        }
+    }
+}
+
+fn InboxState.detail(s: InboxState, i: u64, mut v: web.View<InboxMsg>) {
+    let m = s.lines[i].message
+    let key = m.key()
+    let label = "From ${m.who}"
+    v.section(key: key, class: if i == s.current && !s.lines[i].is_gone { "wb-card wb-shown" } else { "wb-card" }, id: key, label: label) { v =>
+        v.div(class: "wb-from") { v =>
+            m.face(mut v)
+            v.div(class: "wb-grow") { v =>
+                v.h2 { v => if m.url.len() > 0 { outside(mut v, m.url, "", m.who) } else { v.text(m.who) } }
+                v.p(class: "wb-mono") { v =>
+                    v.text(m.label)
+                    if m.post.len() > 0 {
+                        v.text(" on ")
+                        link(mut v, m.post_url, "", m.post)
+                    }
+                    v.text(" · ${m.when}")
+                    if m.email.len() > 0 { v.text(" · ${m.email}") }
+                }
+            }
+        }
+        v.div(class: "wb-quote") { v => paragraphs(mut v, m.text) }
+        if m.note.len() > 0 { put(mut v, "p", "wb-note", m.note) }
+        form(mut v, m.does(), "") { v =>
+            hidden(mut v, "next", s.at)
+            if m.reply_hint.len() > 0 && m.status == "pending" {
+                v.el("textarea", key: "reply", label: "Reply") { v =>
+                    for x in [("name", "reply"), ("rows", "3"), ("placeholder", "Reply if you like. It goes out when you approve.")] { v.attr(x.0, x.1) }
+                    v.value(s.lines[i].reply)
+                    v.on(web.INPUT) { e => .Some(.Reply(i, e.value.clone())) }
+                }
+                put(mut v, "p", "wb-mono", m.reply_hint)
+            }
+            v.div(class: "wb-bar") { v =>
+                for x in m.choices() { if !x.is_last { x.draw(i, mut v) } }
+                if m.source.len() > 0 { outside(mut v, m.source, "wb-link", "${m.source_label} ↗") }
+                put(mut v, "span", "wb-space", "")
+                for x in m.choices() { if x.is_last { x.draw(i, mut v) } }
+            }
+        }
+    }
+}
+
+const HOT: str = "wb-btn wb-ghost wb-hot-text"
+
+/// Something to do with a message, and the button for it.
+@derive(Eq, Show)
+struct Decision {
+    action: str
+    text: str
+    class: str
+    /// Whether it is at the end of the bar.
+    is_last: bool = false
+}
+
+/// Sends its form, until the island is there.
+fn Decision.draw(d: Decision, i: u64, mut v: web.View<InboxMsg>) {
+    v.el("button", key: d.action, class: d.class) { v =>
+        v.attr("name", "action")
+        v.attr("value", d.action)
+        v.on(web.CLICK, prevent: true) { _ => .Some(.Decide(i, d.action.clone())) }
+        v.text(d.text)
+    }
+}

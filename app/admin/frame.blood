@@ -19,10 +19,10 @@ pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
     let place: str = ""
     for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
     // What the palette offers before anyone types.
-    let offers: Vec<str> = [link_to("New post", "/admin/posts/new/", "write")]
-    for s in on { if s.is_on { for x in s.offers { offers.push(link_to(x.0, x.1, "write")) } } }
-    offers.push(link_to("New page", "/admin/pages/new/", "write"))
-    offers.push(link_to("Upload a file", "/admin/files/", "write"))
+    let offers: Vec<desk.Offer> = [offer("New post", "/admin/posts/new/", "write")]
+    for s in on { if s.is_on { for x in s.offers { offers.push(offer(x.0, x.1, "write")) } } }
+    offers.push(offer("New page", "/admin/pages/new/", "write"))
+    offers.push(offer("Upload a file", "/admin/files/", "write"))
     let every: Vec<(str, str, bool)> = []
     for p in PLACES {
         every.push((p.0.clone(), p.1.clone(), p.2))
@@ -38,19 +38,19 @@ pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
         if hidden && p.0 != place { continue }
         for t in tabs_of {
             if t.0 != p.0 { continue }
-            offers.push(link_to(t.1, t.2, if t.2 == first_tab(p.0) { "go" } else { p.1.clone() }))
+            offers.push(offer(t.1, t.2, if t.2 == first_tab(p.0) { "go" } else { p.1.clone() }))
             if p.0 != place { continue }
             if t.3 { if t.2 == tab { back = .Some(desk.Tab { label: p.1.clone(), url: first_tab(p.0) }) } } else { tabs.push(desk.Tab { label: t.1.clone(), url: t.2.clone(), is_current: t.2 == tab }) }
         }
         places.push(desk.Place { key: p.0.clone(), label: p.1.clone(), url: first_tab(p.0), icon: admin_icon(p.0), is_below: p.2, is_current: p.0 == place })
     }
-    for x in [("Your profile", "you"), ("Menus", "menus"), ("What shows where", "feeds"), ("Comment settings", "comments"), ("robots.txt", "advanced")] { offers.push(link_to(x.0, "/admin/site/#${x.1}", "Site")) }
+    for x in [("Your profile", "you"), ("Menus", "menus"), ("What shows where", "feeds"), ("Comment settings", "comments"), ("robots.txt", "advanced")] { offers.push(offer(x.0, "/admin/site/#${x.1}", "Site")) }
     let has_more = false
     for s in on { if !s.is_on {
         has_more = true
-        offers.push(link_to(s.label, "/admin/site/sections/", "turn on"))
+        offers.push(offer(s.label, "/admin/site/sections/", "turn on"))
     } }
-    offers.push(link_to("View site", "/", "go"))
+    offers.push(offer("View site", "/", "go"))
 
     let owner = v.owner
     let favicon = c.setting("favicon_key")
@@ -58,9 +58,11 @@ pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
         title: title.clone(), site: if c.setting("title").len() > 0 { c.setting("title") } else { "Site" }, favicon: if favicon.len() > 0 { "/media/$favicon" } else { "" }
         files: admin_files()
         places, tabs, back, has_more, waiting: v.waiting, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
-        destinations: core.array(offers), messages: messages_of(v.req)
+        offers, messages: messages_of(v.req), islands: v.islands.clone()
     }
 }
+
+pub fn offer(label: str, url: str, hint: str) -> desk.Offer { desk.Offer { label: label.clone(), url: url.clone(), hint: hint.clone() } }
 
 /// What the page before this one left to say, as JSON.
 priv fn messages_of(req: cf.Request) -> str {

@@ -15,11 +15,11 @@ pub fn find_asks(req: cf.Request) -> Vec<cf.Statement> {
 pub fn find_hear(v: Visit, mut a: core.Answers) -> core.Part<cf.Response> {
     let query: str = (v.req.query("q") ?? "").trim()
     if dtl.char_count(query) < 2 { return .Done { value: private_json(200, "{\"results\": []}") } }
-    let out: Vec<str> = []
-    for row in a.next() { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in a.next() { out.push(link_to(row.text("name"), "${plugins.plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
-    for row in a.next() { out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", posts.kind_label(row.text("kind")).lower())) }
-    .Done { value: private_json(200, "{\"results\": ${core.array(out)}}") }
+    let out: Vec<desk.Offer> = []
+    for row in a.next() { out.push(offer(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
+    for row in a.next() { out.push(offer(row.text("name"), "${plugins.plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
+    for row in a.next() { out.push(offer(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", posts.kind_label(row.text("kind")).lower())) }
+    .Done { value: private_json(200, std.json.encode(desk.Found { results: out })) }
 }
 
 pub fn bar_hear(v: Visit) -> core.Part<cf.Response> fails { dtl.Error } {

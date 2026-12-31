@@ -1,4 +1,5 @@
 import { bindings, defineConfig, exports, triggers } from "cf/config";
+import { existsSync, readFileSync } from "node:fs";
 
 // `cf dev` simulates both bindings locally. A deploy needs a real D1 database id. docs/deploy.md has the whole of it.
 
@@ -11,6 +12,10 @@ const domains = (process.env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean
 // the other. Without ICHOR_PART it is one that does all of it, as on this machine.
 const part = process.env.ICHOR_PART ?? "all";
 const isSite = part !== "jobs";
+
+// Written by tools/build.mjs, and not there yet when a new site gets its tables.
+const made = new URL("build/islands.json", import.meta.url);
+const islands = existsSync(made) ? JSON.parse(readFileSync(made, "utf8")).at : "";
 
 export default defineConfig({
 	worker: {
@@ -34,6 +39,8 @@ export default defineConfig({
 			DB: bindings.d1({ name, id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
 			FILES: bindings.r2({ name: `${name}-files` }),
 			JOBS: bindings.queue({ name: `${name}-jobs` }),
+			// Where the parts of the admin are that run in the browser.
+			ISLANDS: bindings.text(islands),
 			// Comments need this and two secrets, which are set on the Worker and never here:
 			// TURNSTILE_SECRET_KEY and AKISMET_API_KEY.
 			...(process.env.TURNSTILE_SITE_KEY ? { TURNSTILE_SITE_KEY: bindings.text(process.env.TURNSTILE_SITE_KEY) } : {}),

@@ -324,7 +324,7 @@
   // What the palette finds, by the address that visitors see
   const PUBLIC = [["/admin/posts/", "/blog/post/"], ["/admin/pages/", "/page/"], ["/admin/projects/", "/projects/"]];
   const findOwn = async (words) => {
-    const { results } = await (await fetch(`${document.getElementById("admin-palette").dataset.findUrl}?q=${encodeURIComponent(words)}`)).json();
+    const { results } = await (await fetch(`/admin/find/?q=${encodeURIComponent(words)}`)).json();
     return results.map((item) => {
       const [from, to] = PUBLIC.find(([start]) => item.url.startsWith(start));
       return { ...item, url: item.url.replace(from, to) };

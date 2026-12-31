@@ -1,0 +1,72 @@
+/// The islands without a browser: what they ask the site, and what they make of its answers.
+namespace desk
+
+priv fn message(kind: str, id: i64, status: str) -> Message { Message { kind: kind.clone(), id, status: status.clone(), who: "$kind $id", reply_hint: "It goes out" } }
+
+priv fn inbox_app(open: str) -> web.TestApp<InboxState, InboxMsg> fails { NotFound } {
+    web.TestApp.new(inbox_island(), InboxStart { messages: [message("comment", 1, "pending"), message("webmention", 2, "pending"), message("comment", 3, "pending")], open: open.clone() })?
+}
+
+priv fn says<S: std.Storable, M: std.Storable>(mut t: web.TestApp<S, M>, answer: str) {
+    let waiting = t.pending_fetches()
+    t.reply_text(waiting[waiting.len() - 1].0, 200, answer)
+}
+
+test "a message goes when the site did it, and comes back when that is undone" {
+    let t = inbox_app("")?
+    t.send(.Move(1))
+    t.send(.Reply(1, "Thanks"))
+    t.send(.DecideHere("approve"))
+    // Twice is once.
+    t.send(.DecideHere("approve"))
+    let asked = t.fetches()
+    assert asked.len() == 1 && asked[0].1.url == "/admin/inbox/webmention/2/"
+    let .Form(form) = asked[0].1.body else { assert false; return }
+    assert form.get("action") == .Some("approve") && form.get("reply") == .Some("Thanks")
+    assert !t.state().lines[1].is_gone
+    says(mut t, "{\"text\":\"On your site now.\"}")
+    assert t.state().lines[1].is_gone && t.state().current == 2
+    assert t.render_html().contains("On your site now.")
+    t.send(.Said(1, .Undone))
+    assert !t.state().lines[1].is_gone && t.state().current == 1 && t.state().sayings.all.len() == 0
+}
+
+test "what the site refuses stays, and so does what never reached it" {
+    let t = inbox_app("comment-3")?
+    assert t.state().current == 2
+    t.send(.DecideHere("spam"))
+    t.reply_error(t.pending_fetches()[0].0, .Status(400, "{\"text\":\"No.\"}"))
+    assert !t.state().lines[2].is_gone && t.state().sayings.all[0].answer == "{\"text\":\"No.\"}"
+    t.send(.DecideHere("spam"))
+    t.reply_error(t.pending_fetches()[0].0, .Offline)
+    assert !t.state().lines[2].is_gone && t.state().sayings.all[1].answer == ""
+    // A page, because the owner was signed out.
+    t.send(.DecideHere("spam"))
+    says(mut t, "<!doctype html>")
+    assert !t.state().lines[2].is_gone
+}
+
+test "a webmention can't be spam" {
+    let t = inbox_app("webmention-2")?
+    t.send(.DecideHere("spam"))
+    assert t.fetches().len() == 0
+}
+
+test "the palette looks for what was typed last" {
+    let t = web.TestApp.new(palette_island(), [Offer { label: "Site", url: "/admin/site/", hint: "go" }, Offer { label: "Inbox", url: "/admin/inbox/", hint: "go" }])?
+    t.send(.Type("s"))
+    assert t.state().rows().len() == 1 && !t.state().is_looking()
+    t.send(.Type("si"))
+    assert t.state().is_looking()
+    t.send(.Look)
+    t.send(.Type("sit"))
+    t.send(.Look)
+    assert t.aborted().len() == 1
+    says(mut t, "{\"results\":[{\"label\":\"A sitar\",\"url\":\"/admin/pages/sitar/\",\"hint\":\"page\"}]}")
+    assert t.state().rows().len() == 2 && !t.state().is_looking()
+    t.send(.Move(-1))
+    t.send(.Go)
+    assert t.loads()[0] == "/admin/pages/sitar/"
+    t.send(.Closed)
+    assert t.state().query == "" && t.state().rows().len() == 2
+}

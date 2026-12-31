@@ -51,9 +51,12 @@ pub struct Frame {
     /// Icons that aren't a place's own.
     pub pen: str
     pub more: str
-    /// JSON for the scripts: where the palette leads, and what the page has to say.
-    pub destinations: str = "[]"
+    /// Where the palette leads before anyone types.
+    pub offers: Vec<Offer> = []
+    /// JSON for the script: what the page has to say.
     pub messages: str = "[]"
+    /// Where islands.wasm is, and blood-web's scripts for it.
+    pub islands: str = ""
 }
 
 /// A whole page. `content` draws what is in the middle.
@@ -77,12 +80,15 @@ pub fn Frame.bare(f: Frame, body: (mut web.View<()>) -> (), after: (mut web.View
     v.el("html", lang: "en") { v =>
         v.el("head") { v => f.head(mut v) }
         v.el("body") { v =>
-            v.attr("data-write-url", "/admin/posts/new/")
             body(mut v)
-            f.palette(mut v)
+            f.island(mut v, palette_island().with(f.offers.clone()))
             v.div(class: "wb-toasts", id: "site-admin-toast-stack", role: "status") { _v => () }
             json(mut v, "site-admin-messages-data", f.messages)
             for x in f.files.scripts { script(mut v, x) }
+            v.el("script") { v =>
+                v.attr("type", "module")
+                v.attr("src", "${f.islands}blood-boot.min.js")
+            }
             after(mut v)
         }
     }
@@ -90,11 +96,17 @@ pub fn Frame.bare(f: Frame, body: (mut web.View<()>) -> (), after: (mut web.View
     std.slice.to_vec(text)
 }
 
+/// Puts an island on a page. It is drawn here, and once islands.wasm is there it goes on in the browser.
+pub fn Frame.island<S, C, P: web.Wire + Default + std.Storable>(f: Frame, mut v: web.View<()>, move app: web.App<S, C, P>, class: str = "") {
+    let src = "${f.islands}islands.wasm"
+    v.mount(app, src: src, class: class)
+}
+
 /// Part of a page, without anything around it.
 pub fn part(body: (mut web.View<()>) -> ()) -> str { web.render_html(body) }
 
 /// An icon of the admin's own.
-pub fn svg(mut v: web.View<()>, icon: str) { v.html(web.Html.trusted(icon)) }
+pub fn svg<M: std.Storable>(mut v: web.View<M>, icon: str) { v.html(web.Html.trusted(icon)) }
 
 pub fn script(mut v: web.View<()>, src: str) { v.el("script") { v => v.attr("src", src) } }
 
@@ -160,7 +172,13 @@ priv fn Frame.log_out(f: Frame, mut v: web.View<()>) {
     form(mut v, "/admin/logout/", "") { v => quiet(mut v, "submit", "", "Log out") }
 }
 
-priv fn quiet(mut v: web.View<()>, kind: str, flag: str, text: str) {
+/// On a button: a click opens the palette, also before any script is there.
+priv fn opens_palette(mut v: web.View<()>) {
+    v.attr("command", "show-modal")
+    v.attr("commandfor", "admin-palette")
+}
+
+pub fn quiet<M: std.Storable>(mut v: web.View<M>, kind: str, flag: str, text: str) {
     v.el("button", class: "wb-quiet") { v =>
         v.attr("type", kind)
         if flag.len() > 0 { mark(mut v, flag) }
@@ -183,7 +201,7 @@ priv fn Frame.menu(f: Frame, mut v: web.View<()>) {
         }
         v.el("button", class: "wb-find") { v =>
             v.attr("type", "button")
-            mark(mut v, "data-palette-open")
+            opens_palette(mut v)
             v.text("Find or do… ")
             v.el("kbd") { v =>
                 mark(mut v, "data-palette-key")
@@ -221,7 +239,7 @@ priv fn Frame.menu(f: Frame, mut v: web.View<()>) {
 }
 
 /// One that says nothing, because what it is of is next to it.
-pub fn picture(mut v: web.View<()>, src: str, class: str = "") {
+pub fn picture<M: std.Storable>(mut v: web.View<M>, src: str, class: str = "") {
     v.el("img", class: class) { v =>
         v.attr("src", src)
         v.attr("alt", "")
@@ -243,25 +261,9 @@ priv fn Frame.bottom(f: Frame, mut v: web.View<()>) {
         }
         v.el("button") { v =>
             v.attr("type", "button")
-            mark(mut v, "data-palette-open")
+            opens_palette(mut v)
             svg(mut v, f.more)
             v.text("More")
         }
     }
-}
-
-priv fn Frame.palette(f: Frame, mut v: web.View<()>) {
-    v.el("dialog", class: "wb-palette", id: "admin-palette", label: "Find or do") { v =>
-        v.attr("data-find-url", "/admin/find/")
-        v.el("input", label: "Find or do", role: "combobox") { v =>
-            for x in [("type", "search"), ("placeholder", "Find a post, page, setting or action"), ("aria-expanded", "true"), ("aria-controls", "admin-palette-results"), ("autocomplete", "off")] { v.attr(x.0, x.1) }
-        }
-        v.ul(id: "admin-palette-results", role: "listbox", label: "Results") { _v => () }
-        v.div(class: "wb-palette-foot") { v =>
-            quiet(mut v, "button", "data-admin-theme-toggle", "Dark mode")
-            f.log_out(mut v)
-            quiet(mut v, "button", "data-palette-close", "Close")
-        }
-    }
-    json(mut v, "admin-destinations", f.destinations)
 }

@@ -122,15 +122,6 @@ pub fn first_tab(place: str) -> str {
     "/admin/"
 }
 
-pub fn link_to(label: str, url: str, hint: str) -> str {
-    let o = core.Obj.new()
-    o.text("label", label)
-    o.text("url", url)
-    o.text("hint", hint)
-    o.done()
-}
-
-
 // --- What screens share ---------------------------------------------------------------------
 
 /// Whether nobody chose this title: "Note: 1766400000".

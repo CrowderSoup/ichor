@@ -1,0 +1,157 @@
+/// Find or do: every place in the admin by name, and once someone types, posts, pages and projects too. Ctrl K opens it, and so does any
+/// button with command="show-modal" for it. On a phone it is the menu. The links are there before the island is.
+namespace desk
+
+/// A place to go to.
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct Offer {
+    pub label: str = ""
+    pub url: str = ""
+    /// What sort of place it is.
+    pub hint: str = ""
+}
+
+/// What /admin/find/ answers.
+@derive(Eq, Show, Default, std.Json)
+pub struct Found { pub results: Vec<Offer> = [] }
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct PaletteState {
+    /// What it offers by itself.
+    pub offers: Vec<Offer> = []
+    pub query: str = ""
+    /// What the site found for the query.
+    pub found: Vec<Offer> = []
+    /// The query that `found` is for. Until it is the one that was typed, it is still looking.
+    pub found_for: str = ""
+    pub asking: Option<web.RequestId> = .None
+    pub selected: u64 = 0
+    pub is_open: bool = false
+    /// It is used with a finger, so a field with the focus brings up a keyboard.
+    pub is_touched: bool = false
+}
+
+@derive(Eq, Show)
+pub enum PaletteMsg {
+    Toggle
+    Opened
+    Close
+    Closed
+    Type(str)
+    Look
+    Answer(web.RequestId, Result<web.Response, web.NetError>)
+    /// To the next row, or with -1 the one before.
+    Move(i64)
+    Go
+    Write
+    Touched(bool)
+}
+
+const PALETTE_KEY: str = "palette"
+/// As many letters as it takes to look for something.
+const LOOKS_FROM: u64 = 2
+
+pub fn palette_island() -> web.App<PaletteState, PaletteMsg, Vec<Offer>> { web.App.from("palette", { move offers => PaletteState { offers } }, PaletteState.draw, PaletteState.on).listen(PaletteState.listen) }
+
+fn PaletteState.asked(s: PaletteState) -> str { s.query.trim().lower() }
+fn PaletteState.is_looking(s: PaletteState) -> bool { s.asked().len() >= LOOKS_FROM && s.found_for != s.asked() }
+
+/// The rows, as they show.
+fn PaletteState.rows(s: PaletteState) -> Vec<Offer> {
+    let asked = s.asked()
+    let out: Vec<Offer> = []
+    for x in s.offers { if "${x.label} ${x.hint}".lower().contains(asked) { out.push(x.clone()) } }
+    if asked.len() >= LOOKS_FROM && !s.is_looking() { for x in s.found { out.push(x.clone()) } }
+    out
+}
+
+fn PaletteState.on(mut s: PaletteState, move msg: PaletteMsg, mut cmds: web.Cmds<PaletteMsg>) {
+    let dialog = web.Id.root().child(PALETTE_KEY)
+    match move msg {
+        .Toggle => if s.is_open { cmds.close_dialog(dialog) } else { cmds.show_modal(dialog) }
+        .Opened => { s.is_open = true }
+        .Close => cmds.close_dialog(dialog),
+        // The next time it starts afresh.
+        .Closed => {
+            if s.asking is .Some(id) { cmds.abort(id) }
+            s = PaletteState { offers: s.offers.clone(), is_touched: s.is_touched }
+        }
+        .Type(text) => {
+            s.query = text
+            s.selected = 0
+        }
+        .Look => {
+            if s.asking is .Some(id) { cmds.abort(id) }
+            s.found_for = ""
+            s.asking = .Some(cmds.fetch(web.Request.get("/admin/find/?q=${web.percent_encode(s.asked())}")))
+        }
+        .Answer(id, result) => if s.asking == .Some(id) {
+            s.asking = .None
+            s.found_for = s.asked()
+            // Without a connection the places still work.
+            s.found = match move result { .Ok(response) => match response.json<Found>() { .Ok(found) => found.results.clone(), .Err(_) => [] }, .Err(_) => [] }
+        }
+        .Move(step) => {
+            let n = s.rows().len().to_i64()
+            if n > 0 { s.selected = ((s.selected.to_i64() + step + n) % n).to_u64() }
+            cmds.scroll_into_view(.Select("[aria-selected=true]"))
+        }
+        .Go => {
+            let rows = s.rows()
+            if s.selected < rows.len() { cmds.load(rows[s.selected].url) }
+        }
+        .Write => cmds.load("/admin/posts/new/"),
+        .Touched(on) => { s.is_touched = on }
+    }
+}
+
+fn PaletteState.listen(s: PaletteState, mut subs: web.Subs<PaletteMsg>) {
+    subs.responses({ id, move result => .Answer(id, result) })
+    subs.media("(pointer: coarse)") { on => .Touched(on) }
+    subs.shortcut("k", .Toggle, ctrl: true, ignore_inputs: false)
+    subs.shortcut("k", .Toggle, meta: true, ignore_inputs: false)
+    if !s.is_open { subs.shortcut("c", .Write) }
+    if s.is_looking() && s.asking.is_none() {
+        let key = "look ${s.asked()}"
+        subs.after(key, std.time.millis(150), .Look)
+    }
+}
+
+fn PaletteState.draw(s: PaletteState, mut v: web.View<PaletteMsg>) {
+    v.el("dialog", key: PALETTE_KEY, class: "wb-palette", id: "admin-palette", label: "Find or do") { v =>
+        v.on(web.CLOSE) { _ => .Some(.Closed) }
+        v.on(web.FOCUS_IN) { _ => if s.is_open { .None } else { .Some(.Opened) } }
+        // Next to it is still the dialog, for a browser.
+        v.on(web.POINTER_DOWN) { e => if e.local_x < 0.0 || e.local_y < 0.0 || e.local_x > e.width || e.local_y > e.height { .Some(.Close) } else { .None } }
+        let rows = s.rows()
+        v.el("input", key: "query", label: "Find or do", role: "combobox", autofocus: !s.is_touched) { v =>
+            for x in [("type", "search"), ("placeholder", "Find a post, page, setting or action"), ("aria-expanded", "true"), ("aria-controls", "admin-palette-results"), ("autocomplete", "off")] { v.attr(x.0, x.1) }
+            if rows.len() > 0 { v.attr("aria-activedescendant", "admin-palette-${s.selected}") }
+            v.value(s.query)
+            v.on(web.INPUT) { e => .Some(.Type(e.value.clone())) }
+            v.on(web.KEY_DOWN) { e => match e.key { "ArrowDown" => .Some(.Move(1)), "ArrowUp" => .Some(.Move(-1)), "Enter" => if e.composing { .None } else { .Some(.Go) }, _ => .None } }
+        }
+        v.ul(key: "results", id: "admin-palette-results", role: "listbox", label: "Results") { v =>
+            for i in 0..rows.len() {
+                let id = "admin-palette-$i"
+                v.li(key: id, id: id, role: "option") { v =>
+                    v.aria(.Selected(i == s.selected))
+                    v.link(rows[i].url, tab: .Skip) { v =>
+                        v.text(rows[i].label)
+                        put(mut v, "span", "", rows[i].hint)
+                    }
+                }
+            }
+            if rows.len() == 0 { v.li(key: "empty", class: "wb-empty") { v => v.text(if s.is_looking() { "Looking…" } else { "Nothing by that name." }) } }
+        }
+        v.div(class: "wb-palette-foot") { v =>
+            quiet(mut v, "button", "data-admin-theme-toggle", "Dark mode")
+            form(mut v, "/admin/logout/", "") { v => quiet(mut v, "submit", "", "Log out") }
+            v.el("button", key: "close", class: "wb-quiet wb-end", autofocus: s.is_touched) { v =>
+                v.attr("type", "button")
+                v.on_click(.Close)
+                v.text("Close")
+            }
+        }
+    }
+}

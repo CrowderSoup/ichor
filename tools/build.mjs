@@ -1,9 +1,10 @@
-// Builds the Worker's module into build/, and starts or deploys it with cf:
+// Builds the Worker's module and the browser's into build/, and starts or deploys it with cf:
 //
-//     node tools/build.mjs            build/app.wasm
+//     node tools/build.mjs            build/app.wasm and build/public/
 //     node tools/build.mjs dev        and serves it, building again when a .blood file changes
 //     node tools/build.mjs deploy     and puts it online; what follows goes to cf
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
@@ -27,15 +28,40 @@ function put(name, bytes) {
 	renameSync(`${file}.new`, file);
 }
 
-async function make() {
-	mkdirSync(build, { recursive: true });
-	const made = join(build, `app.${process.pid}.tmp`);
+/** The module that a package makes, or null. */
+async function module(name, ...options) {
+	const made = join(build, `${name}.${process.pid}.tmp`);
 	try {
-		if ((await run(process.env.BLOOD ?? "blood", ["build", "ichor_worker", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", made])) !== 0) return false;
-		put("app.wasm", readFileSync(made));
+		if ((await run(process.env.BLOOD ?? "blood", ["build", name, "--target", "wasm32-unknown-unknown", "--emit", "cdylib", ...options, "-o", made])) !== 0) return null;
+		return readFileSync(made);
 	} finally {
 		rmSync(made, { force: true });
 	}
+}
+
+/** The islands and blood-web's scripts, in a folder that is named after what is in it. So a browser can keep them for good. */
+function publish(islands) {
+	const scripts = join(root, "host/islands");
+	const files = [["islands.wasm", islands], ...readdirSync(scripts).filter((name) => name.endsWith(".js")).sort().map((name) => [name, readFileSync(join(scripts, name))])];
+	const hash = createHash("sha256");
+	for (const [name, bytes] of files) hash.update(`${name} ${bytes.length} `).update(bytes);
+	const version = hash.digest("hex").slice(0, 16);
+	const all = join(build, "public/islands");
+	mkdirSync(join(all, version), { recursive: true });
+	for (const [name, bytes] of files) put(`public/islands/${version}/${name}`, bytes);
+	put("public/_headers", Buffer.from("/islands/*\n  Cache-Control: public, max-age=31536000, immutable\n"));
+	// cloudflare.config.ts tells the app which one it is.
+	put("islands.json", Buffer.from(JSON.stringify({ at: `/islands/${version}/` })));
+	for (const old of readdirSync(all)) if (old !== version) rmSync(join(all, old), { recursive: true });
+}
+
+async function make() {
+	mkdirSync(build, { recursive: true });
+	const app = await module("ichor_worker");
+	const islands = app && (await module("ichor_browser", "--opt", "z", "--lto", "full"));
+	if (!islands) return false;
+	put("app.wasm", app);
+	publish(islands);
 	return true;
 }
 

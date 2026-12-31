@@ -1,0 +1,64 @@
+/// What an island has to say after it asked the site for something. The page has one place for messages, which admin.js keeps, so an
+/// island draws an <admin-says> with the site's answer in it. That shows the message with its Undo, and says when that was used.
+namespace desk
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Saying {
+    pub id: u64 = 0
+    /// What of the island's it is about.
+    pub about: u64 = 0
+    /// The site's answer as it came, in JSON. "" when none did.
+    pub answer: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Sayings {
+    pub all: Vec<Saying> = []
+    pub next: u64 = 0
+}
+
+/// What became of a message.
+@derive(Copy, Eq, Show)
+pub enum Heard {
+    Undone
+    /// It went away, or someone closed it.
+    Gone
+}
+
+/// Sends a form in the background, for an answer in JSON.
+pub fn ask_site(to: str, form: web.Form) -> web.Request { web.Request.post(to, .Form(form.clone())).with_header("Accept", "application/json") }
+
+/// Shows what the site answered. Whether it did what was asked.
+pub fn Sayings.say(mut s: Sayings, about: u64, move result: Result<web.Response, web.NetError>) -> bool {
+    let (went_well, answer): (bool, str) = match move result {
+        .Ok(response) => (true, response.text()),
+        .Err(.Aborted) => return false,
+        .Err(.Status(_, text)) => (false, text),
+        .Err(_) => (false, ""),
+    }
+    s.next += 1
+    // A page instead of an answer, such as the one for signing in.
+    let is_answer = answer.starts_with("{")
+    s.all.push(Saying { id: s.next, about, answer: if is_answer { answer } else { "" } })
+    went_well && is_answer
+}
+
+/// What a message was about, if what it says was undone.
+pub fn Sayings.hear(mut s: Sayings, id: u64, heard: Heard) -> Option<u64> {
+    let .Some(i) = s.all.find_index({ x => x.id == id }) else { return .None }
+    let about = s.all[i].about
+    s.all.retain({ x => x.id != id })
+    if heard is .Undone { .Some(about) } else { .None }
+}
+
+pub fn Sayings.draw<M: std.Storable>(s: Sayings, mut v: web.View<M>, tell: (u64, Heard) -> M) {
+    v.div(key: "sayings", hidden: true) { v =>
+        for x in s.all {
+            let key = "saying-${x.id}"
+            v.el("admin-says", key: key) { v =>
+                v.attr("answer", x.answer)
+                v.on(web.CHANGE) { e => .Some(tell(x.id, if e.value == "undone" { .Undone } else { .Gone })) }
+            }
+        }
+    }
+}

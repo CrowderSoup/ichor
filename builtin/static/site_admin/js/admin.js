@@ -1,16 +1,21 @@
-// On every admin page: messages, small actions, lists, the command palette and shortcuts.
+// On every admin page: messages, small actions and lists. What does more than that is in Blood (packages/browser).
 (() => {
   // Messages
   const stack = document.getElementById("site-admin-toast-stack");
-  const pushToast = ({ level = "info", text = "", link, undo }) => {
-    if (!text) return;
+  const pushToast = ({ level = "info", text = "", link, undo, gone }) => {
+    if (!text) return gone?.();
     const toast = document.createElement("div");
     toast.className = "wb-toast";
     toast.dataset.level = level.split(" ").pop();
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "Dismiss";
-    close.addEventListener("click", () => toast.remove());
+    const remove = () => {
+      if (!toast.isConnected) return;
+      toast.remove();
+      gone?.();
+    };
+    close.addEventListener("click", remove);
     toast.append(text);
     if (link) {
       const anchor = document.createElement("a");
@@ -23,7 +28,7 @@
       button.type = "button";
       button.textContent = "Undo";
       button.addEventListener("click", () => {
-        toast.remove();
+        remove();
         undo();
       });
       toast.append(button);
@@ -31,7 +36,7 @@
     toast.append(close);
     stack.append(toast);
     // Problems stay until they are read.
-    if (!["error", "warning"].includes(toast.dataset.level)) setTimeout(() => toast.remove(), undo || link ? 9000 : 5000);
+    if (!["error", "warning"].includes(toast.dataset.level)) setTimeout(remove, undo || link ? 9000 : 5000);
   };
   const pushMessages = (payload) => {
     const entries = Array.isArray(payload) ? payload : payload?.value || payload?.messages || [];
@@ -70,6 +75,39 @@
   };
   // What this page is about may be what was just undone.
   const stayOrLeave = async (_, url) => ((await fetch(location.href)).ok ? location.reload() : location.assign(url.replace(/undo\/$/, "")));
+  // <admin-says answer="{..}"> is how an island shows what the site answered (packages/desk/sayings.blood). It says "undone" once
+  // that was undone, and "gone" when the message is.
+  customElements.define(
+    "admin-says",
+    class extends HTMLElement {
+      connectedCallback() {
+        if (this.said) return;
+        this.said = true;
+        const given = this.getAttribute("answer");
+        if (!given) return broken(() => this.tell("gone"));
+        const { undo, ...answer } = JSON.parse(given);
+        countWaiting(answer);
+        let undoing = false;
+        pushToast({
+          ...answer,
+          gone: () => setTimeout(() => undoing || this.tell("gone")),
+          undo:
+            undo &&
+            (async () => {
+              undoing = true;
+              let back;
+              await takeBack(undo, (answer) => (back = answer));
+              if (back) countWaiting(back);
+              this.tell(back ? "undone" : "gone");
+            }),
+        });
+      }
+      tell(what) {
+        this.value = what;
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    },
+  );
   pushMessages(JSON.parse(document.getElementById("site-admin-messages-data").textContent));
   const showEmpty = (list) => {
     const empty = list?.querySelector("[data-empty]");
@@ -86,7 +124,7 @@
     fresh.querySelectorAll("[data-sort]").forEach(sortable);
     if (name) fresh.querySelector(`input[name="${name}"]:not([type=hidden])`)?.focus();
   };
-  const broken = () => pushToast({ level: "error", text: "That didn't go through. Check your connection and try again." });
+  const broken = (gone) => pushToast({ level: "error", text: "That didn't go through. Check your connection and try again.", gone });
   // An address to copy.
   document.addEventListener("click", (event) => { if (event.target.matches?.("input[data-select]")) event.target.select(); });
   // What can't be taken back asks first. This listens before everything else that sends forms.
@@ -378,106 +416,15 @@
     }
   });
 
-  // Find or do
-  const palette = document.getElementById("admin-palette");
-  const input = palette.querySelector("input");
-  const list = palette.querySelector("ul");
-  const destinations = JSON.parse(document.getElementById("admin-destinations").textContent);
-  let selected = 0;
-  let timer;
-  let latest = 0;
-
-  const select = (index) => {
-    const rows = [...list.querySelectorAll("[role=option]")];
-    if (!rows.length) return input.removeAttribute("aria-activedescendant");
-    selected = (index + rows.length) % rows.length;
-    rows.forEach((row, i) => row.setAttribute("aria-selected", i === selected));
-    rows[selected].scrollIntoView({ block: "nearest" });
-    input.setAttribute("aria-activedescendant", rows[selected].id);
-  };
-  const draw = (items, waiting) => {
-    list.replaceChildren(
-      ...items.map((item, i) => {
-        const row = document.createElement("li");
-        row.id = `admin-palette-${i}`;
-        row.setAttribute("role", "option");
-        const link = document.createElement("a");
-        link.href = item.url;
-        link.tabIndex = -1;
-        const hint = document.createElement("span");
-        hint.textContent = item.hint;
-        link.append(item.label, hint);
-        row.append(link);
-        return row;
-      }),
-    );
-    if (!items.length) {
-      const empty = document.createElement("li");
-      empty.className = "wb-empty";
-      empty.textContent = waiting ? "Looking…" : "Nothing by that name.";
-      list.append(empty);
-    }
-    select(0);
-  };
-  const search = () => {
-    clearTimeout(timer);
-    const query = input.value.trim().toLowerCase();
-    const request = ++latest;
-    const places = destinations.filter((item) => `${item.label} ${item.hint}`.toLowerCase().includes(query));
-    draw(places, query.length > 1);
-    if (query.length < 2) return;
-    timer = setTimeout(async () => {
-      let results = [];
-      try {
-        const response = await fetch(`${palette.dataset.findUrl}?q=${encodeURIComponent(query)}`);
-        if (response.ok) results = (await response.json()).results;
-      } catch {
-        // No connection: the places above still work.
-      }
-      if (request !== latest) return;
-      const kept = selected;
-      draw([...places, ...results]);
-      if (places.length) select(kept);
-    }, 150);
-  };
-  const open = () => {
-    if (palette.open) return;
-    input.value = "";
-    search();
-    palette.showModal();
-    // On a phone this is the menu, so don't cover it with a keyboard.
-    if (matchMedia("(pointer: coarse)").matches) palette.querySelector("[data-palette-close]").focus();
-    else input.focus();
-  };
-
-  input.addEventListener("input", search);
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowDown") select(selected + 1);
-    else if (event.key === "ArrowUp") select(selected - 1);
-    else if (event.key === "Enter") list.querySelector("[aria-selected=true] a")?.click();
-    else return;
-    event.preventDefault();
-  });
-  palette.addEventListener("click", (event) => {
-    if (event.target === palette || event.target.closest("[data-palette-close]")) palette.close();
-  });
-  document.addEventListener("click", (event) => {
-    if (event.target.closest("[data-palette-open]")) open();
-  });
+  // The palette, which opens with a key that has another name here
   if (/Mac|iPhone|iPad/.test(navigator.platform)) {
     document.querySelectorAll("[data-palette-key]").forEach((key) => (key.textContent = "⌘K"));
   }
-
-  document.addEventListener("keydown", (event) => {
-    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
-      // In the Markdown editor this makes a link.
-      event.preventDefault();
-      if (palette.open) palette.close();
-      else open();
-      return;
-    }
-    const typing = event.target.closest("input, textarea, select, [contenteditable]");
-    if (event.key !== "c" || typing || palette.open || event.metaKey || event.ctrlKey || event.altKey) return;
-    location.href = document.body.dataset.writeUrl;
-  });
+  // For browsers that don't know command= yet
+  if (!("command" in HTMLButtonElement.prototype)) {
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest('[command="show-modal"]');
+      if (button) document.getElementById(button.getAttribute("commandfor")).showModal();
+    });
+  }
 })();

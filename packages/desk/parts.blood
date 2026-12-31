@@ -2,16 +2,16 @@
 namespace desk
 
 /// An attribute without a value, if it applies.
-pub fn mark(mut v: web.View<()>, name: str, on: bool = true) { if on { v.attr(name, "") } }
+pub fn mark<M: std.Storable>(mut v: web.View<M>, name: str, on: bool = true) { if on { v.attr(name, "") } }
 
 /// An attribute, unless there is nothing to say.
-pub fn attr_if(mut v: web.View<()>, name: str, value: str) { if value.len() > 0 { v.attr(name, value) } }
+pub fn attr_if<M: std.Storable>(mut v: web.View<M>, name: str, value: str) { if value.len() > 0 { v.attr(name, value) } }
 
-pub fn put(mut v: web.View<()>, tag: str, class: str, text: str) { v.el(tag, class: class) { v => v.text(text) } }
+pub fn put<M: std.Storable>(mut v: web.View<M>, tag: str, class: str, text: str) { v.el(tag, class: class) { v => v.text(text) } }
 
-pub fn link(mut v: web.View<()>, to: str, class: str, text: str) { v.link(to, class: class) { v => v.text(text) } }
+pub fn link<M: std.Storable>(mut v: web.View<M>, to: str, class: str, text: str) { v.link(to, class: class) { v => v.text(text) } }
 
-pub fn hidden(mut v: web.View<()>, name: str, value: str) {
+pub fn hidden<M: std.Storable>(mut v: web.View<M>, name: str, value: str) {
     v.el("input") { v =>
         v.attr("type", "hidden")
         v.attr("name", name)
@@ -20,7 +20,7 @@ pub fn hidden(mut v: web.View<()>, name: str, value: str) {
 }
 
 /// A form that belongs to the admin. `body` can still give it attributes, before anything that is in it.
-pub fn form(mut v: web.View<()>, to: str, class: str, body: (mut web.View<()>) -> ()) {
+pub fn form<M: std.Storable>(mut v: web.View<M>, to: str, class: str, body: (mut web.View<M>) -> ()) {
     v.el("form", class: class) { v =>
         v.attr("method", "post")
         attr_if(mut v, "action", to)
@@ -29,7 +29,7 @@ pub fn form(mut v: web.View<()>, to: str, class: str, body: (mut web.View<()>) -
 }
 
 /// A button that sends its form, with a name and value if it has them.
-pub fn send(mut v: web.View<()>, class: str, text: str, name: str = "", value: str = "") {
+pub fn send<M: std.Storable>(mut v: web.View<M>, class: str, text: str, name: str = "", value: str = "") {
     v.el("button", class: class) { v =>
         if name.len() > 0 {
             v.attr("name", name)
@@ -51,7 +51,7 @@ pub fn head(mut v: web.View<()>, title: str, line: str = "") {
 }
 
 /// What a kind of post looks like in a list.
-pub fn kind_icon(mut v: web.View<()>, kind: str) {
+pub fn kind_icon<M: std.Storable>(mut v: web.View<M>, kind: str) {
     v.span(class: if kind == "article" { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v =>
         v.text(match kind {
             "article" => "A",
@@ -136,7 +136,7 @@ pub fn Turn.draw(t: Turn, mut v: web.View<()>) {
 }
 
 /// A link to another site, in a tab of its own.
-pub fn outside(mut v: web.View<()>, to: str, class: str, text: str) {
+pub fn outside<M: std.Storable>(mut v: web.View<M>, to: str, class: str, text: str) {
     v.link(to, class: class) { v =>
         v.attr("rel", "noopener nofollow")
         v.attr("target", "_blank")
@@ -153,7 +153,7 @@ pub fn chip(mut v: web.View<()>, to: str, on: bool, text: str) {
 }
 
 /// Text as someone typed it, with its line breaks.
-pub fn paragraphs(mut v: web.View<()>, text: str) {
+pub fn paragraphs<M: std.Storable>(mut v: web.View<M>, text: str) {
     for x in text.replace("\r\n", "\n").split("\n\n") {
         if x.trim().len() == 0 { continue }
         v.p { v =>

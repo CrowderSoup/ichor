@@ -5,7 +5,7 @@
 //     npm run check -- --jobs 1
 //
 // All of it happens in temporary folders, so the site that `npm run dev` shows stays as it is. 
-// check_editor.mjs and check_screens.mjs need Chrome, and only run when they are named.
+// check_editor.mjs, check_islands.mjs and check_screens.mjs need Chrome, and only run when they are named.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:net";
