@@ -74,14 +74,6 @@ priv fn changed_elsewhere(version: str, text: str) -> cf.Response {
     private_json(409, out.done())
 }
 
-/// Something that differs whenever the post does. Photos don't count.
-priv fn post_version(id: i64) -> str needs { core.Db } fails { cf.BindingError } {
-    let rows = core.Db.query("SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE id = ?", [core.int(id)])?
-    if rows.len() == 0 { return "" }
-    let s: str = rows[0].text("state")
-    core.sha256_hex(std.bytes.of_str(s))
-}
-
 priv fn page_version(id: i64) -> str needs { core.Db } fails { cf.BindingError } {
     let rows = core.Db.query("SELECT json_array(title, slug, content, published_on, is_gallery) AS state FROM pages WHERE id = ?", [core.int(id)])?
     if rows.len() == 0 { return "" }
@@ -151,8 +143,8 @@ priv fn filled_from(c: site.Ctx, d: posts.Draft) -> Filled {
     Filled { values: move v }
 }
 
-/// What is wrong with the fields themselves, whatever happens to the post next.
-priv fn check_fields(c: site.Ctx, mut f: Filled) needs { core.Db } fails { cf.BindingError } {
+/// What is wrong with the fields themselves, whatever happens to the post next. `has_project` is whether the named one is still there.
+priv fn check_fields(c: site.Ctx, mut f: Filled, has_project: bool) {
     if dtl.char_count(f.of("title")) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let known = false
     for k in posts.KINDS { if k.0 == f.of("kind") { known = true } }
@@ -169,8 +161,7 @@ priv fn check_fields(c: site.Ctx, mut f: Filled) needs { core.Db } fails { cf.Bi
         if given.len() > 0 && !(std.f64.abs((try std.num.parse_f64(given)).ok() ?? 999.0) <= most) { f.bad(name, "Enter a number from -${std.text.fmt_f64_fixed(most, 0)} to ${std.text.fmt_f64_fixed(most, 0)}.") }
     }
     if !["", "yes", "no", "maybe", "interested"].to_vec().contains(f.of("rsvp_value")) { f.bad("rsvp_value", "Select an RSVP response.") }
-    let project = f.of("project")
-    if project.len() > 0 && core.Db.query("SELECT 1 AS n FROM subjects WHERE id = ?", [core.text(project)])?.len() == 0 { f.bad("project", "That project doesn't exist any more.") }
+    if f.of("project").len() > 0 && !has_project { f.bad("project", "That project doesn't exist any more.") }
 }
 
 /// What this kind of post still needs before anyone can see it.
@@ -285,131 +276,6 @@ priv fn preview_link(c: site.Ctx, d: posts.Draft) -> str {
     "${c.origin}/blog/post/${d.text("slug")}/?preview=${core.seal(c.secret, "post:${d.id}", c.r.now.seconds() + 7 * 86400)}"
 }
 
-/// Writes a post, or with "" for its slug a new one.
-pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let is_new = slug.len() == 0
-    let found: Option<posts.Draft> = if is_new { .Some(posts.new_post("note")?) } else { posts.post_to_change(slug)? }
-    let .Some(d) = found else { return .None }
-    if req.method != "POST" {
-        let f = filled_from(c, d)
-        if is_new { start_with(c, mut f)? }
-        return .Some(show_writer(req, c, d, f)?)
-    }
-
-    let sent = core.read_form(req)
-    let auto = core.field(sent.fields, "autosave") == "1"
-    let before: str = if is_new { "" } else { d.status() }
-    if auto && (before == "published" || before == "deleted") { return .Some(private_json(409, "{\"text\":\"People can see this, so it saves when you say so.\",\"live\":true}")) }
-    if !is_new && wants_json(req) && core.field(sent.fields, "version").len() > 0 {
-        let version = post_version(d.id)?
-        if version != core.field(sent.fields, "version") { return .Some(changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to keep yours, or reload to see it.")) }
-    }
-
-    let action: str = if auto { "" } else { core.field(sent.fields, "publishing_action") }
-    let f = Filled { values: [] }
-    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
-    check_fields(c, mut f)?
-
-    // While the address follows the title it never clashes, and an empty one leaves a post's address alone.
-    let wanted: str = f.of("slug").trim()
-    if wanted.len() > 0 && f.of("slug_follows") == "1" { d.want_slug(wanted) } else if wanted.len() > 0 && wanted != d.text("slug") {
-        let why = slug_problem(wanted)
-        if posts.POST_SCREENS.to_vec().contains(wanted) { why = "That address is taken by the admin. Choose another." }
-        if why.len() == 0 && core.Db.query("SELECT 1 AS n FROM posts WHERE slug = ? AND id <> ?", [core.text(wanted), core.int(d.id)])?.len() > 0 { why = "Another post has that address." }
-        if why.len() > 0 { f.bad("slug", why) } else { d.put("slug", wanted) }
-    }
-
-    let photos = photo_changes(sent.fields)
-    let more_photos = if auto { Vec<(Vec<u8>, str)>.new() } else { sent_photos(sent, mut f) }
-    d.arrange(photos.removed, photos.places, photos.added)
-
-    // An activity can be out without a track, as one from a treadmill is. It isn't asked for one now.
-    let never_had = (before == "published" || before == "scheduled") && d.text("kind") == "activity" && d.files("gpx").len() == 0
-    let track: Option<core.Upload> = .None
-    if !auto { for u in sent.files { if u.field == "gpx_file" { track = .Some(core.Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } } }
-    if track.is_some() || (!auto && f.of("gpx_remove") == "1") { d.arrange(d.files("gpx"), [], []) }
-
-    // Drafts can be half finished.
-    let out_by_default = action.len() == 0 && !auto && before != "published" && before != "scheduled" && f.of("published_on").trim().len() == 0
-    if !auto && action != "draft" && !out_by_default { check_complete(mut f, never_had || track.is_some() || d.files("gpx").len() > 0, more_photos.len() > 0 || d.files("photo").len() > 0) }
-    let was_due = d.text("published_on")
-    let due: str = if auto || !has_field(sent.fields, "published_on") { was_due.clone() } else { c.to_store(f.of("published_on"), was_due) }
-    if action == "schedule" {
-        if due.len() == 0 { f.bad("published_on", "Choose a date and time to schedule this post.") } else if due <= d.now { f.bad("published_on", "Choose a future date and time.") }
-    }
-    // Before anything is saved, so that a bad file can't leave half a post behind.
-    let safe_track: str = ""
-    if track is .Some(u) {
-        let how = core.Hiding { trim: 0.0, blur: f.of("gpx_blur") == "1", no_times: f.of("gpx_remove_timestamps") == "1" }
-        if f.of("gpx_trim") == "1" {
-            how.trim = (try std.num.parse_f64(f.of("gpx_trim_distance").trim())).ok() ?? -1.0
-            if !(how.trim >= 0.0) { f.bad("__all__", "GPX trim distance must be a number of meters, zero or greater.") }
-        }
-        if !u.name.lower().ends_with(".gpx") { f.bad("__all__", "GPX uploads must use a .gpx file.") } else if f.problems.len() == 0 {
-            let seed = core.Db.query("SELECT random() AS n", [])?
-            match core.hide_track(core.lossy_text(u.bytes), how, seed[0].int("n")) {
-                .Ok(s) => { safe_track = s.clone() }
-                .Err(why) => f.bad("__all__", why),
-            }
-        }
-    }
-    if f.problems.len() > 0 { return .Some(if wants_json(req) { problems_json(f.problems) } else { show_writer(req, c, d, f)? }) }
-
-    let old_title = d.text("title")
-    let kind = f.of("kind")
-    d.put("kind", kind)
-    d.put("title", if f.of("title").len() == 0 && is_made_up(old_title, kind) { old_title } else { f.of("title") })
-    for x in LINKS { d.put(x.1, f.of(x.1).trim()) }
-    if has_field(sent.fields, "project") { d.h.set(d.state, "project", if (try std.num.parse_i64(f.of("project"))).ok() is .Some(id) { dtl.Value.Int(id) } else { dtl.Value.None }) }
-    let tags: Vec<str> = []
-    for t in f.of("tags_text").split(",") { tags.push(t.clone()) }
-    d.set_tags(tags)
-
-    if action == "draft" || due.len() == 0 { d.unpublish() } else { d.put("published_on", due) }
-    if action == "publish" { d.publish_at("") }
-    let content: str = if auto { f.of("content") } else { f.of("content").trim() }
-    let is_out = d.text("published_on").len() > 0
-    d.put("content", if content.len() == 0 && is_out { stand_in(f) } else { content })
-
-    set_words(photos.words)?
-    for p in more_photos { d.attach(jobs.store_image(p.0, p.1, "")?, "photo") }
-    if track.is_some() {
-        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
-        bytes.push_str(safe_track)
-        d.attach(jobs.store_file(bytes.view_of().to_vec(), "doc", "gpx", "")?, "gpx")
-    }
-    let tracks = d.files("gpx")
-    let track_url: str = ""
-    if tracks.len() > 0 { for row in core.Db.query("SELECT key FROM files WHERE id = ?", [core.int(tracks[0])])? { track_url = "/media/${row.text("key")}" } }
-    set_details(c, mut d, f, track_url)
-
-    // Autosaves close together share an entry of the history.
-    let recent = auto && !is_new && core.Db.query("SELECT 1 AS n FROM (SELECT summary, created_at FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT 1) WHERE summary = '$AUTOSAVE' AND created_at > ${jobs.in_minutes(-30)}", [core.int(d.id)])?.len() > 0
-    let summary: str = if auto { AUTOSAVE } else if is_new { "create in admin" } else if action == "draft" && before != "draft" { "set status to draft" } else { "edit in admin" }
-    d.save(ADMIN, if is_new { "create" } else if recent { "" } else { "update" }, if action.len() > 0 && action != "draft" { "$summary ($action)" } else { summary })?
-
-    let words = said(c, d, before)
-    let edit: str = "/admin/posts/${d.text("slug")}/"
-    if !wants_json(req) { return .Some(core.with_work(done(req, [], edit, Outcome { text: words }))) }
-    // The buttons depend on whether it is out, so then the page is loaded again.
-    let again = !auto && (d.status() != before || words != "Saved." || track.is_some())
-    let out = core.Obj.new()
-    out.text("text", words)
-    out.text("level", "success")
-    out.text("go", if again { edit.clone() } else { "" })
-    out.text("edit_url", edit)
-    out.text("slug", d.text("slug"))
-    out.text("version", post_version(d.id)?)
-    out.raw("photos", photos_json("post", d.id)?)
-    out.text("preview_url", preview_link(c, d))
-    out.text("history_url", "${edit}history/")
-    out.text("trash_url", "${edit}trash/")
-    let res = private_json(200, out.done())
-    if again { say(req, mut res, "success", words) }
-    .Some(core.with_work(move res))
-}
-
 priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {
     for f in form { if f.0 == name { return true } }
     false
@@ -417,13 +283,10 @@ priv fn has_field(form: Vec<(str, str)>, name: str) -> bool {
 
 /// `?kind=` is an empty post of a kind, `?project=` an article about a project. `?about=` is the page that a
 /// like, repost, reply or bookmark is of, and `?text=` what it begins with.
-priv fn start_with(c: site.Ctx, mut f: Filled) needs { core.Db } fails { cf.BindingError } {
+priv fn start_with(c: site.Ctx, mut f: Filled, project: i64) {
     let values: Vec<(str, str)> = []
     for k in posts.KINDS { if k.0 == c.param("kind") { values.push(("kind", k.0.clone())) } }
-    if c.param("project").len() > 0 {
-        let id = posts.subject_id(c.param("project"))?
-        if id > 0 { values = [("kind", "article"), ("project", "$id")] }
-    }
+    if project > 0 { values = [("kind", "article"), ("project", "$project")] }
     for x in LINKS { if x.0 == c.param("kind") && site_html.is_web(c.param("about")) { values.push((x.1.clone(), c.param("about"))) } }
     if c.param("text").len() > 0 { values.push(("content", c.param("text"))) }
     // The first value of a name counts.
@@ -477,43 +340,52 @@ priv fn writer_frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk
     f
 }
 
-priv fn show_writer(req: cf.Request, c: site.Ctx, d: posts.Draft, f: Filled) -> cf.Response needs { core.Db } fails { cf.BindingError, dtl.Error } {
+/// What the first look at a post brought back, besides the post itself.
+struct Opened {
+    version: str
+    subjects: Vec<cf.Row>
+    went_live: bool
+    is_collected: bool
+    own: Vec<cf.Row>
+    track_key: str
+    last: Vec<cf.Row>
+    changes: i64
+    photos: str
+}
+
+/// The writer, from what was already asked.
+priv fn show_post(v: Visit, d: posts.Draft, f: Filled, o: Opened) -> cf.Response fails { dtl.Error } {
+    let c = v.c
     let status: str = if d.id == 0 { "new" } else { d.status() }
     let subjects: Vec<(str, str)> = []
     let known = core.Obj.new()
-    for p in core.Db.query("SELECT id, name, is_public FROM subjects su WHERE ${posts.IS_ON_SUBJECT} OR id = ? ORDER BY place, name", [core.int(std.num.parse_i64(f.of("project")) ?? 0)])? {
+    for p in o.subjects {
         if subjects.len() == 0 { subjects.push(("", "No project")) }
         let public = p.int("is_public") == 1
         subjects.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))
-        let o = core.Obj.new()
-        o.text("name", p.text("name"))
-        o.bool("public", public)
-        known.raw("${p.int("id")}", o.done())
+        let one = core.Obj.new()
+        one.text("name", p.text("name"))
+        one.bool("public", public)
+        known.raw("${p.int("id")}", one.done())
     }
     let places = core.Obj.new()
     for k in posts.KINDS {
         let shown = posts.placement(c, k.0)
-        let o = core.Obj.new()
-        o.bool("main", shown == "main_feed")
-        o.text("label", posts.placement_label(shown))
-        places.raw(k.0, o.done())
-    }
-    let went_live = false
-    let is_collected = false
-    for row in core.Db.query("SELECT went_live_at IS NOT NULL AS went_live, source_id <> '' AS is_collected FROM posts WHERE id = ?", [core.int(d.id)])? {
-        went_live = row.int("went_live") == 1
-        is_collected = row.int("is_collected") == 1
+        let one = core.Obj.new()
+        one.bool("main", shown == "main_feed")
+        one.text("label", posts.placement_label(shown))
+        places.raw(k.0, one.done())
     }
     let preview = preview_link(c, d)
     let data = core.Obj.new()
-    data.text("version", if d.id > 0 { post_version(d.id)? } else { "" })
-    data.raw("photos", photos_json("post", d.id)?)
+    data.text("version", o.version)
+    data.raw("photos", o.photos)
     data.text("uploadUrl", "/admin/posts/upload-photo/")
     data.text("deleteUrl", "/admin/posts/delete-photo/")
     data.bool("isPost", true)
     data.text("status", status)
     data.text("previewUrl", preview)
-    data.bool("slugFollows", slug_follows(d, went_live))
+    data.bool("slugFollows", slug_follows(d, o.went_live))
     data.text("week", if week_asked(c) is .Some(day) { core.day_text(day) } else { "" })
     data.raw("placements", places.done())
     data.raw("projects", known.done())
@@ -521,31 +393,32 @@ priv fn show_writer(req: cf.Request, c: site.Ctx, d: posts.Draft, f: Filled) -> 
     data.text("linkUrl", "/admin/write/link/")
     data.text("placesUrl", "/admin/posts/nearby-places/")
 
-    let posted = req.method == "POST"
+    let posted = v.is_post()
     let title: str = "Write"
     let p = desk.PostWriter {
-        writing: desk.Writing { back: back_url(req, c, "/admin/posts/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, status, subjects, preview
+        writing: desk.Writing { back: back_url(v.req, c, "/admin/posts/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, status, subjects, preview
         trims: !posted || f.of("gpx_trim") == "1", trim_distance: if posted { f.of("gpx_trim_distance") } else { "500" }, blurs: f.of("gpx_blur") == "1", drops_times: f.of("gpx_remove_timestamps") == "1"
     }
-    for x in own_posts("WHERE p.id = ?", [core.int(d.id)])? {
+    for x in own_posts_in(o.own) {
         title = x.title.clone()
         p.edit = x.edit_url()
         p.url = x.url()
         p.goes_out = c.when(x.published, "M j, g:i A")?
-        if is_collected {
+        if o.is_collected {
             p.from = x.source_label.clone()
             p.from_url = x.source_url.clone()
         }
     }
-    for row in core.Db.query("SELECT f.key FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx' LIMIT 1", [core.int(d.id)])? {
-        let parts = row.text("key").split("/")
-        p.track = .Some(desk.Track { url: "/media/${row.text("key")}", name: parts[parts.len() - 1].clone() })
+    if o.track_key.len() > 0 {
+        let parts = o.track_key.split("/")
+        p.track = .Some(desk.Track { url: "/media/${o.track_key}", name: parts[parts.len() - 1].clone() })
     }
-    for row in core.Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 1", [core.int(d.id)])? {
-        p.changes = core.Db.query("SELECT COUNT(*) AS n FROM post_revisions WHERE post_id = ?", [core.int(d.id)])?[0].int("n")
-        p.last_change = "${changed_by(row)}, ${c.since(row.text("at"))}"
+    if o.last.len() > 0 {
+        p.changes = o.changes
+        p.last_change = "${changed_by(o.last[0])}, ${c.since(o.last[0].text("at"))}"
     }
-    let around = writer_frame(req, c, title, "/admin/posts/")?
+    let around = v.frame(title, "/admin/posts/")
+    for x in ["js/text.js", "js/editor.js"] { around.files.scripts.push(ichor.builtin.asset(x)) }
     around.files.deferred.push(ichor.builtin.asset("tag_input.js"))
-    admin_page(req, desk.post_writer_page(around, p))
+    admin_page(v.req, desk.post_writer_page(around, p))
 }

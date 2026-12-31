@@ -19,7 +19,7 @@ pub fn content_posts(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.R
         if one == "nearby-places" { return .Some(nearby_places(req)?) }
         if posted && one == "upload-photo" { return .Some(photo_upload(req)?) }
         if posted && one == "delete-photo" { return .Some(photo_delete(req)?) }
-        return writer(req, if one == "new" { "" } else { one.clone() })?
+        return .None
     }
     if two == "history" { return if n == 3 && !posted { history(req, one)? } else if n == 4 && posted { go_back(req, one)? } else { .None } }
     .None

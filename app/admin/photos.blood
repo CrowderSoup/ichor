@@ -36,19 +36,33 @@ priv fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
     out
 }
 
-priv fn set_words(words: str) needs { core.Db } fails { cf.BindingError } {
-    if words == "[]" { return }
-    let _ = core.Db.run("""
+/// Writes the words of photos, with the post they belong to.
+pub fn words_write(words: str) -> Option<cf.Statement> {
+    if words == "[]" { return .None }
+    .Some(cf.Statement { sql: """
         UPDATE files SET alt_text = j.alt, caption = j.caption
         FROM (SELECT value ->> 'id' AS id, value ->> 'alt' AS alt, value ->> 'caption' AS caption FROM json_each(?)) j
         WHERE files.id = j.id AND files.kind = 'image' AND (files.alt_text <> j.alt OR files.caption <> j.caption)
-        """, [core.text(words)])?
+        """, params: [core.text(words)] })
+}
+
+priv fn set_words(words: str) needs { core.Db } fails { cf.BindingError } {
+    if words_write(words) is .Some(s) { let _ = core.Db.run(s.sql, s.params)? }
+}
+
+pub fn ask_photos(owner: str, id: i64) -> cf.Statement {
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(owner), core.int(id)] }
+}
+
+/// The same, by the post's address, for the first look.
+pub fn ask_photos_of(slug: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = (SELECT id FROM posts WHERE slug = ?) AND a.role = 'photo' ORDER BY a.sort_order, a.id", params: [core.text(slug)] }
 }
 
 /// The photos of a post or page, for the writer's script.
-priv fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } {
+pub fn photos_in(rows: Vec<cf.Row>) -> str {
     let out: Vec<str> = []
-    for row in core.Db.query("SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", [core.text(owner), core.int(id)])? {
+    for row in rows {
         let o = core.Obj.new()
         o.text("kind", "existing")
         o.int("id", row.int("id"))
@@ -59,6 +73,9 @@ priv fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.Bin
     }
     core.array(out)
 }
+
+/// The same, where functions still wait.
+priv fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } { photos_in(core.ask_now(ask_photos(owner, id))?) }
 
 /// Pictures sent with the form itself, as happens without scripts: each with the kind it is.
 pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {

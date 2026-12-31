@@ -1,0 +1,81 @@
+/// The writer, with made-up answers and without a server.
+namespace admin
+
+priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+
+priv fn answers(all: Vec<str>) -> core.Answers fails { cf.BindingError } {
+    let out: Vec<web.worker.D1Result> = []
+    for x in all { out.push(rows_as(x)) }
+    core.Answers.from(.D1Batch(out))?
+}
+
+priv fn visit(req: cf.Request) -> Visit {
+    let row = cf.Row { columns: ["now", "secret", "clock_changes", "plugins", "title", "full_name"], values: [core.text("2026-01-02T03:04:05.000+00:00"), core.text("s"), core.text(""), core.text("[]"), core.text("Test"), core.text("Ann")] }
+    Visit { req: req.clone(), c: site.site_of(req, row, .None, true), owner: site.Owner { name: "Ann" }, on: [], waiting: 0 }
+}
+
+priv fn body_of(text: str) -> Vec<u8> {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes.view_of().to_vec()
+}
+
+const STATE: str = "{\"title\":\"Soup\",\"slug\":\"soup\",\"kind\":\"note\",\"content\":\"A\",\"mf2\":{},\"deleted\":false,\"published_on\":null,\"tags\":[],\"attachments\":[]}"
+
+priv fn draft_row() -> str { "[{\"id\":7,\"state\":${core.quoted(STATE)},\"clock_changes\":\"\",\"site_url\":\"https://a.test\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"at\":1760000000}]" }
+
+/// Ten looks, then the slugs taken and whether the last save was an autosave.
+priv fn opened(taken: str, recent: str) -> core.Answers fails { cf.BindingError } {
+    answers([draft_row(), "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[{\"n\":1}]", "[]", taken.clone(), recent.clone()])?
+}
+
+priv fn step_of(part: core.Part<cf.Response>) -> str {
+    match part {
+        .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
+        .Ask { what: .R2Put { .. } } => "puts a file",
+        .Done { value } => "answers ${value.status}",
+        .Ask { .. } => "asks something else",
+    }
+}
+
+test "a post that saves itself asks once, writes, and then says what it is" {
+    let req = cf.Request { method: "POST", url: "https://a.test/admin/posts/soup/", body: body_of("autosave=1&slug_follows=1&slug=soup&kind=note&content=Hi") }
+    req.headers.set("accept", "application/json")
+    let v = visit(req)
+    let s = WriterScreen.Form { slug: "soup" }
+    assert s.asks(req).len() == 12
+    let got = opened("[]", "[{\"n\":1}]")?
+    let (s, part) = s.hear(v, mut got)?
+    assert step_of(part) == "asks 2"
+    let wrote = answers(["[{\"id\":7}]"])?
+    let (s, part) = s.hear(v, mut wrote)?
+    assert step_of(part) == "asks 2"
+    let after = answers(["[{\"state\":\"{}\"}]", "[]"])?
+    let (s, part) = s.hear(v, mut after)?
+    let .Done { value } = part else { assert false; return }
+    let text = value.text_body()
+    assert value.status == 200 && text.contains("\"slug\":\"soup\"") && text.contains("\"text\":\"Saved.\"") && !text.contains("\"go\":\"/admin")
+    assert s is .Form { slug: "soup" }
+}
+
+test "someone else's change is kept, and said so" {
+    let req = cf.Request { method: "POST", url: "https://a.test/admin/posts/soup/", body: body_of("autosave=1&slug_follows=1&slug=soup&kind=note&content=Mine&version=old") }
+    req.headers.set("accept", "application/json")
+    let v = visit(req)
+    let opened = answers([draft_row(), "[{\"state\":\"{\\\"content\\\":\\\"Theirs\\\"}\"}]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]"])?
+    let (_, part) = WriterScreen.Form { slug: "soup" }.hear(v, mut opened)?
+    let .Done { value } = part else { assert false; return }
+    assert value.status == 409 && value.text_body().contains("\"changed\":true")
+}
+
+test "a new post is one look" {
+    let req = cf.Request { method: "GET", url: "https://a.test/admin/posts/new/?kind=note" }
+    let v = visit(req)
+    let s = WriterScreen.Form { slug: "" }
+    assert s.asks(req).len() == 10
+    let row = "[{\"id\":0,\"state\":\"\",\"clock_changes\":\"\",\"site_url\":\"https://a.test\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"at\":1760000000}]"
+    let got = answers([row.clone(), "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]"])?
+    let (_, part) = s.hear(v, mut got)?
+    let .Done { value } = part else { assert false; return }
+    assert value.status == 200 && value.text_body().contains("writer")
+}
