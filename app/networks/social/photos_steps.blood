@@ -94,7 +94,7 @@ fn asks_picture(url: str, most: u64) -> web.worker.Call {
 /// The picture that came, and what kind it is by its own first bytes.
 fn picture_in(url: str, a: core.Answers, most: u64) -> Option<(Vec<u8>, str)> {
     let got = jobs.reply_of(url, a.site_or_not())
-    let kind = jobs.image_extension(got.bytes)
+    let kind = incoming.image_extension(got.bytes)
     if got.status != 200 || got.bytes.len() > most || kind.len() == 0 || kind == "heic" { return .None }
     .Some((got.bytes, kind))
 }

@@ -124,7 +124,7 @@ priv fn PluginScreen.begins(mut s: PluginScreen, v: admin.Visit, r: Ready, there
     let names: Vec<str> = []
     for u in got.files {
         if u.bytes.len() == 0 { continue }
-        let kind = logo_extension(u.bytes)
+        let kind = incoming.picture_extension(u.bytes)
         if u.bytes.len() > MAX_LOGO { d.problems.push((u.field.clone(), "This file is larger than 1 MB.")) } else if kind.len() == 0 { d.problems.push((u.field.clone(), "Use an SVG, PNG, WebP or JPEG.")) }
         else {
             uploads.push(posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind })

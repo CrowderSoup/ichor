@@ -132,7 +132,7 @@ priv fn quick(v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Respo
     let alts = core.all_of(form, "alts")
     for f in sent.files {
         if f.field != "photos" { continue }
-        let kind = jobs.image_extension(f.bytes)
+        let kind = incoming.image_extension(f.bytes)
         if kind.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "Only images can go in a note.")) }
         photos.push(posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: if photos.len() < alts.len() { alts[photos.len()].trim() } else { "" } })
     }

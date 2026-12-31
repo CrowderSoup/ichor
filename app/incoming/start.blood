@@ -1,0 +1,79 @@
+/// The first step: what someone wants to send, and the address that takes exactly that.
+namespace incoming
+
+pub struct Wanted {
+    pub purpose: str
+    pub name: str
+    pub size: i64
+    /// The agent that asks, or 0 for the owner.
+    pub token_id: i64 = 0
+}
+
+pub struct Sending {
+    pub id: str
+    pub url: str
+    /// Has to go along exactly like this.
+    pub content_type: str
+}
+
+pub struct StartSteps {
+    wanted: Wanted
+    storage: cf.Bucket
+    kind: (str, str)
+}
+
+const MB: i64 = 1_000_000
+
+/// The most that a file of a kind may be. What is read whole has to fit in a Worker's memory, and one address takes at most 5 GB.
+priv fn most(purpose: str, kind: str) -> i64 {
+    match purpose {
+        "picture" => MB,
+        "feeds" => 5 * MB,
+        "track" | "theme" => 25 * MB,
+        _ => if kind == "image" { 40 * MB } else { 5000 * MB },
+    }
+}
+
+/// What a file is by its name, if it can be for this: its kind and its ending.
+priv fn kind_for(purpose: str, name: str) -> Option<(str, str)> {
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
+    let is_picture = match end { "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "heic" | "heif" => true, _ => false }
+    match purpose {
+        "file" => if is_picture { .Some(("image", end)) } else { let kind = file_kind(name); if kind.0.len() > 0 { .Some(kind) } else { .None } },
+        "photo" => if is_picture { .Some(("image", end)) } else { .None },
+        "picture" => if end == "svg" || is_picture { .Some(("image", end)) } else { .None },
+        "track" => if end == "gpx" { .Some(("doc", end)) } else { .None },
+        "theme" => if end == "zip" { .Some(("doc", end)) } else { .None },
+        "feeds" => if end == "opml" || end == "xml" { .Some(("doc", end)) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Err says why it can't be sent.
+pub fn StartSteps.start(wanted: Wanted, storage: Option<cf.Bucket>) -> Result<(StartSteps, core.Part<Sending>), str> {
+    let .Some(bucket) = storage else { return .Err("This site can't take files yet: its storage has no key. docs/deploy.md says how to make one.") }
+    let .Some(kind) = kind_for(wanted.purpose, wanted.name) else { return .Err("${wanted.name} isn't a kind of file that can go here.") }
+    if wanted.size <= 0 { return .Err("${wanted.name} is empty.") }
+    let limit = most(wanted.purpose, kind.0)
+    if wanted.size > limit { return .Err("${wanted.name} is too large. The most is ${limit / MB} MB.") }
+    let token = if wanted.token_id > 0 { core.int(wanted.token_id) } else { cf.Value.Null }
+    let ask = core.ask_all([cf.Statement {
+        sql: "INSERT INTO incoming (id, purpose, name, kind, extension, size, token_id, created_at, expires_at) VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ${core.NOW}, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day')) RETURNING id, strftime('%Y%m%dT%H%M%SZ', 'now') AS at"
+        params: [core.text(wanted.purpose), core.text(dtl.truncate_with(wanted.name, 255, "")), core.text(kind.0), core.text(kind.1), core.int(wanted.size), token]
+    }])
+    .Ok((StartSteps { wanted: wanted.clone(), storage: bucket.clone(), kind }, .Ask { what: ask }))
+}
+
+pub fn StartSteps.hear(s: StartSteps, mut a: core.Answers) -> core.Part<Sending> {
+    let row = a.next()[0]
+    let content_type = site.content_type(".${s.kind.1}")
+    let url = s.storage.sign("PUT", place_of(row.text("id")), [], [("content-type", content_type.clone()), ("content-length", "${s.wanted.size}")], row.text("at"), PATIENCE)
+    .Done { value: Sending { id: row.text("id"), url, content_type } }
+}
+
+test "what may be sent depends on what it is for" {
+    assert kind_for("file", "a.MOV") == .Some(("video", "mov")) && kind_for("photo", "a.mov") == .None
+    assert kind_for("file", "a.svg") == .None && kind_for("picture", "a.svg") == .Some(("image", "svg"))
+    assert kind_for("file", "a.html") == .None && kind_for("file", "a") == .None && kind_for("other", "a.jpg") == .None
+}

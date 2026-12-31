@@ -30,6 +30,7 @@ priv fn ask_next() -> cf.Statement {
           WHEN ${waits("photo_downloads", NOT_GIVEN_UP)} THEN 'photo'
           WHEN ${waits("jobs", "1")} THEN 'job'
           WHEN ${waits("feeds", reader.TO_POLL)} THEN 'poll'
+          WHEN EXISTS (SELECT 1 FROM incoming WHERE ${incoming.IS_OVER}) THEN 'sweep'
           WHEN EXISTS (SELECT 1 FROM entries WHERE look <> '') THEN 'look'
           WHEN ${waits("link_targets", NOT_GIVEN_UP)} THEN 'link' ELSE '' END AS next
         """ }
@@ -47,6 +48,7 @@ priv enum WorkAt {
     Poll { steps: reader.PollSteps }
     Look { steps: reader.LookSteps }
     Link { steps: LinkSteps }
+    Sweep { steps: incoming.SweepSteps }
     Tidying { steps: plugins.SettleSteps }
 }
 
@@ -90,6 +92,7 @@ pub fn WorkSteps.hear(mut s: WorkSteps, mut a: core.Answers) -> core.Part<bool> 
         .Job { steps } => { part = steps.hear(mut a)?; s.at = .Job { steps } }
         .Poll { steps } => { part = steps.hear(mut a); s.at = .Poll { steps } }
         .Look { steps } => { part = steps.hear(mut a); s.at = .Look { steps } }
+        .Sweep { steps } => { part = steps.hear(mut a)?; s.at = .Sweep { steps } }
         .Link { steps } => { part = steps.hear(mut a); s.at = .Link { steps } }
     }
     more_after(part)
@@ -106,6 +109,7 @@ priv fn WorkSteps.begins(mut s: WorkSteps, next: str) -> core.Part<bool> {
         "job" => { let x = RunJobSteps.start(); (.Job { steps: x.0 }, x.1) }
         "poll" => { let x = reader.PollSteps.start(); (.Poll { steps: x.0 }, x.1) }
         "look" => { let x = reader.LookSteps.start(); (.Look { steps: x.0 }, x.1) }
+        "sweep" => { let x = incoming.SweepSteps.start(); (.Sweep { steps: x.0 }, x.1) }
         "link" => { let x = LinkSteps.start(); (.Link { steps: x.0 }, x.1) }
         _ => {
             let (steps, first) = plugins.SettleSteps.start("")

@@ -177,7 +177,7 @@ priv fn fetched(who: Caller, got: jobs.Reply) -> (PeopleTool, core.Part<str>) fa
 priv fn keep(who: Caller, bytes: Vec<u8>) -> (PeopleTool, core.Part<str>) fails { Refused } {
     if bytes.len() == 0 { fail Refused { message: "The image is empty." } }
     if bytes.len() > MOST_IMAGE_BYTES { fail Refused { message: "That image is over the 10 MB limit." } }
-    let extension = jobs.image_extension(bytes)
+    let extension = incoming.image_extension(bytes)
     if !["jpg", "png", "gif", "webp"].to_vec().contains(extension) { fail Refused { message: "Only JPEG, PNG, GIF, and WebP images can be uploaded." } }
     let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: bytes.clone(), kind: "image", extension: extension.clone(), alt: who.arg("alt").trim() }])
     keeps(who, steps, extension, bytes.len(), part)

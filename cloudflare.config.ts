@@ -37,7 +37,11 @@ export default defineConfig({
 		triggers: part === "site" ? [] : [triggers.scheduled({ schedule: "* * * * *" }), triggers.queue({ name: `${name}-jobs`, maxConcurrency: 1, maxBatchSize: 100, maxBatchTimeout: 0, maxRetries: 1 })],
 		env: {
 			DB: bindings.d1({ name, id: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
-			FILES: bindings.r2({ name: `${name}-files` }),
+			// Browsers send files straight to it (docs/design/uploads.md), with addresses that are signed with a key. Online that is the secrets
+			// STORAGE_KEY_ID and STORAGE_SECRET, and on this machine any will do.
+			FILES: bindings.r2({ name: `${name}-files`, dev: { experimentalS3Credentials: { accessKeyId: "local", secretAccessKey: "only-on-this-machine" } } }),
+			STORAGE_BUCKET: bindings.text(`${name}-files`),
+			...(process.env.CLOUDFLARE_ACCOUNT_ID ? { STORAGE_AT: bindings.text(`https://${process.env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com`) } : {}),
 			JOBS: bindings.queue({ name: `${name}-jobs` }),
 			// Where the parts of the admin are that run in the browser.
 			ISLANDS: bindings.text(islands),

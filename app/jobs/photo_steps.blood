@@ -34,7 +34,7 @@ fn PhotoSteps.hear(mut s: PhotoSteps, mut a: core.Answers) -> core.Part<()> fail
         }
         .Asking => {
             let got = reply_of(s.url, a.site_or_not())
-            let extension = image_extension(got.bytes)
+            let extension = incoming.image_extension(got.bytes)
             if got.status == 200 && extension.len() > 0 && got.bytes.len() < MOST_PHOTO {
                 let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: got.bytes, kind: "image", extension, alt: s.alt.clone() }])
                 return s.after_keeping(steps, part)
@@ -66,30 +66,5 @@ priv fn PhotoSteps.after_keeping(mut s: PhotoSteps, move steps: posts.KeepSteps,
             cf.Statement { sql: "INSERT INTO attachments (owner_type, owner_id, file_id, role, sort_order) SELECT 'post', ?1, ?2, 'photo', COUNT(*) FROM attachments WHERE owner_type = 'post' AND owner_id = ?1", params: [core.int(s.post), core.int(ids[0])] },
             s.is_done(),
         ]) },
-    }
-}
-
-/// The kind of picture some bytes are, by how they begin, or "".
-pub fn image_extension(b: Vec<u8>) -> str {
-    if b.len() < 12 { return "" }
-    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
-    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
-    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
-    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
-    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' {
-        if b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
-        if b[8] == 'h' && b[9] == 'e' || b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1' { return "heic" }
-    }
-    ""
-}
-
-/// What the owner can put among the uploads besides pictures. Nothing here can run a script on the site.
-pub fn file_kind(name: str) -> (str, str) {
-    let dot = (try name.rfind(".")).ok() ?? name.len()
-    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
-    match end {
-        "mp4" | "webm" | "mov" | "m4v" => ("video", end),
-        "pdf" | "txt" | "csv" | "zip" | "gpx" | "epub" | "mp3" | "m4a" | "ogg" | "wav" => ("doc", end),
-        _ => ("", ""),
     }
 }

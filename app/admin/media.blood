@@ -361,8 +361,8 @@ priv fn store(v: Visit) -> (MediaScreen, core.Part<cf.Response>) {
     let uploads: Vec<posts.Upload> = []
     let names: Vec<str> = []
     for i in 0..sent.files.len() {
-        let image = jobs.image_extension(sent.files[i].bytes)
-        let kind = if image.len() > 0 { ("image", image) } else { jobs.file_kind(sent.files[i].name) }
+        let image = incoming.image_extension(sent.files[i].bytes)
+        let kind = if image.len() > 0 { ("image", image) } else { incoming.file_kind(sent.files[i].name) }
         if kind.0.len() == 0 { return (.Upload, v.cant(sent.fields.clone(), home, "${sent.files[i].name} isn't a kind of file this site keeps.")) }
         names.push(sent.files[i].name.clone())
         uploads.push(posts.Upload { bytes: std.mem.take(mut sent.files[i].bytes), kind: kind.0.clone(), extension: kind.1.clone(), alt: "" })

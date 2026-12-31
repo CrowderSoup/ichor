@@ -1,0 +1,130 @@
+/// The last step: looks at the file itself, takes out where it was made, and only then gives it a real address.
+namespace incoming
+
+pub enum Completed {
+    /// A file of the site.
+    File { id: i64, key: str }
+    /// It waits for whatever it is for, such as a save that reads its track.
+    Waiting { id: str }
+    /// A film whose places are being taken out.
+    Cleaning { id: str }
+    Refused { why: str }
+    /// It didn't arrive yet, so it can be sent again.
+    Missing
+}
+
+priv enum CompleteAt {
+    Row
+    There { row: cf.Row }
+    Read { row: cf.Row }
+    Keeping { row: cf.Row, steps: posts.KeepSteps }
+    Naming { row: cf.Row }
+    Copied { row: cf.Row, key: str }
+    /// All is written. Without `done` it is a file of the site now, and the last answer says which.
+    Leaving { done: Option<Completed> }
+}
+
+pub struct CompleteSteps { at: CompleteAt = .Row }
+
+/// `token_id` is 0 for the owner. Whoever started an upload completes it.
+pub fn CompleteSteps.start(id: str, token_id: i64) -> (CompleteSteps, core.Part<Completed>) {
+    let ask = cf.Statement { sql: "SELECT *, (SELECT key FROM files WHERE id = file_id) AS key FROM incoming WHERE id = ? AND COALESCE(token_id, 0) = ? AND expires_at > ${core.NOW}", params: [core.text(id), core.int(token_id)] }
+    (CompleteSteps {}, .Ask { what: core.ask_all([ask]) })
+}
+
+pub fn CompleteSteps.hear(mut s: CompleteSteps, mut a: core.Answers) -> core.Part<Completed> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Row) {
+        .Row => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: .Refused { why: "That upload is unknown or too old. Send the file again." } } }
+            let row = rows[0].clone()
+            // Asked twice, it says the same twice.
+            match row.text("state") {
+                "ready" => return .Done { value: if row.is_null("file_id") { .Waiting { id: row.text("id") } } else { .File { id: row.int("file_id"), key: row.text("key") } } },
+                "cleaning" => return .Done { value: .Cleaning { id: row.text("id") } },
+                "refused" => return .Done { value: .Refused { why: row.text("why") } },
+                _ => {}
+            }
+            let what = cf.ask_info("FILES", place_of(row.text("id")))
+            s.at = .There { row }
+            .Ask { what }
+        }
+        .There { row } => {
+            let .Some(info) = a.info()? else { return .Done { value: .Missing } }
+            if info.size.to_i64() != row.int("size") { return s.refuses(row, "it isn't as large as it was said to be") }
+            let id = row.text("id")
+            if is_for_reading(row.text("purpose")) { return s.leaves([is_now(id, "ready", "")], .Some(.Waiting { id })) }
+            if row.text("kind") == "video" { return s.leaves([is_now(id, "cleaning", ""), cleans_film(id)], .Some(.Cleaning { id })) }
+            if row.text("kind") == "image" {
+                s.at = .Read { row }
+                return .Ask { what: cf.ask_object("FILES", place_of(id)) }
+            }
+            let ask = cf.Statement { sql: "SELECT 'uploads/doc/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.' || ? AS key", params: [core.text(row.text("extension"))] }
+            s.at = .Naming { row }
+            .Ask { what: core.ask_all([ask]) }
+        }
+        .Naming { row } => {
+            let key = a.next()[0].text("key")
+            let what: web.worker.Call = .R2Copy { binding: "FILES", src_key: place_of(row.text("id")), dst_key: "media/$key", options: web.worker.R2PutOptions { content_type: site.content_type(".${row.text("extension")}") } }
+            s.at = .Copied { row, key }
+            .Ask { what }
+        }
+        .Copied { row, key } => {
+            let _ = a.info()?
+            let made = cf.Statement { sql: "INSERT INTO files (kind, key, created_at) VALUES (?, ?, ${core.NOW})", params: [core.text(row.text("kind")), core.text(key)] }
+            s.leaves([made, is_file(row.text("id"), "key = ?1", core.text(key))], .None)
+        }
+        .Read { row } => {
+            let .Some(o) = a.object()? else { return .Done { value: .Missing } }
+            let extension = if row.text("purpose") == "picture" { picture_extension(o.body) } else { image_extension(o.body) }
+            if extension.len() == 0 { return s.refuses(row, "it isn't an image this site can show") }
+            let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: o.body, kind: "image", extension }])
+            s.keeps(row, steps, part)
+        }
+        .Keeping { row, steps } => {
+            let part = steps.hear(mut a)?
+            s.keeps(row, steps, part)
+        }
+        .Leaving { done } => {
+            if done is .Some(known) { return .Done { value: known } }
+            let row = a.last()[0]
+            .Done { value: .File { id: row.int("file_id"), key: row.text("key") } }
+        }
+    }
+}
+
+priv fn CompleteSteps.keeps(mut s: CompleteSteps, move row: cf.Row, move steps: posts.KeepSteps, move part: core.Part<Vec<i64>>) -> core.Part<Completed> {
+    match move part {
+        .Ask { what } => {
+            s.at = .Keeping { row, steps }
+            .Ask { what }
+        }
+        .Done { value: ids } => s.leaves([is_file(row.text("id"), "id = ?1", core.int(ids[0]))], .None),
+    }
+}
+
+priv fn CompleteSteps.refuses(mut s: CompleteSteps, row: cf.Row, why: str) -> core.Part<Completed> {
+    let whole = "${row.text("name")} can't be kept: $why."
+    s.leaves([is_now(row.text("id"), "refused", whole)], .Some(.Refused { why: whole }))
+}
+
+/// What was sent is deleted by the sweep, so nobody waits for that.
+priv fn CompleteSteps.leaves(mut s: CompleteSteps, all: Vec<cf.Statement>, move done: Option<Completed>) -> core.Part<Completed> {
+    s.at = .Leaving { done }
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn is_for_reading(purpose: str) -> bool { purpose == "track" || purpose == "theme" || purpose == "feeds" }
+
+/// When the sweep takes what is over. Until then an answer that got lost can be asked for again.
+const SOON: str = "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+10 minutes')"
+
+priv fn is_now(id: str, state: str, why: str) -> cf.Statement { cf.Statement { sql: "UPDATE incoming SET state = ?1, why = ?2, expires_at = IIF(?1 = 'refused', $SOON, expires_at) WHERE id = ?3", params: [core.text(state), core.text(why), core.text(id)] } }
+
+/// Notes which file of the site it became.
+fn is_file(id: str, which: str, value: cf.Value) -> cf.Statement {
+    cf.Statement { sql: "UPDATE incoming SET state = 'ready', expires_at = $SOON, file_id = (SELECT id FROM files WHERE $which) WHERE id = ?2 RETURNING file_id, (SELECT key FROM files WHERE $which) AS key", params: [value.clone(), core.text(id)] }
+}
+
+/// The jobs Worker takes the places out of a film.
+priv fn cleans_film(id: str) -> cf.Statement { cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, next_try_at) VALUES ('film', ?, ${core.NOW})", params: [core.text(id)] } }

@@ -1,0 +1,36 @@
+/// What a file is: by how it begins where that says it, and by its name where it doesn't.
+namespace incoming
+
+/// The kind of picture some bytes are, by how they begin, or "".
+pub fn image_extension(b: Vec<u8>) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "jpg" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "png" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "webp" }
+    if b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p' {
+        if b[8] == 'a' && b[9] == 'v' && b[10] == 'i' { return "avif" }
+        if b[8] == 'h' && b[9] == 'e' || b[8] == 'm' && b[9] == 'i' && b[10] == 'f' && b[11] == '1' { return "heic" }
+    }
+    ""
+}
+
+/// What the owner can put among the uploads besides pictures. Nothing here can run a script on the site.
+pub fn file_kind(name: str) -> (str, str) {
+    let dot = (try name.rfind(".")).ok() ?? name.len()
+    let end: str = dtl.sub(name, std.num.min(dot + 1, name.len()), name.len()).lower()
+    match end {
+        "mp4" | "webm" | "mov" | "m4v" => ("video", end),
+        "pdf" | "txt" | "csv" | "zip" | "gpx" | "epub" | "mp3" | "m4a" | "ogg" | "wav" => ("doc", end),
+        _ => ("", ""),
+    }
+}
+
+/// The kind of logo some bytes are, by what is in them, or "". An SVG is text with its element near the start.
+pub fn picture_extension(b: Vec<u8>) -> str {
+    let kind = image_extension(b)
+    if kind == "png" || kind == "webp" || kind == "jpg" { return kind }
+    if b.len() == 0 || kind.len() > 0 || core.find_bytes(b, "\0", 0).is_some() { return "" }
+    let start: str = core.lossy_text(b[0..std.num.min(b.len(), 4096)].to_vec()).trim()
+    if start.starts_with("<") && start.contains("<svg") && !start.lower().contains("<html") { "svg" } else { "" }
+}

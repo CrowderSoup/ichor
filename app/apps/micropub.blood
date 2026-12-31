@@ -416,7 +416,7 @@ priv fn Write.media(mut w: Write, got: Received) -> core.Part<cf.Response> {
     for name in ["file", "photo"] {
         for f in got.files {
             if f.field != name { continue }
-            let kind = jobs.image_extension(f.bytes)
+            let kind = incoming.image_extension(f.bytes)
             if kind.len() == 0 { return .Done { value: bad("That file is not an image this site can show") } }
             let (keep, part) = posts.KeepSteps.start([posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: core.field(got.fields, "alt") }])
             return w.after_media(keep, part)
@@ -473,7 +473,7 @@ priv fn Write.create(mut w: Write, move got: Received, new: Vec<cf.Row>) -> core
     let not_shown = false
     for f in got.files {
         if f.field != "photo" && f.field != "photo[]" { continue }
-        let kind = jobs.image_extension(f.bytes)
+        let kind = incoming.image_extension(f.bytes)
         if kind.len() == 0 { not_shown = true }
         files.push(posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind })
     }

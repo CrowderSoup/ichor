@@ -34,9 +34,10 @@ A form then only has the ids of its files. An upload that is never completed is 
 ## Who doesn't send files this way
 
 - **Micropub apps** post files to the site itself, because their protocol says so.
+- **Pictures shared from another app** on a phone. The phone itself posts them to the site, before any page of Ichor is open.
 - **Files that Ichor fetches**, such as pictures from Mastodon, have no browser.
 
-Both end in the same check and the same cleaning as all others.
+All of them end in the same check and the same cleaning as all others.
 
 Agents ask for an address, like the browser does.
 

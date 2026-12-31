@@ -1,0 +1,38 @@
+/// Deletes what is over: what someone never finished sending, and what was sent once there is a clean copy of it.
+namespace incoming
+
+pub const IS_OVER: str = "expires_at <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+
+priv enum SweepAt {
+    Asking
+    Deleting { ids: str }
+    Written
+}
+
+pub struct SweepSteps { at: SweepAt = .Asking }
+
+pub fn SweepSteps.start() -> (SweepSteps, core.Part<()>) {
+    (SweepSteps {}, .Ask { what: core.ask_all([cf.Statement { sql: "SELECT id FROM incoming WHERE $IS_OVER ORDER BY expires_at LIMIT 100" }]) })
+}
+
+pub fn SweepSteps.hear(mut s: SweepSteps, mut a: core.Answers) -> core.Part<()> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Written) {
+        .Asking => {
+            let ids: Vec<str> = []
+            let keys: Vec<str> = []
+            for row in a.next() {
+                ids.push(row.text("id"))
+                keys.push(place_of(row.text("id")))
+            }
+            if ids.len() == 0 { return .Done { value: () } }
+            s.at = .Deleting { ids: core.text_array(ids) }
+            .Ask { what: cf.ask_delete("FILES", keys) }
+        }
+        // The rows go after the files, or nobody would know of a file that is still there.
+        .Deleting { ids } => {
+            let _ = a.deleted()?
+            .Ask { what: core.ask_all([cf.Statement { sql: "DELETE FROM incoming WHERE id IN (SELECT value FROM json_each(?))", params: [core.text(ids)] }]) }
+        }
+        .Written => .Done { value: () },
+    }
+}

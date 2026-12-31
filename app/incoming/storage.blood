@@ -1,0 +1,21 @@
+/// Files on their way from someone's device to storage, which they reach by themselves: docs/design/uploads.md has the whole of it.
+namespace incoming
+
+/// How long an address to send a file to is good for, in seconds.
+const PATIENCE: i64 = 900
+
+/// The site's own storage, for signing addresses. None when it has no key yet. On this machine cf has one of its own.
+pub fn storage(origin: str) -> Option<cf.Bucket> needs { cf.Vars } {
+    let name = cf.Vars.get("STORAGE_BUCKET") ?? ""
+    if origin.starts_with("http://localhost:") || origin.starts_with("http://127.0.0.1:") {
+        return .Some(cf.Bucket { endpoint: "$origin/cdn-cgi/local/r2/s3", name, key_id: "local", secret: "only-on-this-machine" })
+    }
+    let endpoint = cf.Vars.get("STORAGE_AT") ?? ""
+    let key_id = cf.Vars.get("STORAGE_KEY_ID") ?? ""
+    let secret = cf.Vars.get("STORAGE_SECRET") ?? ""
+    if name.len() == 0 || endpoint.len() == 0 || key_id.len() == 0 || secret.len() == 0 { return .None }
+    .Some(cf.Bucket { endpoint, name, key_id, secret })
+}
+
+/// Where a file is until it is complete. Nothing on the site leads there.
+pub fn place_of(id: str) -> str { "pending/$id" }

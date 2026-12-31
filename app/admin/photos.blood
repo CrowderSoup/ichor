@@ -74,7 +74,7 @@ pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     let out: Vec<(Vec<u8>, str)> = []
     for u in sent.files {
         if u.field != "photos" { continue }
-        let kind = jobs.image_extension(u.bytes)
+        let kind = incoming.image_extension(u.bytes)
         if kind.len() == 0 { f.bad("__all__", "${u.name} isn't an image this site can show.") } else { out.push((u.bytes.clone(), kind)) }
     }
     out
@@ -151,7 +151,7 @@ priv fn deleted_json() -> core.Part<cf.Response> { .Done { value: private_json(2
 priv fn upload(v: Visit) -> (PhotosScreen, core.Part<cf.Response>) {
     for u in core.read_form(v.req).files {
         if u.field != "photo" { continue }
-        let kind = jobs.image_extension(u.bytes)
+        let kind = incoming.image_extension(u.bytes)
         if kind.len() == 0 { return (.Upload, .Done { value: private_json(400, "{\"error\":\"It isn't an image this site can show.\"}") }) }
         let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind, alt: "" }])
         return match part {

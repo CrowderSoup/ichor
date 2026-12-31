@@ -26,6 +26,8 @@ pub enum Screen {
     Pages { at: PagesScreen }
     Media { at: MediaScreen }
     Photos { at: PhotosScreen }
+    /// A file on its way to storage.
+    Incoming { at: IncomingScreen }
     Nearby
     Link { at: LinkScreen }
     /// Shared from another app.
@@ -63,6 +65,8 @@ priv fn part_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
         "posts" => posts_at(req, at, posted),
         "trash" => .Some(.Posts { at: .Gone }),
         "pages" => if pages_screen(at, posted) is .Some(x) { .Some(.Pages { at: x }) } else { .None },
+        "files" if at.len() == 2 && posted && at[1] == "send" => .Some(.Incoming { at: .Send }),
+        "files" if at.len() == 2 && posted && at[1] == "complete" => .Some(.Incoming { at: .Complete }),
         "files" => if media_screen(at, posted) is .Some(x) { .Some(.Media { at: x }) } else { .None },
         "find" => .Some(.Find),
         "bar" => .Some(.Bar),
@@ -177,6 +181,7 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Pages { at } => { let x = at.hear(v, mut a)?; (.Pages { at: x.0 }, x.1) }
         .Media { at } => { let x = at.hear(v, mut a)?; (.Media { at: x.0 }, x.1) }
         .Photos { at } => { let x = at.hear(v, mut a)?; (.Photos { at: x.0 }, x.1) }
+        .Incoming { at } => { let x = at.hear(v, mut a)?; (.Incoming { at: x.0 }, x.1) }
         .Link { at } => { let x = at.hear(v, a)?; (.Link { at: x.0 }, x.1) }
         .Share { at } => { let x = at.hear(v, mut a)?; (.Share { at: x.0 }, x.1) }
         .Nearby => (.Nearby, nearby_hear(v, mut a)),

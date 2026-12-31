@@ -44,7 +44,7 @@ pub fn WriteSteps.start(r: Ready, said: std.json.Value, files: Vec<(str, i64)>) 
     let names: Vec<str> = []
     for x in list_in(said, "files") {
         let bytes = (try std.enc.base64_decode_vec(text_in(x, "base64").replace("\n", "").replace("\r", ""), .Standard)).ok() ?? []
-        let kind = logo_extension(bytes)
+        let kind = incoming.picture_extension(bytes)
         if bytes.len() > MAX_LOGO || kind.len() == 0 { return (s, .Done { value: .Refused { why: "That file isn't a picture that this site can keep." } }) }
         uploads.push(posts.Upload { bytes, kind: "image", extension: kind, alt: text_in(x, "alt") })
         names.push(text_in(x, "as"))
@@ -171,13 +171,4 @@ priv fn with_added(jobs: std.json.Value, added: std.json.Value) -> std.json.Valu
         out.push(o.done())
     }
     std.json.Value.parse(core.array(out)) catch { _ => std.json.Value.Null }
-}
-
-/// The kind of logo some bytes are, by what is in them, or "". An SVG is text with its element near the start.
-pub fn logo_extension(b: Vec<u8>) -> str {
-    let kind = jobs.image_extension(b)
-    if kind == "png" || kind == "webp" || kind == "jpg" { return kind }
-    if b.len() == 0 || kind.len() > 0 || core.find_bytes(b, "\0", 0).is_some() { return "" }
-    let start: str = core.lossy_text(b[0..std.num.min(b.len(), 4096)].to_vec()).trim()
-    if start.starts_with("<") && start.contains("<svg") && !start.lower().contains("<html") { "svg" } else { "" }
 }

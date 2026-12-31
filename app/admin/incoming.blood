@@ -1,0 +1,68 @@
+/// /admin/files/send/ and /admin/files/complete/, which <file-upload> talks to: docs/design/uploads.md.
+namespace admin
+
+pub enum IncomingScreen {
+    Send
+    Sending { steps: incoming.StartSteps }
+    Complete
+    Completing { steps: incoming.CompleteSteps }
+}
+
+pub fn IncomingScreen.hear(move s: IncomingScreen, v: Visit, mut a: core.Answers) -> (IncomingScreen, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError } {
+    match move s {
+        .Send => {
+            let form = v.form()
+            let wanted = incoming.Wanted { purpose: core.field(form, "for"), name: core.field(form, "name"), size: std.num.parse_i64(core.field(form, "size")) ?? 0 }
+            match incoming.StartSteps.start(wanted, incoming.storage(v.c.origin)) {
+                .Err(why) => (.Send, .Done { value: says_no(400, why) }),
+                .Ok((steps, part)) => sent_on(steps, part),
+            }
+        }
+        .Sending { steps } => {
+            let part = steps.hear(mut a)
+            sent_on(steps, part)
+        }
+        .Complete => {
+            let (steps, part) = incoming.CompleteSteps.start(core.field(v.form(), "id"), 0)
+            completed(steps, part)
+        }
+        .Completing { steps } => {
+            let part = steps.hear(mut a)?
+            completed(steps, part)
+        }
+    }
+}
+
+priv fn says_no(status: u16, why: str) -> cf.Response { private_json(status, "{\"error\":${core.quoted(why)}}") }
+
+priv fn sent_on(move steps: incoming.StartSteps, move part: core.Part<incoming.Sending>) -> (IncomingScreen, core.Part<cf.Response>) {
+    match move part {
+        .Ask { what } => (.Sending { steps }, .Ask { what }),
+        .Done { value } => {
+            let o = core.Obj.new()
+            o.text("id", value.id)
+            o.text("url", value.url)
+            o.text("type", value.content_type)
+            (.Send, .Done { value: private_json(200, o.done()) })
+        }
+    }
+}
+
+priv fn completed(move steps: incoming.CompleteSteps, move part: core.Part<incoming.Completed>) -> (IncomingScreen, core.Part<cf.Response>) {
+    let done = match move part {
+        .Ask { what } => return (.Completing { steps }, .Ask { what }),
+        .Done { value } => value,
+    }
+    let o = core.Obj.new()
+    match done {
+        .File { id, key } => {
+            o.int("file", id)
+            o.text("url", "/media/$key")
+        }
+        .Waiting { id } => o.text("incoming", id),
+        .Cleaning { id } => o.text("cleaning", id),
+        .Refused { why } => return (.Complete, .Done { value: says_no(422, why) }),
+        .Missing => return (.Complete, .Done { value: says_no(409, "The file didn't arrive. Send it again.") }),
+    }
+    (.Complete, .Done { value: private_json(200, o.done()) })
+}
