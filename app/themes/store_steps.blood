@@ -1,0 +1,54 @@
+/// Stores a revision: its files first, each under its own checksum, and then the row that names them.
+namespace themes
+
+priv enum KeepAt {
+    /// Putting files that aren't in the bundle.
+    Blobs
+    /// Putting the bundle.
+    Bundle
+    /// Writing the row.
+    Row
+}
+
+pub struct KeepRevision {
+    theme_id: i64
+    planned: Planned
+    /// How many blobs are stored.
+    count: u64 = 0
+    at: KeepAt = .Blobs
+}
+
+/// Ends with the new revision's id. Nothing points at it yet.
+pub fn KeepRevision.start(theme_id: i64, move planned: Planned) -> (KeepRevision, core.Part<i64>) {
+    let s = KeepRevision { theme_id, planned }
+    let part = s.step()
+    (s, part)
+}
+
+priv fn KeepRevision.step(mut s: KeepRevision) -> core.Part<i64> {
+    if s.count < s.planned.blobs.len() {
+        let w = s.planned.blobs[s.count].clone()
+        return .Ask { what: cf.ask_put("FILES", blob_key(core.sha256_hex(w.bytes)), w.bytes, site.content_type(w.path)) }
+    }
+    match s.at {
+        .Blobs => {
+            s.at = .Bundle
+            return .Ask { what: cf.ask_put("FILES", bundle_key(s.planned.sha), s.planned.bundle, "application/json") }
+        }
+        _ => {}
+    }
+    s.at = .Row
+    .Ask { what: core.ask_all([ask_insert_revision(s.theme_id, s.planned.clone())]) }
+}
+
+pub fn KeepRevision.hear(mut s: KeepRevision, mut a: core.Answers) -> core.Part<i64> fails { cf.BindingError } {
+    match s.at {
+        .Blobs => {
+            let _ = a.info()?
+            s.count += 1
+        }
+        .Bundle => { let _ = a.info()? }
+        .Row => return .Done { value: a.next()[0].int("id") },
+    }
+    s.step()
+}
