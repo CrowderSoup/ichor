@@ -2,7 +2,7 @@
 ///
 /// A template is looked up in the theme, then in the site's own, then in the built-in theme. When
 /// a stored theme can't be read, the whole request uses the built-in one.
-namespace ichor
+namespace themes
 
 pub const BUILTIN: str = "ichor-default"
 
@@ -40,22 +40,22 @@ pub fn blob_key(sha: str) -> str { "themes/files/$sha" }
 
 /// A revision's text files: every template, and theme.json. None when storage doesn't have them
 /// or they don't match their checksum.
-pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { Files } {
-    let object = Files.get(bundle_key(sha)) catch { _ => return .None }
+pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { core.Files } {
+    let object = core.Files.get(bundle_key(sha)) catch { _ => return .None }
     bundle_in(object, sha)
 }
 
 priv fn bundle_in(object: Option<cf.Object>, sha: str) -> Option<Map<str, str>> {
     let .Some(o) = object else { return .None }
-    if sha256_hex(o.body) != sha { return .None }
+    if core.sha256_hex(o.body) != sha { return .None }
     (try std.json.decode<Map<str, str>>(o.text())).ok()
 }
 
 pub fn label_of(slug: str, metadata: str) -> str {
     let h = dtl.Heap.new()
-    let m = from_json(mut h, metadata)
+    let m = core.from_json(mut h, metadata)
     for key in ["label", "name"] {
-        let s = text_at(h, m, key)
+        let s = core.text_at(h, m, key)
         if s.len() > 0 { return s }
     }
     dtl.title(slug.replace("-", " "))
@@ -74,11 +74,11 @@ pub fn theme_in(row: cf.Row) -> Option<Theme> {
 }
 
 /// The same, where functions can still wait. It also looks whether the templates are there.
-pub fn load_theme(row: cf.Row) -> Option<Theme> needs { Files } {
+pub fn load_theme(row: cf.Row) -> Option<Theme> needs { core.Files } {
     if row.is_null("revision_id") { return .None }
     let bundle = row.text("bundle")
     let paths: Vec<str> = []
-    if compiled_before(bundle) is .Some(list) { paths = lossy_text(list).split("\n") } else {
+    if compiled_before(bundle) is .Some(list) { paths = core.lossy_text(list).split("\n") } else {
         let .Some(templates) = read_bundle(bundle) else { return .None }
         paths = templates.keys()
         keep_compiled(bundle, std.bytes.of_str(std.text.join(paths, "\n")))
@@ -93,12 +93,12 @@ pub fn load_theme(row: cf.Row) -> Option<Theme> needs { Files } {
 // start of the key). A bundle is named after what is in it, so what was made of one is never out of date.
 const COMPILED: str = "compiled/"
 
-priv fn compiled_before(key: str) -> Option<Vec<u8>> needs { Files } {
-    let object = Files.get("$COMPILED$key") catch { _ => return .None }
+priv fn compiled_before(key: str) -> Option<Vec<u8>> needs { core.Files } {
+    let object = core.Files.get("$COMPILED$key") catch { _ => return .None }
     if object is .Some(o) { .Some(o.body.clone()) } else { .None }
 }
 
-priv fn keep_compiled(key: str, bytes: Vec<u8>) needs { Files } { let _ = Files.put("$COMPILED$key", bytes.clone(), "application/octet-stream") catch { _ => return } }
+priv fn keep_compiled(key: str, bytes: Vec<u8>) needs { core.Files } { let _ = core.Files.put("$COMPILED$key", bytes.clone(), "application/octet-stream") catch { _ => return } }
 
 /// Where the site's own templates are among the layers: before the built-in theme's when another
 /// theme is active, and after them when it is the active one.
@@ -128,7 +128,7 @@ pub struct Loaded {
 pub fn Loaded.new() -> Loaded { Loaded { first: "", program: .None } }
 
 /// Gets a template and everything it names ready. False when there is no such template.
-pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } fails { dtl.Error } {
+pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { core.Files } fails { dtl.Error } {
     if l.first.len() == 0 { l.first = name.clone() }
     let wanted: Vec<str> = [name.clone()]
     let key = program_key(t, l.first)

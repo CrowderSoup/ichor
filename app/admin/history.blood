@@ -1,5 +1,5 @@
 /// The earlier versions of a post, and going back to one.
-namespace ichor
+namespace admin
 
 const ENTRY: str = """
     SELECT r.id AS pk, r.action, r.summary, r.source, r.client_id, r.created_at AS at, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app
@@ -9,7 +9,7 @@ const ENTRY: str = """
 /// Who made a change.
 priv fn changed_by(row: cf.Row) -> str {
     let source = row.text("source")
-    if source == "admin" { "You" } else if !row.is_null("app") { row.text("app") } else if source == "mcp" { "An agent" } else if source == "micropub" { "An app" } else if source == "system" { "Ichor" } else { source_label(source) }
+    if source == "admin" { "You" } else if !row.is_null("app") { row.text("app") } else if source == "mcp" { "An agent" } else if source == "micropub" { "An app" } else if source == "system" { "Ichor" } else { networks.source_label(source) }
 }
 
 /// What a change was, in a few words.
@@ -30,7 +30,7 @@ const FIELD_LABELS: [(str, str); 11] = [
 ]
 
 /// A field of a kept post, in words.
-priv fn field_words(c: Ctx, h: dtl.Heap, name: str, v: dtl.Value, subjects: Vec<cf.Row>) -> str {
+priv fn field_words(c: site.Ctx, h: dtl.Heap, name: str, v: dtl.Value, subjects: Vec<cf.Row>) -> str {
     match name {
         "tags" => {
             let all: Vec<str> = []
@@ -43,18 +43,18 @@ priv fn field_words(c: Ctx, h: dtl.Heap, name: str, v: dtl.Value, subjects: Vec<
         }
         "deleted" => if h.truthy(v) { "yes" } else { "no" },
         "published_on" => if h.truthy(v) { c.for_input(h.str_of(v)).replace("T", " ") } else { "draft" },
-        "kind" => kind_label(h.str_of(v)),
+        "kind" => posts.kind_label(h.str_of(v)),
         _ => if h.truthy(v) { h.str_of(v) } else { "none" },
     }
 }
 
 /// Every change to a post, and what one of them did.
-pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let posts = own_posts("WHERE p.slug = ?", [text(slug)])?
+    let posts = own_posts("WHERE p.slug = ?", [core.text(slug)])?
     if posts.len() == 0 { return .None }
     let post = posts[0]
-    let revisions = Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 200", [int(post.id)])?
+    let revisions = core.Db.query("$ENTRY WHERE r.post_id = ? ORDER BY r.id DESC LIMIT 200", [core.int(post.id)])?
     let p = desk.History { post: post.title.clone(), edit: post.edit_url(), changes: [], picked: 0, did: .None }
     let at: u64 = 0
     for i in 0..revisions.len() {
@@ -66,18 +66,18 @@ pub fn history(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db, Fi
         p.picked = revisions[at].int("pk")
         if revisions[at].text("action") != "create" {
             // An entry holds the post before its change. The next one holds it after.
-            let states = Db.query("SELECT snapshot AS before, COALESCE((SELECT snapshot FROM post_revisions n WHERE n.post_id = r.post_id AND n.id > r.id AND n.snapshot IS NOT NULL ORDER BY n.id LIMIT 1), (SELECT state FROM post_states WHERE id = r.post_id)) AS after FROM post_revisions r WHERE r.id = ?", [int(p.picked)])?
+            let states = core.Db.query("SELECT snapshot AS before, COALESCE((SELECT snapshot FROM post_revisions n WHERE n.post_id = r.post_id AND n.id > r.id AND n.snapshot IS NOT NULL ORDER BY n.id LIMIT 1), (SELECT state FROM post_states WHERE id = r.post_id)) AS after FROM post_revisions r WHERE r.id = ?", [core.int(p.picked)])?
             if !states[0].is_null("before") { p.did = .Some(changes_between(c, states[0].text("before"), states[0].text("after"))?) }
         }
     }
     .Some(admin_page(req, desk.history_page(frame(req, c, "History", "/admin/posts/")?, p)))
 }
 
-priv fn changes_between(c: Ctx, old: str, new: str) -> desk.Difference needs { Db } fails { cf.BindingError } {
+priv fn changes_between(c: site.Ctx, old: str, new: str) -> desk.Difference needs { core.Db } fails { cf.BindingError } {
     let h = dtl.Heap.new()
-    let before = from_json(mut h, old)
-    let after = from_json(mut h, new)
-    let subjects = Db.query("SELECT id, name FROM subjects", [])?
+    let before = core.from_json(mut h, old)
+    let after = core.from_json(mut h, new)
+    let subjects = core.Db.query("SELECT id, name FROM subjects", [])?
     let fields: Vec<desk.FieldChange> = []
     for x in FIELD_LABELS {
         let .Some(was) = h.get(before, x.0) else { continue }
@@ -87,8 +87,8 @@ priv fn changes_between(c: Ctx, old: str, new: str) -> desk.Difference needs { D
     }
     let photos: [str; 2] = [photo_list(h, before), photo_list(h, after)]
     if photos[0] != photos[1] { fields.push(desk.FieldChange { label: "Photos", old: how_many(photos[0]), new: how_many(photos[1]) }) }
-    let texts = (text_at(h, before, "content"), text_at(h, after, "content"))
-    desk.Difference { fields, text: if texts.0 != texts.1 { text_changes(texts.0, texts.1) } else { [] } }
+    let texts = (core.text_at(h, before, "content"), core.text_at(h, after, "content"))
+    desk.Difference { fields, text: if texts.0 != texts.1 { core.text_changes(texts.0, texts.1) } else { [] } }
 }
 
 priv fn how_many(ids: str) -> str { if ids.len() == 0 { "0" } else { "${ids.split(",").len()}" } }
@@ -97,18 +97,18 @@ priv fn how_many(ids: str) -> str { if ids.len() == 0 { "0" } else { "${ids.spli
 priv fn photo_list(h: dtl.Heap, state: dtl.Value) -> str {
     let all = h.get(state, "attachments") ?? dtl.Value.None
     let ids: Vec<str> = []
-    for i in 0..h.list_len(all) { if text_at(h, h.at(all, i), "role") == "photo" { ids.push(h.show(h.get(h.at(all, i), "asset_id") ?? dtl.Value.None)) } }
+    for i in 0..h.list_len(all) { if core.text_at(h, h.at(all, i), "role") == "photo" { ids.push(h.show(h.get(h.at(all, i), "asset_id") ?? dtl.Value.None)) } }
     std.text.join(ids, ",")
 }
 
 /// Puts a post back the way it was before a change. That is a change too, so it can be undone.
-pub fn go_back(req: cf.Request, slug: str) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
+pub fn go_back(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
     let parts = req.path().split("/")
     let revision = std.num.parse_i64(parts[parts.len() - 2]) ?? 0
-    let .Some(d) = post_to_change(slug)? else { return .None }
-    if Db.query("SELECT 1 AS n FROM post_revisions WHERE id = ? AND post_id = ?", [int(revision), int(d.id)])?.len() == 0 { return .None }
+    let .Some(d) = site.post_to_change(slug)? else { return .None }
+    if core.Db.query("SELECT 1 AS n FROM post_revisions WHERE id = ? AND post_id = ?", [core.int(revision), core.int(d.id)])?.len() == 0 { return .None }
     match d.go_back(ADMIN, revision)? {
         .Err(why) => .Some(cant(req, [], "/admin/posts/$slug/history/", "That didn't work: $why.")),
-        .Ok(gone) => .Some(with_work(done(req, [], "/admin/posts/${d.text("slug")}/", Outcome { text: if gone > 0 { "Went back to the earlier version. Some of its photos have been deleted since." } else { "Went back to the earlier version." } }))),
+        .Ok(gone) => .Some(ichor.with_work(done(req, [], "/admin/posts/${d.text("slug")}/", Outcome { text: if gone > 0 { "Went back to the earlier version. Some of its photos have been deleted since." } else { "Went back to the earlier version." } }))),
     }
 }

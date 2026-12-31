@@ -2,7 +2,7 @@
 /// says why it is like this.
 ///
 /// It never sees a secret. Ichor checks what other servers sign, and adds tokens to what the plugin asks of its own hosts.
-namespace ichor
+namespace plugins
 
 const MOST_HOOK_BYTES: u64 = 5242880
 const MOST_MADE: u64 = 50
@@ -39,32 +39,32 @@ pub fn Plugin.asks(p: Plugin) -> Vec<Setting> {
 }
 
 /// The value of a setting, and whether it is one of the Worker's own.
-pub fn Plugin.setting(p: Plugin, s: Setting) -> (str, bool) needs { Db, cf.Vars } fails { cf.BindingError } {
+pub fn Plugin.setting(p: Plugin, s: Setting) -> (str, bool) needs { core.Db, cf.Vars } fails { cf.BindingError } {
     let own: str = if s.worker.len() > 0 { cf.Vars.get(s.worker) ?? "" } else { "" }
     if own.len() > 0 { return (own, true) }
-    let rows = Db.query("SELECT value FROM plugin_settings WHERE plugin = ? AND name = ?", [text(p.name), text(s.name)])?
+    let rows = core.Db.query("SELECT value FROM plugin_settings WHERE plugin = ? AND name = ?", [core.text(p.name), core.text(s.name)])?
     if rows.len() == 0 { return ("", false) }
-    (if s.secret { reveal(rows[0].text("value")) } else { rows[0].text("value") }, false)
+    (if s.secret { networks.reveal(rows[0].text("value")) } else { rows[0].text("value") }, false)
 }
 
-pub fn Plugin.setting_named(p: Plugin, name: str) -> str needs { Db, cf.Vars } fails { cf.BindingError } {
+pub fn Plugin.setting_named(p: Plugin, name: str) -> str needs { core.Db, cf.Vars } fails { cf.BindingError } {
     for s in p.asks() { if s.name == name { return p.setting(s)?.0 } }
     ""
 }
 
 /// Notes the settings that aren't secret where the plugin gets them, when one is different.
-priv fn note_settings() needs { Db, cf.Vars } fails { cf.BindingError } {
-    for row in Db.query("SELECT name, settings FROM plugins WHERE is_on = 1", [])? {
+priv fn note_settings() needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    for row in core.Db.query("SELECT name, settings FROM plugins WHERE is_on = 1", [])? {
         let .Some(p) = own_plugin(row.text("name")) else { continue }
-        let all = Obj.new()
+        let all = core.Obj.new()
         for s in p.asks() { if !s.secret { all.text(s.name, p.setting(s)?.0) } }
         let now = all.done()
         // What it shows can be different with another setting.
-        if now != row.text("settings") { let _ = Db.run("UPDATE plugins SET settings = ?, changes = changes + 1 WHERE name = ?", [text(now), text(p.name)])? }
+        if now != row.text("settings") { let _ = core.Db.run("UPDATE plugins SET settings = ?, changes = changes + 1 WHERE name = ?", [core.text(now), core.text(p.name)])? }
     }
 }
 
-priv fn Plugin.hosts(p: Plugin) -> Vec<Host> needs { Db, cf.Vars } fails { cf.BindingError } {
+priv fn Plugin.hosts(p: Plugin) -> Vec<Host> needs { core.Db, cf.Vars } fails { cf.BindingError } {
     let out: Vec<Host> = []
     if member(p.about(), "hosts") is .Some(.List { items }) {
         for i in 0..items.len() {
@@ -81,7 +81,7 @@ priv fn Plugin.hosts(p: Plugin) -> Vec<Host> needs { Db, cf.Vars } fails { cf.Bi
 }
 
 /// Its tables, the site's posts, and its own hosts.
-priv layer Reaching(p: Plugin, clock: dtl.Heap, hosts: Vec<Host>): script.Ask needs { Db, cf.Fetch } {
+priv layer Reaching(p: Plugin, clock: dtl.Heap, hosts: Vec<Host>): script.Ask needs { core.Db, cf.Fetch } {
     fn get(url: str) -> script.Answer { read_host(p, hosts, url) }
     fn feed(_url: str) -> script.Answer { script.Answer { status: 0, why: "This plugin reads no feeds." } }
     fn data(what: str, given: str) -> script.Answer { p.answer(clock, what, given) }
@@ -94,7 +94,7 @@ priv fn read_host(p: Plugin, hosts: Vec<Host>, url: str) -> script.Answer needs 
         req.headers.set("accept", "application/json")
         req.headers.set("x-ichor-most", "8000000")
         if h.auth.len() > 0 { req.headers.set("authorization", h.auth) }
-        let got = ask(req)
+        let got = jobs.ask(req)
         let there = h.label.clone()
         if got.problem.len() > 0 { return script.Answer { status: 0, why: "Couldn't reach $there.", again: true } }
         if got.status == 200 { return script.Answer { status: 200, body: got.body, next: site_html.link_header(got.link, "next") ?? "" } }
@@ -105,14 +105,14 @@ priv fn read_host(p: Plugin, hosts: Vec<Host>, url: str) -> script.Answer needs 
 }
 
 /// Like `ask`, for what may also read the plugin's hosts.
-pub fn Plugin.ask_out(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, Trouble> needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+pub fn Plugin.ask_out(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, jobs.Trouble> needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let hosts = p.hosts()?
     match provide { Reaching(p, clock, hosts) } { script.call("The ${p.name} plugin", code, function, given) } {
-        .Failed { why, again, missing } => .Err(Trouble { why, again, missing }),
+        .Failed { why, again, missing } => .Err(jobs.Trouble { why, again, missing }),
         .Ok(answer) => {
-            let v = std.json.Value.parse(answer) catch { _ => return .Err(Trouble { why: "`$function` answered with something that isn't JSON." }) }
-            if v is .Object { .. } { return .Err(Trouble { why: text_in(v, "why"), again: member(v, "again") is .Some(.Bool { value: true }), missing: member(v, "missing") is .Some(.Bool { value: true }) }) }
-            let std.json.Value.List { items } = v else { return .Err(Trouble { why: "`$function` answered with nothing." }) }
+            let v = std.json.Value.parse(answer) catch { _ => return .Err(jobs.Trouble { why: "`$function` answered with something that isn't JSON." }) }
+            if v is .Object { .. } { return .Err(jobs.Trouble { why: text_in(v, "why"), again: member(v, "again") is .Some(.Bool { value: true }), missing: member(v, "missing") is .Some(.Bool { value: true }) }) }
+            let std.json.Value.List { items } = v else { return .Err(jobs.Trouble { why: "`$function` answered with nothing." }) }
             .Ok(if items.len() == 1 { items.get(0).clone() } else { std.json.Value.Null })
         }
     }
@@ -127,7 +127,7 @@ pub fn jobs_of(plugin: str, jobs: std.json.Value) -> Vec<cf.Statement> {
     for i in 0..items.len() {
         let x = items.get(i).clone()
         let key = plain_text(member(x, "key") ?? std.json.Value.Null)
-        out.push(cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES ('plugin', ? || iif(? = '', lower(hex(randomblob(8))), ?), ?, $NOW)", params: [text("$plugin/${text_in(x, "name")}/"), text(key), text(key), text("$x")] })
+        out.push(cf.Statement { sql: "INSERT OR REPLACE INTO jobs (kind, key, data, next_try_at) VALUES ('plugin', ? || iif(? = '', lower(hex(randomblob(8))), ?), ?, ${core.NOW})", params: [core.text("$plugin/${text_in(x, "name")}/"), core.text(key), core.text(key), core.text("$x")] })
     }
     out
 }
@@ -151,10 +151,10 @@ pub fn plugin_job(state: str) -> (str, i64) {
     ("", 1)
 }
 
-priv fn background_site(p: Plugin) -> (dtl.Heap, str) needs { Db } fails { cf.BindingError } {
-    let clock = site_clock()?
-    let row = Db.query("SELECT s.activity_units, p.settings FROM site s, plugins p WHERE p.name = ?", [text(p.name)])?
-    let o = Obj.new()
+priv fn background_site(p: Plugin) -> (dtl.Heap, str) needs { core.Db } fails { cf.BindingError } {
+    let clock = core.site_clock()?
+    let row = core.Db.query("SELECT s.activity_units, p.settings FROM site s, plugins p WHERE p.name = ?", [core.text(p.name)])?
+    let o = core.Obj.new()
     o.text("today", local_day(clock.0, clock.1))
     o.text("now", clock.1)
     o.text("units", row[0].text("activity_units"))
@@ -163,11 +163,11 @@ priv fn background_site(p: Plugin) -> (dtl.Heap, str) needs { Db } fails { cf.Bi
 }
 
 /// Has a plugin do one step of a job.
-priv fn plugin_step(job: cf.Row) -> Step needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+pub fn plugin_step(job: cf.Row) -> jobs.Step needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
     let name = job.text("key").split("/")[0]
     let (.Some(p), .Some(code)) = (own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .Done }
     if !plugins_on()?.contains(name) { return .Done }
-    if !has_its_tables(p)? { return .Stuck { trouble: Trouble { why: NOT_READY, again: true } } }
+    if !has_its_tables(p)? { return .Stuck { trouble: jobs.Trouble { why: NOT_READY, again: true } } }
     let (clock, site) = background_site(p)?
     // What it finds goes to everyone, so what is private isn't there.
     p.for_all = true
@@ -177,20 +177,20 @@ priv fn plugin_step(job: cf.Row) -> Step needs { Db, cf.Fetch, cf.Vars } fails {
     }
     if v is .Null { return .Done }
     if p.keeps(clock, v)? is .Some(t) { return .Stuck { trouble: t } }
-    if member(v, "trouble") is .Some(t) { return .Stuck { trouble: Trouble { why: text_in(t, "why"), again: member(t, "again") is .Some(.Bool { value: true }) } } }
+    if member(v, "trouble") is .Some(t) { return .Stuck { trouble: jobs.Trouble { why: text_in(t, "why"), again: member(t, "again") is .Some(.Bool { value: true }) } } }
     if member(v, "more") is .Some(more) { return .More { progress: "$more" } }
     .Done
 }
 
 /// Saves what a plugin found: posts first, because rows can refer to them. Doing it twice comes to the same.
-priv fn Plugin.keeps(p: Plugin, clock: dtl.Heap, v: std.json.Value) -> Option<Trouble> needs { Db } fails { cf.BindingError } {
+priv fn Plugin.keeps(p: Plugin, clock: dtl.Heap, v: std.json.Value) -> Option<jobs.Trouble> needs { core.Db } fails { cf.BindingError } {
     let made: Map<str, i64> = Map.new()
     try {
         only_these(v, "What `work` returns", ["add", "change", "remove", "put", "fill", "posts", "withdraw", "later", "more", "trouble"])?
         if member(v, "withdraw") is .Some(.List { items }) {
             for i in 0..items.len() {
                 p.may_make(text_in(items.get(i), "source"), "")?
-                let _ = withdraw_post(text_in(items.get(i), "source"), text_in(items.get(i), "id"))?
+                let _ = networks.withdraw_post(text_in(items.get(i), "source"), text_in(items.get(i), "id"))?
             }
         }
         if member(v, "posts") is .Some(.List { items }) {
@@ -201,20 +201,20 @@ priv fn Plugin.keeps(p: Plugin, clock: dtl.Heap, v: std.json.Value) -> Option<Tr
             }
         }
     } catch {
-        BadAsk { why } => return .Some(Trouble { why }),
+        BadAsk { why } => return .Some(jobs.Trouble { why }),
         cf.BindingError { binding, reason } => fail cf.BindingError { binding, reason },
     }
-    let changes = Obj.new()
+    let changes = core.Obj.new()
     for x in ["add", "change", "remove", "put", "fill"] { if member(v, x) is .Some(some) { changes.raw(x, with_made(some, made)) } }
     match p.write_found(clock, std.json.Value.parse(changes.done()) catch { _ => std.json.Value.Null })? {
-        .Refused { why } => return .Some(Trouble { why }),
+        .Refused { why } => return .Some(jobs.Trouble { why }),
         // The next try looks again.
-        .Stale => return .Some(Trouble { why: "Something else changed this at the same time.", again: true, collided: true }),
+        .Stale => return .Some(jobs.Trouble { why: "Something else changed this at the same time.", again: true, collided: true }),
         .Done { .. } => {}
     }
     if member(v, "later") is .Some(jobs) {
         let all = jobs_of(p.name, jobs)
-        if all.len() > 0 { Db.batch(all)? }
+        if all.len() > 0 { core.Db.batch(all)? }
     }
     .None
 }
@@ -225,14 +225,14 @@ priv fn with_made(v: std.json.Value, made: Map<str, i64>) -> str {
         .List { items } => {
             let out: Vec<str> = []
             for i in 0..items.len() { out.push(with_made(items.get(i), made)) }
-            array(out)
+            core.array(out)
         }
         .Object { keys, values } => {
             if member(v, "$$made") is .Some(.Str { value }) {
                 let id = made.lookup(value) ?? 0
                 return if id > 0 { "$id" } else { "null" }
             }
-            let o = Obj.new()
+            let o = core.Obj.new()
             for i in 0..keys.len() { o.raw(keys.get(i), with_made(values.get(i), made)) }
             o.done()
         }
@@ -252,18 +252,18 @@ priv fn Plugin.may_make(p: Plugin, source: str, kind: str) fails { BadAsk } {
 }
 
 /// The subjects of some of its rows, as a JSON list. One that is private can't be named.
-priv fn Plugin.subject_ids(p: Plugin, rows: std.json.Value) -> Vec<i64> needs { Db } fails { cf.BindingError } {
+priv fn Plugin.subject_ids(p: Plugin, rows: std.json.Value) -> Vec<i64> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<i64> = []
-    for row in Db.query("SELECT u.id FROM json_each(?) j JOIN subjects u ON u.plugin = ? AND u.row_id = j.value ORDER BY j.key", [text(if rows is .List { .. } { "$rows" } else { "[]" }), text(p.name)])? { out.push(row.int("id")) }
+    for row in core.Db.query("SELECT u.id FROM json_each(?) j JOIN subjects u ON u.plugin = ? AND u.row_id = j.value ORDER BY j.key", [core.text(if rows is .List { .. } { "$rows" } else { "[]" }), core.text(p.name)])? { out.push(row.int("id")) }
     out
 }
 
 /// Makes a post, or has it follow what the plugin says now. Its id, or 0 if it was deleted here.
-priv fn Plugin.make_post(p: Plugin, _clock: dtl.Heap, v: std.json.Value) -> i64 needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn Plugin.make_post(p: Plugin, _clock: dtl.Heap, v: std.json.Value) -> i64 needs { core.Db } fails { cf.BindingError, BadAsk } {
     only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "slug", "about", "names", "facts"])?
     let (source, kind, id) = (text_in(v, "source"), text_in(v, "kind"), text_in(v, "id"))
     p.may_make(source, kind)?
-    let at = moment_text(text_in(v, "at"))
+    let at = networks.moment_text(text_in(v, "at"))
     if id.len() == 0 || at.len() == 0 { fail wrong("A post needs an `id`, and `at`, which is a moment.") }
     let about: i64 = 0
     if member(v, "about") is .Some(row) { if row.as_i64() is .Some(n) {
@@ -273,31 +273,31 @@ priv fn Plugin.make_post(p: Plugin, _clock: dtl.Heap, v: std.json.Value) -> i64 
     } }
     let names: Vec<str> = []
     for n in p.subject_ids(member(v, "names") ?? std.json.Value.Null)? { names.push("$n") }
-    let data = Obj.new()
-    if names.len() > 0 { data.raw("projects", array(names)) }
+    let data = core.Obj.new()
+    if names.len() > 0 { data.raw("projects", core.array(names)) }
     if member(v, "facts") is .Some(facts) { data.raw("facts", "$facts") }
     let kept = data.done()
-    let made = collect_post(Found { source: source.clone(), source_id: id.clone(), kind, title: text_in(v, "title"), content: safe_markdown(text_in(v, "text"), 100000), published_on: at, source_url: safe_url(text_in(v, "url")), project: about, slug: text_in(v, "slug"), data: kept.clone() })?
+    let made = networks.collect_post(networks.Found { source: source.clone(), source_id: id.clone(), kind, title: text_in(v, "title"), content: networks.safe_markdown(text_in(v, "text"), 100000), published_on: at, source_url: networks.safe_url(text_in(v, "url")), project: about, slug: text_in(v, "slug"), data: kept.clone() })?
     // Facts can change when the words don't.
-    let _ = Db.run("UPDATE collected_posts SET data = ?1 WHERE source = ?2 AND source_id = ?3 AND data <> ?1", [text(kept), text(source), text(id)])?
+    let _ = core.Db.run("UPDATE collected_posts SET data = ?1 WHERE source = ?2 AND source_id = ?3 AND data <> ?1", [core.text(kept), core.text(source), core.text(id)])?
     made.1
 }
 
 /// Takes the posts that name something off the site before it turns private. The plugin is asked to write them again without it, but if
 /// that never works, they stay off. One that was edited here can't be written again, so it becomes a draft for the owner to look at.
-priv fn hide_what_names(plugin: str, rows: Vec<i64>) needs { Db } fails { cf.BindingError } {
+priv fn hide_what_names(plugin: str, rows: Vec<i64>) needs { core.Db } fails { cf.BindingError } {
     let ids: Vec<str> = []
     for x in rows { ids.push("$x") }
-    for u in Db.query("SELECT id FROM subjects WHERE plugin = ? AND is_public = 1 AND row_id IN (SELECT value FROM json_each(?))", [text(plugin), text(array(ids))])? {
+    for u in core.Db.query("SELECT id FROM subjects WHERE plugin = ? AND is_public = 1 AND row_id IN (SELECT value FROM json_each(?))", [core.text(plugin), core.text(core.array(ids))])? {
         let id = u.int("id")
-        for row in Db.query("SELECT c.id, c.source, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE p.subject_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)", [int(id)])? {
-            if !withdraw_post(row.text("source"), row.text("source_id"))? {
-                if post_to_change(row.text("slug"))? is .Some(d) {
+        for row in core.Db.query("SELECT c.id, c.source, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE p.subject_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)", [core.int(id)])? {
+            if !networks.withdraw_post(row.text("source"), row.text("source_id"))? {
+                if site.post_to_change(row.text("slug"))? is .Some(d) {
                     d.unpublish()
-                    d.save(COLLECTOR, "status", "to draft: it names something that is private now")?
+                    d.save(networks.COLLECTOR, "status", "to draft: it names something that is private now")?
                 }
             }
-            let _ = Db.run("UPDATE collected_posts SET data = json_set(data, '$$.projects', (SELECT json_group_array(value) FROM json_each(data, '$$.projects') WHERE value <> ?)) WHERE id = ?", [int(id), int(row.int("id"))])?
+            let _ = core.Db.run("UPDATE collected_posts SET data = json_set(data, '$$.projects', (SELECT json_group_array(value) FROM json_each(data, '$$.projects') WHERE value <> ?)) WHERE id = ?", [core.int(id), core.int(row.int("id"))])?
         }
     }
 }
@@ -322,8 +322,8 @@ priv fn private_in(rows: std.json.Value, public: str) -> Vec<i64> {
 }
 
 /// Puts what plugins do every day in line, once it is that late on the site's clock.
-priv fn plugins_when_due() needs { Db } fails { cf.BindingError } {
-    let clock = site_clock()?
+pub fn plugins_when_due() needs { core.Db } fails { cf.BindingError } {
+    let clock = core.site_clock()?
     let .Some(at) = dtl.DateTime.parse(clock.1) else { return }
     let here = clock.0.local(at)
     for name in plugins_on()? {
@@ -334,11 +334,11 @@ priv fn plugins_when_due() needs { Db } fails { cf.BindingError } {
             if time.len() != 2 { continue }
             let from = (std.num.parse_i64(time[0]) ?? 0) * 3600 + (std.num.parse_i64(time[1]) ?? 0) * 60
             if here.hour.to_i64() * 3600 + here.minute.to_i64() * 60 < from { continue }
-            let job: str = "{\"name\":${quoted(keys.get(i))},\"key\":\"daily\"}"
-            let _ = Db.run("""
-                INSERT OR IGNORE INTO jobs (kind, key, data, next_try_at) SELECT 'plugin', ?, ?, $NOW
+            let job: str = "{\"name\":${core.quoted(keys.get(i))},\"key\":\"daily\"}"
+            let _ = core.Db.run("""
+                INSERT OR IGNORE INTO jobs (kind, key, data, next_try_at) SELECT 'plugin', ?, ?, ${core.NOW}
                 WHERE NOT EXISTS (SELECT 1 FROM collector_states WHERE name = ? AND MAX(COALESCE(last_success_at, ''), COALESCE(last_error_at, '')) >= ?)
-                """, [text("$name/${keys.get(i)}/daily"), text(job), text(job_state(name, keys.get(i))), text(moment(clock.0, day_of(here), from))])?
+                """, [core.text("$name/${keys.get(i)}/daily"), core.text(job), core.text(job_state(name, keys.get(i))), core.text(core.moment(clock.0, core.day_of(here), from))])?
         }
     }
 }
@@ -347,7 +347,7 @@ priv fn plugins_when_due() needs { Db } fails { cf.BindingError } {
 
 /// POST /hooks/<plugin>/<name>, and /collect/forge. The signature is looked at before anything else, and an answer never says what this
 /// site has. The plugin only says what to do later, so that whoever sent it doesn't wait.
-pub fn plugin_hook(req: cf.Request, plugin: str, which: str) -> cf.Response needs { Db, cf.Vars } fails { cf.BindingError } {
+pub fn plugin_hook(req: cf.Request, plugin: str, which: str) -> cf.Response needs { core.Db, cf.Vars } fails { cf.BindingError } {
     if req.body.len() > MOST_HOOK_BYTES { return cf.Response.text(413, "The payload is too large.") }
     let refused = cf.Response.text(403, "The signature doesn't match.")
     let (.Some(p), .Some(code)) = (own_plugin(plugin), ichor.builtin.plugin_file("$plugin/plugin.js")) else { return refused }
@@ -361,19 +361,19 @@ pub fn plugin_hook(req: cf.Request, plugin: str, which: str) -> cf.Response need
         let signature = heard_in(req, names_in(h, "signature"))
         let starts = text_in(h, "starts")
         signature = if signature.starts_with(starts) { dtl.sub(signature, starts.len(), signature.len()) } else { "" }
-        if secret.len() == 0 || !std.crypto.ct_eq(sign(secret, req.body), signature) || !plugins_on()?.contains(plugin) { return refused }
+        if secret.len() == 0 || !std.crypto.ct_eq(core.sign(secret, req.body), signature) || !plugins_on()?.contains(plugin) { return refused }
         if !(req.header("content-type") ?? "").lower().starts_with("application/json") { return cf.Response.text(415, "Set the webhook's content type to application/json.") }
-        let body = std.json.Value.parse(lossy_text(req.body)) catch { _ => std.json.Value.Null }
+        let body = std.json.Value.parse(core.lossy_text(req.body)) catch { _ => std.json.Value.Null }
         if !(body is .Object { .. }) { return cf.Response.text(400, "The payload isn't a JSON object.") }
         let (clock, site) = background_site(p)?
-        match p.ask(code, clock, "hook", "{\"site\":$site,\"name\":${quoted(name)},\"event\":${quoted(event)},\"body\":$body}") {
-            .Err(why) => went_wrong(job_state(plugin, name), why)?,
+        match p.ask(code, clock, "hook", "{\"site\":$site,\"name\":${core.quoted(name)},\"event\":${core.quoted(event)},\"body\":$body}") {
+            .Err(why) => jobs.went_wrong(job_state(plugin, name), why)?,
             .Ok(v) => {
                 let all = jobs_of(plugin, member(v, "later") ?? std.json.Value.Null)
-                if all.len() > 0 { Db.batch(all)? }
+                if all.len() > 0 { core.Db.batch(all)? }
             }
         }
-        return with_work(private_json(202, "{\"ok\": true}"))
+        return ichor.with_work(admin.private_json(202, "{\"ok\": true}"))
     }
     refused
 }
@@ -389,7 +389,7 @@ priv fn with_added(jobs: std.json.Value, added: std.json.Value) -> std.json.Valu
     let std.json.Value.List { items } = jobs else { return jobs.clone() }
     let out: Vec<str> = []
     for i in 0..items.len() {
-        let o = Obj.new()
+        let o = core.Obj.new()
         if items.get(i) is .Object { keys, values } {
             for j in 0..keys.len() {
                 let v = values.get(j)
@@ -399,12 +399,12 @@ priv fn with_added(jobs: std.json.Value, added: std.json.Value) -> std.json.Valu
         }
         out.push(o.done())
     }
-    std.json.Value.parse(array(out)) catch { _ => std.json.Value.Null }
+    std.json.Value.parse(core.array(out)) catch { _ => std.json.Value.Null }
 }
 
 /// Does what a plugin said to someone's action or an agent's call: keeps files, changes rows, and puts work in line. `files` are those that
 /// came with it. What it names in `undone` is work for when this is taken back.
-pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) -> Wrote needs { Db, Files } fails { cf.BindingError } {
+pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) -> Wrote needs { core.Db, core.Files } fails { cf.BindingError } {
     let its = p.clone()
     its.files = files.clone()
     // A file that the plugin found somewhere, such as a logo in a repo.
@@ -413,10 +413,10 @@ pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) ->
         let bytes = (try std.enc.base64_decode_vec(packed, .Standard)).ok() ?? []
         let kind = logo_extension(bytes)
         if bytes.len() > MAX_LOGO || kind.len() == 0 { return Wrote.Refused { why: "That file isn't a picture that this site can keep." } }
-        its.files.push((text_in(x, "as"), store_image(bytes, kind, text_in(x, "alt"))?))
+        its.files.push((text_in(x, "as"), jobs.store_image(bytes, kind, text_in(x, "alt"))?))
     }
     if member(v, "undone") is .Some(jobs) { its.if_undone = "$jobs" }
-    let changes = Obj.new()
+    let changes = core.Obj.new()
     for x in ["add", "change", "remove"] { if member(v, x) is .Some(some) { changes.raw(x, "$some") } }
     let what = std.json.Value.parse(changes.done()) catch { _ => std.json.Value.Null }
     hide_what_names(p.name, p.turns_private(what))?
@@ -425,7 +425,7 @@ pub fn Plugin.carry_out(p: Plugin, v: std.json.Value, files: Vec<(str, i64)>) ->
         if member(v, "later") is .Some(jobs) {
             let rows = if wrote is .Done { added, .. } { std.json.Value.parse(added) catch { _ => std.json.Value.Null } } else { std.json.Value.Null }
             let all = jobs_of(p.name, with_added(jobs, rows))
-            if all.len() > 0 { Db.batch(all)? }
+            if all.len() > 0 { core.Db.batch(all)? }
         }
     }
     wrote

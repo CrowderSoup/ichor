@@ -1,12 +1,12 @@
 /// What was a part of Ichor itself before it was a plugin. Its data moves over once, when the plugin is first looked at. The old
 /// tables stay for one release, so that going back is possible, and then this file goes with them.
-namespace ichor
+namespace plugins
 
 /// Whether a plugin starts as on, because the site had it before.
-priv fn was_used(name: str) -> bool needs { Db } fails { cf.BindingError } {
-    if name == "projects" { return has_subjects()? }
+priv fn was_used(name: str) -> bool needs { core.Db } fails { cf.BindingError } {
+    if name == "projects" { return posts.has_subjects()? }
     if name != "goals" { return false }
-    Db.query("SELECT EXISTS (SELECT 1 FROM goals) OR COALESCE(json_extract(admin_sections, '$$.goals'), 0) AS used FROM site", [])?[0].int("used") == 1
+    core.Db.query("SELECT EXISTS (SELECT 1 FROM goals) OR COALESCE(json_extract(admin_sections, '$$.goals'), 0) AS used FROM site", [])?[0].int("used") == 1
 }
 
 /// Projects, with the ids they had. Posts are about them by that. Families were in Ichor's own code.

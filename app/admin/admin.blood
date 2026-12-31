@@ -1,5 +1,5 @@
 /// The admin: who gets in, where each address leads, and the frame around every screen.
-namespace ichor
+namespace admin
 
 /// What a small action did, for the page to say.
 pub struct Outcome {
@@ -15,19 +15,19 @@ pub struct Outcome {
     waiting: i64 = -1
 }
 
-pub const ADMIN: Actor = Actor { source: "admin" }
+pub const ADMIN: site.Actor = site.Actor { source: "admin" }
 
-pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
+pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let path = dtl.sub(req.path(), 7, req.path().len())
-    if !is_owner(req)? {
+    if !apps.is_owner(req)? {
         // The bar asks on every page of the site, whoever is looking.
         if path == "bar/" { return cf.Response.text(204, "") }
         if wants_json(req) { return cf.Response.json(401, "{\"text\":\"You're signed out. Sign in again in another tab, then come back.\",\"level\":\"error\"}") }
-        return if posted { moved(302, "/admin/login/") } else { to_sign_in(req) }
+        return if posted { site.moved(302, "/admin/login/") } else { apps.to_sign_in(req) }
     }
-    if posted && !is_own_form(req) { return forbidden() }
-    if !path.ends_with("/") && path.len() > 0 && !path.contains(".") { return if posted { cf.Response.not_found() } else { moved(301, "${req.path()}/") } }
+    if posted && !apps.is_own_form(req) { return apps.forbidden() }
+    if !path.ends_with("/") && path.len() > 0 && !path.contains(".") { return if posted { cf.Response.not_found() } else { site.moved(301, "${req.path()}/") } }
     let at: Vec<str> = []
     for x in path.split("/") { if x.len() > 0 { at.push(x.clone()) } }
     let n = at.len()
@@ -39,7 +39,7 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "find" => .Some(find_anything(req)?),
         "quick-post" => if posted { .Some(quick_post(req)?) } else { .None },
         "inbox" => if n == 1 { .Some(inbox(req)?) } else if posted && n == 3 { .Some(moderate(req, one, std.num.parse_i64(two) ?? 0)?) } else { .None },
-        "reader" => reader_section(req, at)?,
+        "reader" => reader.reader_section(req, at)?,
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
@@ -47,16 +47,16 @@ pub fn admin(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Var
         "files" => content_files(req, one, two, n)?,
         "site" => site_section(req, at)?,
         "connections" => connections_section(req, at)?,
-        _ => if ichor.builtin.plugins().contains(at[0]) { plugin_section(req, at[0], at[1..n].to_vec())? } else { .None },
+        _ => if ichor.builtin.plugins().contains(at[0]) { plugins.plugin_section(req, at[0], at[1..n].to_vec())? } else { .None },
     }
     if found is .Some(res) { return res }
     let c = open_admin(req)?
-    not_found(mut c)?
+    site.not_found(mut c)?
 }
 
 /// The site for a screen of the admin. The theme has no say here, nor has a preview of one.
-pub fn open_admin(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
-    let c = open_site(req)?
+pub fn open_admin(req: cf.Request) -> site.Ctx needs { core.Db, core.Files } fails { cf.BindingError } {
+    let c = site.open_site(req)?
     c.previewing = false
     c
 }
@@ -66,19 +66,19 @@ pub fn wants_json(req: cf.Request) -> bool { (req.header("accept") ?? "").contai
 /// Says what happened: as JSON to admin.js, or on the next page. `to` is where that is, unless the form names a place.
 pub fn done(req: cf.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> cf.Response {
     if wants_json(req) {
-        let out = Obj.new()
+        let out = core.Obj.new()
         out.text("text", o.text)
         out.text("level", o.level)
         if o.undo.len() > 0 {
-            let fields = Obj.new()
+            let fields = core.Obj.new()
             for f in o.undo_fields { fields.text(f.0, f.1) }
-            let undo = Obj.new()
+            let undo = core.Obj.new()
             undo.text("url", o.undo)
             undo.raw("fields", fields.done())
             out.raw("undo", undo.done())
         }
         for x in o.link {
-            let link = Obj.new()
+            let link = core.Obj.new()
             link.text("url", x.0)
             link.text("label", x.1)
             out.raw("link", link.done())
@@ -86,11 +86,11 @@ pub fn done(req: cf.Request, form: Vec<(str, str)>, to: str, o: Outcome) -> cf.R
         if o.waiting >= 0 { out.int("waiting", o.waiting) }
         return private_json(if o.level == "error" { 400 } else { 200 }, out.done())
     }
-    let next = field(form, "next")
-    let safe = safe_next(req, next)
-    let res = moved(302, if next.len() > 0 && safe == next { safe } else { to.clone() })
+    let next = core.field(form, "next")
+    let safe = apps.safe_next(req, next)
+    let res = site.moved(302, if next.len() > 0 && safe == next { safe } else { to.clone() })
     if o.text.len() > 0 { say(req, mut res, o.level, o.text) }
-    if o.undo_fields.len() == 1 { set_cookie(req, mut res, "ichor_undo", dtl.quote("${o.undo}|${o.undo_fields[0].0}|${o.undo_fields[0].1}", ""), 60) }
+    if o.undo_fields.len() == 1 { apps.set_cookie(req, mut res, "ichor_undo", dtl.quote("${o.undo}|${o.undo_fields[0].0}|${o.undo_fields[0].1}", ""), 60) }
     res
 }
 
@@ -103,7 +103,7 @@ pub fn private_json(status: u16, body: str) -> cf.Response {
 }
 
 /// Something for the next page to say, once.
-pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { set_cookie(req, mut res, "ichor_note", dtl.quote("$level|${dtl.truncate_with(text, 400, "…")}", ""), 60) }
+pub fn say(req: cf.Request, mut res: cf.Response, level: str, text: str) { apps.set_cookie(req, mut res, "ichor_note", dtl.quote("$level|${dtl.truncate_with(text, 400, "…")}", ""), 60) }
 
 // --- The frame ------------------------------------------------------------------------------
 
@@ -136,12 +136,12 @@ priv struct Section {
     offers: Vec<(str, str)>
 }
 
-priv fn sections() -> Vec<Section> needs { Db } fails { cf.BindingError } {
+priv fn sections() -> Vec<Section> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<Section> = []
-    let on = plugins_on()?
-    for p in own_plugins() {
+    let on = plugins.plugins_on()?
+    for p in plugins.own_plugins() {
         let offers: Vec<(str, str)> = []
-        for x in list_in(p.about(), "offers") { offers.push((text_in(x, "label"), "${plugin_home(p.name)}${text_in(x, "to")}/")) }
+        for x in plugins.list_in(p.about(), "offers") { offers.push((plugins.text_in(x, "label"), "${plugins.plugin_home(p.name)}${plugins.text_in(x, "to")}/")) }
         out.push(Section { key: p.name.clone(), label: p.label.clone(), pitch: p.about.clone(), is_on: on.contains(p.name), offers })
     }
     out
@@ -151,19 +151,19 @@ priv fn sections() -> Vec<Section> needs { Db } fails { cf.BindingError } {
 priv fn all_tabs() -> Vec<(str, str, str, bool)> {
     let out: Vec<(str, str, str, bool)> = []
     for t in TABS { out.push((t.0.clone(), t.1.clone(), t.2.clone(), t.3)) }
-    for name in ichor.builtin.connectors() { if connector(name) is .Some(by) { out.push(("connections", by.label.clone(), connector_home(by), true)) } }
-    for p in own_plugins() { out.push((p.name.clone(), p.label.clone(), plugin_home(p.name), false)) }
+    for name in ichor.builtin.connectors() { if networks.connector(name) is .Some(by) { out.push(("connections", by.label.clone(), connector_home(by), true)) } }
+    for p in plugins.own_plugins() { out.push((p.name.clone(), p.label.clone(), plugins.plugin_home(p.name), false)) }
     out
 }
 
 pub fn first_tab(place: str) -> str {
     for t in TABS { if t.0 == place { return t.2.clone() } }
-    if ichor.builtin.plugins().contains(place) { return plugin_home(place) }
+    if ichor.builtin.plugins().contains(place) { return plugins.plugin_home(place) }
     "/admin/"
 }
 
 priv fn link_to(label: str, url: str, hint: str) -> str {
-    let o = Obj.new()
+    let o = core.Obj.new()
     o.text("label", label)
     o.text("url", url)
     o.text("hint", hint)
@@ -171,41 +171,41 @@ priv fn link_to(label: str, url: str, hint: str) -> str {
 }
 
 /// The bar at the top of the public site, which a script there asks for.
-priv fn admin_bar(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn admin_bar(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let owner = owner_of(c)?
-    unframed(html(200, desk.SiteBar { waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: initials(owner.name) }.html()))
+    let owner = site.owner_of(c)?
+    apps.unframed(site.html(200, desk.SiteBar { waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name) }.html()))
 }
 
 /// Posts, pages and what posts are about by name, for the palette.
-priv fn find_anything(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
+priv fn find_anything(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     let query: str = (req.query("q") ?? "").trim()
     if dtl.char_count(query) < 2 { return private_json(200, "{\"results\": []}") }
     // instr and not LIKE, here and wherever something is searched: D1 takes at most 50 bytes in a pattern.
-    let like = text(query)
+    let like = core.text(query)
     let out: Vec<str> = []
-    for row in Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
-    for row in Db.query("SELECT plugin, name, slug FROM subjects su WHERE $IS_ON_SUBJECT AND (instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1))) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
+    for row in core.Db.query("SELECT title, slug FROM pages WHERE instr(lower(title), lower(?1)) OR instr(lower(slug), lower(?1)) ORDER BY title LIMIT 6", [like.clone()])? { out.push(link_to(row.text("title"), "/admin/pages/${row.text("slug")}/", "page")) }
+    for row in core.Db.query("SELECT plugin, name, slug FROM subjects su WHERE ${posts.IS_ON_SUBJECT} AND (instr(lower(name), lower(?1)) OR instr(lower(slug), lower(?1))) ORDER BY name LIMIT 6", [like.clone()])? { out.push(link_to(row.text("name"), "${plugins.plugin_home(row.text("plugin"))}${row.text("slug")}/", "project")) }
     // Titles first: a word in the text of a post is a weaker match.
-    for row in Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
-        out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", kind_label(row.text("kind")).lower()))
+    for row in core.Db.query("SELECT title, slug, kind, substr(content, 1, 300) AS content FROM posts WHERE deleted = 0 AND (instr(lower(title), lower(?1)) OR instr(lower(content), lower(?1))) ORDER BY instr(lower(title), lower(?1)) > 0 DESC, published_on DESC, id DESC LIMIT 6", [like.clone()])? {
+        out.push(link_to(admin_title(row.text("title"), row.text("kind"), row.text("content")), "/admin/posts/${row.text("slug")}/", posts.kind_label(row.text("kind")).lower()))
     }
-    private_json(200, "{\"results\": ${array(out)}}")
+    private_json(200, "{\"results\": ${core.array(out)}}")
 }
 
 /// Turns optional parts of the admin on or off.
-priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn section_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     if req.method == "POST" {
-        let form = form_of(req)
+        let form = core.form_of(req)
         for s in sections()? {
-            if s.key != field(form, "section") { continue }
-            let on = field(form, "on") == "1"
-            turn_plugin(s.key, on)?
+            if s.key != core.field(form, "section") { continue }
+            let on = core.field(form, "on") == "1"
+            plugins.turn_plugin(s.key, on)?
             if on { return done(req, form, first_tab(s.key), Outcome { text: "${s.label} is on. You'll find it in the menu from now on." }) }
             return done(req, form, "/admin/site/sections/", Outcome { text: "${s.label} is off. Nothing was deleted, and it's all there when you turn it on again." })
         }
-        return not_found(mut c)?
+        return site.not_found(mut c)?
     }
     let all: Vec<desk.Extra> = []
     for x in sections()? { all.push(desk.Extra { key: x.key.clone(), label: x.label.clone(), pitch: x.pitch.clone(), icon: admin_icon(x.key), url: first_tab(x.key), is_on: x.is_on }) }
@@ -216,7 +216,7 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { Db, Files } fails {
 
 /// Whether nobody chose this title: "Note: 1766400000".
 pub fn is_made_up(title: str, kind: str) -> bool {
-    let start: str = "${kind_label(kind)}: "
+    let start: str = "${posts.kind_label(kind)}: "
     if !title.starts_with(start) || title.len() == start.len() { return false }
     for i in start.len()..title.len() { if title.byte(i) < '0' || title.byte(i) > '9' { return false } }
     true
@@ -224,7 +224,7 @@ pub fn is_made_up(title: str, kind: str) -> bool {
 
 /// A post's title, or the start of its text when nobody gave it one ("Note: 1766400000").
 pub fn admin_title(title: str, kind: str, content: str) -> str {
-    let label = kind_label(kind)
+    let label = posts.kind_label(kind)
     let t: str = title.trim()
     if t.len() > 0 && !is_made_up(t, kind) { return t }
     let words: str = content.trim().replace("\n", " ")
@@ -232,7 +232,7 @@ pub fn admin_title(title: str, kind: str, content: str) -> str {
 }
 
 /// How long ago in its biggest unit: "3 days ago", or "just now".
-pub fn Ctx.ago(c: Ctx, at: dtl.DateTime) -> str {
+pub fn site.Ctx.ago(c: site.Ctx, at: dtl.DateTime) -> str {
     if c.r.now.seconds() - at.seconds() < 60 { return "just now" }
     let s = dtl.since(at, c.r.now)
     "${dtl.sub(s, 0, (try s.find(",")).ok() ?? s.len())} ago"

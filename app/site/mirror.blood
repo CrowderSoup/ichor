@@ -1,5 +1,5 @@
 /// Where visitors are sent for code that is on a server of the owner's own.
-namespace ichor
+namespace site
 
 /// Two servers that have the same repos: where the work is done, and where everyone else is sent. Both without
 /// the scheme, and both "" when there is no mirror.
@@ -11,7 +11,7 @@ pub struct Mirror {
 /// For someone who works on their own Forgejo and shows its mirrors, as on GitHub. The projects plugin asks for both addresses, and the
 /// Worker's variables win from what is set there. Posts have these addresses in them, so this holds when that plugin is off too.
 pub fn forge_mirror(c: Ctx) -> Mirror needs { cf.Vars } {
-    let set = std.json.Value.parse(c.setting("mirrored")) catch { _ => NOTHING }
+    let set = std.json.Value.parse(c.setting("mirrored")) catch { _ => plugins.NOTHING }
     let (from, to) = (server_at("FORGEJO_URL", set, "forgejo"), server_at("FORGEJO_MIRROR_URL", set, "mirror"))
     if from.len() == 0 || to.len() == 0 || from == to { return Mirror {} }
     Mirror { from, to }
@@ -19,7 +19,7 @@ pub fn forge_mirror(c: Ctx) -> Mirror needs { cf.Vars } {
 
 priv fn server_at(variable: str, set: std.json.Value, name: str) -> str needs { cf.Vars } {
     let own = cf.Vars.get(variable) ?? ""
-    site_html.split_url(if own.len() > 0 { own } else { text_in(set, name) }).netloc.clone()
+    site_html.split_url(if own.len() > 0 { own } else { plugins.text_in(set, name) }).netloc.clone()
 }
 
 /// A page for visitors, with every address on the Forgejo turned into the mirror's. What is stored keeps the

@@ -1,0 +1,277 @@
+/// Accounts elsewhere that this site reads, and their tokens. Nothing is ever posted there.
+namespace networks
+
+pub struct Account {
+    network: str
+    id: str
+    name: str
+    username: str
+    photo: str
+    server: str
+    token: str
+    refresh: str
+    /// Seconds since 1970, or 0.
+    expires: i64
+    now: i64
+    auto_post: bool
+    webhook: str
+    webhook_token: str
+    checked_at: str
+}
+
+const NO_KEY: str = "This site can't keep a token safe yet. Set CONNECTION_KEY on the Worker to a long random text first."
+
+/// The key that tokens are encrypted with, made from what the owner set.
+priv fn connection_key() -> Option<[u8; 32]> needs { cf.Vars } {
+    let given = cf.Vars.get("CONNECTION_KEY") ?? ""
+    if given.len() < 32 { .None } else { .Some(std.crypto.sha256("ichor tokens:$given")) }
+}
+
+pub fn can_connect() -> bool needs { cf.Vars } { connection_key().is_some() }
+
+/// Encrypts a token for the database. Every one gets its own nonce.
+pub fn conceal(secret: str) -> str needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let .Some(key) = connection_key() else { return "" }
+    let random = std.crypto.sha256(apps.random_text()?)
+    let nonce: [u8; 12] = [0; 12]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..12u64 {
+        nonce[i] = random[i]
+        out.push_bytes([random[i]])
+    }
+    std.crypto.chacha20_poly1305_seal(key, nonce, std.bytes.of_str(""), std.bytes.of_str(secret), mut out) catch { _ => return "" }
+    std.enc.base64_str(out.view_of(), .Standard)
+}
+
+/// What `conceal` was given, or "" if the key is another one by now.
+pub fn reveal(sealed: str) -> str needs { cf.Vars } {
+    let .Some(key) = connection_key() else { return "" }
+    let all = std.enc.base64_decode_vec(sealed, .Standard) catch { _ => return "" }
+    if all.len() < 28 { return "" }
+    let nonce: [u8; 12] = [0; 12]
+    for i in 0..12u64 { nonce[i] = all[i] }
+    let rest: Vec<u8> = []
+    for i in 12..all.len() { rest.push(all[i]) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(key, nonce, std.bytes.of_str(""), rest, mut out) catch { _ => return "" }
+    core.lossy_text(out.view_of().to_vec())
+}
+
+pub fn account(network: str) -> Option<Account> needs { core.Db, cf.Vars } fails { cf.BindingError } { account_with("network = ?", [core.text(network)])? }
+
+pub fn account_with(rest: str, params: Vec<cf.Value>) -> Option<Account> needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let rows = core.Db.query("SELECT *, CAST(strftime('%s', 'now') AS INTEGER) AS now, COALESCE(CAST(strftime('%s', expires_at) AS INTEGER), 0) AS expires FROM accounts WHERE $rest", params)?
+    if rows.len() == 0 { return .None }
+    let r = rows[0]
+    .Some(Account {
+        network: r.text("network"), id: r.text("account_id"), name: r.text("name"), username: r.text("username"), photo: r.text("photo_url"), server: r.text("server"), token: reveal(r.text("token")), refresh: reveal(r.text("refresh_token"))
+        expires: r.int("expires"), now: r.int("now"), auto_post: r.int("auto_post") == 1, webhook: r.text("webhook_id"), webhook_token: r.text("webhook_token"), checked_at: if r.is_null("checked_at") { "" } else { r.text("checked_at") }
+    })
+}
+
+/// Forgets an account, and what went wrong with it.
+pub fn forget_account(network: str) needs { core.Db } fails { cf.BindingError } {
+    let _ = core.Db.run("DELETE FROM accounts WHERE network = ?", [core.text(network)])?
+    let _ = core.Db.run("DELETE FROM jobs WHERE kind IN ('social', 'social-look') AND key = ?1 OR kind = ?1", [core.text(network)])?
+    admin.forget_older(network)?
+    let _ = core.Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [core.text(network)])?
+}
+
+/// Connects a public account, which only takes its name. Says why not, if it can't.
+pub fn connect_by_name(c: Connector, typed: str) -> Option<jobs.Trouble> needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let h = dtl.Heap.new()
+    match c.call(mut h, "account", "{\"typed\":${core.quoted(typed)}}") {
+        .Err(t) => return .Some(t),
+        .Ok(d) => {
+            let who = person_of(h, d)
+            let username = clean_name(core.text_at(h, d, "handle"))
+            if who.id.len() == 0 || username.len() == 0 { return .Some(jobs.Trouble { why: "${c.label} didn't say whose account it is." }) }
+            let _ = core.Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, created_at) VALUES (?, ?, ?, ?, ?, ${core.NOW})", [core.text(c.name), core.text(who.id), core.text(who.name), core.text(username), core.text(who.photo)])?
+        }
+    }
+    if c.name == "bluesky" {
+        // From here on the admin decides, also when it is disconnected again.
+        let its = cursor_of(c.name)?
+        core.set_text(mut its.h, its.d, "adopted", bluesky_handle())
+        its.keep()?
+    }
+    let _ = core.Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [core.text(c.name)])?
+    .None
+}
+
+/// Forgets one account of a connector that there can be more of. What was copied stays.
+pub fn forget_one(name: str, id: i64) needs { core.Db } fails { cf.BindingError } {
+    let _ = core.Db.run("DELETE FROM accounts WHERE network = ? AND id = ?", [core.text(name), core.int(id)])?
+    let key: str = "$name:$id"
+    let _ = core.Db.run("DELETE FROM jobs WHERE kind IN ('social', 'social-look') AND key = ?", [core.text(key)])?
+    let _ = core.Db.run("DELETE FROM social_waiting WHERE network = ?", [core.text(key)])?
+    // The next account could get this number.
+    let _ = core.Db.run("DELETE FROM collector_states WHERE name = ?1 OR name LIKE ?1 || '-%'", [core.text(key)])?
+}
+
+// --- Another site of the owner's ---------------------------------------------------------------------------
+
+/// Why another site can't be told to be the owner's, if so. Its home page has to link here with rel="me", which only
+/// someone who can change that page can do.
+pub fn why_not_mine(home: str) -> Option<jobs.Trouble> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+    let own = core.Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
+    if own.len() == 0 { return .Some(jobs.Trouble { why: "Set your site's address first, under Site." }) }
+    let page = jobs.get_page(home)
+    let where = reader.short_host(home)
+    if page.status != 200 { return .Some(jobs.Trouble { why: "Couldn't read the home page of $where: ${reader.no_answer(page)}.", again: true }) }
+    for link in site_html.parse(page.body).links("me") {
+        let to = site_html.join_url(page.url, link)
+        let path = site_html.split_url(to).path
+        if site_html.is_web(to) && reader.short_host(to) == reader.short_host(own) && (path == "" || path == "/") { return .None }
+    }
+    .Some(jobs.Trouble { why: "The home page of $where doesn't link to $own with rel=\"me\", so it can't be told that it is yours." })
+}
+
+/// Connects a site: finds its feed, and makes sure that it is the owner's. Its id, or why not.
+pub fn connect_site(c: Connector, typed: str) -> Result<i64, str> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+    let address = reader.whole_address(typed)
+    if address.len() == 0 { return .Err("Enter the address of a site.") }
+    if reader.short_host(address) == reader.short_host(core.Db.query("SELECT site_url FROM site", [])?[0].text("site_url")) { return .Err("That is this site.") }
+    let site = reader.find_site(address)
+    let where = reader.short_host(address)
+    if site.problem.len() > 0 { return .Err("Couldn't connect $where: ${site.problem}.") }
+    if site.kind != "feed" { return .Err("Couldn't connect $where: it has no feed.") }
+    if why_not_mine(site.home)? is .Some(t) { return .Err(t.why) }
+    let got = jobs.get_page(site.feed)
+    let .Some(feed) = site_html.read_feed(got.body, got.url) else { return .Err("Couldn't connect $where: its feed can't be read.") }
+    let whole = feed.posts.len() == 0
+    for p in feed.posts { if !p.is_part { whole = true } }
+    if !whole { return .Err("The feed of $where only has the start of each post, so there is nothing to show in full.") }
+    let known = core.Db.query("SELECT id FROM accounts WHERE network = ? AND account_id = ?", [core.text(c.name), core.text(site.home)])?
+    if known.len() > 0 {
+        let _ = core.Db.run("UPDATE accounts SET server = ?, name = ?, photo_url = ?, checked_at = ${core.NOW} WHERE id = ?", [core.text(site.feed), core.text(site.name), core.text(social_url(site.photo)), core.int(known[0].int("id"))])?
+        return .Ok(known[0].int("id"))
+    }
+    // `server` is where it is read.
+    .Ok(core.Db.query("INSERT INTO accounts (network, account_id, name, username, photo_url, server, checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ${core.NOW}, ${core.NOW}) RETURNING id", [core.text(c.name), core.text(site.home), core.text(site.name), core.text(reader.short_host(site.home)), core.text(social_url(site.photo)), core.text(site.feed)])?[0].int("id"))
+}
+
+/// Looks once a day whether a site still says that it is the owner's. A domain can run out, and be someone else's.
+pub fn still_mine(n: Network) -> Option<jobs.Trouble> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+    let due = "network = ? AND account_id = ? AND (checked_at IS NULL OR checked_at < ${jobs.in_minutes(-1440)})"
+    if admin.count("FROM accounts WHERE $due", [core.text(n.name), core.text(n.id)])? == 0 { return .None }
+    let trouble = why_not_mine(n.id)?
+    if trouble.is_none() { let _ = core.Db.run("UPDATE accounts SET checked_at = ${core.NOW} WHERE network = ? AND account_id = ?", [core.text(n.name), core.text(n.id)])? }
+    trouble
+}
+
+/// Before Bluesky was connected in the admin, it was a variable of the Worker.
+priv fn bluesky_handle() -> str needs { cf.Vars } {
+    let given: str = (cf.Vars.get("BLUESKY_HANDLE") ?? "").trim()
+    while given.starts_with("@") { given = dtl.sub(given, 1, given.len()) }
+    given.lower()
+}
+
+/// What that variable says, if no account was made of it yet, or "".
+pub fn handle_to_adopt() -> str needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let handle = bluesky_handle()
+    if handle.len() == 0 || admin.count("FROM accounts WHERE network = 'bluesky'", [])? > 0 { return "" }
+    let its = cursor_of("bluesky")?
+    if core.text_at(its.h, its.d, "adopted") == handle { "" } else { handle }
+}
+
+// --- Signing in there ---------------------------------------------------------------------------------
+
+/// A text for another site to hand back, so that nobody can finish a sign-in that wasn't begun here.
+priv fn connect_state(what: str) -> str needs { core.Db } fails { cf.BindingError } {
+    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    core.seal(s[0].text("secret"), "connect:$what", s[0].int("now") + 600)
+}
+
+priv fn read_state(given: str) -> Option<str> needs { core.Db } fails { cf.BindingError } {
+    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    let .Some(what) = core.unseal(s[0].text("secret"), given, s[0].int("now")) else { return .None }
+    if what.starts_with("connect:") { .Some(dtl.sub(what, 8, what.len())) } else { .None }
+}
+
+/// Goes back to a page with something to say.
+pub fn back_with(req: cf.Request, to: str, level: str, text: str) -> cf.Response {
+    let res = site.moved(302, to)
+    admin.say(req, mut res, level, text)
+    res
+}
+
+/// /<connector>/auth/start/ and /<connector>/auth/callback/, only for the owner: signing in on a server that is asked
+/// for, where this site registers itself first.
+pub fn connector_auth(req: cf.Request, c: Connector) -> cf.Response needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    if !apps.is_owner(req)? { return apps.to_sign_in(req) }
+    let home = admin.connector_home(c)
+    let back: str = "${site.origin_of(req.url)}/${c.name}/auth/callback/"
+    let h = dtl.Heap.new()
+    if req.path().ends_with("/start/") {
+        if req.method != "POST" { return site.moved(302, home) }
+        if !apps.is_own_form(req) { return apps.forbidden() }
+        if !can_connect() { return back_with(req, home, "error", NO_KEY) }
+        let typed: str = core.field(core.form_of(req), "account").trim()
+        if (try typed.find("://")).ok() is .Some(at) { typed = dtl.sub(typed, at + 3, typed.len()) }
+        let u = site_html.split_url("https://$typed")
+        if !site_html.is_web("https://$typed") || !u.host().contains(".") || u.netloc.contains("@") || dtl.word_count(typed) != 1 { return back_with(req, home, "error", "Enter the address of your ${c.label} server.") }
+        // Tokens only ever go over https.
+        let server: str = "https://${u.netloc.lower()}"
+        let known = core.Db.query("SELECT client_id FROM mastodon_apps WHERE server = ? AND scopes = ? AND redirect_uri = ?", [core.text(server), core.text(c.scopes), core.text(back)])?
+        let id: str = if known.len() > 0 { known[0].text("client_id") } else { "" }
+        if id.len() == 0 {
+            let got = jobs.post_form("$server${c.register}", [("client_name", "Ichor"), ("redirect_uris", back.clone()), ("scopes", c.scopes.clone()), ("website", site.origin_of(req.url))])
+            let made = core.from_json(mut h, got.body)
+            id = core.text_at(h, made, "client_id")
+            let secret = core.text_at(h, made, "client_secret")
+            if got.status != 200 || id.len() == 0 || secret.len() == 0 { return back_with(req, home, "error", "Couldn't connect to ${u.netloc}. ${why_not(got)}") }
+            let _ = core.Db.run("INSERT OR REPLACE INTO mastodon_apps (server, client_id, client_secret, scopes, redirect_uri) VALUES (?, ?, ?, ?, ?)", [core.text(server), core.text(id), core.text(conceal(secret)?), core.text(c.scopes), core.text(back)])?
+        }
+        return site.moved(302, apps.with_params("$server${c.authorize}", [("response_type", "code"), ("client_id", id), ("redirect_uri", back), ("scope", c.scopes.clone()), ("state", connect_state("${c.name} $server")?)]))
+    }
+    let refused = req.query("error") ?? ""
+    if refused.len() > 0 { return back_with(req, home, "error", "${c.label} said no: ${dtl.truncate_with(social_clean(refused, 100), 100, "")}") }
+    let begun = read_state(req.query("state") ?? "")? ?? ""
+    if !begun.starts_with("${c.name} ") { return back_with(req, home, "error", "That took too long, or didn't start here. Try again.") }
+    let server = dtl.sub(begun, c.name.len() + 1, begun.len())
+    let known = core.Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [core.text(server)])?
+    let code = req.query("code") ?? ""
+    if known.len() == 0 || code.len() == 0 { return back_with(req, home, "error", "${c.label} sent nothing to sign in with. Try again.") }
+    let got = jobs.post_form("$server${c.token_at}", [("grant_type", "authorization_code"), ("code", code), ("client_id", known[0].text("client_id")), ("client_secret", reveal(known[0].text("client_secret"))), ("redirect_uri", back), ("scope", c.scopes.clone())])
+    let token = core.text_at(h, core.from_json(mut h, got.body), "access_token")
+    if got.status != 200 || token.len() == 0 {
+        // It may have forgotten this app, so the next try registers anew.
+        let _ = core.Db.run("DELETE FROM mastodon_apps WHERE server = ?", [core.text(server)])?
+        return back_with(req, home, "error", "${c.label} didn't finish the sign-in. ${why_not(got)}")
+    }
+    let by = c.clone()
+    by.hosts.push(site_html.split_url(server).netloc.clone())
+    by.token = token.clone()
+    let me = dtl.Value.None
+    match by.call(mut h, "account", "{\"server\":${core.quoted(server)}}") {
+        .Err(t) => return back_with(req, home, "error", "${c.label} didn't say whose account it is. ${t.why}"),
+        .Ok(d) => { me = d }
+    }
+    let who = person_of(h, me)
+    let username = clean_name(core.text_at(h, me, "handle"))
+    if who.id.len() == 0 || username.len() == 0 { return back_with(req, home, "error", "${c.label} didn't say whose account it is.") }
+    let _ = core.Db.run("INSERT OR REPLACE INTO accounts (network, account_id, name, username, photo_url, server, token, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ${core.NOW})",
+        [core.text(c.name), core.text(who.id), core.text(who.name), core.text(username), core.text(who.photo), core.text(server), core.text(conceal(token)?)])?
+    let _ = core.Db.run("UPDATE collector_states SET last_error = '' WHERE name = ?1 OR name LIKE ?1 || '-%'", [core.text(c.name)])?
+    jobs.add_job("social", c.name, "{}")?
+    ichor.with_work(back_with(req, home, "success", "Connected to ${c.label} as @$username. New posts show up here from now on."))
+}
+
+/// Why another site didn't do as asked, without what it said: that may have secrets in it.
+pub fn why_not(r: jobs.Reply) -> str { if r.problem.len() > 0 { "It couldn't be reached." } else { "It answered with status ${r.status}." } }
+
+/// An id, which some send as a number.
+pub fn id_at(h: dtl.Heap, d: dtl.Value, key: str) -> str { if h.get(d, key) is .Some(.Int(n)) { "$n" } else { core.text_at(h, d, key) } }
+
+/// Forgets the one account of a connector, and gives its token back. What was copied stays.
+pub fn disconnect(c: Connector) needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let .Some(a) = account(c.name)? else { return }
+    if c.signs_in {
+        for app in core.Db.query("SELECT client_id, client_secret FROM mastodon_apps WHERE server = ?", [core.text(a.server)])? {
+            // It is forgotten here even if the server can't be told.
+            let _ = jobs.post_form("${a.server}${c.revoke}", [("client_id", app.text("client_id")), ("client_secret", reveal(app.text("client_secret"))), ("token", a.token.clone())])
+        }
+    }
+    forget_account(c.name)?
+}

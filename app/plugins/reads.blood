@@ -1,12 +1,12 @@
 /// What of the site a plugin can ask for: posts and activities, as far as everyone can see them. Days are the site's.
-namespace ichor
+namespace plugins
 
 /// The first moment of a day that was asked for, or of the one after it.
 priv fn begins(clock: dtl.Heap, given: std.json.Value, name: str, after: i64) -> Option<cf.Value> fails { BadAsk } {
     let day = text_in(given, name)
     match member(given, name) { .None => return .None, .Some(_) => {} }
-    if !is_day(day) { fail wrong("`$name` has to be a day, like 2026-12-31.") }
-    .Some(text(moment(clock, day_in(day) + after, 0)))
+    if !core.is_day(day) { fail wrong("`$name` has to be a day, like 2026-12-31.") }
+    .Some(core.text(core.moment(clock, core.day_in(day) + after, 0)))
 }
 
 priv fn limit_of(given: std.json.Value) -> i64 fails { BadAsk } {
@@ -20,17 +20,17 @@ priv fn limit_of(given: std.json.Value) -> i64 fails { BadAsk } {
 priv fn list_of_json(given: std.json.Value, name: str) -> Option<cf.Value> fails { BadAsk } {
     let .Some(v) = member(given, name) else { return .None }
     if !(v is .List { .. }) { fail wrong("`$name` has to be a list.") }
-    .Some(text("$v"))
+    .Some(core.text("$v"))
 }
 
-priv fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { day_text(day_of(clock.local(t))) } else { "" } }
+priv fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { core.day_text(core.day_of(clock.local(t))) } else { "" } }
 
 /// `posts({ kinds, tag, ids, like, from, to, limit, after })`, newest first. `like` is a word in the title or a tag, or a sport.
 /// One that has subjects can ask for those `about` some of its rows. It is also told which a post is about or names, and the `key` that
 /// a collected one has.
-pub fn Plugin.posts(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+pub fn Plugin.posts(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> str needs { core.Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "posts", ["kinds", "tag", "ids", "about", "like", "from", "to", "limit", "after"])?
-    let where: Vec<str> = [LIVE.clone()]
+    let where: Vec<str> = [posts.LIVE.clone()]
     let params: Vec<cf.Value> = []
     for x in [("kinds", "p.kind IN (SELECT value FROM json_each(?))"), ("ids", "p.id IN (SELECT value FROM json_each(?))")] {
         if list_of_json(given, x.0)? is .Some(v) {
@@ -44,17 +44,17 @@ pub fn Plugin.posts(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> str ne
     if list_of_json(given, "about")? is .Some(v) {
         if !has_subjects { fail wrong("The ${p.name} plugin has nothing that a post can be about.") }
         where.push("$about AND su.row_id IN (SELECT value FROM json_each(?))")
-        params.push(text(p.name))
+        params.push(core.text(p.name))
         params.push(v)
     }
     if member(given, "tag").is_some() {
         where.push("p.id IN (SELECT post_id FROM post_tags WHERE tag_id = (SELECT id FROM tags WHERE tag = ?))")
-        params.push(text(text_in(given, "tag")))
+        params.push(core.text(text_in(given, "tag")))
     }
     if member(given, "like").is_some() {
         // instr and not LIKE: D1 takes at most 50 bytes in a pattern.
         where.push("EXISTS (SELECT 1 FROM (SELECT lower(?) AS word) w WHERE instr(lower(p.title), w.word) OR p.id IN (SELECT x.post_id FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE instr(lower(t.tag), w.word)) OR p.id IN (SELECT post_id FROM activities WHERE lower(activity_type) = w.word))")
-        params.push(text(text_in(given, "like")))
+        params.push(core.text(text_in(given, "like")))
     }
     for x in [("from", ">=", 0i64), ("to", "<", 1i64)] {
         if begins(clock, given, x.0, x.2)? is .Some(v) {
@@ -65,30 +65,30 @@ pub fn Plugin.posts(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> str ne
     if member(given, "after") is .Some(last) {
         if text_in(last, "at").len() == 0 { fail wrong("`after` has to be the last post, as `posts` gave it.") }
         where.push("(p.published_on, p.id) < (?, ?)")
-        params.push(text(text_in(last, "at")))
-        params.push(int((member(last, "id") ?? std.json.Value.Null).as_i64() ?? 0))
+        params.push(core.text(text_in(last, "at")))
+        params.push(core.int((member(last, "id") ?? std.json.Value.Null).as_i64() ?? 0))
     }
-    params.push(int(limit_of(given)?))
+    params.push(core.int(limit_of(given)?))
     let more: str = ""
     if has_subjects {
         more = """
             , CASE WHEN $about THEN su.row_id END AS about, COALESCE((SELECT source_id FROM collected_posts WHERE post_id = p.id), '') AS key,
               (SELECT json_group_array(o.row_id) FROM collected_posts x, json_each(x.data, '$$.projects') j JOIN subjects o ON o.id = j.value WHERE x.post_id = p.id AND ${about.replace("su.", "o.")}) AS names
             """
-        let all: Vec<cf.Value> = [text(p.name), text(p.name)]
+        let all: Vec<cf.Value> = [core.text(p.name), core.text(p.name)]
         for x in params { all.push(x.clone()) }
         params = all
     }
     let out: Vec<str> = []
-    for row in Db.query("""
+    for row in core.Db.query("""
         SELECT p.id, p.title, p.slug, p.kind, p.published_on, substr(p.content, 1, 400) AS start, (SELECT json_group_array(t.tag ORDER BY t.tag) FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = p.id) AS tags $more
-        FROM $POSTS WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
+        FROM ${posts.POSTS} WHERE ${std.text.join(where, " AND ")} ORDER BY p.published_on DESC, p.id DESC LIMIT ?
         """, params)? {
-        let o = Obj.new()
+        let o = core.Obj.new()
         o.int("id", row.int("id"))
         o.text("title", row.text("title"))
         // What to call it, also when it has no title.
-        o.text("name", admin_title(row.text("title"), row.text("kind"), row.text("start")))
+        o.text("name", admin.admin_title(row.text("title"), row.text("kind"), row.text("start")))
         o.text("url", "/blog/post/${row.text("slug")}/")
         o.text("kind", row.text("kind"))
         o.text("at", row.text("published_on"))
@@ -101,13 +101,13 @@ pub fn Plugin.posts(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> str ne
         }
         out.push(o.done())
     }
-    array(out)
+    core.array(out)
 }
 
 /// `activities({ sports, from, to, order, limit })`. `order` is what there is most of; without one the newest come first.
-priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { core.Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "activities", ["sports", "from", "to", "order", "limit"])?
-    let where: Vec<str> = [LIVE.clone(), "a.started_at IS NOT NULL"]
+    let where: Vec<str> = [posts.LIVE.clone(), "a.started_at IS NOT NULL"]
     let params: Vec<cf.Value> = []
     if list_of_json(given, "sports")? is .Some(v) {
         where.push("a.activity_type IN (SELECT value FROM json_each(?))")
@@ -127,14 +127,14 @@ priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { D
         _ => fail wrong("Activities can be in the order of -at, -distance, -time or -climb."),
     }
     if by.len() > 0 { where.push("$by > 0") }
-    params.push(int(limit_of(given)?))
+    params.push(core.int(limit_of(given)?))
     let out: Vec<str> = []
-    for row in Db.query("""
+    for row in core.Db.query("""
         SELECT p.id, p.title, p.slug, a.activity_type, a.started_at, a.distance_m, a.moving_time_s, a.elevation_m
         FROM activities a JOIN posts p ON p.id = a.post_id LEFT JOIN subjects su ON su.id = p.subject_id
         WHERE ${std.text.join(where, " AND ")} ORDER BY ${if by.len() > 0 { "$by DESC, " } else { "" }}a.started_at DESC, a.id DESC LIMIT ?
         """, params)? {
-        let o = Obj.new()
+        let o = core.Obj.new()
         o.int("post", row.int("id"))
         o.text("title", row.text("title"))
         o.text("url", "/blog/post/${row.text("slug")}/")
@@ -146,5 +146,5 @@ priv fn read_activities(clock: dtl.Heap, given: std.json.Value) -> str needs { D
         o.raw("climb", as_json(row.get("elevation_m")))
         out.push(o.done())
     }
-    array(out)
+    core.array(out)
 }

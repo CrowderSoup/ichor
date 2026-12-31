@@ -1,6 +1,6 @@
 /// Visitors who sign in with their own website, to tell this one about a post of theirs. All that
 /// is kept is in their cookies, signed.
-namespace ichor
+namespace apps
 
 /// An address in one way of writing it, with `https://` where it has nothing.
 priv fn visitor_me(value: str) -> Option<str> {
@@ -16,26 +16,26 @@ priv fn visitor_me(value: str) -> Option<str> {
 }
 
 /// Text sealed for a cookie.
-priv fn sealed(what: str, value: str, seconds: i64) -> str needs { Db } fails { cf.BindingError } {
-    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
-    dtl.quote(seal(s[0].text("secret"), "$what:$value", s[0].int("now") + seconds), "")
+priv fn sealed(what: str, value: str, seconds: i64) -> str needs { core.Db } fails { cf.BindingError } {
+    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+    dtl.quote(core.seal(s[0].text("secret"), "$what:$value", s[0].int("now") + seconds), "")
 }
 
 /// What `sealed` was given, unless it has expired or was made for something else.
 pub fn opened(secret: str, now: i64, what: str, cookie: str) -> Option<str> {
     if cookie.len() == 0 { return .None }
-    let .Some(v) = unseal(secret, cookie, now) else { return .None }
+    let .Some(v) = core.unseal(secret, cookie, now) else { return .None }
     if v.starts_with("$what:") { .Some(dtl.sub(v, what.len() + 1, v.len())) } else { .None }
 }
 
-priv fn cookie_text(req: cf.Request, name: str, what: str) -> Option<str> needs { Db } fails { cf.BindingError } {
-    let s = Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
+priv fn cookie_text(req: cf.Request, name: str, what: str) -> Option<str> needs { core.Db } fails { cf.BindingError } {
+    let s = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now FROM site", [])?
     opened(s[0].text("secret"), s[0].int("now"), what, get_cookie(req, name))
 }
 
 /// Where a page's owner is asked, and where the code is traded.
 priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
-    let page = get_page(me)
+    let page = jobs.get_page(me)
     if page.status != 200 { return ("", "") }
     let doc = if page.content_type.contains("html") { site_html.parse(page.body) } else { site_html.parse("") }
     let found: Vec<str> = []
@@ -46,53 +46,53 @@ priv fn endpoints_of(me: str) -> (str, str) needs { cf.Fetch } {
     }
     if found[0].len() > 0 {
         let h = dtl.Heap.new()
-        let d = from_json(mut h, get_page(found[0]).body)
-        let ask_at = text_at(h, d, "authorization_endpoint")
-        if ask_at.len() > 0 { return (ask_at, text_at(h, d, "token_endpoint")) }
+        let d = core.from_json(mut h, jobs.get_page(found[0]).body)
+        let ask_at = core.text_at(h, d, "authorization_endpoint")
+        if ask_at.len() > 0 { return (ask_at, core.text_at(h, d, "token_endpoint")) }
     }
     (found[1].clone(), found[2].clone())
 }
 
-pub fn visitor_login(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+pub fn visitor_login(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     // With an address in it, a link from another site would have a visitor sign in, and this site ask around.
     if (req.method == "POST" || (req.query("me") ?? "").len() > 0) && !is_own_form(req) { return forbidden() }
-    let given = if req.method == "POST" { form_of(req) } else { parse_query(req.query_string()) }
-    let next = safe_next(req, field(given, "next"))
-    if field(given, "me").trim().len() == 0 {
-        let c = open_site(req)?
+    let given = if req.method == "POST" { core.form_of(req) } else { site.parse_query(req.query_string()) }
+    let next = safe_next(req, core.field(given, "next"))
+    if core.field(given, "me").trim().len() == 0 {
+        let c = site.open_site(req)?
         c.prepare("micropub/indieauth_login.html")?
         c.set_text("next", next)
-        return finish(mut c, "micropub/indieauth_login.html", 200)?
+        return site.finish(mut c, "micropub/indieauth_login.html", 200)?
     }
-    let .Some(me) = visitor_me(field(given, "me")) else { return moved(302, next) }
+    let .Some(me) = visitor_me(core.field(given, "me")) else { return site.moved(302, next) }
     let ends = endpoints_of(me)
-    if !site_html.is_web(ends.0) { return moved(302, next) }
+    if !site_html.is_web(ends.0) { return site.moved(302, next) }
     let state = random_text()?
     let verifier = random_text()?
-    let origin = origin_of(req.url)
+    let origin = site.origin_of(req.url)
     let o: Vec<str> = [state.clone(), verifier.clone(), me.clone(), next, if ends.1.len() > 0 { ends.1.clone() } else { ends.0.clone() }]
-    let res = moved(302, with_params(ends.0, [("me", me), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("state", state), ("response_type", "code"), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]))
-    set_cookie(req, mut res, "ichor_login", sealed("login", text_array(o), 1800)?, 1800)
+    let res = site.moved(302, with_params(ends.0, [("me", me), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("state", state), ("response_type", "code"), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]))
+    set_cookie(req, mut res, "ichor_login", sealed("login", core.text_array(o), 1800)?, 1800)
     res
 }
 
-pub fn visitor_callback(req: cf.Request) -> cf.Response needs { Db, cf.Fetch } fails { cf.BindingError } {
-    let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return moved(302, "/") }
+pub fn visitor_callback(req: cf.Request) -> cf.Response needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+    let .Some(kept) = cookie_text(req, "ichor_login", "login")? else { return site.moved(302, "/") }
     let h = dtl.Heap.new()
-    let list = from_json(mut h, kept)
+    let list = core.from_json(mut h, kept)
     let v: Vec<str> = []
     for i in 0..h.list_len(list) { v.push(h.str_of(h.at(list, i))) }
-    if v.len() != 5 { return moved(302, "/") }
-    let res = moved(302, safe_next(req, v[3]))
+    if v.len() != 5 { return site.moved(302, "/") }
+    let res = site.moved(302, safe_next(req, v[3]))
     set_cookie(req, mut res, "ichor_login", "", 0)
-    let given = parse_query(req.query_string())
-    let code = field(given, "code")
-    if code.len() == 0 || !std.crypto.ct_eq(field(given, "state"), v[0]) { return res }
-    let origin = origin_of(req.url)
-    let answer = post_form(v[4], [("grant_type", "authorization_code"), ("code", code), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("code_verifier", v[1].clone())])
+    let given = site.parse_query(req.query_string())
+    let code = core.field(given, "code")
+    if code.len() == 0 || !std.crypto.ct_eq(core.field(given, "state"), v[0]) { return res }
+    let origin = site.origin_of(req.url)
+    let answer = jobs.post_form(v[4], [("grant_type", "authorization_code"), ("code", code), ("client_id", "$origin/"), ("redirect_uri", "$origin/indieauth/callback"), ("code_verifier", v[1].clone())])
     if answer.status != 200 { return res }
     let said: str = ""
-    if answer.content_type.contains("json") { said = text_at(h, from_json(mut h, answer.body), "me") } else { said = field(parse_query(answer.body), "me") }
+    if answer.content_type.contains("json") { said = core.text_at(h, core.from_json(mut h, answer.body), "me") } else { said = core.field(site.parse_query(answer.body), "me") }
     // The site that was asked may only speak for the address it was found at.
     if visitor_me(said) == .Some(v[2].clone()) { set_cookie(req, mut res, "ichor_visitor", sealed("visitor", v[2], 1209600)?, 1209600) }
     res
@@ -106,14 +106,14 @@ pub fn is_theirs(me: str, source: str) -> bool {
 }
 
 /// The form on a post's page.
-pub fn submit_webmention(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
+pub fn submit_webmention(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     if !is_own_form(req) { return forbidden() }
-    let form = form_of(req)
-    let next = safe_next(req, field(form, "next"))
-    let source: str = field(form, "source").trim()
+    let form = core.form_of(req)
+    let next = safe_next(req, core.field(form, "next"))
+    let source: str = core.field(form, "source").trim()
     // The website they have shown to be theirs.
     let me = cookie_text(req, "ichor_visitor", "visitor")? ?? ""
-    if me.len() == 0 || !is_theirs(me, source) { return moved(302, next) }
-    let why = take_in(req, source, field(form, "target").trim(), field(form, "mention_type").trim())?
-    if why.is_some() { moved(302, next) } else { with_work(moved(302, next)) }
+    if me.len() == 0 || !is_theirs(me, source) { return site.moved(302, next) }
+    let why = posts.take_in(req, source, core.field(form, "target").trim(), core.field(form, "mention_type").trim())?
+    if why.is_some() { site.moved(302, next) } else { ichor.with_work(site.moved(302, next)) }
 }

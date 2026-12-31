@@ -14,7 +14,7 @@ them small JavaScript files with one job: **say what is there.** Ichor does ever
 | | Joins threads, and spots the same post on two networks |
 | | Copies pictures, checks replies for spam, shows what went wrong |
 
-The left side is `app/collect/networks.blood`. The right side is `social.blood`, `reactions.blood` and `collected.blood`, and stays in
+The left side is `app/networks/networks.blood`. The right side is `social.blood`, `reactions.blood` and `collected.blood`, and stays in
 Blood. That line exists already: the engine asks a `Network` the same few things whichever one it is. This moves the left side out.
 
 ## A connector

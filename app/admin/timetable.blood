@@ -1,5 +1,5 @@
 /// When the reader's editions come out.
-namespace ichor
+namespace admin
 
 const WEEK: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -17,12 +17,12 @@ pub struct Edition {
     to: str
 }
 
-pub fn timetable() -> Timetable needs { Db } fails { cf.BindingError } {
-    let r = Db.query("SELECT days, minute, read_at FROM reader", [])?
+pub fn timetable() -> Timetable needs { core.Db } fails { cf.BindingError } {
+    let r = core.Db.query("SELECT days, minute, read_at FROM reader", [])?
     Timetable { days: r[0].text("days"), minute: r[0].int("minute"), read_at: if r[0].is_null("read_at") { "" } else { r[0].text("read_at") } }
 }
 
-priv fn weekday(day: i64) -> i64 { day - monday(day) }
+priv fn weekday(day: i64) -> i64 { day - core.monday(day) }
 
 pub fn Timetable.has(t: Timetable, day: i64) -> bool { t.days == "daily" || (t.days == "weekdays" && weekday(day) < 5) || (t.days == "sundays" && weekday(day) == 6) }
 
@@ -38,16 +38,16 @@ pub fn Timetable.after(t: Timetable, day: i64) -> i64 {
     d
 }
 
-pub fn Timetable.on(t: Timetable, h: dtl.Heap, day: i64) -> Edition { Edition { day, from: moment(h, t.before(day), t.minute * 60), to: moment(h, day, t.minute * 60) } }
+pub fn Timetable.on(t: Timetable, h: dtl.Heap, day: i64) -> Edition { Edition { day, from: core.moment(h, t.before(day), t.minute * 60), to: core.moment(h, day, t.minute * 60) } }
 
 /// The newest edition that is out.
 pub fn Timetable.latest(t: Timetable, h: dtl.Heap, now: str) -> Edition {
-    let day = if dtl.DateTime.parse(now) is .Some(at) { day_of(h.local(at)) } else { 0 }
-    while !t.has(day) || moment(h, day, t.minute * 60) > now { day -= 1 }
+    let day = if dtl.DateTime.parse(now) is .Some(at) { core.day_of(h.local(at)) } else { 0 }
+    while !t.has(day) || core.moment(h, day, t.minute * 60) > now { day -= 1 }
     t.on(h, day)
 }
 
-priv fn day_name(day: i64) -> str { WEEK[weekday(day).to_u64()].clone() }
+pub fn day_name(day: i64) -> str { WEEK[weekday(day).to_u64()].clone() }
 
 /// `6:00 AM`
 pub fn clock_text(minute: i64) -> str {

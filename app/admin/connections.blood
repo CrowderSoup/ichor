@@ -1,12 +1,12 @@
 /// The Connections part of the admin: what feeds the site, what can act on it, and whether it works.
-namespace ichor
+namespace admin
 
 const CONNECTIONS: str = "/admin/connections/"
 const MENTIONS: str = "/admin/connections/webmentions/"
 const APPS: str = "/admin/connections/apps/"
 
 /// Everything under /admin/connections/.
-pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
+pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response> needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
     let n = at.len()
     if n == 1 { return if posted { .None } else { .Some(overview(req)?) } }
@@ -32,11 +32,11 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
         "requests" => { if n == 2 && !posted { return .Some(request_log(req)?) } }
         "check" => { if n == 2 && posted { return .Some(check_now(req)?) } }
         "strava" => {
-            if n == 2 { return .Some(strava_page(req)?) }
-            if n == 3 && what == "import" { return .Some(strava_import(req)?) }
+            if n == 2 { return .Some(networks.strava_page(req)?) }
+            if n == 3 && what == "import" { return .Some(networks.strava_import(req)?) }
             if n == 3 && posted && what == "disconnect" {
-                disconnect_strava()?
-                return .Some(done(req, form_of(req), STRAVA_PAGE, Outcome { text: "Disconnected Strava. What was copied stays." }))
+                networks.disconnect_strava()?
+                return .Some(done(req, core.form_of(req), networks.STRAVA_PAGE, Outcome { text: "Disconnected Strava. What was copied stays." }))
             }
         }
         "older" => {
@@ -44,12 +44,12 @@ pub fn connections_section(req: cf.Request, at: Vec<str>) -> Option<cf.Response>
             if n == 3 && posted { return older_act(req, what)? }
         }
         _ => {
-            let .Some(by) = connector(at[1]) else { return if n == 2 { plugin_settings(req, at[1])? } else { .None } }
+            let .Some(by) = networks.connector(at[1]) else { return if n == 2 { plugins.plugin_settings(req, at[1])? } else { .None } }
             if n == 2 && !posted { return .Some(connector_page(req, by)?) }
             if n == 3 && posted && what == "connect" && !by.signs_in { return .Some(connect(req, by)?) }
             if n == 3 && posted && what == "disconnect" {
-                if by.is_many { forget_one(by.name, std.num.parse_i64(field(form_of(req), "id")) ?? 0)? } else { disconnect(by)? }
-                return .Some(done(req, form_of(req), connector_home(by), Outcome { text: if by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${by.label}. What was copied stays." } }))
+                if by.is_many { networks.forget_one(by.name, std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0)? } else { networks.disconnect(by)? }
+                return .Some(done(req, core.form_of(req), connector_home(by), Outcome { text: if by.is_site { "Disconnected. What was copied stays." } else { "Disconnected ${by.label}. What was copied stays." } }))
             }
         }
     }
@@ -72,42 +72,42 @@ priv struct Feeding {
     states: Vec<str> = []
 }
 
-priv fn feeding() -> Vec<Feeding> needs { Db, cf.Vars } fails { cf.BindingError } {
-    let row = Db.query("SELECT MAX(created_at) AS mentioned FROM webmentions WHERE incoming = 1", [])?
+priv fn feeding() -> Vec<Feeding> needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let row = core.Db.query("SELECT MAX(created_at) AS mentioned FROM webmentions WHERE incoming = 1", [])?
     let out: Vec<Feeding> = []
     for name in ichor.builtin.connectors() {
-        let .Some(by) = connector(name) else { continue }
+        let .Some(by) = networks.connector(name) else { continue }
         let who: Vec<str> = []
         let states: Vec<str> = [name.clone(), "$name-notifications", "$name-reactions"]
-        for a in Db.query("SELECT id, username FROM accounts WHERE network = ? ORDER BY id", [text(name)])? {
+        for a in core.Db.query("SELECT id, username FROM accounts WHERE network = ? ORDER BY id", [core.text(name)])? {
             who.push(if by.is_site { a.text("username") } else { "@${a.text("username")}" })
             states.push("$name:${a.int("id")}")
         }
         out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
-    let runs = Db.query("SELECT name, (SELECT MAX(started_at) FROM activities) AS last FROM accounts WHERE network = 'strava'", [])?
+    let runs = core.Db.query("SELECT name, (SELECT MAX(started_at) FROM activities) AS last FROM accounts WHERE network = 'strava'", [])?
     out.push(Feeding {
-        icon: "S", name: "Strava", on: runs.len() > 0, what: "Runs, hikes and rides", who: if runs.len() > 0 { runs[0].text("name") } else { "" }, url: STRAVA_PAGE, last_what: "last activity", states: ["strava"]
+        icon: "S", name: "Strava", on: runs.len() > 0, what: "Runs, hikes and rides", who: if runs.len() > 0 { runs[0].text("name") } else { "" }, url: networks.STRAVA_PAGE, last_what: "last activity", states: ["strava"]
         last: if runs.len() == 0 { "" } else if runs[0].is_null("last") { "" } else { runs[0].text("last") }
     })
-    for p in own_plugins() {
-        if !plugins_on()?.contains(p.name) { continue }
-        for x in p.heard()? { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${p.label}", url: settings_home(p), last_what: "last push", states: [x.state.clone()] }) }
+    for p in plugins.own_plugins() {
+        if !plugins.plugins_on()?.contains(p.name) { continue }
+        for x in p.heard()? { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${p.label}", url: plugins.settings_home(p), last_what: "last push", states: [x.state.clone()] }) }
     }
     out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: if row[0].is_null("mentioned") { "" } else { row[0].text("mentioned") }, last_what: "last one" })
     out
 }
 
-priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
+priv fn overview(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let sent = Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?[0]
-    let has_networks = connected_networks()?.len() > 0
+    let sent = core.Db.query("SELECT COALESCE(SUM(status IN ('accepted', 'pending')), 0) AS delivered, COALESCE(SUM(status = 'rejected'), 0) AS refused, COALESCE(SUM(status = 'timed_out'), 0) AS timed_out, COALESCE(SUM(status = 'queued'), 0) AS queued FROM webmentions WHERE incoming = 0", [])?[0]
+    let has_networks = networks.connected_networks()?.len() > 0
     let p = desk.Connections {
         can_check: has_networks || count("FROM accounts WHERE auto_post = 1", [])? > 0, has_older: has_networks, on: [], off: []
-        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: is_sending()?, apps: [], unused: [], problems: []
-        failed_requests: count("FROM failed_requests WHERE created_at >= ${in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
+        sent: desk.Sent { delivered: sent.int("delivered"), refused: sent.int("refused"), timed_out: sent.int("timed_out"), queued: sent.int("queued") }, is_sending: posts.is_sending()?, apps: [], unused: [], problems: []
+        failed_requests: count("FROM failed_requests WHERE created_at >= ${jobs.in_minutes(-10080)}", [])?, changes: agent_changes(c, 6)?
     }
-    let states = Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
+    let states = core.Db.query("SELECT name, last_error, COALESCE(last_error_at, '') AS last_error_at, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])?
     for f in feeding()? {
         let broken = false
         let checked: str = ""
@@ -134,70 +134,70 @@ priv fn overview(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fa
     admin_page(req, desk.connections_page(frame(req, c, "Connections", CONNECTIONS)?, p))
 }
 
-priv fn set_sending(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
-    let form = form_of(req)
-    let on = field(form, "on").len() > 0
+priv fn set_sending(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
+    let form = core.form_of(req)
+    let on = core.field(form, "on").len() > 0
     if on {
-        let site = Db.query("SELECT site_url FROM site", [])?
+        let site = core.Db.query("SELECT site_url FROM site", [])?
         if !site_html.is_web(site[0].text("site_url").trim()) { return cant(req, form, CONNECTIONS, "Set your site's address first, on the Site page. Others are told links from there.") }
     }
-    let _ = Db.run("UPDATE site SET sends_webmentions = ?", [int(if on { 1 } else { 0 })])?
+    let _ = core.Db.run("UPDATE site SET sends_webmentions = ?", [core.int(if on { 1 } else { 0 })])?
     done(req, form, CONNECTIONS, Outcome { text: if on { "Sites you link to are told from now on." } else { "Nothing is sent any more." } })
 }
 
 /// Has everything that this site asks by itself asked now.
-priv fn check_now(req: cf.Request) -> cf.Response needs { Db, cf.Vars } fails { cf.BindingError } {
+priv fn check_now(req: cf.Request) -> cf.Response needs { core.Db, cf.Vars } fails { cf.BindingError } {
     // One that is already at it just goes on.
-    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', value, $NOW FROM json_each(?)", [text(text_array(connected_networks()?))])?
-    let _ = Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', $NOW FROM accounts WHERE network = 'strava' AND auto_post = 1", [])?
-    with_work(done(req, form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
+    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'social', value, ${core.NOW} FROM json_each(?)", [core.text(core.text_array(networks.connected_networks()?))])?
+    let _ = core.Db.run("INSERT OR IGNORE INTO jobs (kind, key, next_try_at) SELECT 'strava', 'check', ${core.NOW} FROM accounts WHERE network = 'strava' AND auto_post = 1", [])?
+    ichor.with_work(done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Checking. Anything new shows up in a minute." }))
 }
 
-pub fn connector_home(c: Connector) -> str { "$CONNECTIONS${c.name}/" }
+pub fn connector_home(c: networks.Connector) -> str { "$CONNECTIONS${c.name}/" }
 
-priv fn connector_page(req: cf.Request, by: Connector) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn connector_page(req: cf.Request, by: networks.Connector) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     admin_page(req, desk.network_page(frame(req, c, by.label, connector_home(by))?, desk.Network {
         key: by.name.clone(), label: by.label.clone(), asks: by.asks.clone(), example: by.example.clone(), is_site: by.is_site, signs_in: by.signs_in, is_many: by.is_many
-        accounts: accounts_on(by.name)?, own_address: Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
+        accounts: accounts_on(by.name)?, own_address: core.Db.query("SELECT site_url FROM site", [])?[0].text("site_url")
     }))
 }
 
 /// The owner's accounts on a network, without their tokens.
-pub fn accounts_on(network: str) -> Vec<desk.Account> needs { Db } fails { cf.BindingError } {
+pub fn accounts_on(network: str) -> Vec<desk.Account> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<desk.Account> = []
-    for row in Db.query("SELECT id, name, username, photo_url FROM accounts WHERE network = ? ORDER BY id", [text(network)])? { out.push(desk.Account { id: row.int("id"), name: row.text("name"), username: row.text("username"), photo: row.text("photo_url") }) }
+    for row in core.Db.query("SELECT id, name, username, photo_url FROM accounts WHERE network = ? ORDER BY id", [core.text(network)])? { out.push(desk.Account { id: row.int("id"), name: row.text("name"), username: row.text("username"), photo: row.text("photo_url") }) }
     out
 }
 
-priv fn connect(req: cf.Request, by: Connector) -> cf.Response needs { Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
-    let form = form_of(req)
-    let typed: str = dtl.truncate_with(field(form, "account").trim(), 300, "")
+priv fn connect(req: cf.Request, by: networks.Connector) -> cf.Response needs { core.Db, cf.Fetch, cf.Vars } fails { cf.BindingError } {
+    let form = core.form_of(req)
+    let typed: str = dtl.truncate_with(core.field(form, "account").trim(), 300, "")
     if typed.len() == 0 { return cant(req, form, connector_home(by), "Fill in: ${by.asks}.") }
     if by.is_site {
-        return match connect_site(by, typed)? {
+        return match networks.connect_site(by, typed)? {
             .Err(why) => cant(req, form, connector_home(by), why),
             .Ok(id) => {
-                add_job("social", "${by.name}:$id", "{}")?
-                with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
+                jobs.add_job("social", "${by.name}:$id", "{}")?
+                ichor.with_work(done(req, form, connector_home(by), Outcome { text: "Connected. What you publish there shows up here from now on." }))
             }
         }
     }
-    if connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
-    add_job("social", by.name, "{}")?
-    with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
+    if networks.connect_by_name(by, typed)? is .Some(t) { return cant(req, form, connector_home(by), t.why) }
+    jobs.add_job("social", by.name, "{}")?
+    ichor.with_work(done(req, form, connector_home(by), Outcome { text: "Connected to ${by.label}. New posts show up here from now on." }))
 }
 
 /// What agents changed lately, newest first, each with a way to look or go back.
-priv fn agent_changes(c: Ctx, most: u64) -> Vec<desk.AgentChange> needs { Db } fails { cf.BindingError } {
+priv fn agent_changes(c: site.Ctx, most: u64) -> Vec<desk.AgentChange> needs { core.Db } fails { cf.BindingError } {
     // Each with when it was.
     let all: Vec<(str, desk.AgentChange)> = []
-    let posts = Db.query("""
+    let posts = core.Db.query("""
         SELECT r.id AS revision, r.created_at, r.action, r.post_id, COALESCE(NULLIF(t.client_name, ''), t.name, '') AS who, r.id = (SELECT MAX(id) FROM post_revisions WHERE post_id = r.post_id) AS newest
         FROM post_revisions r LEFT JOIN tokens t ON t.id = r.token_id WHERE r.source = 'mcp' ORDER BY r.id DESC LIMIT ?
-        """, [int(most.to_i64())])?
+        """, [core.int(most.to_i64())])?
     for row in posts {
-        let found = own_posts("WHERE p.id = ?", [int(row.int("post_id"))])?
+        let found = own_posts("WHERE p.id = ?", [core.int(row.int("post_id"))])?
         if found.len() == 0 { continue }
         let action = row.text("action")
         let verb: str = match action {
@@ -217,17 +217,17 @@ priv fn agent_changes(c: Ctx, most: u64) -> Vec<desk.AgentChange> needs { Db } f
     // Posts have their own history, so of the tools only those that change something else count.
     let changing: Vec<str> = []
     let h = dtl.Heap.new()
-    let tools = from_json(mut h, all_tools(ichor.builtin.plugins()))
+    let tools = core.from_json(mut h, plugins.all_tools(ichor.builtin.plugins()))
     for i in 0..h.list_len(tools) {
         let t = h.at(tools, i)
-        let name = text_at(h, t, "name")
-        if !true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
+        let name = core.text_at(h, t, "name")
+        if !core.true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
     }
-    for row in Db.query("""
+    for row in core.Db.query("""
         SELECT l.created_at, l.tool, l.message, l.client_name, t.slug, v.id AS published, v.number, abs(julianday(l.created_at) - julianday(v.published_at)) < 1.0 / 1440 AS ours
         FROM agent_log l LEFT JOIN themes t ON t.slug = (SELECT active_theme FROM site) LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
         WHERE l.status = 'ok' AND l.message NOT LIKE 'Nothing changed yet%' AND l.tool IN (SELECT value FROM json_each(?)) ORDER BY l.id DESC LIMIT ?
-        """, [text(text_array(changing)), int(most.to_i64())])? {
+        """, [core.text(core.text_array(changing)), core.int(most.to_i64())])? {
         let said: str = row.text("message").split(". ")[0].clone()
         if said.ends_with(".") { said = dtl.sub(said, 0, said.len() - 1) }
         let change = desk.AgentChange { text: said, line: said_by(c, row.text("client_name"), row.text("created_at")) }
@@ -242,7 +242,7 @@ priv fn agent_changes(c: Ctx, most: u64) -> Vec<desk.AgentChange> needs { Db } f
     out
 }
 
-priv fn said_by(c: Ctx, who: str, at: str) -> str { "${if who.len() > 0 { "$who · " } else { "" }}${c.since(at)}" }
+priv fn said_by(c: site.Ctx, who: str, at: str) -> str { "${if who.len() > 0 { "$who · " } else { "" }}${c.since(at)}" }
 
 // --- Webmentions ---------------------------------------------------------------------------------------
 
@@ -262,38 +262,38 @@ pub fn said_url(url: str) -> str {
 }
 
 /// The page of a list that was asked for, and the way to those around it. `from` is SQL from FROM on.
-priv fn rows_of_page(c: Ctx, select: str, from: str, order: str, params: Vec<cf.Value>) -> (Vec<cf.Row>, desk.Turn) needs { Db } fails { cf.BindingError } {
+priv fn rows_of_page(c: site.Ctx, select: str, from: str, order: str, params: Vec<cf.Value>) -> (Vec<cf.Row>, desk.Turn) needs { core.Db } fails { cf.BindingError } {
     let total = count(from, params)?
     let last = std.num.max(1i64, (total + 29) / 30)
-    let number = page_number(c, last)
-    (Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, turn(number, last, "${(number - 1) * 30 + 1}–${std.num.min(number * 30, total)} of $total", other_query(c)))
+    let number = site.page_number(c, last)
+    (core.Db.query("SELECT $select $from ORDER BY $order LIMIT 30 OFFSET ${(number - 1) * 30}", params)?, turn(number, last, "${(number - 1) * 30 + 1}–${std.num.min(number * 30, total)} of $total", other_query(c)))
 }
 
-priv fn mention_list(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
+priv fn mention_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("mention_type", "mention")] }
     if req.method == "POST" {
         f.values = []
-        for x in form_of(req) { f.values.push((x.0.clone(), x.1.trim())) }
+        for x in core.form_of(req) { f.values.push((x.0.clone(), x.1.trim())) }
         for name in ["source", "target"] { if !site_html.is_web(f.of(name)) || f.of(name).len() > 2000 { f.bad(name, "Enter a valid URL.") } }
         let known = false
         for k in MENTION_KINDS { if k.0 == f.of("mention_type") { known = true } }
         if !known { f.bad("mention_type", "Choose one from the list.") }
         if f.problems.len() == 0 {
-            if !is_sending()? { return cant(req, [], MENTIONS, OFF) }
-            let rows = Db.query("""
-                INSERT INTO webmentions (source, target, kind, status, incoming, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, $NOW, $NOW)
-                ON CONFLICT (source, target) DO UPDATE SET tries = 0, updated_at = $NOW WHERE incoming = 0 RETURNING *
-                """, [text(f.of("source")), text(f.of("target")), text(f.of("mention_type"))])?
+            if !posts.is_sending()? { return cant(req, [], MENTIONS, OFF) }
+            let rows = core.Db.query("""
+                INSERT INTO webmentions (source, target, kind, status, incoming, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ${core.NOW}, ${core.NOW})
+                ON CONFLICT (source, target) DO UPDATE SET tries = 0, updated_at = ${core.NOW} WHERE incoming = 0 RETURNING *
+                """, [core.text(f.of("source")), core.text(f.of("target")), core.text(f.of("mention_type"))])?
             if rows.len() == 0 { return cant(req, [], MENTIONS, "That one came in from there, so it can't go out.") }
-            return say_sent(req, attempt(rows[0])?)
+            return say_sent(req, posts.attempt(rows[0])?)
         }
         if wants_json(req) { return cant(req, [], MENTIONS, f.problems[0].1) }
     }
     let wanted = MENTION_LISTS[0].clone()
     for x in MENTION_LISTS { if x.0 == c.param("show") { wanted = x.clone() } }
     let query: str = c.param("q").trim()
-    let found = rows_of_page(c, "id, source, target, kind, status, incoming, error, created_at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [text(query)])?
+    let found = rows_of_page(c, "id, source, target, kind, status, incoming, error, created_at", "FROM webmentions WHERE ${wanted.2} AND (?1 = '' OR instr(lower(source), lower(?1)) OR instr(lower(target), lower(?1)))", "created_at DESC, id DESC", [core.text(query)])?
     let p = desk.Mentions { show: wanted.0.clone(), lists: [], query, mentions: [], turn: found.1.clone(), fields: [f.field("source", "Your page", .Url), f.field("target", "The page it links to", .Url), f.field("mention_type", "Kind", .Select)] }
     for x in MENTION_LISTS { p.lists.push((x.0.clone(), x.1.clone())) }
     for i in 0u64..2u64 {
@@ -325,31 +325,31 @@ priv fn say_sent(req: cf.Request, how: (str, str)) -> cf.Response {
         "timed_out" => "Still no answer.",
         _ => "They didn't take it: ${if how.1.len() > 0 { how.1 } else { "no reason given" }}",
     }
-    done(req, form_of(req), MENTIONS, Outcome { text: said, level: if how.0 == "accepted" || how.0 == "pending" { "success" } else { "warning" } })
+    done(req, core.form_of(req), MENTIONS, Outcome { text: said, level: if how.0 == "accepted" || how.0 == "pending" { "success" } else { "warning" } })
 }
 
-priv fn mention_resend(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, cf.Fetch } fails { cf.BindingError } {
-    let rows = Db.query("SELECT * FROM webmentions WHERE id = ? AND incoming = 0", [int(id)])?
+priv fn mention_resend(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, cf.Fetch } fails { cf.BindingError } {
+    let rows = core.Db.query("SELECT * FROM webmentions WHERE id = ? AND incoming = 0", [core.int(id)])?
     if rows.len() == 0 { return .None }
-    if rows[0].text("status") == "accepted" || rows[0].text("status") == "rejected" { return .Some(cant(req, form_of(req), MENTIONS, "That one already has an answer.")) }
-    if !is_sending()? { return .Some(cant(req, form_of(req), MENTIONS, OFF)) }
-    .Some(say_sent(req, attempt(rows[0])?))
+    if rows[0].text("status") == "accepted" || rows[0].text("status") == "rejected" { return .Some(cant(req, core.form_of(req), MENTIONS, "That one already has an answer.")) }
+    if !posts.is_sending()? { return .Some(cant(req, core.form_of(req), MENTIONS, OFF)) }
+    .Some(say_sent(req, posts.attempt(rows[0])?))
 }
 
 /// Tries everything that never got an answer once more.
-priv fn mention_retry(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
-    let form = form_of(req)
-    if !is_sending()? { return cant(req, form, CONNECTIONS, OFF) }
-    let n = Db.run("UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = $NOW, updated_at = $NOW WHERE incoming = 0 AND status = 'timed_out'", [])?.changes
-    with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
+priv fn mention_retry(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
+    let form = core.form_of(req)
+    if !posts.is_sending()? { return cant(req, form, CONNECTIONS, OFF) }
+    let n = core.Db.run("UPDATE webmentions SET status = 'queued', tries = 0, next_try_at = ${core.NOW}, updated_at = ${core.NOW} WHERE incoming = 0 AND status = 'timed_out'", [])?.changes
+    ichor.with_work(done(req, form, CONNECTIONS, Outcome { text: "Trying $n again in the background." }))
 }
 
-priv fn mention_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
-    if count("FROM webmentions WHERE id = ?", [int(id)])? == 0 { return .None }
+priv fn mention_delete(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
+    if count("FROM webmentions WHERE id = ?", [core.int(id)])? == 0 { return .None }
     // One that shows on the site has to be kept off it first.
-    let gone = Db.run("DELETE FROM webmentions WHERE id = ? AND (incoming = 0 OR status = 'rejected')", [int(id)])?.changes
-    if gone == 0 { return .Some(cant(req, form_of(req), MENTIONS, "Keep it off your site first.")) }
-    .Some(done(req, form_of(req), MENTIONS, Outcome { text: "Webmention deleted." }))
+    let gone = core.Db.run("DELETE FROM webmentions WHERE id = ? AND (incoming = 0 OR status = 'rejected')", [core.int(id)])?.changes
+    if gone == 0 { return .Some(cant(req, core.form_of(req), MENTIONS, "Keep it off your site first.")) }
+    .Some(done(req, core.form_of(req), MENTIONS, Outcome { text: "Webmention deleted." }))
 }
 
 // --- Apps and agents -------------------------------------------------------------------------------------
@@ -372,7 +372,7 @@ pub fn can(scopes: Vec<str>) -> str {
 }
 
 /// A token that still gets in, or whose connection can get a new one.
-const LIVE_TOKEN: str = "t.revoked = 0 AND (t.expires_at IS NULL OR t.expires_at > $NOW OR EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.token_id = t.id AND r.used_at IS NULL AND r.expires_at > $NOW))"
+const LIVE_TOKEN: str = "t.revoked = 0 AND (t.expires_at IS NULL OR t.expires_at > ${core.NOW} OR EXISTS (SELECT 1 FROM refresh_tokens r WHERE r.token_id = t.id AND r.used_at IS NULL AND r.expires_at > ${core.NOW}))"
 
 /// Something that can get in.
 priv struct CanGetIn {
@@ -387,11 +387,11 @@ priv struct CanGetIn {
 }
 
 /// Everything that can still get in, last used first: with a token, or with an approval that is remembered.
-priv fn apps_that_can() -> Vec<CanGetIn> needs { Db } fails { cf.BindingError } {
+priv fn apps_that_can() -> Vec<CanGetIn> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<CanGetIn> = []
     let cutoff: str = ""
-    for row in Db.query("""
-        SELECT x.*, COALESCE(k.id, 0) AS client, COALESCE(k.name, '') AS client_name, ${in_minutes(-129600)} AS cutoff FROM (
+    for row in core.Db.query("""
+        SELECT x.*, COALESCE(k.id, 0) AS client, COALESCE(k.name, '') AS client_name, ${jobs.in_minutes(-129600)} AS cutoff FROM (
           SELECT t.client_id, t.id AS token, t.name, t.scopes, COALESCE(t.last_used_at, t.created_at) AS used FROM tokens t WHERE $LIVE_TOKEN
           UNION ALL SELECT client_id, 0, '', granted, COALESCE(last_used_at, created_at) FROM auth_consents) x
         LEFT JOIN auth_clients k ON k.client_id = x.client_id ORDER BY x.used DESC
@@ -415,31 +415,31 @@ priv fn apps_that_can() -> Vec<CanGetIn> needs { Db } fails { cf.BindingError } 
     out
 }
 
-priv fn CanGetIn.shown(a: CanGetIn, c: Ctx) -> desk.App { desk.App { name: a.name.clone(), can: can(a.scopes), used: c.since(a.used), client: a.client, token: a.token } }
+priv fn CanGetIn.shown(a: CanGetIn, c: site.Ctx) -> desk.App { desk.App { name: a.name.clone(), can: can(a.scopes), used: c.since(a.used), client: a.client, token: a.token } }
 
 const EXPIRIES: [(str, str); 4] = [("", "Never"), ("30", "30 days"), ("90", "90 days"), ("365", "1 year")]
 
 /// Every app that ever signed in, and tokens for agents and scripts. A POST makes one.
-priv fn app_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn app_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let f = Filled { values: [("scopes", "read"), ("scopes", "draft"), ("scopes", "media")] }
     let made: str = ""
     if req.method == "POST" {
-        let sent = Filled { values: form_of(req) }
+        let sent = Filled { values: core.form_of(req) }
         let name: str = sent.of("name").trim()
         if name.len() == 0 { sent.bad("name", "Say what will use it.") }
         if dtl.char_count(name) > 255 { sent.bad("name", "Use at most 255 characters.") }
         let scopes: Vec<str> = []
-        for s in SCOPES { if all_of(sent.values, "scopes").contains(s.0) { scopes.push(s.0.clone()) } }
+        for s in apps.SCOPES { if core.all_of(sent.values, "scopes").contains(s.0) { scopes.push(s.0.clone()) } }
         if scopes.len() == 0 { sent.bad("scopes", "Choose at least one.") }
         let days = sent.of("expires_in_days")
         let known = false
         for x in EXPIRIES { if x.0 == days { known = true } }
         if !known { sent.bad("expires_in_days", "Choose one from the list.") }
         if sent.problems.len() == 0 {
-            made = random_text()?
-            let until: str = if days.len() > 0 { in_minutes((std.num.parse_i64(days) ?? 30) * 1440) } else { "NULL" }
-            let _ = Db.run("INSERT INTO tokens (hash, name, scopes, created_at, expires_at, me) VALUES (?, ?, ?, $NOW, $until, ?)", [text(sha256_hex(made)), text(name), text(std.text.join(scopes, " ")), text("${c.origin}/")])?
+            made = apps.random_text()?
+            let until: str = if days.len() > 0 { jobs.in_minutes((std.num.parse_i64(days) ?? 30) * 1440) } else { "NULL" }
+            let _ = core.Db.run("INSERT INTO tokens (hash, name, scopes, created_at, expires_at, me) VALUES (?, ?, ?, ${core.NOW}, $until, ?)", [core.text(core.sha256_hex(made)), core.text(name), core.text(std.text.join(scopes, " ")), core.text("${c.origin}/")])?
         } else { f = sent }
     }
     let called = dtl.slugify(c.setting("title"))
@@ -450,15 +450,15 @@ priv fn app_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
     p.name.placeholder = "Claude Code on my laptop"
     p.name.most = 255
     p.name.is_needed = true
-    p.scopes.choices = choices(list_of(SCOPES))
-    p.scopes.on = all_of(f.values, "scopes")
+    p.scopes.choices = choices(list_of(apps.SCOPES))
+    p.scopes.on = core.all_of(f.values, "scopes")
     p.expires.choices = choices(list_of(EXPIRIES))
     let here: Vec<str> = []
     for a in apps_that_can()? {
         here.push(a.client_id.clone())
         p.apps.push(a.shown(c))
     }
-    for row in Db.query("SELECT id, client_id, name FROM auth_clients ORDER BY name COLLATE NOCASE, client_id", [])? { if !here.contains(row.text("client_id")) { p.past.push(desk.PastApp { id: row.int("id"), name: row.text("name"), address: row.text("client_id") }) } }
+    for row in core.Db.query("SELECT id, client_id, name FROM auth_clients ORDER BY name COLLATE NOCASE, client_id", [])? { if !here.contains(row.text("client_id")) { p.past.push(desk.PastApp { id: row.int("id"), name: row.text("name"), address: row.text("client_id") }) } }
     let res = admin_page(req, desk.apps_page(frame(req, c, "Apps and agents", APPS)?, p))
     // The token shows once, in this answer, and is kept nowhere.
     if made.len() > 0 { res.headers.set("cache-control", "no-store") }
@@ -466,16 +466,16 @@ priv fn app_list(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.
 }
 
 /// One app: what it can do, and its details. With 0, registers one by hand.
-priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    let rows = Db.query("SELECT client_id, name, logo_url, redirect_uris, error FROM auth_clients WHERE id = ?", [int(id)])?
+priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
+    let rows = core.Db.query("SELECT client_id, name, logo_url, redirect_uris, error FROM auth_clients WHERE id = ?", [core.int(id)])?
     if id != 0 && rows.len() == 0 { return .None }
     let c = open_admin(req)?
     let f = Filled { values: [] }
     if req.method == "POST" {
-        for x in form_of(req) { f.values.push((x.0.clone(), dtl.normalize_newlines(x.1).trim())) }
+        for x in core.form_of(req) { f.values.push((x.0.clone(), dtl.normalize_newlines(x.1).trim())) }
         let address = f.of("client_id")
         if !site_html.is_web(address) || address.len() > 2000 { f.bad("client_id", "Enter a valid URL.") }
-        else if count("FROM auth_clients WHERE client_id = ? AND id <> ?", [text(address), int(id)])? > 0 { f.bad("client_id", "That app is here already.") }
+        else if count("FROM auth_clients WHERE client_id = ? AND id <> ?", [core.text(address), core.int(id)])? > 0 { f.bad("client_id", "That app is here already.") }
         if f.of("logo_url").len() > 0 && !site_html.is_web(f.of("logo_url")) { f.bad("logo_url", "Enter a valid URL.") }
         if dtl.char_count(f.of("name")) > 255 { f.bad("name", "Use at most 255 characters.") }
         let uris: Vec<str> = []
@@ -487,18 +487,18 @@ priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Fi
             uris.push(uri)
         }
         if f.problems.len() == 0 {
-            let given: Vec<cf.Value> = [text(address), text(f.of("name")), text(f.of("logo_url")), text(text_array(uris))]
+            let given: Vec<cf.Value> = [core.text(address), core.text(f.of("name")), core.text(f.of("logo_url")), core.text(core.text_array(uris))]
             let pk = id
-            if id == 0 { pk = Db.run("INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, fetched_at) VALUES (?, ?, ?, ?, $NOW)", given)?.last_row_id }
+            if id == 0 { pk = core.Db.run("INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, fetched_at) VALUES (?, ?, ?, ?, ${core.NOW})", given)?.last_row_id }
             else {
-                given.push(int(id))
-                let _ = Db.run("UPDATE auth_clients SET client_id = ?, name = ?, logo_url = ?, redirect_uris = ? WHERE id = ?", given)?
+                given.push(core.int(id))
+                let _ = core.Db.run("UPDATE auth_clients SET client_id = ?, name = ?, logo_url = ?, redirect_uris = ? WHERE id = ?", given)?
             }
             return .Some(done(req, [], "$APPS$pk/", Outcome { text: "Saved ${if f.of("name").len() > 0 { f.of("name") } else { address }}." }))
         }
     } else if rows.len() > 0 {
         let h = dtl.Heap.new()
-        let uris = from_json(mut h, rows[0].text("redirect_uris"))
+        let uris = core.from_json(mut h, rows[0].text("redirect_uris"))
         let lines: Vec<str> = []
         for i in 0..h.list_len(uris) { lines.push(h.str_of(h.at(uris, i))) }
         f.values = [("client_id", rows[0].text("client_id")), ("name", rows[0].text("name")), ("logo_url", rows[0].text("logo_url")), ("redirect_uris_text", std.text.join(lines, "\n"))]
@@ -517,37 +517,37 @@ priv fn app_edit(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db, Fi
         p.address = rows[0].text("client_id")
         p.title = if rows[0].text("name").len() > 0 { rows[0].text("name") } else { p.address.clone() }
         p.fetch_error = rows[0].text("error")
-        for row in Db.query("SELECT t.id, t.scopes, t.created_at, COALESCE(t.last_used_at, '') AS last_used_at FROM tokens t WHERE t.client_id = ? AND $LIVE_TOKEN ORDER BY t.id DESC", [text(p.address)])? {
+        for row in core.Db.query("SELECT t.id, t.scopes, t.created_at, COALESCE(t.last_used_at, '') AS last_used_at FROM tokens t WHERE t.client_id = ? AND $LIVE_TOKEN ORDER BY t.id DESC", [core.text(p.address)])? {
             let used = c.since(row.text("last_used_at"))
             p.tokens.push(desk.AppToken { id: row.int("id"), can: can(dtl.words_of(row.text("scopes"))), line: "since ${c.when(row.text("created_at"), "M j, Y")?} · ${if used.len() > 0 { "used $used" } else { "never used" }}" })
         }
-        p.is_remembered = count("FROM auth_consents WHERE client_id = ?", [text(p.address)])? > 0
+        p.is_remembered = count("FROM auth_consents WHERE client_id = ?", [core.text(p.address)])? > 0
     }
     .Some(admin_page(req, desk.app_page(frame(req, c, p.title, APPS)?, p)))
 }
 
 /// Ends every way in for some apps. They have to ask again.
-priv fn shut_out(client_ids: Vec<str>) needs { Db } fails { cf.BindingError } {
-    let ids = text(text_array(client_ids))
-    let _ = Db.run("UPDATE tokens SET revoked = 1 WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])?
-    for table in ["auth_consents", "auth_codes", "auth_requests"] { let _ = Db.run("DELETE FROM $table WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])? }
+priv fn shut_out(client_ids: Vec<str>) needs { core.Db } fails { cf.BindingError } {
+    let ids = core.text(core.text_array(client_ids))
+    let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])?
+    for table in ["auth_consents", "auth_codes", "auth_requests"] { let _ = core.Db.run("DELETE FROM $table WHERE client_id IN (SELECT value FROM json_each(?))", [ids.clone()])? }
 }
 
-priv fn app_remove(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT client_id, COALESCE(NULLIF(name, ''), client_id) AS name FROM auth_clients WHERE id = ?", [int(id)])?
+priv fn app_remove(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
+    let rows = core.Db.query("SELECT client_id, COALESCE(NULLIF(name, ''), client_id) AS name FROM auth_clients WHERE id = ?", [core.int(id)])?
     if rows.len() == 0 { return .None }
     let name = rows[0].text("name")
     shut_out([rows[0].text("client_id")])?
-    let _ = Db.run("DELETE FROM auth_clients WHERE id = ?", [int(id)])?
-    .Some(done(req, form_of(req), APPS, Outcome { text: "Removed $name. It would have to ask again." }))
+    let _ = core.Db.run("DELETE FROM auth_clients WHERE id = ?", [core.int(id)])?
+    .Some(done(req, core.form_of(req), APPS, Outcome { text: "Removed $name. It would have to ask again." }))
 }
 
-priv fn token_revoke(req: cf.Request, id: i64) -> Option<cf.Response> needs { Db } fails { cf.BindingError } {
-    if Db.run("UPDATE tokens SET revoked = 1 WHERE id = ?", [int(id)])?.changes == 0 { return .None }
-    .Some(done(req, form_of(req), APPS, Outcome { text: "It can't sign in any more." }))
+priv fn token_revoke(req: cf.Request, id: i64) -> Option<cf.Response> needs { core.Db } fails { cf.BindingError } {
+    if core.Db.run("UPDATE tokens SET revoked = 1 WHERE id = ?", [core.int(id)])?.changes == 0 { return .None }
+    .Some(done(req, core.form_of(req), APPS, Outcome { text: "It can't sign in any more." }))
 }
 
-priv fn remove_unused(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
+priv fn remove_unused(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     let apps: Vec<str> = []
     let tokens: Vec<str> = []
     for a in apps_that_can()? {
@@ -555,9 +555,9 @@ priv fn remove_unused(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bi
         if a.token > 0 { tokens.push("${a.token}") } else { apps.push(a.client_id.clone()) }
     }
     shut_out(apps)?
-    let _ = Db.run("UPDATE tokens SET revoked = 1 WHERE id IN (SELECT value FROM json_each(?))", [text(array(tokens))])?
+    let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE id IN (SELECT value FROM json_each(?))", [core.text(core.array(tokens))])?
     let n = apps.len() + tokens.len()
-    done(req, form_of(req), CONNECTIONS, Outcome { text: "Removed $n app${if n == 1 { "" } else { "s" }}. They would have to ask again." })
+    done(req, core.form_of(req), CONNECTIONS, Outcome { text: "Removed $n app${if n == 1 { "" } else { "s" }}. They would have to ask again." })
 }
 
 // --- Logs ----------------------------------------------------------------------------------------------------
@@ -565,16 +565,16 @@ priv fn remove_unused(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bi
 /// JSON from a table, to read, or "" if there is nothing in it.
 priv fn pretty_text(json: str) -> str {
     let h = dtl.Heap.new()
-    let v = from_json(mut h, json)
-    if h.truthy(v) { pretty(h, v, 0) } else { "" }
+    let v = core.from_json(mut h, json)
+    if h.truthy(v) { agents.pretty(h, v, 0) } else { "" }
 }
 
-priv fn agent_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn agent_log(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let status = c.param("status")
     if status != "ok" && status != "tool_error" && status != "error" { status = "" }
     let tool: str = c.param("tool").trim()
-    let found = rows_of_page(c, "tool, arguments, status, message, client_name, created_at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "id DESC", [text(status), text(tool)])?
+    let found = rows_of_page(c, "tool, arguments, status, message, client_name, created_at", "FROM agent_log WHERE (?1 = '' OR status = ?1) AND (?2 = '' OR tool = ?2)", "id DESC", [core.text(status), core.text(tool)])?
     let p = desk.AgentLog { days: 90, status, tool, calls: [], turn: found.1.clone() }
     for row in found.0 {
         let said = row.text("message")
@@ -587,13 +587,13 @@ priv fn agent_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf
     admin_page(req, desk.agent_log_page(frame(req, c, "What agents did", "/admin/connections/agents/")?, p))
 }
 
-priv fn request_log(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+priv fn request_log(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let source = c.param("source")
     if source != "micropub" && source != "indieauth" { source = "" }
     let query: str = c.param("q").trim()
     let where: str = "FROM failed_requests WHERE (?1 = '' OR source = ?1) AND (?2 = '' OR instr(lower(path), lower(?2)) OR instr(lower(error), lower(?2)) OR instr(lower(user_agent), lower(?2)) OR instr(lower(request_body), lower(?2)) OR instr(lower(response_body), lower(?2)))"
-    let found = rows_of_page(c, "*", where, "id DESC", [text(source), text(query)])?
+    let found = rows_of_page(c, "*", where, "id DESC", [core.text(source), core.text(query)])?
     let p = desk.RequestLog { source, query, refusals: [], turn: found.1.clone() }
     for row in found.0 {
         let why = row.text("error")

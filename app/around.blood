@@ -21,13 +21,13 @@ pub fn most_from_anyone(req: cf.Request) -> u32 {
 }
 
 /// Whether the request says that it is from someone who is known here. `ask_known` finds out if that is so.
-pub fn says_who(req: cf.Request) -> bool { get_cookie(req, "ichor_session").len() > 0 || bearer(req).len() > 0 }
+pub fn says_who(req: cf.Request) -> bool { apps.get_cookie(req, "ichor_session").len() > 0 || apps.bearer(req).len() > 0 }
 
 /// Asks whether it comes with a session or a token that works. What that may do is up to whatever answers it.
 pub fn ask_known(req: cf.Request) -> cf.Statement {
     cf.Statement {
-        sql: "SELECT 1 AS n FROM sessions WHERE hash = ?1 AND expires_at > $NOW UNION ALL SELECT 1 FROM tokens WHERE hash = ?2 AND revoked = 0 AND (expires_at IS NULL OR expires_at > $NOW) LIMIT 1"
-        params: [text(sha256_hex(get_cookie(req, "ichor_session"))), text(sha256_hex(bearer(req)))]
+        sql: "SELECT 1 AS n FROM sessions WHERE hash = ?1 AND expires_at > ${core.NOW} UNION ALL SELECT 1 FROM tokens WHERE hash = ?2 AND revoked = 0 AND (expires_at IS NULL OR expires_at > ${core.NOW}) LIMIT 1"
+        params: [core.text(core.sha256_hex(apps.get_cookie(req, "ichor_session"))), core.text(core.sha256_hex(apps.bearer(req)))]
     }
 }
 
@@ -84,7 +84,7 @@ pub fn dress(req: cf.Request, mut res: cf.Response) {
     // Browsers ask each time, and hear in a moment whether theirs is still right.
     if said.len() == 0 { res.headers.set("cache-control", "public, max-age=0, must-revalidate") }
     if res.status != 200 || res.stored.is_some() || res.headers.get("etag").is_some() { return }
-    let tag: str = "\"${dtl.sub(sha256_hex(res.body.view_of()), 0, 24)}\""
+    let tag: str = "\"${dtl.sub(core.sha256_hex(res.body.view_of()), 0, 24)}\""
     res.headers.set("etag", tag)
     if same_tag(req.header("if-none-match") ?? "", tag) {
         res.status = 304

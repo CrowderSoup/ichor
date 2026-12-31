@@ -18,14 +18,14 @@ priv fn param(v: cf.Value) -> str {
         .Null | .Blob { .. } => "null",
         .Int { value } => "$value",
         .Real { value } => "$value",
-        .Text { value } => ichor.quoted(value),
+        .Text { value } => core.quoted(value),
     }
 }
 
 priv fn statement(sql: str, params: Vec<cf.Value>) -> str {
     let all: Vec<str> = []
     for x in params { all.push(param(x)) }
-    "[${ichor.quoted(sql)},${ichor.array(all)}]"
+    "[${core.quoted(sql)},${core.array(all)}]"
 }
 
 /// What the other side says: rows, or why not.
@@ -36,7 +36,7 @@ priv fn asked(line: str) -> std.json.Value needs { std.sys.Stdio } fails { cf.Bi
     v
 }
 
-priv layer Asks: ichor.Db needs { std.sys.Stdio } {
+priv layer Asks: core.Db needs { std.sys.Stdio } {
     fn query(sql: str, params: Vec<cf.Value>) -> Vec<cf.Row> fails { cf.BindingError } {
         let out: Vec<cf.Row> = []
         let v = asked("{\"query\":${statement(sql, params)}}")?
@@ -63,12 +63,12 @@ priv layer Asks: ichor.Db needs { std.sys.Stdio } {
     fn batch(all: Vec<cf.Statement>) fails { cf.BindingError } {
         let out: Vec<str> = []
         for x in all { out.push(statement(x.sql, x.params)) }
-        let _ = asked("{\"batch\":${ichor.array(out)}}")?
+        let _ = asked("{\"batch\":${core.array(out)}}")?
     }
 }
 
 /// A site without files, so with the theme that comes with Ichor.
-priv layer NoFiles: ichor.Files {
+priv layer NoFiles: core.Files {
     fn get(_key: str) -> Option<cf.Object> fails { cf.BindingError } { .None }
     fn put(key: str, _body: [u8], _content_type: str) -> cf.ObjectInfo fails { cf.BindingError } { fail cf.BindingError { binding: "FILES", reason: "no $key here" } }
     fn delete(_key: str) fails { cf.BindingError } {}
@@ -77,26 +77,26 @@ priv layer NoFiles: ichor.Files {
 }
 
 /// What a plugin shows, as themes get it, or why there is nothing.
-priv fn shown(p: ichor.Plugin, code: str) -> str needs { ichor.Db } fails { cf.BindingError } {
-    let c = provide { NoFiles } { ichor.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
+priv fn shown(p: plugins.Plugin, code: str) -> str needs { core.Db } fails { cf.BindingError } {
+    let c = provide { NoFiles } { site.open_site(cf.Request { method: "GET", url: "https://a.example/" })? }
     match p.show(code, c.r.heap, c.site_json()) {
         .Ok(all) => {
-            let v = ichor.from_json(mut c.r.heap, ichor.names_shown(all))
+            let v = core.from_json(mut c.r.heap, plugins.names_shown(all))
             dtl.json_text(c.r.heap, v)
         }
-        .Err(why) => ichor.quoted(why),
+        .Err(why) => core.quoted(why),
     }
 }
 
 /// `{ plugin, make }`, `{ plugin, show }` with the code, `{ plugin, code }` for the inside of a function, or `{ plugin, write }`.
-priv fn does(line: str) -> str needs { ichor.Db } {
+priv fn does(line: str) -> str needs { core.Db } {
     try {
         let v = std.json.Value.parse(line)?
-        let p = ichor.read_plugin("${v.get("plugin")?}")?
+        let p = plugins.read_plugin("${v.get("plugin")?}")?
         if (try v.get("make")).ok() is .Some(_) {
             let all = p.to_make()?
             let n = all.len()
-            if n > 0 { ichor.Db.batch(all)? }
+            if n > 0 { core.Db.batch(all)? }
             return "$n"
         }
         if (try v.get("show")).ok() is .Some(code) { return shown(p, code.as_str() ?? "")? }
@@ -104,14 +104,14 @@ priv fn does(line: str) -> str needs { ichor.Db } {
             // What it is asked for everyone, or for the owner.
             p.for_all = (try v.get("public")).ok().is_some()
             let clock = dtl.Heap.new()
-            clock.clock = ichor.clock_of("${(try v.get("clock")).ok() ?? std.json.Value.Null}")
-            return provide { ichor.Within_plugin(p, clock) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => ichor.quoted(why) } }
+            clock.clock = core.clock_of("${(try v.get("clock")).ok() ?? std.json.Value.Null}")
+            return provide { plugins.Within_plugin(p, clock) } { match script.call(p.name, "async function f() { ${code.as_str() ?? ""} }", "f", "") { .Ok(s) => s, .Failed { why, .. } => core.quoted(why) } }
         }
         let wrote = if (try v.get("undo")).ok() is .Some(id) { p.undo(id.as_str() ?? "")? } else if (try v.get("found")).ok() is .Some(found) { p.write_found(dtl.Heap.new(), found)? } else { p.write(v.get("write")?)? }
-        match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => ichor.quoted("refused: $why") }
+        match wrote { .Done { .. } => "\"done\"", .Stale => "\"stale\"", .Refused { why } => core.quoted("refused: $why") }
     } catch {
-        ichor.BadAsk { why } => ichor.quoted("refused: $why"),
-        cf.BindingError { reason, .. } => ichor.quoted("failed: $reason"),
+        plugins.BadAsk { why } => core.quoted("refused: $why"),
+        cf.BindingError { reason, .. } => core.quoted("failed: $reason"),
         _ => "\"what?\"",
     }
 }

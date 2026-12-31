@@ -24,7 +24,7 @@ pub struct Running {
     req: cf.Request
     at: At = .Done
     /// A request to another site that is on its way for whatever `at` says.
-    away: Option<Elsewhere> = .None
+    away: Option<core.Elsewhere> = .None
     /// For the clock: how many pieces of work may still follow this one.
     pieces: Option<i64> = .None
 }
@@ -53,7 +53,7 @@ priv fn Running.take_in(mut r: Running, event: web.worker.FetchEvent) -> web.wor
     let most = most_from_anyone(r.req).to_u64()
     if (event.content_length ?? (most + 1)) <= most || !says_who(r.req) { return r.read(most_from_anyone(r.req)) }
     r.at = .Sender
-    web.worker.Step.call(ask_all([ask_known(r.req)]))
+    web.worker.Step.call(core.ask_all([ask_known(r.req)]))
 }
 
 priv fn Running.read(mut r: Running, most: u32) -> web.worker.Step {
@@ -79,7 +79,7 @@ priv fn Running.hear(mut r: Running, move outcome: web.worker.Outcome) -> web.wo
     match std.mem.replace(mut r.at, .Done) {
         .Sender => {
             let is_known = try {
-                let answers = Answers.from(outcome)?
+                let answers = core.Answers.from(outcome)?
                 answers.next().len() > 0
             } catch { cf.BindingError { .. } => false }
             r.read(if is_known { KNOWN_BYTES } else { most_from_anyone(r.req) })
@@ -112,7 +112,7 @@ priv fn Running.ask(mut r: Running, move what: web.worker.Call) -> web.worker.St
     let .Fetch(o) = what else { return web.worker.Step.call(what) }
     let pretend: str = ""
     for v in r.vars { if v.0 == "PRETEND" { pretend = v.1.clone() } }
-    let (away, went) = Elsewhere.start(o.clone(), pretend)
+    let (away, went) = core.Elsewhere.start(o.clone(), pretend)
     match went {
         .Ask { what } => {
             r.away = .Some(away)
@@ -127,7 +127,7 @@ priv fn Running.begin(mut r: Running) -> web.worker.Step {
     r.go_on(machine, part)
 }
 
-priv fn Running.go_on(mut r: Running, move machine: Machine, move part: Part<cf.Response>) -> web.worker.Step {
+priv fn Running.go_on(mut r: Running, move machine: Machine, move part: core.Part<cf.Response>) -> web.worker.Step {
     match part {
         .Ask { what } => {
             r.at = .Machine { machine }
@@ -141,7 +141,7 @@ priv fn Running.go_on(mut r: Running, move machine: Machine, move part: Part<cf.
 priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.worker.Outcome) -> web.worker.Step {
     let vars = r.vars.clone()
     let (next, part) = provide { cf.Vars.Given(vars) } { machine.hear(outcome)? } catch {
-        NotSettled {} => return r.settle(cf.Notes.new()),
+        site.NotSettled {} => return r.settle(cf.Notes.new()),
         dtl.Error { kind, message, template, line } => return r.answer(broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show())),
         cf.BindingError { binding, reason } => return r.answer(broken("$binding: $reason")),
     }
@@ -150,7 +150,7 @@ priv fn Running.to_machine(mut r: Running, move machine: Machine, outcome: web.w
 
 priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
     let (vars, req) = (r.vars.clone(), r.req.clone())
-    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), Db.Live, Files.Live } { answer_request(req) } }
+    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), core.Db.Live, core.Files.Live } { answer_request(req) } }
     match got {
         .Asks { what } => {
             r.at = .Bridge { notes }
@@ -162,7 +162,7 @@ priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.
 
 priv fn Running.settle(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
     let vars = r.vars.clone()
-    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), Db.Live } { settled() } }
+    let got = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), core.Db.Live } { settled() } }
     match got {
         .Asks { what } => {
             r.at = .Settling { notes }
@@ -196,9 +196,9 @@ priv fn Running.next_piece(mut r: Running, left: i64, res: cf.Response) -> web.w
     if res.log.len() > 0 { step.log(.Error, res.log) } else { step }
 }
 
-priv fn settled() -> cf.Response needs { Db, cf.Vars } {
+priv fn settled() -> cf.Response needs { core.Db, cf.Vars } {
     try {
-        settle_plugins()?
+        plugins.settle_plugins()?
         cf.Response.text(200, "")
     } catch { cf.BindingError { binding, reason } => broken("$binding: $reason") }
 }

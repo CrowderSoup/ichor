@@ -1,0 +1,211 @@
+/// Reading the owner's posts and what people made of them, in one shape for every network. A connector does the
+/// reading. What goes wrong is shown in the admin, so it never says more than which network and why.
+namespace networks
+
+const MOST_REPLY: i64 = 5000
+
+/// One that is connected, ready to be asked.
+pub struct Network {
+    name: str
+    /// Its job, and where it is: the name, and for one that there can be more of also which one, as in `rss:3`.
+    key: str
+    label: str
+    /// How ids begin on a network of many servers: with the server.
+    mine: str = ""
+    /// What the account is known by, so that a new one starts afresh.
+    account: str
+    server: str = ""
+    /// The account's id there.
+    id: str
+    username: str = ""
+    /// What reads it, which for an account on a server or a site may also read that.
+    by: Connector
+    /// How many posts `gone` can ask for in one step.
+    batch: u64
+    /// Whether it says what happened lately, so that reactions to old posts are noticed too.
+    has_news: bool = false
+    has_reactions: bool = true
+}
+
+pub struct SocialImage {
+    /// Stays the same for as long as the picture does.
+    key: str
+    url: str
+    alt: str
+}
+
+/// A post of the owner's on another network. One with `skip` isn't taken in.
+pub struct Remote {
+    remote_id: str
+    url: str = ""
+    published_on: str
+    skip: bool = false
+    /// Its id among replies.
+    uri: str = ""
+    /// The post of the owner's that this one goes on from.
+    parent: str = ""
+    title: str = ""
+    content: str = ""
+    text: str = ""
+    tags: Vec<str> = []
+    images: Vec<SocialImage> = []
+    /// The link it ends with, or its card's.
+    points_to: str = ""
+    /// Likes, reposts and replies, to see when they change.
+    counts: str = ""
+    is_article: bool = false
+}
+
+pub struct Person {
+    id: str
+    name: str
+    handle: str
+    url: str
+    photo: str
+}
+
+/// Someone's like, repost or reply.
+pub struct Reaction {
+    kind: str
+    who: Person
+    /// "" when the network doesn't say.
+    at: str = ""
+    /// The rest is only for replies: its id, the id it would have as a post of the owner's, and the reply it answers.
+    id: str = ""
+    post_id: str = ""
+    parent: str = ""
+    mine: bool = false
+    url: str = ""
+    content: str = ""
+    /// Not public. Only here to hold a thread together.
+    hidden: bool = false
+}
+
+pub struct Reactions {
+    counts: str
+    all: Vec<Reaction>
+    /// Whether every like and every repost was read. If not, nobody can be said to be missing.
+    all_likes: bool = true
+    all_reposts: bool = true
+}
+
+/// Posts that something happened to.
+pub struct News {
+    ids: Vec<str>
+    next: str
+    more: bool
+}
+
+/// A moment as the database writes it, or "".
+pub fn moment_text(s: str) -> str {
+    let .Some(given) = dtl.DateTime.parse(s) else { return "" }
+    if !given.aware || given.year < 1971 || given.year > 2200 { return "" }
+    let d = dtl.shift(given, 0)
+    "${dtl.pad(d.year.to_i64(), 4)}-${dtl.pad(d.month.to_i64(), 2)}-${dtl.pad(d.day.to_i64(), 2)}T${dtl.pad(d.hour.to_i64(), 2)}:${dtl.pad(d.minute.to_i64(), 2)}:${dtl.pad(d.second.to_i64(), 2)}.${dtl.pad(d.micro.to_i64() / 1000, 3)}+00:00"
+}
+
+pub fn earlier(a: str, b: str) -> str { if a.len() == 0 || a > b { b.clone() } else { a.clone() } }
+
+pub fn list_at(h: dtl.Heap, d: dtl.Value, key: str) -> Vec<dtl.Value> {
+    let out: Vec<dtl.Value> = []
+    if h.get(d, key) is .Some(.List(id)) { for i in 0..h.list_len(dtl.Value.List(id)) { out.push(h.at(dtl.Value.List(id), i)) } }
+    out
+}
+
+pub fn dict_at(h: dtl.Heap, d: dtl.Value, key: str) -> dtl.Value { h.get(d, key) ?? dtl.Value.None }
+
+pub fn number_at(h: dtl.Heap, d: dtl.Value, key: str) -> i64 { if h.get(d, key) is .Some(.Int(n)) { n } else { 0 } }
+
+/// One by its key.
+pub fn network(key: str) -> Option<Network> needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let name = key.split(":")[0].clone()
+    let .Some(by) = connector(name) else { return .None }
+    let .Some(a) = (if by.is_many { account_with("network = ? AND id = ?", [core.text(name), core.int(std.num.parse_i64(dtl.sub(key, std.num.min(name.len() + 1, key.len()), key.len())) ?? 0)])? } else { account(name)? }) else { return .None }
+    let label: str = if by.is_many { a.username.clone() } else { by.label.clone() }
+    let host = site_html.split_url(a.server).netloc
+    let on_server = by.signs_in && host.len() > 0
+    if on_server {
+        by.hosts.push(host.clone())
+        by.token = a.token.clone()
+    }
+    if by.is_site {
+        by.label = label.clone()
+        for x in [a.id.clone(), a.server.clone()] { by.hosts.push(site_html.split_url(x).netloc.clone()) }
+    }
+    .Some(Network {
+        name, key: key.clone(), label, mine: if on_server { "$host/" } else { "" }, account: if on_server { "$host/${a.id}" } else { a.id.clone() }, id: a.id, username: a.username, server: a.server
+        batch: by.batch, has_news: by.has_news, has_reactions: by.has_reactions, by
+    })
+}
+
+/// The networks that posts are read from now, by key.
+pub fn connected_networks() -> Vec<str> needs { core.Db, cf.Vars } fails { cf.BindingError } {
+    let out: Vec<str> = []
+    for row in core.Db.query("SELECT id, network FROM accounts WHERE network <> 'strava' ORDER BY id", [])? {
+        let name = row.text("network")
+        if connector(name) is .Some(by) { out.push(if by.is_many { "$name:${row.int("id")}" } else { name }) }
+    }
+    if handle_to_adopt()?.len() > 0 { out.push("bluesky") }
+    out
+}
+
+/// The account, for a connector.
+priv fn Network.whose(n: Network) -> str { "{\"id\":${core.quoted(n.id)},\"handle\":${core.quoted(n.username)},\"server\":${core.quoted(n.server)}}" }
+
+/// A page of the owner's posts, newest first, and where the next one is.
+pub fn Network.posts(n: Network, page: str, now: str) -> Result<(Vec<Remote>, str), jobs.Trouble> needs { cf.Fetch } {
+    let h = dtl.Heap.new()
+    let out: Vec<Remote> = []
+    match n.by.call(mut h, "posts", "{\"account\":${n.whose()},\"page\":${core.quoted(page)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => {
+            for x in list_at(h, d, "items") { if remote_of(h, x, now) is .Some(r) { out.push(r) } }
+            .Ok((out, core.text_at(h, d, "next")))
+        }
+    }
+}
+
+/// Which of these posts are gone, or why that can't be told.
+pub fn Network.gone(n: Network, ids: Vec<str>) -> Result<Vec<str>, jobs.Trouble> needs { cf.Fetch } {
+    let out: Vec<str> = []
+    let h = dtl.Heap.new()
+    match n.by.call(mut h, "gone", "{\"account\":${n.whose()},\"ids\":${core.text_array(ids)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => {
+            if !(d is .List(_)) { return .Err(jobs.Trouble { why: "The ${n.label} connector answered with something else." }) }
+            for i in 0..h.list_len(d) {
+                let id = h.str_of(h.at(d, i))
+                if ids.contains(id) { out.push(id) }
+            }
+            .Ok(out)
+        }
+    }
+}
+
+/// What there is on one post right now.
+pub fn Network.reactions(n: Network, remote_id: str, now: str) -> Result<Reactions, jobs.Trouble> needs { cf.Fetch } {
+    let h = dtl.Heap.new()
+    match n.by.call(mut h, "reactions", "{\"account\":${n.whose()},\"id\":${core.quoted(remote_id)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => .Ok(reactions_of(h, d, now)),
+    }
+}
+
+/// What happened since something that `next` said before, or since now for "".
+pub fn Network.news(n: Network, since: str) -> Result<News, jobs.Trouble> needs { cf.Fetch } {
+    let h = dtl.Heap.new()
+    match n.by.call(mut h, "news", "{\"account\":${n.whose()},\"since\":${core.quoted(since)}}") {
+        .Err(t) => .Err(t),
+        .Ok(d) => {
+            let ids: Vec<str> = []
+            for x in list_at(h, d, "ids") { ids.push(h.str_of(x)) }
+            .Ok(News { ids, next: core.text_at(h, d, "next"), more: core.true_at(h, d, "more") })
+        }
+    }
+}
+
+test "moments are written alike" {
+    assert moment_text("2026-12-01T10:00:00.123456-07:00") == "2026-12-01T17:00:00.123+00:00"
+    assert moment_text("2026-12-01T10:00:00Z") == "2026-12-01T10:00:00.000+00:00"
+    for bad in ["nonsense", "", "2026-12-01", "2026-12-01T10:00:00"] { assert moment_text(bad) == "" }
+}

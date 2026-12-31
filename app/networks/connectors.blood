@@ -1,0 +1,217 @@
+/// Connectors: what reads a service is a plugin, JavaScript in plugins/, and says what is there in plain terms. Here that
+/// becomes posts and reactions. Nothing in it is trusted to be Markdown or an address. docs/design/connectors.md has
+/// the shapes.
+namespace networks
+
+const MOST_ARTICLE: u64 = 200000
+
+/// What a connector says about itself, in its plugin.json.
+pub struct Connector {
+    name: str
+    label: str
+    hosts: Vec<str>
+    /// What to ask the owner for, such as "Your handle".
+    asks: str
+    example: str
+    /// How many posts `gone` can be asked about at once.
+    batch: u64
+    /// Whether it is a site of the owner's, which has to say so itself.
+    is_site: bool
+    is_many: bool
+    has_reactions: bool
+    /// Whether it says what happened lately, so that reactions to old posts are noticed too.
+    has_news: bool
+    /// Whether the owner signs in there. These are paths on the owner's server.
+    signs_in: bool
+    register: str
+    authorize: str
+    token_at: str
+    revoke: str
+    scopes: str
+    /// The owner's, for its hosts. The connector itself never sees it.
+    token: str = ""
+}
+
+pub fn connector(name: str) -> Option<Connector> {
+    let .Some(about) = ichor.builtin.plugin_file("$name/plugin.json") else { return .None }
+    let h = dtl.Heap.new()
+    let d = core.from_json(mut h, about)
+    let connect = dict_at(h, d, "connect")
+    if !(connect is .Dict(_)) { return .None }
+    let hosts: Vec<str> = []
+    for x in list_at(h, d, "hosts") { hosts.push(h.str_of(x)) }
+    .Some(Connector { name: name.clone(), label: core.text_at(h, d, "label"), hosts, asks: core.text_at(h, connect, "ask"), example: core.text_at(h, connect, "example"), batch: number_at(h, d, "check").to_u64()
+        is_site: core.text_at(h, connect, "kind") == "site", is_many: core.true_at(h, connect, "many"), has_reactions: !(h.get(d, "reactions") is .Some(.Bool(false))), has_news: core.true_at(h, d, "news")
+        signs_in: core.text_at(h, connect, "kind") == "oauth", register: core.text_at(h, connect, "register"), authorize: core.text_at(h, connect, "authorize"), token_at: core.text_at(h, connect, "token"), revoke: core.text_at(h, connect, "revoke"), scopes: core.text_at(h, connect, "scopes") })
+}
+
+/// `get` and `getFeed`, for one connector: only its own hosts, only to read.
+priv layer Within(c: Connector): script.Ask needs { cf.Fetch } {
+    fn get(url: str) -> script.Answer {
+        let got = c.read(url, "application/json, */*;q=0.5")
+        got.0
+    }
+    fn feed(url: str) -> script.Answer {
+        let got = c.read(url, "application/atom+xml, application/rss+xml, application/feed+json, application/xml;q=0.9, */*;q=0.5")
+        let a = got.0
+        if a.why.len() > 0 { return a }
+        let .Some(f) = site_html.read_feed(a.body, got.1) else { return script.Answer { status: a.status, why: "What ${c.label} sent is no feed." } }
+        let posts: Vec<str> = []
+        for p in f.posts {
+            let o = core.Obj.new()
+            for x in [("url", p.url.clone()), ("at", p.published.clone()), ("title", p.title.clone()), ("html", p.html.clone())] { o.text(x.0, x.1) }
+            o.bool("isPart", p.is_part)
+            o.bool("isCopy", p.is_copy)
+            posts.push(o.done())
+        }
+        a.body = "{\"title\":${core.quoted(f.title)},\"posts\":${core.array(posts)}}"
+        a
+    }
+    fn data(_what: str, _given: str) -> script.Answer { script.Answer { status: 0, why: "A connector has no tables." } }
+}
+
+/// What is at an address, and where that was in the end.
+priv fn Connector.read(c: Connector, url: str, accept: str) -> (script.Answer, str) needs { cf.Fetch } {
+    let u = site_html.split_url(url)
+    if u.scheme != "https" && !(c.is_site && u.scheme == "http") || !c.hosts.contains(u.netloc) { return (script.Answer { status: 0, why: "The ${c.label} connector asked for an address it may not read." }, "") }
+    if c.signs_in && c.token.len() == 0 { return (script.Answer { status: 0, why: "The token can't be read, because CONNECTION_KEY changed. Reconnect ${c.label}." }, "") }
+    let req = cf.Request { method: "GET", url: url.clone() }
+    req.headers.set("accept", accept)
+    req.headers.set("x-ichor-most", "8000000")
+    if c.token.len() > 0 { req.headers.set("authorization", "Bearer ${c.token}") }
+    let got = jobs.ask(req)
+    if got.problem.len() > 0 { return (script.Answer { status: 0, why: "Couldn't reach ${c.label}.", again: true }, "") }
+    let gone = got.status == 404 || got.status == 410
+    let why: str = if got.status == 200 { "" } else if gone { "${c.label} says this no longer exists." } else if got.status == 429 { "${c.label}'s rate limit is reached." } else { "${c.label} answered with status ${got.status}." }
+    (script.Answer { status: got.status, body: got.body, next: site_html.link_header(got.link, "next") ?? "", why, again: got.status == 429 || got.status >= 500, missing: gone }, got.url)
+}
+
+/// What a function of a connector returns.
+pub fn Connector.call(c: Connector, mut h: dtl.Heap, function: str, given: str) -> Result<dtl.Value, jobs.Trouble> needs { cf.Fetch } {
+    let code = ichor.builtin.plugin_file("${c.name}/plugin.js") ?? ""
+    match provide { Within(c) } { script.call(c.label, code, function, given) } {
+        .Failed { why, again, missing } => .Err(jobs.Trouble { why: "The ${c.label} connector stopped. ${one_line(why, 200)}", again, missing }),
+        .Ok(answer) => {
+            let v = core.from_json(mut h, answer)
+            if v is .Dict(_) { return .Err(jobs.Trouble { why: one_line(core.text_at(h, v, "why"), 200), again: core.true_at(h, v, "again"), missing: core.true_at(h, v, "missing") }) }
+            if !(v is .List(_)) || h.list_len(v) != 1 { return .Err(jobs.Trouble { why: "The ${c.label} connector answered with something else." }) }
+            .Ok(h.at(v, 0))
+        }
+    }
+}
+
+/// When something was made, but never later than when the service first saw it, or it would be scheduled here.
+priv fn made_at(h: dtl.Heap, d: dtl.Value, now: str) -> str {
+    let seen = moment_text(core.text_at(h, d, "seen"))
+    earlier(moment_text(core.text_at(h, d, "at")), if seen.len() > 0 { seen } else { now.clone() })
+}
+
+/// The words of a post or reply: `html`, or `text` with `marks`, whose places count bytes.
+priv fn words_of_item(h: dtl.Heap, d: dtl.Value) -> Vec<Run> {
+    let page = core.text_at(h, d, "html")
+    if page.len() > 0 { return html_runs(page) }
+    let spans: Vec<Span> = []
+    for m in list_at(h, d, "marks") {
+        let .Some(.Int(from)) = h.get(m, "from") else { continue }
+        let .Some(.Int(to)) = h.get(m, "to") else { continue }
+        let url = social_url(core.text_at(h, m, "url"))
+        if url.len() > 0 { spans.push(Span { from, to, url, mention: core.true_at(h, m, "mention") }) }
+    }
+    marked_runs(core.text_at(h, d, "text"), spans)
+}
+
+/// A post as a connector gives it.
+pub fn remote_of(h: dtl.Heap, d: dtl.Value, now: str) -> Option<Remote> {
+    let id = core.text_at(h, d, "id")
+    if id.len() == 0 { return .None }
+    let r = Remote { remote_id: id.clone(), url: social_url(core.text_at(h, d, "url")), published_on: made_at(h, d, now) }
+    if core.true_at(h, d, "skip") {
+        r.skip = true
+        return .Some(r)
+    }
+    if core.text_at(h, d, "kind") == "article" {
+        let page = site_html.absolute_links(core.text_at(h, d, "html"), r.url)
+        r.is_article = true
+        r.title = one_line(core.text_at(h, d, "title"), 500)
+        r.content = safe_markdown(site_html.to_markdown(page), MOST_ARTICLE)
+        r.text = dtl.truncate_with(posts.plain(page), 20000, "")
+        r.uri = id
+        r.counts = counts_of(h, d)
+        return .Some(r)
+    }
+    let runs = words_of_item(h, d)
+    let blocks: Vec<str> = []
+    let warning = one_line(core.text_at(h, d, "warning"), 500)
+    if warning.len() > 0 { blocks.push("**Content warning:** ${social_link(warning, "")}") }
+    blocks.push(runs_markdown(drop_hashtag_line(runs)))
+    let card = dict_at(h, d, "card")
+    let to = social_url(core.text_at(h, card, "url"))
+    let named = false
+    for x in runs { if x.url == to { named = true } }
+    if to.len() > 0 && !named {
+        let title = core.text_at(h, card, "title")
+        blocks.push(social_link(if title.len() > 0 { title } else { to.clone() }, to))
+    }
+    for x in list_at(h, d, "more") {
+        let quoted_ = core.text_at(h, x, "quoting")
+        let options: Vec<str> = []
+        for o in list_at(h, x, "list") { options.push("- ${runs_markdown([Run { text: one_line(h.str_of(o), 1000) }])}") }
+        blocks.push(if options.len() > 0 { std.text.join(options, "\n") } else if quoted_.len() > 0 { "Quoting ${social_link(quoted_, core.text_at(h, x, "url"))}" } else { social_link(core.text_at(h, x, "text"), core.text_at(h, x, "url")) })
+    }
+    for p in list_at(h, d, "pictures") { r.images.push(SocialImage { key: core.text_at(h, p, "key"), url: core.text_at(h, p, "url"), alt: social_clean(core.text_at(h, p, "alt"), 100000) }) }
+    let tags: Vec<str> = []
+    for t in list_at(h, d, "tags") { tags.push(h.str_of(t)) }
+    let uri = core.text_at(h, d, "uri")
+    let title = one_line(core.text_at(h, d, "title"), 500)
+    r.uri = if uri.len() > 0 { uri } else { id }
+    r.parent = core.text_at(h, d, "parent")
+    r.text = runs_plain(runs, 20000)
+    r.title = title_from(if title.len() > 0 { title } else { r.text })
+    r.content = joined_blocks(blocks)
+    r.tags = tag_slugs(tags)
+    r.points_to = if to.len() > 0 { to } else { last_link(runs) }
+    r.counts = counts_of(h, d)
+    .Some(r)
+}
+
+priv fn one_line(s: str, most: u64) -> str { std.text.join(dtl.words_of(social_clean(s, most)), " ") }
+
+priv fn joined_blocks(blocks: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for b in blocks { if b.len() > 0 { kept.push(b.clone()) } }
+    std.text.join(kept, "\n\n")
+}
+
+priv fn counts_of(h: dtl.Heap, d: dtl.Value) -> str {
+    let all: Vec<str> = []
+    for x in list_at(h, d, "counts") { all.push(if x is .Int(n) { "$n" } else { "0" }) }
+    std.text.join(all, "/")
+}
+
+pub fn person_of(h: dtl.Heap, d: dtl.Value) -> Person {
+    let handle = clean_name(core.text_at(h, d, "handle"))
+    let name = clean_name(core.text_at(h, d, "name"))
+    Person { id: core.text_at(h, d, "id"), name: if name.len() > 0 { name } else { handle.clone() }, handle: "@$handle", url: social_url(core.text_at(h, d, "url")), photo: social_url(core.text_at(h, d, "photo")) }
+}
+
+/// What a connector says there is on a post.
+pub fn reactions_of(h: dtl.Heap, d: dtl.Value, now: str) -> Reactions {
+    let out = Reactions { counts: counts_of(h, d), all: [], all_likes: !(h.get(d, "allLikes") is .Some(.Bool(false))), all_reposts: !(h.get(d, "allReposts") is .Some(.Bool(false))) }
+    for kind in [("likes", "like"), ("reposts", "repost")] {
+        for x in list_at(h, d, kind.0) { out.all.push(Reaction { kind: kind.1.clone(), who: person_of(h, dict_at(h, x, "who")), at: moment_text(core.text_at(h, x, "at")) }) }
+    }
+    for x in list_at(h, d, "replies") {
+        let id = core.text_at(h, x, "id")
+        let post = core.text_at(h, x, "post")
+        let words: Vec<str> = []
+        let warning = one_line(core.text_at(h, x, "warning"), 500)
+        if warning.len() > 0 { words.push("[$warning]") }
+        words.push(runs_plain(words_of_item(h, x), MOST_REPLY))
+        if core.true_at(h, x, "attached") { words.push("[attachment]") }
+        out.all.push(Reaction {
+            kind: "reply", who: person_of(h, dict_at(h, x, "who")), at: made_at(h, x, now), post_id: if post.len() > 0 { post } else { id.clone() }, id, parent: core.text_at(h, x, "parent"), mine: core.true_at(h, x, "mine")
+            url: social_url(core.text_at(h, x, "url")), content: joined_blocks(words), hidden: core.true_at(h, x, "hidden")
+        })
+    }
+    out
+}

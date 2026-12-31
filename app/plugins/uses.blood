@@ -1,5 +1,5 @@
 /// Where plugins use the site's files, so that none is deleted that something needs. A plugin that is off still has its rows.
-namespace ichor
+namespace plugins
 
 /// A file in a column of a plugin's row, or text of a row that may show some.
 pub struct PluginUse {
@@ -11,10 +11,10 @@ pub struct PluginUse {
     pub body: str
 }
 
-pub fn plugin_uses() -> Vec<PluginUse> needs { Db } fails { cf.BindingError } {
+pub fn plugin_uses() -> Vec<PluginUse> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<PluginUse> = []
     let made: Vec<str> = []
-    for row in Db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin!_%' ESCAPE '!'", [])? { made.push(row.text("name")) }
+    for row in core.Db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'plugin!_%' ESCAPE '!'", [])? { made.push(row.text("name")) }
     for p in own_plugins() {
         for t in p.tables {
             // What was read from elsewhere shows no files from here.
@@ -40,7 +40,7 @@ pub fn plugin_uses() -> Vec<PluginUse> needs { Db } fails { cf.BindingError } {
                 what.push("\"$f\" AS \"file_$f\"")
                 where.push("\"$f\" IS NOT NULL")
             }
-            for row in Db.query("SELECT ${std.text.join(what, ", ")} FROM \"${p.stored(t.name)}\" WHERE ${std.text.join(where, " OR ")}", [])? {
+            for row in core.Db.query("SELECT ${std.text.join(what, ", ")} FROM \"${p.stored(t.name)}\" WHERE ${std.text.join(where, " OR ")}", [])? {
                 let title: str = if row.text("title").len() > 0 { row.text("title") } else { p.label.clone() }
                 let url: str = if row.text("slug").len() > 0 { "$home${row.text("slug")}/" } else { home.clone() }
                 for f in files { if !row.is_null("file_$f") { out.push(PluginUse { label: "$label $f", title: title.clone(), url: url.clone(), file: row.int("file_$f"), body: "" }) } }

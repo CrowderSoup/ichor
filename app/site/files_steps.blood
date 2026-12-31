@@ -1,6 +1,6 @@
 /// Files: Ichor's own, those of themes, and what was uploaded. An upload goes from storage to the reader without passing
 /// through here, so this only looks whether it is there.
-namespace ichor
+namespace site
 
 priv enum FileAt {
     Upload { key: str }
@@ -13,7 +13,7 @@ pub struct FileSteps {
 }
 
 /// None when the address isn't that of a file.
-pub fn FileSteps.start(req: cf.Request) -> Option<(FileSteps, Part<cf.Response>)> {
+pub fn FileSteps.start(req: cf.Request) -> Option<(FileSteps, core.Part<cf.Response>)> {
     let path = req.path()
     if path.starts_with("/static/") { return .Some((FileSteps { req: req.clone(), at: .Upload { key: "" } }, .Done { value: own_file(dtl.sub(path, 8, path.len())) })) }
     if path.starts_with("/media/") {
@@ -29,20 +29,20 @@ pub fn FileSteps.start(req: cf.Request) -> Option<(FileSteps, Part<cf.Response>)
         let name = cf.url_decode(dtl.sub(rest, std.num.min(slash + 1, rest.len()), rest.len()), false)
         // Templates are private, so only what is under static/ is served.
         if !name.starts_with("static/") { return .Some((FileSteps { req: req.clone(), at: .Theme { name } }, .Done { value: cf.Response.not_found() })) }
-        let what = ask_all([cf.Statement { sql: "SELECT json_extract(j.value, '$$.sha256') AS sha FROM theme_revisions v, json_each(v.files) j WHERE v.id = ? AND j.key = ?", params: [int(id), text(name)] }])
+        let what = core.ask_all([cf.Statement { sql: "SELECT json_extract(j.value, '$$.sha256') AS sha FROM theme_revisions v, json_each(v.files) j WHERE v.id = ? AND j.key = ?", params: [core.int(id), core.text(name)] }])
         return .Some((FileSteps { req: req.clone(), at: .Theme { name } }, .Ask { what }))
     }
     .None
 }
 
-pub fn FileSteps.hear(mut s: FileSteps, outcome: web.worker.Outcome) -> Part<cf.Response> fails { cf.BindingError } {
+pub fn FileSteps.hear(mut s: FileSteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
     match s.at {
         .Upload { key } => .Done { value: if cf.info_of("FILES", outcome)?.is_some() { upload_file(key) } else { lost_file(s.req, key) } },
         .Theme { name } => {
-            let answers = Answers.from(outcome)?
+            let answers = core.Answers.from(outcome)?
             let rows = answers.next()
             if rows.len() == 0 { return .Done { value: cf.Response.not_found() } }
-            let res = cf.serve("FILES", blob_key(rows[0].text("sha")))
+            let res = cf.serve("FILES", themes.blob_key(rows[0].text("sha")))
             res.headers.set("cache-control", "public, max-age=31536000, immutable")
             res.headers.set("content-type", content_type(name))
             // A preview has no origin of its own (as_preview), and a font needs this then.
@@ -79,7 +79,7 @@ priv fn kept_file(kind: str, body: str, seconds: u64) -> cf.Response {
 }
 
 priv fn own_file(name: str) -> cf.Response {
-    let mine: str = "themes/$BUILTIN/"
+    let mine: str = "themes/${themes.BUILTIN}/"
     let found = if name.starts_with("${mine}static/") { ichor.builtin.theme_file(dtl.sub(name, mine.len(), name.len())) } else { ichor.builtin.site_static(name) }
     if found is .Some(body) { return kept_file(content_type(name), body, 3600) }
     let .Some(picture) = ichor.builtin.site_picture(name) else { return cf.Response.not_found() }

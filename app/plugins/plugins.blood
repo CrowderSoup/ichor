@@ -1,7 +1,7 @@
 /// The plugins that come with Ichor and have a place of their own: tables, pages, tools, and something for themes. Here they are
 /// turned on and off, and asked what the site should show. docs/design/plugins.md says why it is all like this. Those that bring in
 /// what is on other sites are in app/collect/.
-namespace ichor
+namespace plugins
 
 pub fn plugin_home(name: str) -> str { "/admin/$name/" }
 
@@ -12,7 +12,7 @@ pub fn own_plugins() -> Vec<Plugin> {
     out
 }
 
-priv fn own_plugin(name: str) -> Option<Plugin> {
+pub fn own_plugin(name: str) -> Option<Plugin> {
     let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch { BadAsk { .. } => return .None }
     .Some(p)
 }
@@ -21,27 +21,27 @@ priv fn own_plugin(name: str) -> Option<Plugin> {
 const IS_ON: str = "is_on IS NOT 0"
 
 /// The names of those that are on.
-pub fn plugins_on() -> Vec<str> needs { Db } fails { cf.BindingError } {
+pub fn plugins_on() -> Vec<str> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<str> = []
-    for row in Db.query("SELECT name FROM plugins WHERE $IS_ON ORDER BY name", [])? { if ichor.builtin.plugins().contains(row.text("name")) { out.push(row.text("name")) } }
+    for row in core.Db.query("SELECT name FROM plugins WHERE $IS_ON ORDER BY name", [])? { if ichor.builtin.plugins().contains(row.text("name")) { out.push(row.text("name")) } }
     out
 }
 
 /// Whether its tables are those that this version of it needs, so that its code can run.
-priv fn has_its_tables(p: Plugin) -> bool needs { Db } fails { cf.BindingError } { Db.query("SELECT 1 FROM plugins WHERE name = ? AND version = ? AND is_on = 1", [text(p.name), text(p.version)])?.len() > 0 }
+pub fn has_its_tables(p: Plugin) -> bool needs { core.Db } fails { cf.BindingError } { core.Db.query("SELECT 1 FROM plugins WHERE name = ? AND version = ? AND is_on = 1", [core.text(p.name), core.text(p.version)])?.len() > 0 }
 
 const NOT_READY: str = "It is still being set up. Look again in a minute."
 
 /// Off is off: it isn't in the menu, shows nothing, has no tools and never runs. What it kept stays.
-pub fn turn_plugin(name: str, on: bool) needs { Db } fails { cf.BindingError } {
-    let _ = Db.run("INSERT INTO plugins (name, version, is_on) VALUES (?1, '', ?2) ON CONFLICT DO UPDATE SET is_on = excluded.is_on", [text(name), int(if on { 1 } else { 0 })])?
+pub fn turn_plugin(name: str, on: bool) needs { core.Db } fails { cf.BindingError } {
+    let _ = core.Db.run("INSERT INTO plugins (name, version, is_on) VALUES (?1, '', ?2) ON CONFLICT DO UPDATE SET is_on = excluded.is_on", [core.text(name), core.int(if on { 1 } else { 0 })])?
     if !on { return }
     ready_plugins()?
     show_plugins(name)?
 }
 
 /// Has every plugin that is on show what it should.
-pub fn settle_plugins() needs { Db, cf.Vars } fails { cf.BindingError } {
+pub fn settle_plugins() needs { core.Db, cf.Vars } fails { cf.BindingError } {
     ready_plugins()?
     note_settings()?
     show_plugins("")?
@@ -49,12 +49,12 @@ pub fn settle_plugins() needs { Db, cf.Vars } fails { cf.BindingError } {
 
 /// Makes the tables of plugins that are on, and new here or of another version than last time. The first time that Ichor sees
 /// one, it decides whether it is on.
-priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
-    let known = Db.query("SELECT name, version, is_on FROM plugins", [])?
+priv fn ready_plugins() needs { core.Db } fails { cf.BindingError } {
+    let known = core.Db.query("SELECT name, version, is_on FROM plugins", [])?
     for name in ichor.builtin.plugins() {
         let p = read_plugin(ichor.builtin.plugin_file("$name/plugin.json") ?? "") catch {
             BadAsk { why } => {
-                went_wrong("plugin-$name", why)?
+                jobs.went_wrong("plugin-$name", why)?
                 continue
             }
         }
@@ -77,18 +77,18 @@ priv fn ready_plugins() needs { Db } fails { cf.BindingError } {
         try {
             let all = p.to_make()?
             if !is_decided { for x in moved_in(name) { all.push(x.clone()) } }
-            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version, is_on) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET version = excluded.version, is_on = 1, seen = -1", params: [text(name), text(p.version)] })
-            all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [text("plugin-$name")] })
-            Db.batch(all)?
+            all.push(cf.Statement { sql: "INSERT INTO plugins (name, version, is_on) VALUES (?, ?, 1) ON CONFLICT DO UPDATE SET version = excluded.version, is_on = 1, seen = -1", params: [core.text(name), core.text(p.version)] })
+            all.push(cf.Statement { sql: "DELETE FROM collector_states WHERE name = ?", params: [core.text("plugin-$name")] })
+            core.Db.batch(all)?
         } catch {
-            BadAsk { why } => went_wrong("plugin-$name", why)?,
-            cf.BindingError { reason, .. } => went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
+            BadAsk { why } => jobs.went_wrong("plugin-$name", why)?,
+            cf.BindingError { reason, .. } => jobs.went_wrong("plugin-$name", "Its tables couldn't be made. $reason")?,
         }
     }
 }
 
 /// A plugin's own tables, and the site's posts.
-pub layer Within_plugin(p: Plugin, clock: dtl.Heap): script.Ask needs { Db } {
+pub layer Within_plugin(p: Plugin, clock: dtl.Heap): script.Ask needs { core.Db } {
     fn get(_url: str) -> script.Answer { script.Answer { status: 0, why: "This plugin has no `hosts`, so it can't read other sites." } }
     fn feed(_url: str) -> script.Answer { script.Answer { status: 0, why: "This plugin has no `hosts`, so it can't read other sites." } }
     fn data(what: str, given: str) -> script.Answer { p.answer(clock, what, given) }
@@ -99,7 +99,7 @@ const MOST_SHOWN: u64 = 500000
 const ABOUT: str = "#"
 
 /// Asks one of a plugin's functions, with JSON. What it returns, or why there is nothing.
-pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, str> needs { Db } {
+pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: str) -> Result<std.json.Value, str> needs { core.Db } {
     match provide { Within_plugin(p, clock) } { script.call("The ${p.name} plugin", code, function, given) } {
         .Failed { why, .. } => .Err(why),
         .Ok(answer) => {
@@ -113,7 +113,7 @@ pub fn Plugin.ask(p: Plugin, code: str, clock: dtl.Heap, function: str, given: s
 
 /// What `show` of a plugin says the site should show: for each name that themes know, and for each of its pages by address, what to
 /// keep as JSON.
-pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<Vec<(str, str)>, str> needs { Db } {
+pub fn Plugin.show(p: Plugin, code: str, clock: dtl.Heap, site: str) -> Result<Vec<(str, str)>, str> needs { core.Db } {
     let public = p.clone()
     public.for_all = true
     let shown = match public.ask(code, clock, "show", "{\"site\":$site}") { .Ok(v) => v, .Err(why) => return .Err(why) }
@@ -154,16 +154,16 @@ priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { B
         .List { items } => {
             let out: Vec<str> = []
             for i in 0..items.len() { out.push(as_shown(items.get(i), mut written)?) }
-            array(out)
+            core.array(out)
         }
         .Object { keys, values } => {
             for name in ["$$markdown", "$$plain"] {
                 if member(v, name) is .Some(.Str { value }) {
-                    let html: str = written.lookup(value) ?? markdown(safe_markdown(value, MOST_VALUE))
+                    let html: str = written.lookup(value) ?? posts.markdown(networks.safe_markdown(value, MOST_VALUE))
                     written.insert(value.clone(), html.clone())
-                    if name == "$$markdown" { return "{\"$$safe\":${quoted(html)}}" }
+                    if name == "$$markdown" { return "{\"$$safe\":${core.quoted(html)}}" }
                     let most = (member(v, "most") ?? std.json.Value.Null).as_i64() ?? 200
-                    return quoted(dtl.truncate_with(plain(html), std.num.max(most, 1), "…"))
+                    return core.quoted(dtl.truncate_with(posts.plain(html), std.num.max(most, 1), "…"))
                 }
             }
             // What `posts_shown` looks up when the page is made.
@@ -171,7 +171,7 @@ priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { B
                 only_these(v, "A list with $$posts", ["$$posts", "each", "with"])?
                 only_these(which, "$$posts", ["about", "or", "kinds", "not", "limit", "per", "show"])?
             }
-            let o = Obj.new()
+            let o = core.Obj.new()
             for i in 0..keys.len() { o.raw(keys.get(i), as_shown(values.get(i), mut written)?) }
             o.done()
         }
@@ -181,13 +181,13 @@ priv fn as_shown(v: std.json.Value, mut written: Map<str, str>) -> str fails { B
 
 /// What a plugin shows by a name, as one JSON object. Without its pages.
 pub fn names_shown(all: Vec<(str, str)>) -> str {
-    let o = Obj.new()
+    let o = core.Obj.new()
     for x in all { if !x.0.starts_with("/") && !x.0.starts_with(ABOUT) { o.raw(x.0, x.1) } }
     o.done()
 }
 
 /// Its card on Today, made from what it shows.
-priv fn Plugin.card(p: Plugin, code: str, clock: dtl.Heap, site: str, shown: str) -> Result<str, str> needs { Db } {
+priv fn Plugin.card(p: Plugin, code: str, clock: dtl.Heap, site: str, shown: str) -> Result<str, str> needs { core.Db } {
     if !p.today { return .Ok("null") }
     let card = match p.ask(code, clock, "today", "{\"site\":$site,\"shown\":$shown}") { .Ok(v) => v, .Err(why) => return .Err(why) }
     if unsafe_part(card) is .Some(why) { return .Err(why) }
@@ -219,11 +219,11 @@ priv fn unsafe_part(v: std.json.Value) -> Option<str> {
 
 /// Has plugins say again what the site should show, if something changed since, or a new day began. With `now`, that one does in
 /// any case. What is the same isn't written, because pages are made again after a write.
-priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT p.name, p.version, p.changes, p.seen, p.today, p.shown_day, p.settings, s.clock_changes, s.activity_units, $NOW AS now, (SELECT COUNT(*) FROM subjects WHERE plugin = p.name AND is_public = 0) AS hidden, $PUBLIC AS public FROM plugins p, site s WHERE p.is_on = 1", [])?
+pub fn show_plugins(now: str) needs { core.Db } fails { cf.BindingError } {
+    let rows = core.Db.query("SELECT p.name, p.version, p.changes, p.seen, p.today, p.shown_day, p.settings, s.clock_changes, s.activity_units, ${core.NOW} AS now, (SELECT COUNT(*) FROM subjects WHERE plugin = p.name AND is_public = 0) AS hidden, $PUBLIC AS public FROM plugins p, site s WHERE p.is_on = 1", [])?
     for row in rows {
         let clock = dtl.Heap.new()
-        clock.clock = clock_of(row.text("clock_changes"))
+        clock.clock = core.clock_of(row.text("clock_changes"))
         let today = local_day(clock, row.text("now"))
         let name = row.text("name")
         if if now.len() > 0 { name != now } else { row.int("changes") == row.int("seen") && row.text("shown_day") == today } { continue }
@@ -231,7 +231,7 @@ priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
         let .Some(p) = own_plugin(name) else { continue }
         // Its tables are made first.
         if p.version != row.text("version") { continue }
-        let site = Obj.new()
+        let site = core.Obj.new()
         site.text("today", today)
         site.text("now", row.text("now"))
         site.text("units", row.text("activity_units"))
@@ -248,12 +248,12 @@ priv fn show_plugins(now: str) needs { Db } fails { cf.BindingError } {
         match made {
             .Ok(x) => {
                 if !keep_shown(name, x.0, row.text("public"))? { continue }
-                if x.1 != row.text("today") { let _ = Db.run("UPDATE plugins SET today = ? WHERE name = ?", [text(x.1), text(name)])? }
-                let _ = Db.run("DELETE FROM collector_states WHERE name = ?", [text(state)])?
+                if x.1 != row.text("today") { let _ = core.Db.run("UPDATE plugins SET today = ? WHERE name = ?", [core.text(x.1), core.text(name)])? }
+                let _ = core.Db.run("DELETE FROM collector_states WHERE name = ?", [core.text(state)])?
             }
-            .Err(why) => went_wrong(state, why)?,
+            .Err(why) => jobs.went_wrong(state, why)?,
         }
-        let _ = Db.run("UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", [int(row.int("changes")), text(today), text(name)])?
+        let _ = core.Db.run("UPDATE plugins SET seen = ?, shown_day = ? WHERE name = ?", [core.int(row.int("changes")), core.text(today), core.text(name)])?
     }
 }
 
@@ -262,27 +262,27 @@ const PUBLIC: str = "(SELECT COALESCE(group_concat(id), '') FROM (SELECT id FROM
 
 /// Keeps what is different from last time, all at once. Nothing, if what is `public` changed while the plugin was thinking: something
 /// that just turned private would come back. Then it is asked again in a minute.
-priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs { Db } fails { cf.BindingError } {
+priv fn keep_shown(name: str, shown: Vec<(str, str)>, public: str) -> bool needs { core.Db } fails { cf.BindingError } {
     let old: Map<str, str> = Map.new()
-    for row in Db.query("SELECT at, print FROM plugin_shown WHERE plugin = ?", [text(name)])? { old.insert(row.text("at"), row.text("print")) }
+    for row in core.Db.query("SELECT at, print FROM plugin_shown WHERE plugin = ?", [core.text(name)])? { old.insert(row.text("at"), row.text("print")) }
     let out: Vec<cf.Statement> = []
     let all: Vec<str> = []
-    let details = Obj.new()
+    let details = core.Obj.new()
     for x in shown {
         if x.0.starts_with(ABOUT) {
             details.raw(dtl.sub(x.0, ABOUT.len(), x.0.len()), x.1)
             continue
         }
         all.push(x.0.clone())
-        let print = sha256_hex(std.bytes.of_str(x.1))
+        let print = core.sha256_hex(std.bytes.of_str(x.1))
         if (old.lookup(x.0) ?? "") == print { continue }
         out.push(cf.Statement {
             sql: "INSERT INTO plugin_shown (plugin, at, value, print) SELECT p.name, ?, ?, ? FROM plugins p WHERE p.name = ? AND $PUBLIC = ? ON CONFLICT (plugin, at) DO UPDATE SET value = excluded.value, print = excluded.print"
-            params: [text(x.0), text(x.1), text(print), text(name), text(public)]
+            params: [core.text(x.0), core.text(x.1), core.text(print), core.text(name), core.text(public)]
         })
     }
-    for at in old.keys() { if !all.contains(at) { out.push(cf.Statement { sql: "DELETE FROM plugin_shown WHERE plugin = ? AND at = ?", params: [text(name), text(at)] }) } }
-    out.push(cf.Statement { sql: "UPDATE subjects SET details = j.value FROM json_each(?) j WHERE plugin = ? AND row_id = CAST(j.key AS INTEGER) AND is_public = 1 AND details <> j.value", params: [text(details.done()), text(name)] })
-    Db.batch(out)?
-    Db.query("SELECT 1 FROM plugins p WHERE p.name = ? AND $PUBLIC = ?", [text(name), text(public)])?.len() > 0
+    for at in old.keys() { if !all.contains(at) { out.push(cf.Statement { sql: "DELETE FROM plugin_shown WHERE plugin = ? AND at = ?", params: [core.text(name), core.text(at)] }) } }
+    out.push(cf.Statement { sql: "UPDATE subjects SET details = j.value FROM json_each(?) j WHERE plugin = ? AND row_id = CAST(j.key AS INTEGER) AND is_public = 1 AND details <> j.value", params: [core.text(details.done()), core.text(name)] })
+    core.Db.batch(out)?
+    core.Db.query("SELECT 1 FROM plugins p WHERE p.name = ? AND $PUBLIC = ?", [core.text(name), core.text(public)])?.len() > 0
 }

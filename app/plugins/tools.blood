@@ -3,7 +3,7 @@
 /// and the plugin gets ids.
 ///
 /// Its `tool` says what changes, or answers. Its `done` answers once that is saved.
-namespace ichor
+namespace plugins
 
 /// Ichor's tools and those of these plugins, as JSON. A plugin's says whose it is.
 pub fn all_tools(plugins: Vec<str>) -> str {
@@ -11,78 +11,78 @@ pub fn all_tools(plugins: Vec<str>) -> str {
     for name in plugins {
         let .Some(own) = ichor.builtin.plugin_file("$name/tools.json") else { continue }
         let h = dtl.Heap.new()
-        let theirs = from_json(mut h, own)
+        let theirs = core.from_json(mut h, own)
         let names: Vec<str> = []
         let out: Vec<str> = []
-        let before = from_json(mut h, all)
+        let before = core.from_json(mut h, all)
         for i in 0..h.list_len(before) {
-            names.push(text_at(h, h.at(before, i), "name"))
+            names.push(core.text_at(h, h.at(before, i), "name"))
             out.push(dtl.json_text(h, h.at(before, i)))
         }
         for i in 0..h.list_len(theirs) {
             // It can't stand in for one that is there already.
-            if names.contains(text_at(h, h.at(theirs, i), "name")) { continue }
-            set_text(mut h, h.at(theirs, i), "plugin", name.clone())
+            if names.contains(core.text_at(h, h.at(theirs, i), "name")) { continue }
+            core.set_text(mut h, h.at(theirs, i), "plugin", name.clone())
             out.push(dtl.json_text(h, h.at(theirs, i)))
         }
-        all = array(out)
+        all = core.array(out)
     }
     all
 }
 
 /// Runs one. The scopes and arguments were looked at.
-pub fn plugin_tool(req: cf.Request, who: Caller, tool: dtl.Value) -> str needs { Db, Files, cf.Vars } fails { cf.BindingError, Refused } {
-    let name = text_at(who.h, tool, "name")
-    let plugin = text_at(who.h, tool, "plugin")
+pub fn plugin_tool(req: cf.Request, who: agents.Caller, tool: dtl.Value) -> str needs { core.Db, core.Files, cf.Vars } fails { cf.BindingError, themes.Refused } {
+    let name = core.text_at(who.h, tool, "name")
+    let plugin = core.text_at(who.h, tool, "plugin")
     let code = ichor.builtin.plugin_file("$plugin/plugin.js") ?? ""
-    let .Some(p) = own_plugin(plugin) else { fail Refused { message: "$name isn't available on this site." } }
-    if !has_its_tables(p)? { fail Refused { message: NOT_READY } }
-    let c = open_site(req)?
-    let given = Obj.new()
+    let .Some(p) = own_plugin(plugin) else { fail themes.Refused { message: "$name isn't available on this site." } }
+    if !has_its_tables(p)? { fail themes.Refused { message: NOT_READY } }
+    let c = site.open_site(req)?
+    let given = core.Obj.new()
     let site = c.site_json(settings_of(plugin)?)
     given.raw("site", site)
     given.text("name", name)
     given.raw("args", tool_args(who, tool)?)
     let ask = given.done()
     for _ in 0..MOST_AGAIN {
-        let v = match p.ask(code, c.r.heap, "tool", ask) { .Ok(v) => v, .Err(why) => fail Refused { message: why } }
-        if member(v, "refuse").is_some() { fail Refused { message: text_in(v, "refuse") } }
+        let v = match p.ask(code, c.r.heap, "tool", ask) { .Ok(v) => v, .Err(why) => fail themes.Refused { message: why } }
+        if member(v, "refuse").is_some() { fail themes.Refused { message: text_in(v, "refuse") } }
         if member(v, "answer") is .Some(answer) { return tool_answer(answer)? }
         // Some always ask first, and others only for what they say.
-        if true_at(who.h, tool, "confirm") || yes_in(v, "confirm") {
-            let changes = Obj.new()
+        if core.true_at(who.h, tool, "confirm") || yes_in(v, "confirm") {
+            let changes = core.Obj.new()
             for x in ["add", "change", "remove"] { if member(v, x) is .Some(some) { changes.raw(x, "$some") } }
             let what = changes.done()
             let plan = with_addresses(member(v, "plan") ?? NOTHING)?
             // What changes has the revision of each row, so a plan is only good for what it saw.
-            if asking_first(who, name, "$what$plan", plan, text_in(v, "say"))? is .Some(w) { return w }
+            if agents.asking_first(who, name, "$what$plan", plan, text_in(v, "say"))? is .Some(w) { return w }
         }
         match p.carry_out(v, [])? {
             .Stale => continue,
-            .Refused { why } => fail Refused { message: why },
+            .Refused { why } => fail themes.Refused { message: why },
             .Done { added, .. } => {
                 show_plugins(plugin)?
                 let then = member(v, "then") ?? NOTHING
                 return match p.ask(code, c.r.heap, "done", "{\"site\":$site,\"then\":$then,\"added\":$added}") {
                     .Ok(answer) => tool_answer(answer)?,
                     // It is saved, and doing it again would do it twice.
-                    .Err(why) => "{\"message\":${quoted("It is saved, but the answer went wrong: $why")}}",
+                    .Err(why) => "{\"message\":${core.quoted("It is saved, but the answer went wrong: $why")}}",
                 }
             }
         }
     }
-    fail Refused { message: "Something else changed this at the same time. Try again." }
+    fail themes.Refused { message: "Something else changed this at the same time. Try again." }
 }
 
 /// An answer always has a message, which is what the log keeps.
-priv fn tool_answer(answer: std.json.Value) -> str needs { Db } fails { cf.BindingError, Refused } {
-    if text_in(answer, "message").len() == 0 { fail Refused { message: "The plugin answered without a message." } }
+priv fn tool_answer(answer: std.json.Value) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
+    if text_in(answer, "message").len() == 0 { fail themes.Refused { message: "The plugin answered without a message." } }
     with_addresses(answer)?
 }
 
 /// The arguments as JSON, with ids for posts.
-priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.BindingError, Refused } {
-    let o = Obj.new()
+priv fn tool_args(who: agents.Caller, tool: dtl.Value) -> str needs { core.Db } fails { cf.BindingError, themes.Refused } {
+    let o = core.Obj.new()
     let .Dict(d) = who.args else { return o.done() }
     let posts: Vec<str> = []
     let named = who.h.get(tool, "posts") ?? dtl.Value.None
@@ -93,13 +93,13 @@ priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.B
             let words: Vec<str> = []
             for x in who.items(key) { words.push(who.h.str_of(x)) }
             let found = posts_named(words)?
-            if found.problem.len() > 0 { fail Refused { message: "$key: ${found.problem}" } }
-            o.raw(key, array(found.ids))
+            if found.problem.len() > 0 { fail themes.Refused { message: "$key: ${found.problem}" } }
+            o.raw(key, core.array(found.ids))
         } else {
             let v = who.h.get(who.args, key) ?? dtl.Value.None
             if v is .Str(_) {
-                let code = code_problem(who.scopes, "", who.h.str_of(v))
-                if code.len() > 0 { fail Refused { message: code } }
+                let code = networks.code_problem(who.scopes, "", who.h.str_of(v))
+                if code.len() > 0 { fail themes.Refused { message: code } }
             }
             o.raw(key, dtl.json_text(who.h, v))
         }
@@ -108,20 +108,20 @@ priv fn tool_args(who: Caller, tool: dtl.Value) -> str needs { Db } fails { cf.B
 }
 
 /// JSON with `{ $posts: [ids] }` written as their addresses. A plugin only knows drafts by id, but who calls may see them.
-priv fn with_addresses(v: std.json.Value) -> str needs { Db } fails { cf.BindingError } {
+priv fn with_addresses(v: std.json.Value) -> str needs { core.Db } fails { cf.BindingError } {
     match v {
         .List { items } => {
             let out: Vec<str> = []
             for i in 0..items.len() { out.push(with_addresses(items.get(i))?) }
-            array(out)
+            core.array(out)
         }
         .Object { keys, values } => {
             if member(v, "$$posts") is .Some(ids) {
                 let out: Vec<str> = []
-                for row in Db.query("SELECT slug FROM posts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY slug", [text("$ids")])? { out.push(row.text("slug")) }
-                return text_array(out)
+                for row in core.Db.query("SELECT slug FROM posts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY slug", [core.text("$ids")])? { out.push(row.text("slug")) }
+                return core.text_array(out)
             }
-            let o = Obj.new()
+            let o = core.Obj.new()
             for i in 0..keys.len() { o.raw(keys.get(i), with_addresses(values.get(i))?) }
             o.done()
         }

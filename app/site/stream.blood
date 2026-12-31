@@ -3,7 +3,7 @@
 /// Without parameters it is the main feed, `?all=1` adds the kinds that are only here, and `?kind=`
 /// and `?tag=` narrow it. The activities of a week are one entry. To page through that, a light
 /// query gets the id and date of everything, and only one page's posts are loaded in full.
-namespace ichor
+namespace site
 
 const PER_PAGE: i64 = 20
 
@@ -14,15 +14,15 @@ priv struct Entry {
     ids: Vec<i64>
 }
 
-pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
+pub fn stream(mut c: Ctx) -> cf.Response needs { core.Files, core.Db } fails { cf.BindingError, dtl.Error } {
     c.prepare("blog/stream.html")?
-    let visible = visible_kinds(c)
-    let main = main_kinds(c)
+    let visible = posts.visible_kinds(c)
+    let main = posts.main_kinds(c)
     let tags = c.filter_values("tag")
     let by_name = false
     let picked: Vec<str> = []
     for k in c.filter_values("kind") {
-        for x in KINDS { if x.0 == k { by_name = true } }
+        for x in posts.KINDS { if x.0 == k { by_name = true } }
         if visible.contains(k) { picked.push(k.clone()) }
     }
     let everything = c.param("all") == "1" || (tags.len() > 0 && !by_name)
@@ -39,8 +39,8 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingE
     // Every post of the page, in one query.
     let ids: Vec<str> = []
     for i in from..until { for id in entries[i].ids { ids.push("$id") } }
-    let found: Vec<dtl.Value> = if ids.len() > 0 { posts_where(mut c, "p.id IN (SELECT value FROM json_each(?))", [text(array(ids))])? } else { [] }
-    attach_interactions(mut c, found)?
+    let found: Vec<dtl.Value> = if ids.len() > 0 { posts_where(mut c, "p.id IN (SELECT value FROM json_each(?))", [core.text(core.array(ids))])? } else { [] }
+    posts.attach_interactions(mut c, found)?
     let by_id: Map<i64, dtl.Value> = Map.new()
     for p in found { if c.r.heap.get(p, "id") is .Some(.Int(id)) { by_id.insert(id, p) } }
 
@@ -50,7 +50,7 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingE
     let label: str = ""
     for i in from..until {
         let e = c.r.heap.dict()
-        set_text(mut c.r.heap, e, "kind", entries[i].kind.clone())
+        core.set_text(mut c.r.heap, e, "kind", entries[i].kind.clone())
         if dtl.DateTime.parse(entries[i].at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(c.r.heap.local(at))) }
         let post = dtl.Value.None
         let week = dtl.Value.None
@@ -77,13 +77,13 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingE
     c.r.set("entries", page)
 
     let counts: Map<str, i64> = Map.new()
-    for row in Db.query("SELECT p.kind, COUNT(*) AS n FROM $POSTS WHERE $LIVE GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
+    for row in core.Db.query("SELECT p.kind, COUNT(*) AS n FROM ${posts.POSTS} WHERE ${posts.LIVE} GROUP BY p.kind", [])? { counts.insert(row.text("kind"), row.int("n")) }
     let filters: Vec<dtl.Value> = []
     for k in visible {
         let .Some(n) = counts.lookup(k) else { continue }
         let d = c.r.heap.dict()
-        set_text(mut c.r.heap, d, "value", k.clone())
-        set_text(mut c.r.heap, d, "label", kind_label(k))
+        core.set_text(mut c.r.heap, d, "value", k.clone())
+        core.set_text(mut c.r.heap, d, "label", posts.kind_label(k))
         c.r.heap.set(d, "count", dtl.Value.Int(n))
         c.r.heap.set(d, "selected", dtl.Value.Bool(picked.contains(k)))
         c.r.heap.set(d, "in_main_feed", dtl.Value.Bool(main.contains(k)))
@@ -110,14 +110,14 @@ pub fn stream(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.BindingE
 }
 
 /// Everything listed, newest first, with one entry for each week of activities.
-priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { Db } fails { cf.BindingError } {
+priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<Entry> = []
     if kinds.len() == 0 { return out }
-    let l = listing(kinds, tags)
+    let l = posts.listing(kinds, tags)
     let weeks: Map<i64, u64> = Map.new()
-    let rows = Db.query("""
+    let rows = core.Db.query("""
         SELECT p.id, p.kind, p.published_on, (SELECT started_at FROM activities WHERE post_id = p.id) AS started_at
-        FROM $POSTS WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
+        FROM ${posts.POSTS} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
         """, l.1)?
     for row in rows {
         let kind = row.text("kind")
@@ -125,7 +125,7 @@ priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs 
         let at = row.text("published_on")
         if kind == "activity" {
             if !row.is_null("started_at") { at = row.text("started_at") }
-            let week = monday(c.day(at))
+            let week = core.monday(c.day(at))
             if weeks.lookup(week) is .Some(i) {
                 out[i].ids.push(id)
                 if std.text.cmp(at, out[i].at) == Ordering.Greater { out[i].at = at }
@@ -140,24 +140,24 @@ priv fn entries_of(c: Ctx, kinds: Vec<str>, tags: Vec<str>) -> Vec<Entry> needs 
 }
 
 /// The activities of one week, with a bar for each day.
-priv fn week_of(mut c: Ctx, posts: Vec<dtl.Value>) -> dtl.Value {
-    if posts.len() == 0 { return dtl.Value.None }
+priv fn week_of(mut c: Ctx, some: Vec<dtl.Value>) -> dtl.Value {
+    if some.len() == 0 { return dtl.Value.None }
     let units = c.setting("activity_units")
-    let all: Vec<Activity> = []
-    for p in posts { all.push(activity_in(c.r.heap, p)) }
+    let all: Vec<posts.Activity> = []
+    for p in some { all.push(posts.activity_in(c.r.heap, p)) }
     all.sort_by({ a, b => if a.at.seconds() == b.at.seconds() { b.at.micro.cmp(a.at.micro) } else { b.at.seconds().cmp(a.at.seconds()) } })
-    let start = monday(day_of(all[0].at))
-    let days: Vec<Totals> = []
-    for n in 0..7i64 { days.push(total(all, start + n, start + n)) }
+    let start = core.monday(core.day_of(all[0].at))
+    let days: Vec<posts.Totals> = []
+    for n in 0..7i64 { days.push(posts.total(all, start + n, start + n)) }
     let rows: Vec<dtl.Value> = []
     let photos: Vec<dtl.Value> = []
     for a in all {
-        rows.push(activity_row(mut c.r.heap, a, units))
+        rows.push(posts.activity_row(mut c.r.heap, a, units))
         let its = c.r.heap.get(a.post, "photos") ?? dtl.Value.None
         for i in 0..c.r.heap.list_len(its) { photos.push(c.r.heap.at(its, i)) }
     }
     let week = c.r.heap.dict()
-    let totals = summary(mut c.r.heap, all, total(all, start, start + 6), days, units)
+    let totals = posts.summary(mut c.r.heap, all, posts.total(all, start, start + 6), days, units)
     c.r.heap.set(week, "summary", totals)
     let row_list = c.r.heap.list(move rows)
     c.r.heap.set(week, "activities", row_list)
@@ -167,14 +167,14 @@ priv fn week_of(mut c: Ctx, posts: Vec<dtl.Value>) -> dtl.Value {
 }
 
 priv fn group_label(day: i64, today: i64) -> str {
-    if day >= monday(today) { return "This week" }
-    if day >= monday(today) - 7 { return "Last week" }
-    dtl.format_date(date_of(day), "F Y") ?? ""
+    if day >= core.monday(today) { return "This week" }
+    if day >= core.monday(today) - 7 { return "Last week" }
+    dtl.format_date(core.date_of(day), "F Y") ?? ""
 }
 
 priv fn group_of(mut h: dtl.Heap, label: str, move entries: Vec<dtl.Value>) -> dtl.Value {
     let d = h.dict()
-    set_text(mut h, d, "label", label.clone())
+    core.set_text(mut h, d, "label", label.clone())
     let list = h.list(move entries)
     h.set(d, "entries", list)
     d

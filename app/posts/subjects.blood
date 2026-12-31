@@ -1,0 +1,24 @@
+/// What posts can be about, such as a project. Whoever keeps it, Ichor knows its name and address, and whether it is public.
+///
+/// Anything that lists posts for the public asks `$POSTS WHERE $LIVE`, so what is private is decided here and nowhere else.
+namespace posts
+
+/// Posts `p`, each with what it is about, `su`.
+pub const POSTS: str = "posts p LEFT JOIN subjects su ON su.id = p.subject_id"
+
+/// What the public can see. A release or digest names its subject, so it goes where that goes.
+pub const LIVE: str = "p.deleted = 0 AND p.published_on <= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') AND (p.kind NOT IN ('release', 'digest') OR p.subject_id IS NULL OR su.is_public = 1)"
+
+/// Whether a post may say what it is about. Not when the plugin that it is of is off.
+pub const NAMED: str = "su.is_public = 1 AND $IS_ON_SUBJECT"
+
+/// Whether the plugin that it is of is on. What is off isn't offered to the owner either.
+pub const IS_ON_SUBJECT: str = "su.plugin IN (SELECT name FROM plugins WHERE is_on IS NOT 0)"
+
+/// The id of a subject, or 0.
+pub fn subject_id(slug: str) -> i64 needs { core.Db } fails { cf.BindingError } {
+    let rows = core.Db.query("SELECT id FROM subjects su WHERE slug = ? AND $IS_ON_SUBJECT", [core.text(slug)])?
+    if rows.len() > 0 { rows[0].int("id") } else { 0 }
+}
+
+pub fn has_subjects() -> bool needs { core.Db } fails { cf.BindingError } { core.Db.query("SELECT 1 FROM subjects su WHERE $IS_ON_SUBJECT LIMIT 1", [])?.len() > 0 }

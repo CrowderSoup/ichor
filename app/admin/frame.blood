@@ -1,5 +1,5 @@
 /// The frame around every screen, filled in for packages/desk to draw.
-namespace ichor
+namespace admin
 
 priv fn admin_icon(name: str) -> str { ichor.builtin.admin_icon("$name.svg") ?? "" }
 
@@ -12,7 +12,7 @@ pub fn admin_files() -> desk.Files {
 }
 
 /// What is around a screen that is part of a tab, by that tab's address.
-pub fn frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs { Db } fails { cf.BindingError } {
+pub fn frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
     let on = sections()?
     let tabs_of = all_tabs()
     let place: str = ""
@@ -51,50 +51,50 @@ pub fn frame(req: cf.Request, c: Ctx, title: str, tab: str) -> desk.Frame needs 
     } }
     offers.push(link_to("View site", "/", "go"))
 
-    let owner = owner_of(c)?
+    let owner = site.owner_of(c)?
     let favicon = c.setting("favicon_key")
     desk.Frame {
         title: title.clone(), site: if c.setting("title").len() > 0 { c.setting("title") } else { "Site" }, favicon: if favicon.len() > 0 { "/media/$favicon" } else { "" }
         files: admin_files()
-        places, tabs, back, has_more, waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
-        destinations: array(offers), messages: messages_of(req)
+        places, tabs, back, has_more, waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
+        destinations: core.array(offers), messages: messages_of(req)
     }
 }
 
 /// What the page before this one left to say, as JSON.
 priv fn messages_of(req: cf.Request) -> str {
-    let note = cf.url_decode(get_cookie(req, "ichor_note"), false)
+    let note = cf.url_decode(apps.get_cookie(req, "ichor_note"), false)
     let .Some(bar) = (try note.find("|")).ok() else { return "[]" }
-    let o = Obj.new()
+    let o = core.Obj.new()
     o.text("level", dtl.sub(note, 0, bar))
     o.text("text", dtl.sub(note, bar + 1, note.len()))
-    let undo = cf.url_decode(get_cookie(req, "ichor_undo"), false).split("|")
+    let undo = cf.url_decode(apps.get_cookie(req, "ichor_undo"), false).split("|")
     if undo.len() == 3 {
-        let fields = Obj.new()
+        let fields = core.Obj.new()
         fields.text(undo[1], undo[2])
-        let u = Obj.new()
+        let u = core.Obj.new()
         u.text("url", undo[0])
         u.raw("fields", fields.done())
         o.raw("undo", u.done())
     }
-    array([o.done()])
+    core.array([o.done()])
 }
 
 /// A page of the admin, once what it has to say was said.
 pub fn admin_page(req: cf.Request, body: Vec<u8>) -> cf.Response {
-    let res = unframed(html(200, std.text.from_utf8_lossy(body)))
-    if get_cookie(req, "ichor_note").len() > 0 { for x in ["ichor_note", "ichor_undo"] { set_cookie(req, mut res, x, "", 0) } }
+    let res = apps.unframed(site.html(200, std.text.from_utf8_lossy(body)))
+    if apps.get_cookie(req, "ichor_note").len() > 0 { for x in ["ichor_note", "ichor_undo"] { apps.set_cookie(req, mut res, x, "", 0) } }
     res
 }
 
 /// A stored moment on the site's clock, in a format that `date` in templates also takes. "" when there is none.
-pub fn Ctx.when(c: Ctx, stored: str, format: str) -> str fails { dtl.Error } {
+pub fn site.Ctx.when(c: site.Ctx, stored: str, format: str) -> str fails { dtl.Error } {
     let .Some(at) = dtl.DateTime.parse(stored) else { return "" }
     dtl.format_date(c.r.heap.local(at), format)?
 }
 
 /// How long ago a stored moment was, or "".
-pub fn Ctx.since(c: Ctx, stored: str) -> str { if dtl.DateTime.parse(stored) is .Some(at) { c.ago(at) } else { "" } }
+pub fn site.Ctx.since(c: site.Ctx, stored: str) -> str { if dtl.DateTime.parse(stored) is .Some(at) { c.ago(at) } else { "" } }
 
 pub fn Filled.errors(f: Filled, name: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -139,13 +139,13 @@ pub fn OwnPost.edit_url(p: OwnPost) -> str { "/admin/posts/${p.slug}/" }
 pub fn OwnPost.url(p: OwnPost) -> str { "/blog/post/${p.slug}/" }
 
 /// Posts, with `rest` as the end of the query, from its WHERE on.
-pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { Db } fails { cf.BindingError } {
+pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<OwnPost> = []
-    for row in Db.query("$OWN_POST $rest", params)? {
+    for row in core.Db.query("$OWN_POST $rest", params)? {
         let kind = row.text("kind")
         out.push(OwnPost {
-            id: row.int("id"), slug: row.text("slug"), title: admin_title(row.text("title"), kind, row.text("content")), kind_label: kind_label(kind), content: row.text("content"), source: row.text("source")
-            source_label: source_label(row.text("source")), source_url: row.text("source_url"), published: row.text("published_on"), edited: row.text("edited"), state: row.text("state"), about: row.text("about")
+            id: row.int("id"), slug: row.text("slug"), title: admin_title(row.text("title"), kind, row.text("content")), kind_label: posts.kind_label(kind), content: row.text("content"), source: row.text("source")
+            source_label: networks.source_label(row.text("source")), source_url: row.text("source_url"), published: row.text("published_on"), edited: row.text("edited"), state: row.text("state"), about: row.text("about")
             about_slug: row.text("about_slug"), about_is_public: row.int("about_is_public") == 1, kind
         })
     }
@@ -155,8 +155,8 @@ pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { Db } 
 const OWN_POST: str = """
     SELECT p.id, p.slug, p.title, p.kind, p.content, p.source, p.source_url, COALESCE(p.published_on, '') AS published_on, COALESCE(su.name, '') AS about, COALESCE(su.slug, '') AS about_slug, COALESCE(su.is_public, 0) AS about_is_public,
       COALESCE((SELECT MAX(created_at) FROM post_revisions WHERE post_id = p.id), '') AS edited,
-      CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > $NOW THEN 'scheduled' ELSE 'published' END AS state
-    FROM $POSTS
+      CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > ${core.NOW} THEN 'scheduled' ELSE 'published' END AS state
+    FROM ${posts.POSTS}
     """
 
 /// A post as a row of a list.

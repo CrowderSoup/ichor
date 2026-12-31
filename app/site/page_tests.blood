@@ -1,5 +1,5 @@
 /// The steps of a page and of a comment, with made-up answers and without a server.
-namespace ichor
+namespace site
 
 priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
 
@@ -19,7 +19,7 @@ priv fn first_with(site: str, post: str, target: str) -> web.worker.Outcome { ro
 priv fn first_trip(site: str, post: str) -> web.worker.Outcome { first_with(site, post, "[]") }
 
 /// What it asks, in a word.
-priv fn step_of(part: Part<cf.Response>) -> str {
+priv fn step_of(part: core.Part<cf.Response>) -> str {
     match part {
         .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
         .Ask { what: .R2Get { key, .. } } => "gets $key",
@@ -33,7 +33,7 @@ priv fn step_of(part: Part<cf.Response>) -> str {
 const NOT_THERE: web.worker.Outcome = .R2Object(.Ok(.None))
 const WAS_PUT: web.worker.Outcome = .R2Meta(.Ok(.None))
 
-priv fn a_page(url: str) -> (PageSteps, Part<cf.Response>) { PageSteps.start(cf.Request { url: "https://a.test$url" }, .Post { slug: "hello", form: CommentForm {} }) }
+priv fn a_page(url: str) -> (PageSteps, core.Part<cf.Response>) { PageSteps.start(cf.Request { url: "https://a.test$url" }, .Post { slug: "hello", form: posts.CommentForm {} }) }
 
 test "a post takes one trip to the database, and its templates" {
     let (p, part) = a_page("/blog/post/hello/")
@@ -61,7 +61,7 @@ test "a draft is only for whoever has its link, and says that it is one" {
         let (stranger, _) = a_page("/blog/post/hello/")
         assert step_of(stranger.hear(first_trip(A_SITE, a_post(0)))?) == "gets compiled/built-in/404.html"
 
-        let link = seal("s", "post:7", 4_000_000_000)
+        let link = core.seal("s", "post:7", 4_000_000_000)
         let (p, _) = a_page("/blog/post/hello/?preview=$link")
         assert step_of(p.hear(first_trip(A_SITE, a_post(0)))?) == "gets compiled/built-in/blog/post.html"
         let _ = p.hear(NOT_THERE)?
@@ -127,7 +127,7 @@ test "a reply shows what it is to: a page elsewhere, or after a second trip a po
 
 const KEYS: [(str, str); 3] = [("TURNSTILE_SITE_KEY", "a"), ("TURNSTILE_SECRET_KEY", "b"), ("AKISMET_API_KEY", "c")]
 
-priv fn a_comment(body: str) -> (CommentSteps, Part<cf.Response>) { CommentSteps.start(cf.Request { method: "POST", url: "https://a.test/blog/post/hello/comment/", body: std.bytes.of_str(body) }, "hello") }
+priv fn a_comment(body: str) -> (posts.CommentSteps, core.Part<cf.Response>) { posts.CommentSteps.start(cf.Request { method: "POST", url: "https://a.test/blog/post/hello/comment/", body: std.bytes.of_str(body) }, "hello") }
 
 priv fn says(body: str) -> web.worker.Outcome { .Fetch(web.worker.FetchReply { status: 200, headers: [], body: std.bytes.of_str(body), error: "" }) }
 

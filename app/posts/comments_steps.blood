@@ -1,0 +1,84 @@
+/// Takes a comment: is there such a post, is it a person, is it spam, and then it is written down. What is wrong with it is
+/// shown on the post's page, with the form as it was filled in.
+namespace posts
+
+priv enum CommentAt {
+    Post
+    Person { post: i64, now: str }
+    Spam { post: i64 }
+    Writing
+    Page { steps: site.PageSteps }
+}
+
+pub struct CommentSteps {
+    req: cf.Request
+    slug: str
+    form: CommentForm
+    at: CommentAt = .Post
+}
+
+pub fn CommentSteps.start(req: cf.Request, slug: str) -> (CommentSteps, core.Part<cf.Response>) {
+    let s = CommentSteps { req: req.clone(), slug: slug.clone(), form: read_comment(core.form_of(req)) }
+    if !apps.is_own_form(req) { return (s, .Done { value: apps.forbidden() }) }
+    let what = core.ask_all([
+        cf.Statement { sql: "SELECT comments_enabled, ${core.NOW} AS now FROM site WHERE id = 1" },
+        cf.Statement { sql: "SELECT p.id FROM $POSTS WHERE p.slug = ? AND $LIVE", params: [core.text(slug)] },
+    ])
+    (s, .Ask { what })
+}
+
+pub fn CommentSteps.hear(mut s: CommentSteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    match std.mem.replace(mut s.at, .Post) {
+        .Post => {
+            let answers = core.Answers.from(outcome)?
+            let site = answers.next()
+            let posts = answers.next()
+            if site.len() == 0 || site[0].int("comments_enabled") != 1 || posts.len() == 0 { return s.page(.Missing) }
+            if !keys().ready() { s.form.problems.push(("", "Comments are enabled but missing spam protection keys.")) }
+            if s.form.problems.len() > 0 { return s.back() }
+            let answer = core.field(core.form_of(s.req), "cf-turnstile-response")
+            if answer.len() == 0 { return s.wrong("Please complete the Turnstile challenge.") }
+            s.at = .Person { post: posts[0].int("id"), now: site[0].text("now") }
+            .Ask { what: jobs.ask_other(ask_turnstile(answer, sender_of(s.req).ip)) }
+        }
+        .Person { post, now } => {
+            let r = jobs.reply_of("", try cf.answer_of(outcome))
+            let h = dtl.Heap.new()
+            let said = core.from_json(mut h, r.body)
+            if r.status != 200 || !core.true_at(h, said, "success") { return s.wrong("Turnstile verification failed. Please try again.") }
+            s.at = .Spam { post }
+            .Ask { what: jobs.ask_other(ask_akismet(s.form, sender_of(s.req), site.origin_of(s.req.url), s.slug, now)) }
+        }
+        .Spam { post } => {
+            let verdict = jobs.reply_of("", try cf.answer_of(outcome))
+            if verdict.status != 200 { return s.wrong("Unable to verify comment content right now. Please try again later.") }
+            s.at = .Writing
+            .Ask { what: core.ask_all([keep_comment(post, s.form, sender_of(s.req), verdict)]) }
+        }
+        .Writing => {
+            let _ = core.Answers.from(outcome)?
+            let res = site.moved(302, "/blog/post/${s.slug}/#comments")
+            apps.set_cookie(s.req, mut res, "ichor_said", "comment", 300)
+            .Done { value: res }
+        }
+        .Page { steps } => {
+            let part = steps.hear(outcome)?
+            s.at = .Page { steps }
+            part
+        }
+    }
+}
+
+priv fn CommentSteps.wrong(mut s: CommentSteps, why: str) -> core.Part<cf.Response> {
+    s.form.problems.push(("", why.clone()))
+    s.back()
+}
+
+/// The post's page again, with what is wrong.
+priv fn CommentSteps.back(mut s: CommentSteps) -> core.Part<cf.Response> { s.page(.Post { slug: s.slug.clone(), form: s.form.clone() }) }
+
+priv fn CommentSteps.page(mut s: CommentSteps, move page: site.Page) -> core.Part<cf.Response> {
+    let (steps, part) = site.PageSteps.start(s.req, page)
+    s.at = .Page { steps }
+    part
+}

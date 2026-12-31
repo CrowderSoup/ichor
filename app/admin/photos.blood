@@ -1,5 +1,5 @@
 /// The photos of a post or a page, as the writer sends and shows them.
-namespace ichor
+namespace admin
 
 /// What the writer says about photos: which to take off, where the others go, and how each is described.
 struct PhotoChanges {
@@ -13,43 +13,43 @@ struct PhotoChanges {
 
 priv fn photo_changes(form: Vec<(str, str)>) -> PhotoChanges {
     let out = PhotoChanges { removed: [], places: [], added: [], words: "[]" }
-    for x in all_of(form, "existing_remove_ids") { out.removed.push(std.num.parse_i64(x) ?? 0) }
+    for x in core.all_of(form, "existing_remove_ids") { out.removed.push(std.num.parse_i64(x) ?? 0) }
     let words: Vec<str> = []
     for which in ["existing", "uploaded"] {
-        let ids = all_of(form, "${which}_ids")
-        let positions = all_of(form, "${which}_positions")
-        let alts = all_of(form, "${which}_alts")
-        let captions = all_of(form, "${which}_captions")
+        let ids = core.all_of(form, "${which}_ids")
+        let positions = core.all_of(form, "${which}_positions")
+        let alts = core.all_of(form, "${which}_alts")
+        let captions = core.all_of(form, "${which}_captions")
         for i in 0..std.num.min(ids.len(), positions.len()) {
             let id = std.num.parse_i64(ids[i]) ?? 0
             if id < 1 { continue }
             let place = (id, std.num.parse_i64(positions[i]) ?? 0)
             if which == "existing" { out.places.push(place) } else { out.added.push(place) }
-            let o = Obj.new()
+            let o = core.Obj.new()
             o.int("id", id)
             o.text("alt", if i < alts.len() { dtl.truncate_with(alts[i], 255, "") } else { "" })
             o.text("caption", if i < captions.len() { captions[i].clone() } else { "" })
             words.push(o.done())
         }
     }
-    out.words = array(words)
+    out.words = core.array(words)
     out
 }
 
-priv fn set_words(words: str) needs { Db } fails { cf.BindingError } {
+priv fn set_words(words: str) needs { core.Db } fails { cf.BindingError } {
     if words == "[]" { return }
-    let _ = Db.run("""
+    let _ = core.Db.run("""
         UPDATE files SET alt_text = j.alt, caption = j.caption
         FROM (SELECT value ->> 'id' AS id, value ->> 'alt' AS alt, value ->> 'caption' AS caption FROM json_each(?)) j
         WHERE files.id = j.id AND files.kind = 'image' AND (files.alt_text <> j.alt OR files.caption <> j.caption)
-        """, [text(words)])?
+        """, [core.text(words)])?
 }
 
 /// The photos of a post or page, for the writer's script.
-priv fn photos_json(owner: str, id: i64) -> str needs { Db } fails { cf.BindingError } {
+priv fn photos_json(owner: str, id: i64) -> str needs { core.Db } fails { cf.BindingError } {
     let out: Vec<str> = []
-    for row in Db.query("SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", [text(owner), int(id)])? {
-        let o = Obj.new()
+    for row in core.Db.query("SELECT f.id, f.key, f.alt_text, f.caption FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = ? AND a.owner_id = ? AND a.role = 'photo' ORDER BY a.sort_order, a.id", [core.text(owner), core.int(id)])? {
+        let o = core.Obj.new()
         o.text("kind", "existing")
         o.int("id", row.int("id"))
         o.text("url", "/media/${row.text("key")}")
@@ -57,36 +57,36 @@ priv fn photos_json(owner: str, id: i64) -> str needs { Db } fails { cf.BindingE
         o.text("caption", row.text("caption"))
         out.push(o.done())
     }
-    array(out)
+    core.array(out)
 }
 
 /// Pictures sent with the form itself, as happens without scripts: each with the kind it is.
-pub fn sent_photos(sent: Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
+pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     let out: Vec<(Vec<u8>, str)> = []
     for u in sent.files {
         if u.field != "photos" { continue }
-        let kind = image_extension(u.bytes)
+        let kind = jobs.image_extension(u.bytes)
         if kind.len() == 0 { f.bad("__all__", "${u.name} isn't an image this site can show.") } else { out.push((u.bytes.clone(), kind)) }
     }
     out
 }
 
-pub fn photo_upload(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
-    for u in read_form(req).files {
+pub fn photo_upload(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
+    for u in core.read_form(req).files {
         if u.field != "photo" { continue }
-        let kind = image_extension(u.bytes)
+        let kind = jobs.image_extension(u.bytes)
         if kind.len() == 0 { return private_json(400, "{\"error\":\"It isn't an image this site can show.\"}") }
-        let id = store_image(u.bytes, kind, "")?
-        let key = Db.query("SELECT key FROM files WHERE id = ?", [int(id)])?
-        return private_json(200, "{\"id\":$id,\"url\":${quoted("/media/${key[0].text("key")}")}}")
+        let id = jobs.store_image(u.bytes, kind, "")?
+        let key = core.Db.query("SELECT key FROM files WHERE id = ?", [core.int(id)])?
+        return private_json(200, "{\"id\":$id,\"url\":${core.quoted("/media/${key[0].text("key")}")}}")
     }
     private_json(400, "{\"error\":\"No file provided.\"}")
 }
 
 /// Drops a photo that was uploaded and then not used.
-pub fn photo_delete(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
-    let id = std.num.parse_i64(field(form_of(req), "id")) ?? 0
-    if Db.query("SELECT 1 AS n FROM files WHERE id = ? AND kind = 'image'", [int(id)])?.len() == 0 { return private_json(404, "{\"error\":\"Not found.\"}") }
-    if drop_file(id)? is .Some(why) { return private_json(409, "{\"error\":${quoted("It's still used: $why")}}") }
+pub fn photo_delete(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
+    let id = std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0
+    if core.Db.query("SELECT 1 AS n FROM files WHERE id = ? AND kind = 'image'", [core.int(id)])?.len() == 0 { return private_json(404, "{\"error\":\"Not found.\"}") }
+    if drop_file(id)? is .Some(why) { return private_json(409, "{\"error\":${core.quoted("It's still used: $why")}}") }
     private_json(200, "{\"status\":\"deleted\"}")
 }

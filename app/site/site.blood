@@ -1,11 +1,11 @@
 /// What every page needs: the site's settings, its theme, and the variables all templates get.
-namespace ichor
+namespace site
 
 /// One request for a page.
 pub struct Ctx {
     r: dtl.Render
-    loaded: Loaded
-    theme: Theme
+    loaded: themes.Loaded
+    theme: themes.Theme
     /// https://example.com, from the request.
     origin: str
     path: str
@@ -38,16 +38,16 @@ priv const SITE: str = """
       (SELECT json_group_array(json_object('id', id, 'text', text, 'url', url, 'weight', weight, '__str__', text) ORDER BY weight, id)
         FROM menu_items WHERE menu_id = s.footer_menu_id) AS footer_items,
       (SELECT key FROM files WHERE id = s.favicon_id) AS favicon_key,
-      (SELECT json_group_array(name) FROM plugins WHERE $IS_ON) AS plugins, (SELECT settings FROM plugins WHERE name = 'projects') AS mirrored,
+      (SELECT json_group_array(name) FROM plugins WHERE ${plugins.IS_ON}) AS plugins, (SELECT settings FROM plugins WHERE name = 'projects') AS mirrored,
       iif(EXISTS (SELECT 1 FROM plugins p WHERE p.is_on IS NULL AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'plugin-' || p.name AND last_error <> '')), '1', '') AS is_unsettled,
       u.username, trim(u.first_name || ' ' || u.last_name) AS full_name,
-      $THEME_COLUMNS
+      ${themes.THEME_COLUMNS}
     FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN themes t ON t.slug = s.active_theme
       LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
     WHERE s.id = 1
     """
 
-priv const HCARD: str = """
+pub const HCARD: str = """
     SELECT h.*,
       (SELECT json_group_array(json_object('kind', kind, 'value', value, '__str__', value,
           'get_kind_display', CASE kind WHEN 'x' THEN 'X/Twitter' WHEN 'bsky' THEN 'BSky' WHEN 'mastodon' THEN 'Mastodon/ActivityPub' WHEN 'github' THEN 'GitHub'
@@ -111,9 +111,9 @@ pub fn ask_site(req: cf.Request) -> Vec<cf.Statement> {
     [
         cf.Statement { sql: SITE },
         cf.Statement { sql: HCARD },
-        ask_session(req),
+        apps.ask_session(req),
         ask_redirect(req.path()),
-        ask_shown(["live_commit"]),
+        plugins.ask_shown(["live_commit"]),
     ]
 }
 
@@ -126,10 +126,10 @@ pub struct SiteRows {
     from_plugins: Vec<cf.Row>
 }
 
-pub fn site_in(req: cf.Request, mut a: Answers) -> SiteRows fails { cf.BindingError } {
+pub fn site_in(req: cf.Request, mut a: core.Answers) -> SiteRows fails { cf.BindingError } {
     let site = first_row(a.next())?
     let card = a.next()
-    let is_owner = has_session(req, a.next())
+    let is_owner = apps.has_session(req, a.next())
     let redirect = a.next()
     SiteRows { site, card, is_owner, redirect, from_plugins: a.next() }
 }
@@ -147,49 +147,49 @@ pub fn previewed(req: cf.Request, site: cf.Row) -> Option<i64> {
     let token = param_of(parse_query(req.query_string()), "theme_preview")
     if token.len() == 0 { return .None }
     let at = dtl.DateTime.parse(site.text("now")) ?? dtl.DateTime { year: 2100, month: 1, day: 1 }
-    let .Some(what) = unseal(site.text("secret"), token, at.seconds()) else { return .None }
+    let .Some(what) = core.unseal(site.text("secret"), token, at.seconds()) else { return .None }
     if !what.starts_with("theme:") { return .None }
     (try std.num.parse_i64(dtl.sub(what, 6, what.len()))).ok()
 }
 
-pub fn ask_theme(revision: i64) -> cf.Statement { cf.Statement { sql: "SELECT $THEME_COLUMNS FROM theme_revisions v JOIN themes t ON t.id = v.theme_id WHERE v.id = ?", params: [int(revision)] } }
+pub fn ask_theme(revision: i64) -> cf.Statement { cf.Statement { sql: "SELECT ${themes.THEME_COLUMNS} FROM theme_revisions v JOIN themes t ON t.id = v.theme_id WHERE v.id = ?", params: [core.int(revision)] } }
 
 /// The site as a page sees it. Without a theme it is the built-in one.
-pub fn site_of(req: cf.Request, row: cf.Row, theme: Option<Theme>, is_owner: bool) -> Ctx {
+pub fn site_of(req: cf.Request, row: cf.Row, theme: Option<themes.Theme>, is_owner: bool) -> Ctx {
     let query: str = if req.query_string().len() > 0 { "?${dtl.quote(req.query_string(), "/#%[]=:;$$&()+,!?*@'~")}" } else { "" }
     let now = row.text("now")
     let at = dtl.DateTime.parse(now) ?? dtl.DateTime { year: 2026, month: 1, day: 1 }
     let secret = row.text("secret")
     let r = dtl.Render.new(at)
-    r.heap.clock = clock_of(row.text("clock_changes"))
+    r.heap.clock = core.clock_of(row.text("clock_changes"))
     r.now = r.heap.local(at)
-    let settings = from_row(mut r.heap, row)
+    let settings = core.from_row(mut r.heap, row)
     for name in ["clock_changes", "secret", "templates"] { r.heap.set(settings, name, dtl.Value.None) }
     Ctx {
-        r, loaded: Loaded.new(), theme: theme.clone() ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params: parse_query(req.query_string()), query, secret: secret.clone(), now, settings, plugins: row.text("plugins"), staff: is_owner,
-        visitor: opened(secret, at.seconds(), "visitor", get_cookie(req, "ichor_visitor")) ?? ""
+        r, loaded: themes.Loaded.new(), theme: theme.clone() ?? themes.builtin_theme(), origin: origin_of(req.url), path: req.path(), params: parse_query(req.query_string()), query, secret: secret.clone(), now, settings, plugins: row.text("plugins"), staff: is_owner,
+        visitor: apps.opened(secret, at.seconds(), "visitor", apps.get_cookie(req, "ichor_visitor")) ?? ""
     }
 }
 
 pub fn unreadable(slug: str) -> str { "The theme $slug can't be read from storage, so the built-in one is showing." }
 
 /// Reads what a page needs before its own query, where functions can still wait. `?theme_preview=` picks another theme.
-pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
-    let row = first_row(Db.query(SITE, [])?)?
-    let theme: Option<Theme> = .None
+pub fn open_site(req: cf.Request) -> Ctx needs { core.Db, core.Files } fails { cf.BindingError } {
+    let row = first_row(core.Db.query(SITE, [])?)?
+    let theme: Option<themes.Theme> = .None
     if previewed(req, row) is .Some(revision) {
-        if revision == 0 { theme = .Some(builtin_theme()) } else {
-            let found = ask_now(ask_theme(revision))?
-            if found.len() > 0 { theme = load_theme(found[0]) }
+        if revision == 0 { theme = .Some(themes.builtin_theme()) } else {
+            let found = core.ask_now(ask_theme(revision))?
+            if found.len() > 0 { theme = themes.load_theme(found[0]) }
         }
     }
     let previewing = theme.is_some()
     let problem: str = ""
     if theme.is_none() {
-        theme = load_theme(row)
+        theme = themes.load_theme(row)
         if theme.is_none() && !row.is_null("revision_id") { problem = unreadable(row.text("slug")) }
     }
-    let c = site_of(req, row, theme, is_owner(req)?)
+    let c = site_of(req, row, theme, apps.is_owner(req)?)
     c.previewing = previewing
     c.problem = problem
     c
@@ -197,7 +197,7 @@ pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingE
 
 /// Whoever makes a redirect writes the letters, and a browser sends their bytes.
 pub fn ask_redirect(path: str) -> cf.Statement {
-    cf.Statement { sql: "SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", params: [text(path), text(cf.url_decode(path, false))] }
+    cf.Statement { sql: "SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", params: [core.text(path), core.text(cf.url_decode(path, false))] }
 }
 
 /// Where the site sends this address, unless the theme has a page of its own there.
@@ -226,7 +226,7 @@ pub fn Ctx.is_on(c: Ctx, page: str) -> bool {
 /// Whether the page with this slug is shown at /<slug>/ and not at /page/<slug>/.
 pub fn Ctx.has_moved(c: Ctx, slug: str) -> bool { (slug == "projects" || slug == "now" || slug == "about") && c.is_on(slug) }
 
-pub fn Ctx.setting(c: Ctx, name: str) -> str { text_at(c.r.heap, c.settings, name) }
+pub fn Ctx.setting(c: Ctx, name: str) -> str { core.text_at(c.r.heap, c.settings, name) }
 
 /// Whether the homepage has the full listing. With a stream, that is the only one.
 pub fn Ctx.home_feed(c: Ctx) -> bool { !c.is_on("stream") && c.setting("home_feed_mode") == "home" }
@@ -273,7 +273,7 @@ pub fn Ctx.open_graph(mut c: Ctx, title: str, description: str, image: str, alt:
 }
 
 /// Compiles the page's templates. Then `loaded.uses(..)` says what the page needs.
-pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
+pub fn Ctx.prepare(mut c: Ctx, name: str) -> bool needs { core.Files } fails { dtl.Error } { c.loaded.load(c.theme, name)? }
 
 /// Whose site it is.
 pub struct Owner {
@@ -284,18 +284,18 @@ pub struct Owner {
 }
 
 /// The same, where functions can still wait.
-pub fn owner_of(c: Ctx) -> Owner needs { Db } fails { cf.BindingError } { owner_in(c, Db.query(HCARD, [])?) }
+pub fn owner_of(c: Ctx) -> Owner needs { core.Db } fails { cf.BindingError } { owner_in(c, core.Db.query(HCARD, [])?) }
 
 pub fn owner_in(c: Ctx, card: Vec<cf.Row>) -> Owner {
-    let out = Owner { name: text_at(c.r.heap, c.settings, "full_name") }
-    if out.name.len() == 0 { out.name = text_at(c.r.heap, c.settings, "username") }
+    let out = Owner { name: core.text_at(c.r.heap, c.settings, "full_name") }
+    if out.name.len() == 0 { out.name = core.text_at(c.r.heap, c.settings, "username") }
     out.card = card.clone()
     let h = dtl.Heap.new()
     for row in card {
-        let d = from_row(mut h, row)
-        if text_at(h, d, "name").len() > 0 { out.name = text_at(h, d, "name") }
+        let d = core.from_row(mut h, row)
+        if core.text_at(h, d, "name").len() > 0 { out.name = core.text_at(h, d, "name") }
         let photos = h.get(d, "photos") ?? dtl.Value.None
-        if h.list_len(photos) > 0 { out.photo = text_at(h, h.at(photos, 0), "url") }
+        if h.list_len(photos) > 0 { out.photo = core.text_at(h, h.at(photos, 0), "url") }
     }
     out
 }
@@ -308,31 +308,31 @@ pub fn every_page(mut c: Ctx, owner: Owner) {
     let photo = owner.photo.clone()
     let card = dtl.Value.None
     if owner.card.len() > 0 {
-        card = from_row(mut h, owner.card[0])
-        set_text(mut h, card, "primary_photo_url", photo.clone())
-        let note = h.safe(markdown(text_at(h, card, "note")))
+        card = core.from_row(mut h, owner.card[0])
+        core.set_text(mut h, card, "primary_photo_url", photo.clone())
+        let note = h.safe(posts.markdown(core.text_at(h, card, "note")))
         h.set(card, "note_html", note)
     }
-    let favicon: str = text_at(h, s, "favicon_key")
+    let favicon: str = core.text_at(h, s, "favicon_key")
     if favicon.len() > 0 {
         let holder = h.dict()
         let file = h.dict()
-        set_text(mut h, file, "url", "/media/$favicon")
+        core.set_text(mut h, file, "url", "/media/$favicon")
         h.set(holder, "file", file)
         h.set(s, "favicon", holder)
     }
-    let main_items = from_json(mut h, text_at(h, s, "main_items"))
-    let footer_items = from_json(mut h, text_at(h, s, "footer_items"))
-    let has_main = true_at(h, s, "main_menu_id")
-    let has_footer = true_at(h, s, "footer_menu_id")
-    let comments = dtl.Value.Bool(true_at(h, s, "comments_enabled"))
+    let main_items = core.from_json(mut h, core.text_at(h, s, "main_items"))
+    let footer_items = core.from_json(mut h, core.text_at(h, s, "footer_items"))
+    let has_main = core.true_at(h, s, "main_menu_id")
+    let has_footer = core.true_at(h, s, "footer_menu_id")
+    let comments = dtl.Value.Bool(core.true_at(h, s, "comments_enabled"))
     h.set(s, "comments_enabled", comments)
 
-    let metadata = from_json(mut h, c.theme.metadata)
+    let metadata = core.from_json(mut h, c.theme.metadata)
     let theme = h.dict()
-    set_text(mut h, theme, "slug", c.theme.slug.clone())
-    set_text(mut h, theme, "label", c.theme.label.clone())
-    set_text(mut h, theme, "static_prefix", c.theme.static_prefix.clone())
+    core.set_text(mut h, theme, "slug", c.theme.slug.clone())
+    core.set_text(mut h, theme, "label", c.theme.label.clone())
+    core.set_text(mut h, theme, "static_prefix", c.theme.static_prefix.clone())
     h.set(theme, "metadata", metadata)
     h.set(theme, "is_builtin", dtl.Value.Bool(c.theme.is_builtin()))
     for key in ["author", "version", "description"] { h.set(theme, key, h.get(metadata, key) ?? dtl.Value.None) }
@@ -348,21 +348,21 @@ pub fn every_page(mut c: Ctx, owner: Owner) {
     h.set(theme, "settings", values)
 
     let pages = h.dict()
-    for name in THEME_PAGES { if c.is_on(name) { set_text(mut h, pages, name, "/$name/") } }
+    for name in THEME_PAGES { if c.is_on(name) { core.set_text(mut h, pages, name, "/$name/") } }
     let user = h.dict()
     h.set(user, "is_authenticated", dtl.Value.Bool(c.staff))
     h.set(user, "is_staff", dtl.Value.Bool(c.staff))
     h.set(user, "is_anonymous", dtl.Value.Bool(!c.staff))
-    let username: str = if c.staff { text_at(h, s, "username") } else { "" }
-    set_text(mut h, user, "__str__", if c.staff { username.clone() } else { "AnonymousUser" })
-    set_text(mut h, user, "get_username", username)
+    let username: str = if c.staff { core.text_at(h, s, "username") } else { "" }
+    core.set_text(mut h, user, "__str__", if c.staff { username.clone() } else { "AnonymousUser" })
+    core.set_text(mut h, user, "get_username", username)
     let request = h.dict()
-    set_text(mut h, request, "path", c.path.clone())
+    core.set_text(mut h, request, "path", c.path.clone())
     let given = h.dict()
-    for p in c.params { set_text(mut h, given, p.0, p.1.clone()) }
+    for p in c.params { core.set_text(mut h, given, p.0, p.1.clone()) }
     h.set(request, "GET", given)
     h.set(request, "user", user)
-    set_text(mut h, request, "get_full_path", "${c.path}${c.query}")
+    core.set_text(mut h, request, "get_full_path", "${c.path}${c.query}")
     c.r.heap = h
     if c.staff {
         c.set_text("admin_profile_photo_url", photo.clone())
@@ -389,7 +389,7 @@ pub fn every_page(mut c: Ctx, owner: Owner) {
     c.set_none(["live_commit"])
 }
 
-priv fn initials(name: str) -> str {
+pub fn initials(name: str) -> str {
     let out: str = ""
     for w in dtl.words_of(name) { if dtl.char_count(out) < 2 { out.push(dtl.from_chars(dtl.chars(w), 0, 1)) } }
     if out.len() == 0 { "U" } else { out.upper() }
@@ -402,10 +402,10 @@ pub fn Ctx.write(mut c: Ctx, name: str) -> str fails { dtl.Error } { provide { d
 pub fn lacks_template(e: dtl.Error, tries: u64) -> bool { e.kind == dtl.ErrorKind.MissingTemplate && tries < 20 }
 
 /// Renders a page with the variables that all have, where functions can still wait.
-pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let owner = owner_of(c)?
     every_page(mut c, owner)
-    plugins_shown(mut c, ["live_commit"])?
+    plugins.plugins_shown(mut c, ["live_commit"])?
     let tries: u64 = 0
     while true {
         tries += 1

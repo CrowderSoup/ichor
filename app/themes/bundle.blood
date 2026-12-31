@@ -1,6 +1,6 @@
 /// Checks for a theme as a set of files, before any of it is stored. Every problem is reported at
 /// once, with the file and line where there is one, so that a client can fix them in one pass.
-namespace ichor
+namespace themes
 
 pub const META: str = "theme.json"
 
@@ -44,7 +44,7 @@ pub fn path_issue(path: str) -> Option<Issue> {
         if part == "" || part == "." || part == ".." { safe = false }
         if part.starts_with(".") { hidden = true }
     }
-    if !safe { return .Some(Issue { code: "unsafe_path", message: "Unsafe theme path: ${quoted(path)}.", field: path.clone() }) }
+    if !safe { return .Some(Issue { code: "unsafe_path", message: "Unsafe theme path: ${core.quoted(path)}.", field: path.clone() }) }
     if dtl.char_count(path) > MAX_PATH_LENGTH { return .Some(Issue { code: "path_too_long", message: "$path is longer than $MAX_PATH_LENGTH characters.", field: path.clone() }) }
     if hidden { return .Some(Issue { code: "hidden_path", message: "$path has a name starting with a dot.", field: path.clone() }) }
     if path != META && !is_template(path) && !path.starts_with("static/") {
@@ -105,7 +105,7 @@ pub fn metadata_issues(source: str, slug: str) -> Vec<Issue> {
     let .Dict(id) = m else { return [Issue { code: "invalid_meta", message: "theme.json must contain a JSON object.", field: META }] }
     if h.dicts[id].len() == 0 { return [Issue { code: "empty_meta", message: "theme.json is empty.", field: META }] }
     let out: Vec<Issue> = []
-    if !true_at(h, m, "label") && !true_at(h, m, "name") { out.push(Issue { code: "missing_label", message: "theme.json must include a 'label' or 'name'.", field: "label" }) }
+    if !core.true_at(h, m, "label") && !core.true_at(h, m, "name") { out.push(Issue { code: "missing_label", message: "theme.json must include a 'label' or 'name'.", field: "label" }) }
     let version = h.get(m, "version") ?? dtl.Value.None
     if !(version is .None) && !version.is_text() { out.push(Issue { code: "invalid_version", message: "theme.json version must be a string if provided.", field: "version" }) }
     let settings = h.get(m, "settings") ?? dtl.Value.None

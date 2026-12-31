@@ -1,7 +1,7 @@
 /// A plugin's tables. Its plugin.json says which it needs, and here they are made, read and written. The plugin only
 /// gives names and values: no SQL of its own ever runs, because these tables are next to drafts and tokens.
 /// docs/design/plugins.md says why, and what it looks like from the plugin's side.
-namespace ichor
+namespace plugins
 
 const MOST_TABLES: u64 = 20
 const MOST_COLUMNS: u64 = 40
@@ -101,14 +101,14 @@ priv fn wrong(why: str) -> BadAsk { BadAsk { why: why.clone() } }
 
 // --- What plugin.json says -------------------------------------------------------------------
 
-priv fn member(v: std.json.Value, name: str) -> Option<std.json.Value> {
+pub fn member(v: std.json.Value, name: str) -> Option<std.json.Value> {
     let std.json.Value.Object { keys, values } = v else { return .None }
     for i in 0..keys.len() { if keys.get(i) == name { return .Some(values.get(i).clone()) } }
     .None
 }
 
 /// The text of a member, or "" for anything else.
-priv fn text_in(v: std.json.Value, name: str) -> str { (member(v, name) ?? std.json.Value.Null).as_str() ?? "" }
+pub fn text_in(v: std.json.Value, name: str) -> str { (member(v, name) ?? std.json.Value.Null).as_str() ?? "" }
 
 priv fn names_in(v: std.json.Value, name: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -265,11 +265,11 @@ priv fn Column.sql(c: Column) -> str {
 
 /// The statements that bring the database to what the plugin needs. They only ever add: what a version doesn't name anymore
 /// stays, so that the one before still works.
-pub fn Plugin.to_make(p: Plugin) -> Vec<cf.Statement> needs { Db } fails { cf.BindingError, BadAsk } {
+pub fn Plugin.to_make(p: Plugin) -> Vec<cf.Statement> needs { core.Db } fails { cf.BindingError, BadAsk } {
     let out: Vec<cf.Statement> = []
     let start = p.stored("")
     let there: Vec<str> = []
-    for row in Db.query("SELECT name FROM sqlite_master WHERE substr(name, 1, ?) = ?", [int(start.len().to_i64()), text(start)])? { there.push(row.text("name")) }
+    for row in core.Db.query("SELECT name FROM sqlite_master WHERE substr(name, 1, ?) = ?", [core.int(start.len().to_i64()), core.text(start)])? { there.push(row.text("name")) }
     for t in p.tables {
         let stored = p.stored(t.name)
         if !there.contains(stored) {
@@ -278,7 +278,7 @@ pub fn Plugin.to_make(p: Plugin) -> Vec<cf.Statement> needs { Db } fails { cf.Bi
             for c in t.columns { all.push(c.sql()) }
             out.push(cf.Statement { sql: "CREATE TABLE \"$stored\" (${std.text.join(all, ", ")})" })
         } else {
-            let has = Db.query("SELECT name, type, \"notnull\" AS needed FROM pragma_table_info(?)", [text(stored)])?
+            let has = core.Db.query("SELECT name, type, \"notnull\" AS needed FROM pragma_table_info(?)", [core.text(stored)])?
             for c in t.columns {
                 let old: Option<cf.Row> = .None
                 for x in has { if x.text("name") == c.name { old = .Some(x.clone()) } }
@@ -319,24 +319,24 @@ priv fn Column.kept(c: Column, table: str, v: std.json.Value) -> cf.Value fails 
         .Text => {
             if v is .Str { value } {
                 if value.len() > MOST_VALUE { fail wrong("$which is too long.") }
-                return text(value)
+                return core.text(value)
             }
         }
         .Json => {
             let s: str = "$v"
             if s.len() > MOST_VALUE { fail wrong("$which is too long.") }
-            return text(s)
+            return core.text(s)
         }
-        .Whole | .Row { .. } => { if v.as_i64() is .Some(n) { if n <= MOST_WHOLE && n >= 0 - MOST_WHOLE { return int(n) } } }
+        .Whole | .Row { .. } => { if v.as_i64() is .Some(n) { if n <= MOST_WHOLE && n >= 0 - MOST_WHOLE { return core.int(n) } } }
         .Number => {
             if v is .Number { value } { if (try std.num.parse_f64(value.text)).ok() is .Some(x) { if std.f64.is_finite(x) { return cf.Value.Real { value: x } } } }
         }
-        .YesNo => { if v is .Bool { value } { return int(if value { 1 } else { 0 }) } }
-        .Day => { if v is .Str { value } { if is_day(value) { return text(value) } } }
+        .YesNo => { if v is .Bool { value } { return core.int(if value { 1 } else { 0 }) } }
+        .Day => { if v is .Str { value } { if core.is_day(value) { return core.text(value) } } }
         .Time => {
             if v is .Str { value } {
-                let at = moment_text(value)
-                if at.len() > 0 { return text(at) }
+                let at = networks.moment_text(value)
+                if at.len() > 0 { return core.text(at) }
             }
         }
     }
@@ -361,7 +361,7 @@ priv fn Column.json(c: Column, v: cf.Value) -> str {
         .Null | .Blob { .. } => "null",
         .Int { value } => if c.holds is .YesNo { if value != 0 { "true" } else { "false" } } else { "$value" },
         .Real { value } => "$value",
-        .Text { value } => if c.holds is .Json || c.is_file() { value.clone() } else { quoted(value) },
+        .Text { value } => if c.holds is .Json || c.is_file() { value.clone() } else { core.quoted(value) },
     }
 }
 
@@ -370,7 +370,7 @@ priv fn as_json(v: cf.Value) -> str {
         .Null | .Blob { .. } => "null",
         .Int { value } => "$value",
         .Real { value } => "$value",
-        .Text { value } => quoted(value),
+        .Text { value } => core.quoted(value),
     }
 }
 
@@ -423,15 +423,15 @@ priv fn Table.conditions(t: Table, clock: dtl.Heap, given: std.json.Value, mut p
             .List { items } => {
                 let all: Vec<str> = []
                 for j in 0..items.len() { all.push(as_json(c.kept(t.name, items.get(j))?)) }
-                params.push(text(array(all)))
+                params.push(core.text(core.array(all)))
                 out.push("\"${c.name}\" IN (SELECT value FROM json_each(?))")
             }
             .Object { .. } => {
                 only_these(values.get(i), "${t.name}.${c.name}", ["from", "to", "before", "after"])?
                 for x in [("from", ">=", 0i64, ">="), ("to", "<=", 1i64, "<"), ("before", "<", 0i64, "<"), ("after", ">", 1i64, ">=")] {
                     let .Some(v) = member(values.get(i), x.0) else { continue }
-                    if c.holds is .Time { if v is .Str { value } { if is_day(value) {
-                        params.push(text(moment(clock, day_in(value) + x.2, 0)))
+                    if c.holds is .Time { if v is .Str { value } { if core.is_day(value) {
+                        params.push(core.text(core.moment(clock, core.day_in(value) + x.2, 0)))
                         out.push("\"${c.name}\" ${x.3} ?")
                         continue
                     } } }
@@ -498,7 +498,7 @@ priv fn Table.after(t: Table, order: Vec<(Column, bool)>, last: std.json.Value, 
 }
 
 /// `rows`: those of one table that `given` asks for, as a JSON list.
-priv fn Plugin.rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn Plugin.rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { core.Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "rows", ["table", "where", "order", "limit", "after"])?
     let params: Vec<cf.Value> = []
     let all = t.conditions(clock, given, mut params)?
@@ -514,7 +514,7 @@ priv fn Plugin.rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value)
         if n < 1 || n > MOST_ROWS { fail wrong("`limit` is 1 to $MOST_ROWS. `after` gives the next ones.") }
         limit = n
     }
-    params.push(int(limit))
+    params.push(core.int(limit))
     let by: Vec<str> = []
     for x in order { by.push("\"${x.0.name}\"${if x.1 { " DESC" } else { "" }}") }
     let columns: Vec<Column> = [ID, Column { name: "revision", holds: .Whole, maybe: false }]
@@ -523,12 +523,12 @@ priv fn Plugin.rows(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value)
     // A file comes with its address, because the id alone is no use to it.
     for c in columns { names.push(if c.is_file() { "(SELECT json_object('id', f.id, 'url', '/media/' || f.key) FROM files f WHERE f.id = \"${c.name}\")" } else { "\"${c.name}\"" }) }
     let out: Vec<str> = []
-    for row in Db.query("SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\"${where_of(all)} ORDER BY ${std.text.join(by, ", ")} LIMIT ?", params)? {
-        let o = Obj.new()
+    for row in core.Db.query("SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\"${where_of(all)} ORDER BY ${std.text.join(by, ", ")} LIMIT ?", params)? {
+        let o = core.Obj.new()
         for i in 0..columns.len() { o.raw(columns[i].name, columns[i].json(row.values[i])) }
         out.push(o.done())
     }
-    array(out)
+    core.array(out)
 }
 
 /// What `total` groups by: a column, or the day or week that a moment or a day is in. A week is named by its Monday.
@@ -554,11 +554,11 @@ priv fn By.name(by: By, clock: dtl.Heap, v: cf.Value) -> str {
     let .Text { value } = v else { return by.column.json(v) }
     if by.part == "" { return by.column.json(v) }
     let day = if by.column.holds is .Day { value.clone() } else { local_day(clock, value) }
-    quoted(if by.part == "week" { day_text(monday(day_in(day))) } else { day })
+    core.quoted(if by.part == "week" { core.day_text(core.monday(core.day_in(day))) } else { day })
 }
 
 /// `total`: how many rows there are, or the sum of a column. With `by`, for each value of another one, or of two.
-priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value) -> str needs { core.Db } fails { cf.BindingError, BadAsk } {
     only_these(given, "total", ["table", "where", "sum", "by"])?
     let params: Vec<cf.Value> = []
     let all = t.conditions(clock, given, mut params)?
@@ -572,7 +572,7 @@ priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value
     let from: str = "FROM \"${p.stored(t.name)}\"${where_of(all)}"
     let by: Vec<By> = []
     match member(given, "by") ?? std.json.Value.Null {
-        .Null => return as_json(Db.query("SELECT $what AS n $from", params)?[0].values[0]),
+        .Null => return as_json(core.Db.query("SELECT $what AS n $from", params)?[0].values[0]),
         .List { items } => { for i in 0..items.len() { by.push(t.by(items.get(i))?) } }
         v => by.push(t.by(v)?),
     }
@@ -586,10 +586,10 @@ priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value
     }
     let groups: Vec<(str, cf.Value)> = []
     let known: Map<str, u64> = Map.new()
-    for row in Db.query("SELECT ${std.text.join(columns, ", ")}, $what AS n $from GROUP BY ${std.text.join(places, ", ")} ORDER BY ${std.text.join(places, ", ")}", params)? {
+    for row in core.Db.query("SELECT ${std.text.join(columns, ", ")}, $what AS n $from GROUP BY ${std.text.join(places, ", ")} ORDER BY ${std.text.join(places, ", ")}", params)? {
         let names: Vec<str> = []
         for i in 0..by.len() { names.push(by[i].name(clock, row.values[i])) }
-        let name = if names.len() == 1 { names[0].clone() } else { array(names) }
+        let name = if names.len() == 1 { names[0].clone() } else { core.array(names) }
         let n = row.values[by.len()].clone()
         if known.lookup(name) is .Some(i) { groups[i] = (name, added_up(groups[i].1, n)) } else {
             known.insert(name.clone(), groups.len())
@@ -599,18 +599,18 @@ priv fn Plugin.total(p: Plugin, clock: dtl.Heap, t: Table, given: std.json.Value
     if groups.len() > MOST_GROUPS { fail wrong("That is ${groups.len()} groups. $MOST_GROUPS is the most: ask for some of them with `where`.") }
     let out: Vec<str> = []
     for g in groups { out.push("{\"by\":${g.0},\"total\":${as_json(g.1)}}") }
-    array(out)
+    core.array(out)
 }
 
 priv fn added_up(a: cf.Value, b: cf.Value) -> cf.Value {
-    if a is .Int { value: x } { if b is .Int { value: y } { return int(x + y) } }
+    if a is .Int { value: x } { if b is .Int { value: y } { return core.int(x + y) } }
     cf.Value.Real { value: as_real(a) + as_real(b) }
 }
 
 priv fn as_real(v: cf.Value) -> f64 { match v { .Int { value } => value.to_f64(), .Real { value } => value, _ => 0.0 } }
 
 /// Answers what a plugin asks of its tables and, with the site's clock, of its posts.
-pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> script.Answer needs { Db } {
+pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> script.Answer needs { core.Db } {
     try {
         let v = std.json.Value.parse(given) catch { _ => fail wrong("That isn't JSON.") }
         if what == "posts" || what == "activities" {
@@ -619,28 +619,28 @@ pub fn Plugin.answer(p: Plugin, clock: dtl.Heap, what: str, given: str) -> scrip
         }
         if what == "days" {
             let out: Vec<str> = []
-            if member(v, "moments") is .Some(.List { items }) { for i in 0..items.len() { out.push(quoted(local_day(clock, items.get(i).as_str() ?? ""))) } }
-            return script.Answer { status: 200, body: array(out) }
+            if member(v, "moments") is .Some(.List { items }) { for i in 0..items.len() { out.push(core.quoted(local_day(clock, items.get(i).as_str() ?? ""))) } }
+            return script.Answer { status: 200, body: core.array(out) }
         }
         if what == "moments" {
             // `2026-12-31T07:00` on the site's clock, as it is in UTC.
             let out: Vec<str> = []
             if member(v, "times") is .Some(.List { items }) { for i in 0..items.len() {
                 let x: str = (items.get(i).as_str() ?? "").clone()
-                if x.len() != 16 || !is_day(dtl.sub(x, 0, 10)) { fail wrong("`moments` takes times like 2026-12-31T07:00.") }
-                out.push(quoted(moment(clock, day_in(dtl.sub(x, 0, 10)), (std.num.parse_i64(dtl.sub(x, 11, 13)) ?? 0) * 3600 + (std.num.parse_i64(dtl.sub(x, 14, 16)) ?? 0) * 60)))
+                if x.len() != 16 || !core.is_day(dtl.sub(x, 0, 10)) { fail wrong("`moments` takes times like 2026-12-31T07:00.") }
+                out.push(core.quoted(core.moment(clock, core.day_in(dtl.sub(x, 0, 10)), (std.num.parse_i64(dtl.sub(x, 11, 13)) ?? 0) * 3600 + (std.num.parse_i64(dtl.sub(x, 14, 16)) ?? 0) * 60)))
             } }
-            return script.Answer { status: 200, body: array(out) }
+            return script.Answer { status: 200, body: core.array(out) }
         }
         if what == "escape" || what == "clean" {
             let out: Vec<str> = []
             if member(v, "texts") is .Some(.List { items }) { for i in 0..items.len() {
                 let x: str = (items.get(i).as_str() ?? "").clone()
-                out.push(quoted(if what == "escape" { escape_markdown(x) } else { safe_markdown(x, 100000) }))
+                out.push(core.quoted(if what == "escape" { networks.escape_markdown(x) } else { networks.safe_markdown(x, 100000) }))
             } }
-            return script.Answer { status: 200, body: array(out) }
+            return script.Answer { status: 200, body: core.array(out) }
         }
-        if what == "slug" { return script.Answer { status: 200, body: quoted(dtl.slugify(text_in(v, "text"))) } }
+        if what == "slug" { return script.Answer { status: 200, body: core.quoted(dtl.slugify(text_in(v, "text"))) } }
         let name = text_in(v, "table")
         let .Some(t) = p.table(name) else { fail wrong("The ${p.name} plugin has no table \"$name\".") }
         script.Answer { status: 200, body: if what == "total" { p.total(clock, t, v)? } else { p.rows(clock, t, v)? } }
@@ -679,7 +679,7 @@ priv fn Writing.all(w: Writing) -> Vec<cf.Statement> {
 }
 
 /// Writes what a plugin returned: `{ add: { table: [row] }, change: { table: [row] }, remove: { table: [id] } }`. All of it or nothing.
-pub fn Plugin.write(p: Plugin, given: std.json.Value) -> Wrote needs { Db } fails { cf.BindingError } {
+pub fn Plugin.write(p: Plugin, given: std.json.Value) -> Wrote needs { core.Db } fails { cf.BindingError } {
     let w = try { p.to_write(given, .None)? } catch {
         BadAsk { why } => return Wrote.Refused { why },
         cf.BindingError { binding, reason } => fail cf.BindingError { binding, reason },
@@ -688,10 +688,10 @@ pub fn Plugin.write(p: Plugin, given: std.json.Value) -> Wrote needs { Db } fail
     if all.len() == 0 { return Wrote.Done { undo: "", added: "{}" } }
     for x in p.keep_subjects() { all.push(x.clone()) }
     let before = p.before(w)?
-    let undo = Db.query("SELECT lower(hex(randomblob(12))) AS id", [])?[0].text("id")
-    all.push(cf.Statement { sql: "INSERT INTO \"plugin_undo\" (id, plugin, data, created_at) VALUES (?, ?, ?, $NOW)", params: [text(undo), text(p.name), text(before)] })
+    let undo = core.Db.query("SELECT lower(hex(randomblob(12))) AS id", [])?[0].text("id")
+    all.push(cf.Statement { sql: "INSERT INTO \"plugin_undo\" (id, plugin, data, created_at) VALUES (?, ?, ?, ${core.NOW})", params: [core.text(undo), core.text(p.name), core.text(before)] })
     all.push(cf.Statement { sql: "DELETE FROM \"plugin_undo\" WHERE created_at < strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day')" })
-    let added = Obj.new()
+    let added = core.Obj.new()
     for i in 0..p.tables.len() { if w.added[i].len() > 0 { added.raw(p.tables[i].name, "[${std.text.join(id_texts(w.added[i]), ",")}]") } }
     match p.commit(all)? {
         .Done { .. } => Wrote.Done { undo, added: added.done() },
@@ -701,7 +701,7 @@ pub fn Plugin.write(p: Plugin, given: std.json.Value) -> Wrote needs { Db } fail
 
 /// Writes what a plugin found by itself, in the background. That can't be undone, and may also have `put`, which adds rows or changes
 /// those with the same in the columns that are `unique` together, `fill`, which only adds, and `{ where }` for what to remove.
-pub fn Plugin.write_found(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> Wrote needs { Db } fails { cf.BindingError } {
+pub fn Plugin.write_found(p: Plugin, clock: dtl.Heap, given: std.json.Value) -> Wrote needs { core.Db } fails { cf.BindingError } {
     let w = try { p.to_write(given, .Some(clock.clone()))? } catch {
         BadAsk { why } => return Wrote.Refused { why },
         cf.BindingError { binding, reason } => fail cf.BindingError { binding, reason },
@@ -718,9 +718,9 @@ pub fn Plugin.keep_subjects(p: Plugin) -> Vec<cf.Statement> {
     let from: str = "\"${p.stored(s.table)}\""
     let place: str = if s.place.len() > 0 { "\"${s.place}\"" } else { "id" }
     [
-        cf.Statement { sql: "DELETE FROM subjects WHERE plugin = ? AND row_id NOT IN (SELECT id FROM $from)", params: [text(p.name)] },
+        cf.Statement { sql: "DELETE FROM subjects WHERE plugin = ? AND row_id NOT IN (SELECT id FROM $from)", params: [core.text(p.name)] },
         // Two can swap their addresses, and each has to be free for a moment.
-        cf.Statement { sql: "UPDATE subjects SET slug = '/' || id WHERE plugin = ? AND slug <> (SELECT \"${s.slug}\" FROM $from t WHERE t.id = row_id)", params: [text(p.name)] },
+        cf.Statement { sql: "UPDATE subjects SET slug = '/' || id WHERE plugin = ? AND slug <> (SELECT \"${s.slug}\" FROM $from t WHERE t.id = row_id)", params: [core.text(p.name)] },
         cf.Statement {
             sql: """
                 INSERT INTO subjects (plugin, row_id, name, slug, path, is_public, place, details)
@@ -728,16 +728,16 @@ pub fn Plugin.keep_subjects(p: Plugin) -> Vec<cf.Statement> {
                 ON CONFLICT (plugin, row_id) DO UPDATE SET name = excluded.name, slug = excluded.slug, path = excluded.path, is_public = excluded.is_public, place = excluded.place
                 WHERE (subjects.name, subjects.slug, subjects.path, subjects.is_public, subjects.place) IS NOT (excluded.name, excluded.slug, excluded.path, excluded.is_public, excluded.place)
                 """
-            params: [text(p.name), text(s.before), text(s.after)]
+            params: [core.text(p.name), core.text(s.before), core.text(s.after)]
         },
     ]
 }
 
-priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>) -> Wrote needs { Db } fails { cf.BindingError } {
+priv fn Plugin.commit(p: Plugin, all: Vec<cf.Statement>) -> Wrote needs { core.Db } fails { cf.BindingError } {
     let every = all.clone()
     // Whoever writes, the site shows it: this is what `show_plugins` looks at.
-    every.push(cf.Statement { sql: "UPDATE plugins SET changes = changes + 1 WHERE name = ?", params: [text(p.name)] })
-    try { Db.batch(every)? } catch {
+    every.push(cf.Statement { sql: "UPDATE plugins SET changes = changes + 1 WHERE name = ?", params: [core.text(p.name)] })
+    try { core.Db.batch(every)? } catch {
         cf.BindingError { binding, reason } => {
             if reason.contains(STALE_SAYS) { return Wrote.Stale }
             if (try reason.find("UNIQUE constraint failed: ")).ok() is .Some(at) {
@@ -760,7 +760,7 @@ const STALE_SAYS: str = "malformed JSON"
 priv fn Plugin.guard(p: Plugin, t: Table, rows: cf.Value, count: u64) -> cf.Statement {
     cf.Statement {
         sql: "SELECT CASE WHEN (SELECT COUNT(*) FROM json_each(?) j JOIN \"${p.stored(t.name)}\" t ON t.id = j.value ->> 'id' AND t.revision = j.value ->> 'revision') = ? THEN 1 ELSE json('stale') END"
-        params: [rows.clone(), int(count.to_i64())]
+        params: [rows.clone(), core.int(count.to_i64())]
     }
 }
 
@@ -790,7 +790,7 @@ priv fn id_texts(ids: Vec<i64>) -> Vec<str> {
     out
 }
 
-priv fn ids_json(ids: Vec<i64>) -> cf.Value { text(array(id_texts(ids))) }
+priv fn ids_json(ids: Vec<i64>) -> cf.Value { core.text(core.array(id_texts(ids))) }
 
 /// What a plugin wants to do with the rows of a table.
 priv fn rows_to(given: std.json.Value, kind: str, table: str) -> Vec<std.json.Value> fails { BadAsk } {
@@ -803,7 +803,7 @@ priv fn rows_to(given: std.json.Value, kind: str, table: str) -> Vec<std.json.Va
 }
 
 /// A new row with all of its columns, as the members of a JSON object.
-priv fn Table.whole(t: Table, row: std.json.Value, names: Vec<(str, str, i64)>, mut o: Obj) fails { BadAsk } {
+priv fn Table.whole(t: Table, row: std.json.Value, names: Vec<(str, str, i64)>, mut o: core.Obj) fails { BadAsk } {
     let std.json.Value.Object { keys, .. } = row else { fail wrong("A new row of ${t.name} has to be an object.") }
     for i in 0..keys.len() { if keys.get(i) != "as" && t.column(keys.get(i)).is_none() { fail wrong("${t.name} has no ${keys.get(i)}.") } }
     for c in t.columns {
@@ -837,7 +837,7 @@ priv fn Plugin.put(p: Plugin, t: Table, given: Vec<std.json.Value>, names: Vec<(
             for i in 0..keys.len() { if !said.contains(keys.get(i)) { alike = false } }
             if !alike { fail wrong("All rows to put in ${t.name} have to say the same columns.") }
         }
-        let o = Obj.new()
+        let o = core.Obj.new()
         t.whole(row, names, mut o)?
         rows.push(o.done())
     }
@@ -864,7 +864,7 @@ priv fn Plugin.put(p: Plugin, t: Table, given: Vec<std.json.Value>, names: Vec<(
 }
 
 /// `found` is the site's clock for what a plugin found by itself, which can do more than what someone did.
-priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap>) -> Writing needs { Db } fails { cf.BindingError, BadAsk } {
+priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap>) -> Writing needs { core.Db } fails { cf.BindingError, BadAsk } {
     let kinds: Vec<str> = if found.is_some() { ["add", "change", "remove", "put", "fill"] } else { ["add", "change", "remove"] }
     only_these(given, "What changes", kinds)?
     let known: Vec<str> = []
@@ -882,7 +882,7 @@ priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap
         let ids: Vec<i64> = []
         if new.len() > 0 {
             count += new.len()
-            let last = Db.query("SELECT seq FROM sqlite_sequence WHERE name = ?", [text(stored)])?
+            let last = core.Db.query("SELECT seq FROM sqlite_sequence WHERE name = ?", [core.text(stored)])?
             let id: i64 = if last.len() > 0 { last[0].int("seq") } else { 0 }
             let out: Vec<str> = []
             for row in new {
@@ -894,7 +894,7 @@ priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap
                     for x in names { if x.0 == name { fail wrong("Two new rows are called \"$name\".") } }
                     names.push((name, stored.clone(), id))
                 }
-                let o = Obj.new()
+                let o = core.Obj.new()
                 o.int("id", id)
                 t.whole(row, names, mut o)?
                 out.push(o.done())
@@ -925,7 +925,7 @@ priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap
             let (.Some(id), .Some(revision)) = ((member(row, "id") ?? std.json.Value.Null).as_i64(), (member(row, "revision") ?? std.json.Value.Null).as_i64()) else { fail wrong("A changed row of ${t.name} needs the id and revision that it was read with.") }
             if seen.contains(id) { fail wrong("Row $id of ${t.name} is changed twice.") }
             seen.push(id)
-            let o = Obj.new()
+            let o = core.Obj.new()
             o.int("id", id)
             o.int("revision", revision)
             for i in 0..keys.len() {
@@ -952,16 +952,16 @@ priv fn Plugin.to_write(p: Plugin, given: std.json.Value, found: Option<dtl.Heap
 }
 
 priv fn written(table: str, rows: Vec<str>) -> cf.Value fails { BadAsk } {
-    let all = array(rows)
+    let all = core.array(rows)
     if all.len() > MOST_WRITTEN { fail wrong("That is too much for $table at once.") }
-    text(all)
+    core.text(all)
 }
 
 /// Like `kept`, but a row can also be one that is added at the same time, by the name it has there.
 priv fn Column.kept_or_named(c: Column, table: str, v: std.json.Value, names: Vec<(str, str, i64)>) -> cf.Value fails { BadAsk } {
     if c.holds is .Row { of } {
         if v is .Str { value } {
-            for x in names { if x.0 == value && x.1 == of { return int(x.2) } }
+            for x in names { if x.0 == value && x.1 == of { return core.int(x.2) } }
             fail wrong("$table.${c.name}: no new row is called \"$value\".")
         }
     }
@@ -971,13 +971,13 @@ priv fn Column.kept_or_named(c: Column, table: str, v: std.json.Value, names: Ve
 // --- Undoing ---------------------------------------------------------------------------------
 
 /// Rows as the database has them now, as JSON objects that `insert` and `update` take. `which` is a column.
-priv fn Plugin.kept_rows(p: Plugin, t: Table, which: str, ids: Vec<i64>) -> Vec<(i64, i64, str)> needs { Db } fails { cf.BindingError } {
+priv fn Plugin.kept_rows(p: Plugin, t: Table, which: str, ids: Vec<i64>) -> Vec<(i64, i64, str)> needs { core.Db } fails { cf.BindingError } {
     let out: Vec<(i64, i64, str)> = []
     if ids.len() == 0 { return out }
     let names: Vec<str> = ["id", "revision"]
     for c in t.columns { names.push("\"${c.name}\"") }
-    for row in Db.query("SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\" WHERE \"$which\" IN (SELECT value FROM json_each(?)) ORDER BY id", [ids_json(ids)])? {
-        let o = Obj.new()
+    for row in core.Db.query("SELECT ${std.text.join(names, ", ")} FROM \"${p.stored(t.name)}\" WHERE \"$which\" IN (SELECT value FROM json_each(?)) ORDER BY id", [ids_json(ids)])? {
+        let o = core.Obj.new()
         for i in 0..row.columns.len() { if i != 1 { o.raw(row.columns[i], as_json(row.values[i])) } }
         out.push((row.int("id"), row.int("revision"), o.done()))
     }
@@ -989,10 +989,10 @@ priv fn at_revision(row: str, revision: i64) -> str { "{\"revision\":$revision,$
 
 /// What there is before a write, to go back to: `gone` are rows that weren't there, `was` what others were, and `back` those that go,
 /// with every row that goes along with them.
-priv fn Plugin.before(p: Plugin, w: Writing) -> str needs { Db } fails { cf.BindingError } {
-    let gone = Obj.new()
-    let was = Obj.new()
-    let back = Obj.new()
+priv fn Plugin.before(p: Plugin, w: Writing) -> str needs { core.Db } fails { cf.BindingError } {
+    let gone = core.Obj.new()
+    let was = core.Obj.new()
+    let back = core.Obj.new()
     // The tables that rows can go along in come after the ones they refer to.
     let going: Vec<(str, Vec<i64>)> = []
     for i in 0..p.tables.len() {
@@ -1021,11 +1021,11 @@ priv fn Plugin.before(p: Plugin, w: Writing) -> str needs { Db } fails { cf.Bind
             if more.len() > 0 { for c in t.columns { if c.holds is .Row { of } { if of == p.stored(t.name) { look.push((c.name.clone(), more.clone(), c.maybe)) } } } }
         }
         for row in p.kept_rows(t, "id", w.changed[i])? { if !ids.contains(row.0) { stays.push(at_revision(row.2, row.1 + 1)) } }
-        if goes.len() > 0 { back.raw(t.name, array(goes)) }
-        if stays.len() > 0 { was.raw(t.name, array(stays)) }
+        if goes.len() > 0 { back.raw(t.name, core.array(goes)) }
+        if stays.len() > 0 { was.raw(t.name, core.array(stays)) }
         going.push((p.stored(t.name), ids))
     }
-    let o = Obj.new()
+    let o = core.Obj.new()
     o.raw("gone", gone.done())
     o.raw("was", was.done())
     o.raw("back", back.done())
@@ -1035,18 +1035,18 @@ priv fn Plugin.before(p: Plugin, w: Writing) -> str needs { Db } fails { cf.Bind
         let out: Vec<str> = []
         for i in 0..p.tables.len() {
             if p.tables[i].name != s.table || w.removed[i].len() == 0 { continue }
-            for row in Db.query("SELECT u.id, u.row_id, (SELECT json_group_array(id) FROM posts WHERE subject_id = u.id) AS posts FROM subjects u WHERE u.plugin = ? AND u.row_id IN (SELECT value FROM json_each(?))", [text(p.name), ids_json(w.removed[i])])? {
+            for row in core.Db.query("SELECT u.id, u.row_id, (SELECT json_group_array(id) FROM posts WHERE subject_id = u.id) AS posts FROM subjects u WHERE u.plugin = ? AND u.row_id IN (SELECT value FROM json_each(?))", [core.text(p.name), ids_json(w.removed[i])])? {
                 out.push("{\"id\":${row.int("id")},\"row\":${row.int("row_id")},\"posts\":${row.text("posts")}}")
             }
         }
-        o.raw("subjects", array(out))
+        o.raw("subjects", core.array(out))
     }
     o.done()
 }
 
 /// Puts everything back as it was before a write. Not if any of it was changed again since.
-pub fn Plugin.undo(p: Plugin, id: str) -> Wrote needs { Db } fails { cf.BindingError } {
-    let found = Db.query("SELECT data FROM \"plugin_undo\" WHERE id = ? AND plugin = ?", [text(id), text(p.name)])?
+pub fn Plugin.undo(p: Plugin, id: str) -> Wrote needs { core.Db } fails { cf.BindingError } {
+    let found = core.Db.query("SELECT data FROM \"plugin_undo\" WHERE id = ? AND plugin = ?", [core.text(id), core.text(p.name)])?
     if found.len() == 0 { return Wrote.Refused { why: "That can't be undone anymore." } }
     let v = std.json.Value.parse(found[0].text("data")) catch { _ => return Wrote.Refused { why: "That can't be undone anymore." } }
     let guards: Vec<cf.Statement> = []
@@ -1060,28 +1060,28 @@ pub fn Plugin.undo(p: Plugin, id: str) -> Wrote needs { Db } fails { cf.BindingE
                 ids.push(n)
                 rows.push("{\"id\":$n,\"revision\":1}")
             } }
-            guards.push(p.guard(t, text(array(rows)), rows.len()))
+            guards.push(p.guard(t, core.text(core.array(rows)), rows.len()))
             out.push(p.delete(t, ids))
         }
     }
     for t in p.tables {
-        if member(member(v, "back") ?? std.json.Value.Null, t.name) is .Some(rows) { out.push(p.insert(t, text("$rows"), "value ->> 'revision'")) }
+        if member(member(v, "back") ?? std.json.Value.Null, t.name) is .Some(rows) { out.push(p.insert(t, core.text("$rows"), "value ->> 'revision'")) }
     }
     for t in p.tables {
         if member(member(v, "was") ?? std.json.Value.Null, t.name) is .Some(rows) {
-            guards.push(p.guard(t, text("$rows"), rows.len()))
-            out.push(p.update(t, text("$rows")))
+            guards.push(p.guard(t, core.text("$rows"), rows.len()))
+            out.push(p.update(t, core.text("$rows")))
         }
     }
     for x in out { guards.push(x.clone()) }
     // One that goes back to being private is gone from what names it first.
     if p.subjects is .Some(s) { hide_what_names(p.name, private_in(member(member(v, "was") ?? std.json.Value.Null, s.table) ?? std.json.Value.Null, s.public))? }
     let subjects: str = if member(v, "subjects") is .Some(some) { "$some" } else { "[]" }
-    guards.push(cf.Statement { sql: "INSERT OR IGNORE INTO subjects (id, plugin, row_id, name, slug) SELECT value ->> 'id', ?, value ->> 'row', '', '/' || (value ->> 'id') FROM json_each(?)", params: [text(p.name), text(subjects)] })
+    guards.push(cf.Statement { sql: "INSERT OR IGNORE INTO subjects (id, plugin, row_id, name, slug) SELECT value ->> 'id', ?, value ->> 'row', '', '/' || (value ->> 'id') FROM json_each(?)", params: [core.text(p.name), core.text(subjects)] })
     for x in p.keep_subjects() { guards.push(x.clone()) }
-    guards.push(cf.Statement { sql: "UPDATE posts SET subject_id = j.id FROM (SELECT s.value ->> 'id' AS id, x.value AS post FROM json_each(?) s, json_each(s.value, '$$.posts') x) j WHERE posts.id = j.post AND posts.subject_id IS NULL", params: [text(subjects)] })
+    guards.push(cf.Statement { sql: "UPDATE posts SET subject_id = j.id FROM (SELECT s.value ->> 'id' AS id, x.value AS post FROM json_each(?) s, json_each(s.value, '$$.posts') x) j WHERE posts.id = j.post AND posts.subject_id IS NULL", params: [core.text(subjects)] })
     if member(v, "again") is .Some(jobs) { for x in jobs_of(p.name, jobs) { guards.push(x.clone()) } }
-    guards.push(cf.Statement { sql: "DELETE FROM \"plugin_undo\" WHERE id = ?", params: [text(id)] })
+    guards.push(cf.Statement { sql: "DELETE FROM \"plugin_undo\" WHERE id = ?", params: [core.text(id)] })
     match p.commit(guards)? {
         .Done { .. } => Wrote.Done { undo: "", added: "{}" },
         _ => Wrote.Refused { why: "It was changed since, so that can't be undone anymore." },

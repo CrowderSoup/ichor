@@ -1,37 +1,37 @@
 /// What the writer can start from or fill in: commits, a link, places nearby, tags for a text.
-namespace ichor
+namespace admin
 
 test "commit subjects in Markdown" {
-    assert escape_markdown("Fix *all*  the <b> & [x]") == "Fix \\*all\\* the &lt;b> &amp; \\[x\\]"
-    assert escape_markdown("1. first") == "1\\. first" && escape_markdown("- x") == "\\- x" && escape_markdown("v1.2") == "v1.2" && escape_markdown("café ☕") == "café ☕"
+    assert networks.escape_markdown("Fix *all*  the <b> & [x]") == "Fix \\*all\\* the &lt;b> &amp; \\[x\\]"
+    assert networks.escape_markdown("1. first") == "1\\. first" && networks.escape_markdown("- x") == "\\- x" && networks.escape_markdown("v1.2") == "v1.2" && networks.escape_markdown("café ☕") == "café ☕"
 }
 
 /// What there is to write about a subject, such as commits: its plugin knows, for the week asked for or lately.
-pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { Db, Files } fails { cf.BindingError } {
+pub fn write_commits(req: cf.Request) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError } {
     let c = open_admin(req)?
-    let rows = Db.query("SELECT plugin, row_id FROM subjects WHERE id = ?", [int(std.num.parse_i64(c.param("project")) ?? 0)])?
+    let rows = core.Db.query("SELECT plugin, row_id FROM subjects WHERE id = ?", [core.int(std.num.parse_i64(c.param("project")) ?? 0)])?
     if rows.len() == 0 { return .None }
     let name = rows[0].text("plugin")
     let nothing = private_json(200, "{\"label\":\"\",\"commits\":[]}")
-    let (.Some(p), .Some(code)) = (own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .Some(nothing) }
-    if !has_its_tables(p)? || !yes_in(p.about(), "material") { return .Some(nothing) }
-    let given = Obj.new()
-    given.raw("site", c.site_json(settings_of(name)?))
+    let (.Some(p), .Some(code)) = (plugins.own_plugin(name), ichor.builtin.plugin_file("$name/plugin.js")) else { return .Some(nothing) }
+    if !plugins.has_its_tables(p)? || !plugins.yes_in(p.about(), "material") { return .Some(nothing) }
+    let given = core.Obj.new()
+    given.raw("site", c.site_json(plugins.settings_of(name)?))
     given.int("about", rows[0].int("row_id"))
-    given.text("week", if week_asked(c) is .Some(day) { day_text(day) } else { "" })
+    given.text("week", if week_asked(c) is .Some(day) { core.day_text(day) } else { "" })
     match p.ask(code, c.r.heap, "material", given.done()) {
-        .Err(why) => .Some(private_json(500, "{\"text\":${quoted(why)}}")),
-        .Ok(v) => .Some(private_json(200, "{\"label\":${quoted(text_in(v, "label"))},\"commits\":${member(v, "lines") ?? NOTHING}}")),
+        .Err(why) => .Some(private_json(500, "{\"text\":${core.quoted(why)}}")),
+        .Ok(v) => .Some(private_json(200, "{\"label\":${core.quoted(plugins.text_in(v, "label"))},\"commits\":${plugins.member(v, "lines") ?? plugins.NOTHING}}")),
     }
 }
 
 /// The title and author of a page that someone is about to answer, like or save.
 pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Fetch } {
     let url: str = (req.query("url") ?? "").trim()
-    let out = Obj.new()
+    let out = core.Obj.new()
     let found: (str, str, str) = ("", "", "")
     if site_html.is_web(url) && url.len() <= 2000 {
-        let page = get_page(url)
+        let page = jobs.get_page(url)
         if page.status == 200 && page.content_type.contains("html") { if site_html.about_page(page.body, url, "") is .Some(a) { found = (a.title.clone(), a.author_name.clone(), a.excerpt.clone()) } }
     }
     out.text("title", dtl.truncate_with(found.0, 300, ""))
@@ -41,25 +41,25 @@ pub fn write_link(req: cf.Request) -> cf.Response needs { cf.Fetch } {
 }
 
 /// Places of earlier check-ins within 5 km, nearest first.
-pub fn nearby_places(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
+pub fn nearby_places(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
     let lat = (try std.num.parse_f64((req.query("lat") ?? "").trim())).ok()
     let lng = (try std.num.parse_f64((req.query("lng") ?? "").trim())).ok()
     let found: Vec<(f64, str)> = []
     let names: Vec<str> = []
     if lat is .Some(y) {
         if lng is .Some(x) {
-            for row in Db.query("""
+            for row in core.Db.query("""
                 SELECT COALESCE(NULLIF(mf2 ->> '$$.checkin.name', ''), title) AS name, CAST(mf2 ->> '$$.checkin.latitude' AS TEXT) AS lat, CAST(mf2 ->> '$$.checkin.longitude' AS TEXT) AS lng
                 FROM posts WHERE kind = 'checkin' AND deleted = 0 AND mf2 ->> '$$.checkin.latitude' IS NOT NULL AND mf2 ->> '$$.checkin.longitude' IS NOT NULL ORDER BY id DESC
                 """, [])? {
                 let a = (try std.num.parse_f64(row.text("lat"))).ok() ?? 0.0
                 let b = (try std.num.parse_f64(row.text("lng"))).ok() ?? 0.0
-                let km = meters_between(y, x, a, b) / 1000.0
+                let km = core.meters_between(y, x, a, b) / 1000.0
                 let name = row.text("name")
                 let key: str = name.lower().trim()
                 if !(km <= 5.0) || key.len() == 0 || is_made_up(name, "checkin") || names.contains(key) { continue }
                 names.push(key)
-                let o = Obj.new()
+                let o = core.Obj.new()
                 o.text("name", name)
                 o.raw("latitude", dtl.plain_float(a))
                 o.raw("longitude", dtl.plain_float(b))
@@ -71,24 +71,24 @@ pub fn nearby_places(req: cf.Request) -> cf.Response needs { Db } fails { cf.Bin
     found.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
     let out: Vec<str> = []
     for p in found { if out.len() < 10 { out.push(p.1.clone()) } }
-    private_json(200, "{\"places\":${array(out)}}")
+    private_json(200, "{\"places\":${core.array(out)}}")
 }
 
 /// Tags that a text mentions, and then the ones used most.
-pub fn tags_for_text(req: cf.Request) -> cf.Response needs { Db } fails { cf.BindingError } {
-    if !is_owner(req)? || !is_own_form(req) { return forbidden() }
+pub fn tags_for_text(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
+    if !apps.is_owner(req)? || !apps.is_own_form(req) { return apps.forbidden() }
     let h = dtl.Heap.new()
-    let given = from_json(mut h, req.text())
-    let all: str = "${text_at(h, given, "title")} ${text_at(h, given, "content")}".trim().lower()
+    let given = core.from_json(mut h, req.text())
+    let all: str = "${core.text_at(h, given, "title")} ${core.text_at(h, given, "content")}".trim().lower()
     if all.len() == 0 { return private_json(200, "{\"tags\":[]}") }
     let hits: Vec<str> = []
     let popular: Vec<str> = []
-    let rows = Db.query("SELECT t.tag, COUNT(x.post_id) AS n FROM tags t LEFT JOIN post_tags x ON x.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.tag", [])?
+    let rows = core.Db.query("SELECT t.tag, COUNT(x.post_id) AS n FROM tags t LEFT JOIN post_tags x ON x.tag_id = t.id GROUP BY t.id ORDER BY n DESC, t.tag", [])?
     for i in 0..rows.len() {
         let tag = rows[i].text("tag")
         if all.contains(tag.lower()) { hits.push(tag) } else if i < 10 { popular.push(tag) }
     }
     for t in popular { hits.push(t.clone()) }
     hits.truncate(std.num.min(hits.len(), 10))
-    private_json(200, "{\"tags\":${text_array(hits)}}")
+    private_json(200, "{\"tags\":${core.text_array(hits)}}")
 }

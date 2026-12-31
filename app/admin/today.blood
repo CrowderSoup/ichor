@@ -1,21 +1,21 @@
 /// The admin's first page: what needs the owner, what came in, and what they were writing.
-namespace ichor
+namespace admin
 
 const COLLECTED: str = "('strava', 'mastodon', 'bluesky', 'github', 'forgejo', 'digest', 'rss')"
 
-pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError, dtl.Error } {
+pub fn today(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
-    let who = Db.query("SELECT COALESCE(NULLIF(h.given_name, ''), NULLIF(h.name, ''), NULLIF(u.first_name, ''), u.username, '') AS name FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN hcards h ON h.user_id = u.id ORDER BY h.id LIMIT 1", [])?
+    let who = core.Db.query("SELECT COALESCE(NULLIF(h.given_name, ''), NULLIF(h.name, ''), NULLIF(u.first_name, ''), u.username, '') AS name FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN hcards h ON h.user_id = u.id ORDER BY h.id LIMIT 1", [])?
     let name = dtl.words_of(who[0].text("name"))
     let hour = c.r.now.hour
     let part: str = if hour >= 4 && hour < 12 { "Morning" } else if hour >= 12 && hour < 17 { "Afternoon" } else { "Evening" }
     let p = desk.Today {
         greeting: if name.len() > 0 { "$part, ${name[0]}." } else { "$part." }, line: dtl.format_date(c.r.now, "l, F j")?
-        subjects: [], more_waiting: std.num.max(0i64, waiting_count()? - 4), broken: [], messages: messages_for(c, "pending", "", 4, 0)?, needs: [], came: [], edition: edition_card(c)?, drafts: [], bars: [], sources: 0, last_check: ""
+        subjects: [], more_waiting: std.num.max(0i64, waiting_count()? - 4), broken: [], messages: messages_for(c, "pending", "", 4, 0)?, needs: [], came: [], edition: reader.edition_card(c)?, drafts: [], bars: [], sources: 0, last_check: ""
     }
     for i in 0..p.messages.len() { p.messages[i].text = dtl.truncate_chars(p.messages[i].text, 80) }
     let last: str = ""
-    for row in Db.query("SELECT name, last_error, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])? {
+    for row in core.Db.query("SELECT name, last_error, COALESCE(last_success_at, '') AS last_success_at FROM collector_states ORDER BY name", [])? {
         p.sources += 1
         if row.text("last_success_at") > last { last = row.text("last_success_at") }
         if row.text("last_error").len() > 0 { p.broken.push((collector_label(row.text("name")), dtl.truncate_chars(row.text("last_error"), 110))) }
@@ -25,32 +25,32 @@ pub fn today(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.Bind
         let words = dtl.word_count(x.content).to_i64()
         p.drafts.push(x.row("${if x.edited.len() > 0 { "edited ${c.since(x.edited)} · " } else { "" }}$words ${desk.many(words, "word")}"))
     }
-    for x in own_posts("WHERE p.deleted = 0 AND p.published_on > $NOW ORDER BY p.published_on LIMIT 5", [])? {
+    for x in own_posts("WHERE p.deleted = 0 AND p.published_on > ${core.NOW} ORDER BY p.published_on LIMIT 5", [])? {
         let r = x.row("goes out ${c.when(x.published, "M j, g:i A")?}")
         r.kind = ""
         r.icon = "◷"
         p.drafts.push(r)
     }
-    for row in Db.query("SELECT slug, name, is_public FROM subjects su WHERE $IS_ON_SUBJECT ORDER BY name", [])? { p.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
+    for row in core.Db.query("SELECT slug, name, is_public FROM subjects su WHERE ${posts.IS_ON_SUBJECT} ORDER BY name", [])? { p.subjects.push((row.text("slug"), "${row.text("name")}${if row.int("is_public") == 1 { "" } else { " (private)" }}")) }
 
     // What came in, with when it did.
     let came: Vec<(str, desk.CameIn)> = []
-    for x in own_posts("WHERE $LIVE AND p.source IN $COLLECTED AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8", [])? {
-        let shown = placement(c, x.kind)
+    for x in own_posts("WHERE ${posts.LIVE} AND p.source IN $COLLECTED AND p.published_on >= strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-7 days') ORDER BY p.published_on DESC LIMIT 8", [])? {
+        let shown = posts.placement(c, x.kind)
         came.push((x.published.clone(), .Post(desk.Came {
-            kind: x.kind.clone(), title: x.title.clone(), to: x.edit_url(), line: "${x.source_label} · ${c.when(x.published, "D g:i A")?}", shown: placement_label(shown), is_main: shown == "main_feed", removes: "${x.edit_url()}trash/"
+            kind: x.kind.clone(), title: x.title.clone(), to: x.edit_url(), line: "${x.source_label} · ${c.when(x.published, "D g:i A")?}", shown: posts.placement_label(shown), is_main: shown == "main_feed", removes: "${x.edit_url()}trash/"
         })))
     }
-    for x in plugins_today()? {
+    for x in plugins.plugins_today()? {
         let place = x.place.clone()
         let here = desk.Here { base: x.place.base.clone(), at: "" }
-        if list_in(x.said, "bars").len() > 0 {
-            let card = desk.Bars { title: text_in(x.said, "title"), more: place.does_in(x.said, "more"), bars: [] }
-            for y in list_in(x.said, "bars") { card.bars.push(desk.Bar { title: text_in(y, "title"), line: text_in(y, "line"), to: place.leads(y), percent: number_in(y, "percent", 0) }) }
+        if plugins.list_in(x.said, "bars").len() > 0 {
+            let card = desk.Bars { title: plugins.text_in(x.said, "title"), more: place.does_in(x.said, "more"), bars: [] }
+            for y in plugins.list_in(x.said, "bars") { card.bars.push(desk.Bar { title: plugins.text_in(y, "title"), line: plugins.text_in(y, "line"), to: place.leads(y), percent: plugins.number_in(y, "percent", 0) }) }
             p.bars.push(card)
         }
-        for y in list_in(x.said, "needs") { p.needs.push((here.clone(), place.row_of(y))) }
-        for y in list_in(x.said, "came") { came.push((text_in(y, "at"), .Row(here.clone(), place.row_of(y)))) }
+        for y in plugins.list_in(x.said, "needs") { p.needs.push((here.clone(), place.row_of(y))) }
+        for y in plugins.list_in(x.said, "came") { came.push((plugins.text_in(y, "at"), .Row(here.clone(), place.row_of(y)))) }
     }
     came.sort_by { a, b => b.0.cmp(a.0) }
     for i in 0..std.num.min(8u64, came.len()) { p.came.push(came[i].1.clone()) }
@@ -63,11 +63,11 @@ pub fn collector_label(name: str) -> str {
             if name.starts_with("plugin-") { return "The ${dtl.sub(name, 7, name.len())} plugin" }
             let parts = name.split("-")
             // One of a plugin's jobs, such as projects-digests.
-            if parts.len() > 1 { if own_plugin(parts[0]) is .Some(p) {
-                let job = member(member(p.about(), "jobs") ?? std.json.Value.Null, dtl.sub(name, parts[0].len() + 1, name.len())) ?? std.json.Value.Null
-                if text_in(job, "label").len() > 0 { return text_in(job, "label") }
+            if parts.len() > 1 { if plugins.own_plugin(parts[0]) is .Some(p) {
+                let job = plugins.member(plugins.member(p.about(), "jobs") ?? std.json.Value.Null, dtl.sub(name, parts[0].len() + 1, name.len())) ?? std.json.Value.Null
+                if plugins.text_in(job, "label").len() > 0 { return plugins.text_in(job, "label") }
             } }
-            let source = source_label(parts[0])
+            let source = networks.source_label(parts[0])
             match if parts.len() > 1 { parts[1] } else { "" } {
                 "notifications" => "$source notifications",
                 "reactions" => "Likes and replies from $source",
@@ -78,32 +78,32 @@ pub fn collector_label(name: str) -> str {
 }
 
 /// Publishes a note, or a photo post if there are photos, straight from Today.
-pub fn quick_post(req: cf.Request) -> cf.Response needs { Db, Files } fails { cf.BindingError } {
-    let sent = read_form(req)
+pub fn quick_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
+    let sent = core.read_form(req)
     let form = sent.fields
-    let content: str = field(form, "content").trim()
+    let content: str = core.field(form, "content").trim()
     let photos: Vec<(Vec<u8>, str)> = []
     for f in sent.files {
         if f.field != "photos" { continue }
-        let kind = image_extension(f.bytes)
+        let kind = jobs.image_extension(f.bytes)
         if kind.len() == 0 { return cant(req, form, "/admin/", "Only images can go in a note.") }
         photos.push((f.bytes.clone(), kind))
     }
     if content.len() == 0 && photos.len() == 0 { return cant(req, form, "/admin/", "Write something or add a photo first.") }
-    let d = new_post(if photos.len() > 0 { "photo" } else { "note" })?
-    let project = field(form, "project")
+    let d = site.new_post(if photos.len() > 0 { "photo" } else { "note" })?
+    let project = core.field(form, "project")
     if project.len() > 0 {
-        let id = subject_id(project)?
+        let id = posts.subject_id(project)?
         if id == 0 { return cant(req, form, "/admin/", "That project doesn't exist any more.") }
         d.h.set(d.state, "project", dtl.Value.Int(id))
     }
-    let alts = all_of(form, "alts")
-    for i in 0..photos.len() { d.attach(store_image(photos[i].0, photos[i].1, if i < alts.len() { alts[i].trim() } else { "" })?, "photo") }
+    let alts = core.all_of(form, "alts")
+    for i in 0..photos.len() { d.attach(jobs.store_image(photos[i].0, photos[i].1, if i < alts.len() { alts[i].trim() } else { "" })?, "photo") }
     d.put("content", content)
-    let draft = field(form, "action") == "draft"
+    let draft = core.field(form, "action") == "draft"
     if !draft { d.publish_at("")? }
     d.save(ADMIN, "create", "create ${d.text("kind")} as ${if draft { "draft" } else { "published" }}")?
     let slug = d.text("slug")
     if draft { return done(req, form, "/admin/", Outcome { text: "Saved as a draft.", link: [("/admin/posts/$slug/", "Open it")] }) }
-    with_work(done(req, form, "/admin/", Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] }))
+    ichor.with_work(done(req, form, "/admin/", Outcome { text: "Posted.", link: [("/blog/post/$slug/", "See it")] }))
 }
