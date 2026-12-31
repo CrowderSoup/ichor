@@ -314,7 +314,7 @@ check("notes, after recent articles", text.endswith("Bones, water.") and "recent
 db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES ('A recent thing', 'recent-thing', 'note', 'Words.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'))")
 db.execute("INSERT INTO posts (title, slug, kind, content, published_on, subject_id) VALUES ('Hidden thing', 'hidden-thing', 'release', 'Shh.', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 day'), 2)")
 text = ask("weekly-recap")["result"]["messages"][0]["content"]["text"]
-check("a recap", "A recent thing (note, published)" in text and "Hidden thing" not in text and "Strava" in text, text)
+check("a recap", "A recent thing (note, published)" in text and "Hidden thing" not in text and "activities since" in text, text)
 text = ask("design-a-theme", vibe="dark\n marrow")["result"]["messages"][0]["content"]["text"]
 check("a theme", text.endswith("Vibe: dark marrow") and "ichor-default" in text, text)
 for name, a, words in (("new-post-from-notes", {}, "notes is required"), ("nope", {}, "Unknown prompt"), ("weekly-recap", {"x": "y"}, "not a known argument")):
