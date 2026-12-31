@@ -1,0 +1,82 @@
+/// Signed requests to R2 by its S3 interface (AWS Signature Version 4). A Worker's own binding can neither let a browser send a file by
+/// itself, nor read a part of one or put one together from pieces.
+namespace cf
+
+pub struct Bucket {
+    /// Such as https://<account>.r2.cloudflarestorage.com
+    pub endpoint: str
+    pub name: str
+    /// What Amazon calls a region. R2 has only this one.
+    pub zone: str = "auto"
+    pub key_id: str
+    pub secret: str
+}
+
+/// An address that lets whoever has it do one thing until it expires. `headers` have to be sent exactly as they are here, with small
+/// letters in their names. `at` is the time as 20261231T235959Z.
+pub fn Bucket.sign(b: Bucket, method: str, key: str, query: Vec<(str, str)>, headers: Vec<(str, str)>, at: str, seconds: i64) -> str {
+    let host: str = b.endpoint.replace("https://", "").replace("http://", "")
+    let slash = (try host.find("/")).ok() ?? host.len()
+    let base: str = host[slash..host.len()].clone()
+    let whole = [("host", host[0..slash].clone())].to_vec()
+    for x in headers { whole.push((x.0.clone(), x.1.trim())) }
+    sort_pairs(mut whole)
+    let names: Vec<str> = []
+    let lines = ""
+    for x in whole {
+        names.push(x.0.clone())
+        lines = "$lines${x.0}:${x.1}\n"
+    }
+    let day: str = at[0..8].clone()
+    let scope = "$day/${b.zone}/s3/aws4_request"
+    let signed = std.text.join(names, ";")
+    let all = [("X-Amz-Algorithm", "AWS4-HMAC-SHA256"), ("X-Amz-Credential", s3_encode("${b.key_id}/$scope", false)), ("X-Amz-Date", at.clone()), ("X-Amz-Expires", "$seconds"), ("X-Amz-SignedHeaders", s3_encode(signed, false))].to_vec()
+    for x in query { all.push((s3_encode(x.0, false), s3_encode(x.1, false))) }
+    sort_pairs(mut all)
+    let parts: Vec<str> = []
+    for x in all { parts.push("${x.0}=${x.1}") }
+    let asked = std.text.join(parts, "&")
+    let bucket = if b.name.len() > 0 { "/${s3_encode(b.name, false)}" } else { "" }
+    let path = "$base$bucket/${s3_encode(key, true)}"
+    let request = "$method\n$path\n$asked\n$lines\n$signed\nUNSIGNED-PAYLOAD"
+    let said = "AWS4-HMAC-SHA256\n$at\n$scope\n${hex_of(std.crypto.sha256(std.bytes.of_str(request)))}"
+    let k = std.crypto.hmac_sha256(std.bytes.of_str("AWS4${b.secret}"), std.bytes.of_str(day))
+    for x in [b.zone.clone(), "s3", "aws4_request"] { k = std.crypto.hmac_sha256(k, std.bytes.of_str(x)) }
+    let scheme = if b.endpoint.starts_with("http://") { "http" } else { "https" }
+    "$scheme://${host[0..slash].clone()}$path?$asked&X-Amz-Signature=${hex_of(std.crypto.hmac_sha256(k, std.bytes.of_str(said)))}"
+}
+
+/// Everything but letters, digits and `-_.~` as %XX, as the signature needs it. A key keeps its slashes.
+priv fn s3_encode(s: str, is_key: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let digits: str = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || (is_key && c == '/') { out.push_byte(c); continue }
+        out.push_byte('%')
+        out.push_byte(digits.byte((c / 16).to_u64()))
+        out.push_byte(digits.byte((c % 16).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.into_vec())
+}
+
+priv fn sort_pairs(mut all: Vec<(str, str)>) {
+    all.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out: str = ""
+    std.enc.push_hex_in(mut out, bytes, 32, .Lower)
+    out
+}
+
+test "it signs like Amazon's own example" {
+    let b = Bucket { endpoint: "https://examplebucket.s3.amazonaws.com", name: "", zone: "us-east-1", key_id: "AKIAIOSFODNN7EXAMPLE", secret: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" }
+    let url = b.sign("GET", "test.txt", [], [], "20130524T000000Z", 86400)
+    assert url.ends_with("&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404")
+    assert url.starts_with("https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&")
+}
+
+test "names with spaces and other letters are encoded, and a key keeps its slashes" {
+    assert s3_encode("a b/ü.jpg", true) == "a%20b/%C3%BC.jpg" && s3_encode("a/b", false) == "a%2Fb"
+}
