@@ -1,0 +1,155 @@
+/// Making a passkey and signing in with one: docs/design/passkeys.md. `packages/passkey` says whether an answer is right. What it was asked for
+/// is in `passkey_asks`, by its hash, and whoever takes it out there is the only one who can use it.
+namespace apps
+
+pub fn passkey_site(req: cf.Request, title: str) -> passkey.Site { passkey.Site { origin: site.origin_of(req.url), title: title.clone() } }
+
+/// Remembers what a browser is asked for. `link` is the hash of the link that it's for, or "".
+pub fn ask_wanted(wanted: passkey.Wanted, what: str, link: str) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "DELETE FROM passkey_asks WHERE expires_at <= ${core.NOW}" },
+        cf.Statement { sql: "INSERT INTO passkey_asks VALUES (?, ?, ?, ${jobs.in_minutes(passkey.PATIENCE)})", params: [core.text(wanted.hash), core.text(what), core.text(link)] },
+    ]
+}
+
+/// The passkeys that work here, for a device that shouldn't make a second one.
+pub fn ask_known_passkeys(req: cf.Request) -> cf.Statement { cf.Statement { sql: "SELECT credential FROM passkeys WHERE host = ? ORDER BY id DESC LIMIT 50", params: [core.text(passkey_site(req, "").host())] } }
+
+pub fn known_passkeys_in(rows: Vec<cf.Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { out.push(row.text("credential")) }
+    out
+}
+
+/// Takes what an answer was asked for, if it still waits.
+priv fn take(hash: str, what: str) -> cf.Statement { cf.Statement { sql: "DELETE FROM passkey_asks WHERE hash = ? AND what = ? AND expires_at > ${core.NOW} RETURNING link", params: [core.text(hash), core.text(what)] } }
+
+const LINK_WORKS: str = "EXISTS (SELECT 1 FROM passkey_asks WHERE hash = ? AND what = 'link' AND expires_at > ${core.NOW})"
+
+pub enum PasskeyAt {
+    /// The page of a link: whether it still works, the site's name, something random, and what there is.
+    Link { link: str }
+    /// What it asks for is written.
+    Linked { title: str, options: str }
+    /// One was made. Who may do that depends on what it was asked for.
+    Made { answer: passkey.Made }
+    Added { cookie: str }
+    /// Someone signs in.
+    Used { answer: passkey.Used }
+    In { cookie: str }
+}
+
+pub struct PasskeySteps {
+    req: cf.Request
+    at: PasskeyAt
+}
+
+const TOO_LATE: str = "That took too long, or it was used already."
+
+priv fn refused(why: str) -> core.Part<cf.Response> { .Done { value: admin.private_json(403, "{\"error\":${core.quoted(why)}}") } }
+
+priv fn goes_to(url: str) -> cf.Response { admin.private_json(200, "{\"go\":${core.quoted(url)}}") }
+
+/// For /admin/passkey/ and /admin/login/passkey/.
+pub fn PasskeySteps.start(req: cf.Request) -> (PasskeySteps, core.Part<cf.Response>) {
+    let link = core.sha256_hex(req.query("code") ?? "")
+    let nothing = PasskeySteps { req: req.clone(), at: .Link { link: "" } }
+    if req.method != "POST" {
+        if req.path() != "/admin/passkey/" { return (nothing, .Done { value: site.moved(302, "/admin/login/") }) }
+        let what = core.ask_all([cf.Statement { sql: "SELECT $LINK_WORKS AS works", params: [core.text(link)] }, ask_title(), ask_random(), ask_known_passkeys(req)])
+        return (PasskeySteps { req: req.clone(), at: .Link { link } }, .Ask { what })
+    }
+    if !is_own_form(req) { return (nothing, .Done { value: forbidden() }) }
+    let given = core.field(core.form_of(req), "answer")
+    if req.path() == "/admin/passkey/" {
+        let .Some(answer) = passkey.made_in(given) else { return (nothing, refused("That isn't a passkey.")) }
+        let what = core.ask_all([take(answer.hash, "make"), ask_session(req), ask_random()])
+        return (PasskeySteps { req: req.clone(), at: .Made { answer } }, .Ask { what })
+    }
+    let .Some(answer) = passkey.used_in(given) else { return (nothing, refused("That isn't a passkey.")) }
+    let what = core.ask_all([
+        take(answer.hash, "use")
+        cf.Statement { sql: "SELECT id, credential, public_key, kind, uses, is_synced FROM passkeys WHERE credential = ? AND host = ?", params: [core.text(answer.credential), core.text(passkey_site(req, "").host())] }
+        ask_random()
+    ])
+    (PasskeySteps { req: req.clone(), at: .Used { answer } }, .Ask { what })
+}
+
+pub fn PasskeySteps.hear(mut s: PasskeySteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
+    let a = core.Answers.from(outcome)?
+    match std.mem.replace(mut s.at, .Link { link: "" }) {
+        .Link { link } => {
+            let works = a.next()[0].int("works") == 1
+            let title = title_in(a.next())
+            let random = random_in(a.next())
+            if !works { return .Done { value: s.page(403, title, "") } }
+            let .Some(wanted) = passkey_site(s.req, title).wants_new(std.bytes.of_str(random), known_passkeys_in(a.next())) else { return .Done { value: s.page(403, title, "") } }
+            s.at = .Linked { title, options: wanted.options.clone() }
+            .Ask { what: core.ask_all(ask_wanted(wanted, "make", link)) }
+        }
+        .Linked { title, options } => .Done { value: s.page(200, title, options) },
+        .Made { answer } => {
+            let asked = a.next()
+            let is_owner = has_session(s.req, a.next())
+            let cookie = random_in(a.next())
+            if asked.len() == 0 { return refused(TOO_LATE) }
+            let link = asked[0].text("link")
+            if link.len() == 0 && !is_owner { return refused("You were signed out. Sign in first.") }
+            let .Some(key) = passkey_site(s.req, "").made(answer) else { return refused("That passkey didn't check out.") }
+            // All of it only if the link still works, which is used up here. So of two at once one gets in.
+            let may: str = if link.len() > 0 { LINK_WORKS } else { "? = ''" }
+            let all = [cf.Statement {
+                sql: "INSERT INTO passkeys (credential, public_key, kind, host, name, uses, is_synced, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, ${core.NOW} WHERE $may ON CONFLICT DO NOTHING RETURNING id"
+                params: [core.text(key.credential), core.text(key.public_key), core.int(key.kind), core.text(passkey_site(s.req, "").host()), core.text(device_of(s.req.header("user-agent") ?? "")), core.int(key.uses), core.int(if key.is_synced { 1 } else { 0 }), core.text(link)]
+            }].to_vec()
+            if link.len() > 0 {
+                all.push(cf.Statement { sql: "INSERT INTO sessions (hash, created_at, expires_at, passkey_id) SELECT ?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)}, id FROM passkeys WHERE credential = ? AND $may", params: [core.text(core.sha256_hex(cookie)), core.text(key.credential), core.text(link)] })
+                all.push(cf.Statement { sql: "DELETE FROM passkey_asks WHERE hash = ? OR link = ?", params: [core.text(link), core.text(link)] })
+            }
+            s.at = .Added { cookie: if link.len() > 0 { cookie } else { "" } }
+            .Ask { what: core.ask_all(all) }
+        }
+        .Added { cookie } => {
+            if a.next().len() == 0 { return refused(TOO_LATE) }
+            let res = goes_to(if cookie.len() > 0 { "/admin/" } else { "/admin/site/passkeys/" })
+            if cookie.len() > 0 { set_cookie(s.req, mut res, "ichor_session", cookie, SESSION_DAYS * 86400) }
+            admin.say(s.req, mut res, "success", "Your passkey works now.")
+            .Done { value: res }
+        }
+        .Used { answer } => {
+            if a.next().len() == 0 { return refused(TOO_LATE) }
+            let rows = a.next()
+            if rows.len() == 0 { return refused("Your site doesn't know this passkey. It may have been removed.") }
+            let row = rows[0]
+            let key = passkey.Key { credential: row.text("credential"), public_key: row.text("public_key"), kind: row.int("kind"), uses: row.int("uses"), is_synced: row.int("is_synced") == 1 }
+            let .Some(uses) = passkey_site(s.req, "").used(answer, key) else { return refused("That passkey didn't check out.") }
+            let cookie = random_in(a.next())
+            s.at = .In { cookie: cookie.clone() }
+            .Ask { what: core.ask_all([
+                cf.Statement { sql: "UPDATE passkeys SET uses = ?, last_used_at = ${core.NOW} WHERE id = ? AND uses = ? RETURNING id", params: [core.int(uses), core.int(row.int("id")), core.int(key.uses)] },
+                cf.Statement { sql: "DELETE FROM sessions WHERE expires_at <= ${core.NOW}" },
+                cf.Statement { sql: "INSERT INTO sessions (hash, created_at, expires_at, passkey_id) SELECT ?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)}, id FROM passkeys WHERE id = ?", params: [core.text(core.sha256_hex(cookie)), core.int(row.int("id"))] },
+            ]) }
+        }
+        .In { cookie } => {
+            if a.next().len() == 0 { return refused("Your site doesn't know this passkey. It may have been removed.") }
+            let res = goes_to(safe_next(s.req, core.field(core.form_of(s.req), "next")))
+            set_cookie(s.req, mut res, "ichor_session", cookie, SESSION_DAYS * 86400)
+            .Done { value: res }
+        }
+    }
+}
+
+/// What a link opens. Without `options` it says that the link is over.
+priv fn PasskeySteps.page(s: PasskeySteps, status: u16, title: str, options: str) -> cf.Response needs { cf.Vars } {
+    let res = unframed(site.html(status, desk.first_passkey_page(door_frame("Welcome", title), options)))
+    // The address has the link's code in it.
+    res.headers.set("referrer-policy", "no-referrer")
+    res
+}
+
+/// What to call a passkey until the owner does: the device that it was made on.
+priv fn device_of(agent: str) -> str {
+    for x in [("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "Chromebook"), ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux")] { if agent.contains(x.0) { return x.1.clone() } }
+    "Passkey"
+}

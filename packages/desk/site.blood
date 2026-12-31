@@ -87,7 +87,7 @@ priv fn has_wrong(all: Vec<CardLink>) -> bool {
 priv fn fields(mut v: web.View<()>, class: str, all: Vec<Field>) { v.div(class: class) { v => for x in all { x.draw(mut v) } } }
 
 /// Something folded, behind a line that says what it is.
-priv fn folded(mut v: web.View<()>, class: str, is_open: bool, line: str, body: (mut web.View<()>) -> ()) {
+fn folded(mut v: web.View<()>, class: str, is_open: bool, line: str, body: (mut web.View<()>) -> ()) {
     v.el("details", class: class) { v =>
         if is_open { mark(mut v, "open") }
         put(mut v, "summary", "wb-link", line)
@@ -135,6 +135,10 @@ priv fn Site.draw(p: Site, mut v: web.View<()>) {
             v.section(class: "wb-card", id: "redirects") { v =>
                 top(mut v, "Redirects", "/admin/site/redirects/", "All, or add one →")
                 put(mut v, "p", "wb-muted wb-small", "For a page that moved, so that old links still work.")
+            }
+            v.section(class: "wb-card", id: "passkeys") { v =>
+                top(mut v, "Signing in", "/admin/site/passkeys/", "Passkeys, or add one →")
+                put(mut v, "p", "wb-muted wb-small", "With your face, your finger or your device's PIN, instead of the owner key.")
             }
             v.section(class: "wb-card", id: "advanced") { v =>
                 put(mut v, "h2", "", "Advanced")

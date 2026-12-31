@@ -1,0 +1,47 @@
+/// Answers as browsers make them, from keys that were made with Node's own cryptography and thrown away.
+namespace passkey
+
+const P256_MADE: str = "{\"id\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"rawId\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWSIsIm9yaWdpbiI6Imh0dHBzOi8vYS50ZXN0IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\",\"attestationObject\":\"o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkAlFLc9e63elneLrciEVjSMWofzoxVxh7gL2PzeNBI_u1sRQAAAAAAAAAAAAAAAAAAAAAAAAAAABBjcmVkZW50aWFsLW9uZS0xpQECAyYgASFYIKkAJ93-dMIKGFxZuaFyu_LVpmevq7IN45_E-QH6M-e9IlggAjfUcuNLVtyxF1WyDuQEezcNlEfRyyK_zJUsPARJA1g\",\"transports\":[\"internal\"]}}"
+const P256_USED: str = "{\"id\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"rawId\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWSIsIm9yaWdpbiI6Imh0dHBzOi8vYS50ZXN0IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\",\"authenticatorData\":\"Utz17rd6Wd4utyIRWNIxah_OjFXGHuAvY_N40Ej-7WwFAAAABw\",\"signature\":\"MEUCIBuyn0-Il6PJoX43gZHgerjnAffvnT3vgDypdXEBZs39AiEAq_4F6L1odZuycPikhIyTcvaqzxnTkt2grdvWiJK4pmU\",\"userHandle\":\"b3duZXI\"}}"
+const RSA_MADE: str = "{\"id\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"rawId\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWSIsIm9yaWdpbiI6Imh0dHBzOi8vYS50ZXN0IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\",\"attestationObject\":\"o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkBV1Lc9e63elneLrciEVjSMWofzoxVxh7gL2PzeNBI_u1sRQAAAAAAAAAAAAAAAAAAAAAAAAAAABBjcmVkZW50aWFsLW9uZS0xpAEDAzkBACBZAQDNt8PK2vaqItvqgGKGPlC1fRRljHco7WfUikH1s6I82XKpc1psbQ7jM3PgXTYP1s3phzKKM3fU9XEwOtDwvqQRX5Vwe0xryaqKuS6ihgWera50p9w-YftcIMF7bHeA4pOT34Z2Q6ic380li3w5gpA-o5EIrXmHD3ZTsUjS6gnP5wydFwFwA8zB4mftCxdIgRT0otjJEEL1HWwny6HF2hpJZDe8OleOYIFIuxDEDN_4rDNAGPIr05CLdqj2VmodCzQ9VbilP3LDvboIv-VWBOa9zJdyfqQf0zgqAgTCIFqxHOT2jqHtkkoqtkhV7y8Rm4Uu-H3xvM6WJhUahQML0J-5IUMBAAE\",\"transports\":[\"internal\"]}}"
+const RSA_USED: str = "{\"id\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"rawId\":\"Y3JlZGVudGlhbC1vbmUtMQ\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiTURFeU16UTFOamM0T1dGaVkyUmxaakF4TWpNME5UWTNPRGxoWW1Oa1pXWSIsIm9yaWdpbiI6Imh0dHBzOi8vYS50ZXN0IiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ\",\"authenticatorData\":\"Utz17rd6Wd4utyIRWNIxah_OjFXGHuAvY_N40Ej-7WwFAAAABw\",\"signature\":\"b5C_G9LMUwMQJtGkkQPTAlXLKmUYajailRoMciG_SZNMiKWNnk1Fb4hdioCUM-F1SiUPxhIdVl7e4ADE-BwoU_Ulcuaop2W6SnirTeXqICM6sHq1XRifaLKjxe9tlAhEB9eB7kHX87DpDLJ6GxqgTmXuoxnDOc3V2Nq0w8i8kRFuM38hKdfs6oVwpo_FqWuRBsBc0CGbJrMe10B5V4bohCJx57rMrU9mQ_s7ol40KJp2e4wkk9f9zGk0dokP7FUWTZie4N4MfRe2sVTEa7Ff6e828Zg9FYdsKC8B3asXdxWKSWimdYjgjptWePkmfVZSyUdaO1rP_Pd5UvsWwL3l5A\",\"userHandle\":\"b3duZXI\"}}"
+
+fn here() -> Site { Site { origin: "https://a.test", title: "Mine" } }
+
+test "a passkey is made, and signs in" {
+    for both in [(P256_MADE, P256_USED, -7i64), (RSA_MADE, RSA_USED, -257i64)] {
+        let .Some(made) = made_in(both.0) else { assert false; return }
+        let .Some(used) = used_in(both.1) else { assert false; return }
+        assert made.hash == std.enc.hex_str(std.crypto.sha256("0123456789abcdef0123456789abcdef")) && used.hash == made.hash
+        let .Some(key) = here().made(made) else { assert false; return }
+        assert key.kind == both.2 && key.credential == used.credential
+        assert here().used(used, key) == .Some(7)
+        // A count that doesn't go up is a copy.
+        assert here().used(used, Key { uses: 7, ..key.clone() }) == .None
+        // Another site's answer.
+        assert Site { origin: "https://b.test", title: "" }.used(used, key) == .None && Site { origin: "https://b.test", title: "" }.made(made) == .None
+        assert Site { origin: "http://a.test", title: "" }.used(used, key) == .None
+    }
+}
+
+test "what was changed on its way is refused" {
+    let .Some(key) = here().made(made_in(P256_MADE) ?? return) else { assert false; return }
+    let .Some(other) = here().made(made_in(RSA_MADE) ?? return) else { assert false; return }
+    // Nobody looked at the owner: the flag for that is off.
+    let .Some(used) = used_in(P256_USED) else { assert false; return }
+    assert here().used(used, other) == .None
+    let data = web.auth.base64url_decode_strict(used.said.response.authenticator_data, 1000)?
+    data[32] = 1
+    used.said.response.authenticator_data = web.auth.base64url_encode(data)
+    assert here().used(used, key) == .None
+    for no in ["", "{}", "[]", P256_MADE] { assert used_in(no) is .None }
+    assert made_in(P256_USED) is .None
+}
+
+test "a browser is asked for one that knows who holds it" {
+    let random = std.bytes.of_str("0123456789abcdef0123456789abcdef")
+    let .Some(new) = here().wants_new(random, ["abcd"]) else { assert false; return }
+    for part in ["\"rp\":{\"id\":\"a.test\",\"name\":\"Mine\"}", "\"residentKey\":\"required\"", "\"userVerification\":\"required\"", "\"alg\":-7", "\"id\":\"abcd\""] { assert new.options.contains(part) }
+    assert (here().wants_known(random) ?? return).options.contains("\"rpId\":\"a.test\"")
+    assert Site { origin: "http://localhost:8787", title: "" }.wants_known(random).is_some() && Site { origin: "http://127.0.0.1:8787", title: "" }.host() == "127.0.0.1"
+}

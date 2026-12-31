@@ -34,7 +34,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
   `/about/`, tags, redirects, RSS, sitemap, robots, favicon and uploads. Commits, versions,
   activities and goals are shown when they are in the database, and so are webmentions, comments and
   reactions. What a like or a reply is about is asked for once, in the background, and kept.
-- Signing in at `/admin/login/` with the owner's key. IndieAuth gives apps and MCP clients their
+- Signing in at `/admin/login/` with a passkey or the owner's key (`docs/design/passkeys.md`). IndieAuth gives apps and MCP clients their
   tokens, and visitors can sign in with their own site.
 - Plugins, in JavaScript: tables, pages in the admin, tools for agents, and something for themes to show, without ever running
   while a visitor waits (`docs/design/plugins.md`). Goals, projects and Strava are three, and so is what reads Bluesky, Mastodon and your other sites.

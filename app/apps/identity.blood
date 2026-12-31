@@ -71,8 +71,10 @@ pub fn title_in(rows: Vec<cf.Row>) -> str { if rows.len() > 0 { rows[0].text("ti
 // --- Signing in ---------------------------------------------------------------------------------
 
 priv enum SignAt {
-    /// Whether they are signed in already, and the site's name.
+    /// Whether they are signed in already, the site's name, and whether a passkey works here.
     Look
+    /// What a passkey is asked for is written.
+    Offered { next: str, title: str, options: str }
     /// The key, the site's name, and a cookie nobody can guess.
     Key
     /// The session is written.
@@ -86,20 +88,32 @@ pub struct SignIn {
 
 pub fn SignIn.start(req: cf.Request) -> (SignIn, core.Part<cf.Response>) {
     if req.method != "POST" {
-        return (SignIn { req: req.clone(), at: .Look }, .Ask { what: core.ask_all([ask_session(req), ask_title()]) })
+        return (SignIn { req: req.clone(), at: .Look }, .Ask { what: core.ask_all([ask_session(req), ask_title(), ask_random(), ask_known_passkeys(req)]) })
     }
     if !is_own_form(req) { return (SignIn { req: req.clone(), at: .Key }, .Done { value: forbidden() }) }
     let what = core.ask_all([cf.Statement { sql: "SELECT hash FROM owner_key" }, ask_title(), ask_random()])
     (SignIn { req: req.clone(), at: .Key }, .Ask { what })
 }
 
-pub fn SignIn.hear(mut s: SignIn, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+pub fn SignIn.hear(mut s: SignIn, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError } {
     match std.mem.replace(mut s.at, .Look) {
         .Look => {
             let a = core.Answers.from(outcome)?
             let next = safe_next(s.req, s.req.query("next") ?? "/admin/")
             if has_session(s.req, a.next()) { return .Done { value: site.moved(302, next) } }
-            .Done { value: login_page(s.req, 200, next, "", title_in(a.next())) }
+            let title = title_in(a.next())
+            let random = random_in(a.next())
+            if a.next().len() > 0 {
+                if passkey_site(s.req, title).wants_known(std.bytes.of_str(random)) is .Some(wanted) {
+                    s.at = .Offered { next, title, options: wanted.options.clone() }
+                    return .Ask { what: core.ask_all(ask_wanted(wanted, "use", "")) }
+                }
+            }
+            .Done { value: login_page(200, next, "", title) }
+        }
+        .Offered { next, title, options } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: login_page(200, next, "", title, options) }
         }
         .Key => {
             let a = core.Answers.from(outcome)?
@@ -108,12 +122,12 @@ pub fn SignIn.hear(mut s: SignIn, outcome: web.worker.Outcome) -> core.Part<cf.R
             let rows = a.next()
             let title = title_in(a.next())
             let cookie = random_in(a.next())
-            if rows.len() == 0 { return .Done { value: login_page(s.req, 403, next, "This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.", title) } }
-            if !std.crypto.ct_eq(core.sha256_hex(core.field(form, "key").trim()), rows[0].text("hash")) { return .Done { value: login_page(s.req, 403, next, "That isn't the key.", title) } }
+            if rows.len() == 0 { return .Done { value: login_page(403, next, "This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.", title) } }
+            if !std.crypto.ct_eq(core.sha256_hex(core.field(form, "key").trim()), rows[0].text("hash")) { return .Done { value: login_page(403, next, "That isn't the key.", title) } }
             s.at = .Kept { next: next.clone(), cookie: cookie.clone() }
             .Ask { what: core.ask_all([
                 cf.Statement { sql: "DELETE FROM sessions WHERE expires_at <= ${core.NOW}" },
-                cf.Statement { sql: "INSERT INTO sessions VALUES (?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)})", params: [core.text(core.sha256_hex(cookie))] },
+                cf.Statement { sql: "INSERT INTO sessions (hash, created_at, expires_at) VALUES (?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)})", params: [core.text(core.sha256_hex(cookie))] },
             ]) }
         }
         .Kept { next, cookie } => {
@@ -125,13 +139,15 @@ pub fn SignIn.hear(mut s: SignIn, outcome: web.worker.Outcome) -> core.Part<cf.R
     }
 }
 
-/// Its templates aren't the theme's, so it works whatever the theme does.
-priv fn login_page(req: cf.Request, status: u16, next: str, problem: str, title: str) -> cf.Response {
+/// What is around a page for someone who isn't in yet. Nothing of it is the theme's, so it works whatever the theme does.
+fn door_frame(title: str, of_site: str) -> desk.Frame needs { cf.Vars } {
     let files = admin.admin_files()
     files.scripts = [ichor.builtin.asset("js/login.js")]
-    let f = desk.Frame { title: "Sign in", site: title.clone(), favicon: "", files, places: [], tabs: [], pen: "", more: "" }
-    unframed(site.html(status, desk.login_page(f, next, problem)))
+    desk.Frame { title: title.clone(), site: of_site.clone(), favicon: "", files, places: [], tabs: [], pen: "", more: "", islands: cf.Vars.get("ISLANDS") ?? "" }
 }
+
+/// `options` is what to ask the browser for, when a passkey works here.
+priv fn login_page(status: u16, next: str, problem: str, title: str, options: str = "") -> cf.Response needs { cf.Vars } { unframed(site.html(status, desk.login_page(door_frame("Sign in", title), next, problem, options))) }
 
 // --- Signing out --------------------------------------------------------------------------------
 

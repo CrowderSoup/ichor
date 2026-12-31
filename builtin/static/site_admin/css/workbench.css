@@ -135,7 +135,9 @@ input:is([type="checkbox"], [type="radio"]):not(:checked, :indeterminate) { bord
 
 /* Signing in */
 .wb-login { display: grid; place-items: center; min-height: 100vh; padding: 20px; }
-.wb-login form { width: min(380px, 100%); padding: 28px; }
+.wb-login > .wb-card { width: min(380px, 100%); padding: 28px; }
+.wb-login .wb-btn { width: 100%; }
+.wb-or { text-align: center; }
 .wb-login img { width: 150px; }
 .wb-for-dark, .admin-theme-dark .wb-for-light { display: none; }
 .admin-theme-dark .wb-for-dark { display: block; }

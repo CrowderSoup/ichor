@@ -20,10 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh |
 It says what it will install, and waits for your yes. It may ask for your computer's password. On a Mac the tools take about 2 GB of disk. Then it puts Ichor in a folder called `ichor`,
 and asks where you want your site:
 
-1. **On this computer.** It asks for your time zone, shows the key you sign in with, and starts the site.
+1. **On this computer.** It asks for your time zone, shows a key to keep, starts the site, and opens it in your browser. There you make a passkey, which signs you in with your face, your finger or your computer's PIN.
 2. **Online.** It goes on with your Cloudflare account. [Put Ichor online](deploy.md) says what you need for that.
 
-**Check:** with 1, [http://localhost:8787/admin/](http://localhost:8787/admin/) asks for the owner's key, and with the key you come to a page called Today.
+**Check:** with 1, [http://localhost:8787/admin/](http://localhost:8787/admin/) shows a page called Today once you are signed in, with the passkey or with the key.
 
 `Ctrl+C` stops the site. To start it again, or to put it online later, open a terminal and go to the folder first:
 
@@ -134,6 +134,8 @@ Choose one:
 
 **Check:** a list of files ending in `.sql`, each with ✅.
 
+If you'd rather sign in with your face, your finger or your computer's PIN, run `npm run passkey`. It shows a link to open once the site runs, within 15 minutes.
+
 ### 4. Run it
 
 ```sh
@@ -168,6 +170,8 @@ This only touches the site on your computer, never one that is online.
 | `cf: not found` | `npm install` didn't finish. Run it again. |
 | `Something is running on localhost:8787` | Stop `npm run dev` with `Ctrl+C` first. |
 | `This site has no owner key yet` | Stop the site, run `npm run owner-key`, and start it again. |
+| `This link is over` | Stop the site, run `npm run passkey`, start it again, and open the new link within 15 minutes. |
+| `This browser can't use passkeys here.` | Open the site at `http://localhost:8787`, not at a number such as `127.0.0.1`. Otherwise sign in with your key. |
 | `That isn't the key.` | Make a new one with `npm run owner-key`. The old one stops working. |
 
 ## Next

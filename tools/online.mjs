@@ -2,13 +2,15 @@
 //
 //     npm run deploy                                   new tables, then the program
 //     npm run online owner-key                         a new key to sign in with, shown once
+//     npm run online passkey                           a code to scan, which makes a passkey and signs in with it
 //     npm run online time-zone America/Denver
 //
 // `-- --dry-run` after any of them shows what would be run, and changes nothing.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
+import { drawn, newLink } from "./passkey.mjs";
 
 const root = join(import.meta.dirname, "..");
 const [what, ...rest] = process.argv.slice(2);
@@ -20,7 +22,7 @@ function stop(message) {
 	process.exit(1);
 }
 
-if (!["deploy", "owner-key", "time-zone"].includes(what)) stop("Usage: npm run deploy, npm run online owner-key, or npm run online time-zone <zone>");
+if (!["deploy", "owner-key", "passkey", "time-zone"].includes(what)) stop("Usage: npm run deploy, npm run online owner-key, npm run online passkey, or npm run online time-zone <zone>");
 if (!existsSync(join(root, "deploy.env"))) stop("There is no deploy.env yet. Make it with: cp deploy.env.sample deploy.env");
 // What the file says wins over the shell, so that one site's settings can't end up in another's.
 const env = { ...process.env, ...parseEnv(readFileSync(join(root, "deploy.env"), "utf8")) };
@@ -47,6 +49,39 @@ function look(...given) {
 		stop(`Cloudflare didn't answer this: cf ${given.join(" ")}. Sign in with: npx cf auth login`);
 	}
 }
+
+/** The site's own addresses. */
+const domains = (env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
+const addresses = () => (domains.length ? domains.map((domain) => `https://${domain}`) : [look("workers", "get", env.ICHOR_NAME || "ichor").subdomain.url]);
+
+/** Asks something every few seconds until it is so, or someone presses Enter. */
+async function until(is_so, minutes) {
+	let stopped = false;
+	const stop = () => (stopped = true);
+	if (process.stdin.isTTY) process.stdin.once("data", stop).resume();
+	try {
+		for (const end = Date.now() + minutes * 60_000; !stopped && Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 2000))) if (await is_so()) return true;
+		return false;
+	} finally {
+		process.stdin.off("data", stop).pause();
+	}
+}
+
+/** One number out of the database, or null when it doesn't answer. */
+const count = (query) =>
+	new Promise((resolve) => {
+		const child = spawn(join(root, "node_modules/.bin/cf"), ["d1", "query", env.ICHOR_D1_ID, "--sql", query], { cwd: root, env, stdio: ["ignore", "pipe", "ignore"] });
+		let said = "";
+		child.stdout.on("data", (data) => (said += data));
+		child.on("error", () => resolve(null));
+		child.on("close", () => {
+			try {
+				resolve(JSON.parse(said).flatMap((r) => r.results ?? [r])[0].n);
+			} catch {
+				resolve(null);
+			}
+		});
+	});
 
 /** The SQL that a tool writes, and what it tells the owner. */
 function sql(tool, given = []) {
@@ -88,7 +123,6 @@ if (what === "deploy") {
 		run("node", ["tools/build.mjs", "deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 	}
 	// Before there were two, the site had the clock. A schedule stays until someone says that there is none, which cloudflare.config.ts can't.
-	const domains = (env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
 	const only = "build/no-clock.json";
 	const routes = domains.map((pattern) => ({ pattern, custom_domain: true }));
 	if (!dry) writeFileSync(join(root, only), JSON.stringify({ name: env.ICHOR_NAME || "ichor", compatibility_date: "2026-12-01", workers_dev: !domains.length, preview_urls: false, ...(domains.length ? { routes } : {}), triggers: { crons: [] } }));
@@ -97,14 +131,33 @@ if (what === "deploy") {
 	const name = env.ICHOR_NAME || "ichor";
 	const rule = "build/cors.json";
 	if (!dry) {
-		const origins = domains.length ? domains.map((domain) => `https://${domain}`) : [look("workers", "get", name).subdomain.url];
+		const origins = addresses();
 		writeFileSync(join(root, rule), JSON.stringify({ rules: [{ allowed: { origins, methods: ["PUT"], headers: ["content-type"] }, maxAgeSeconds: 3600 }] }));
 	}
 	run("wrangler", ["r2", "bucket", "cors", "set", `${name}-files`, "--file", rule, "--force"]);
+	// A passkey only works at the address where it was made.
+	if (!dry) {
+		const hosts = addresses().map((address) => `'${new URL(address).hostname}'`);
+		if ((await count("SELECT count(*) AS n FROM passkeys")) > 0 && (await count(`SELECT count(*) AS n FROM passkeys WHERE host IN (${hosts.join(", ")})`)) === 0) console.log("Your passkeys were made at another address, so they don't work here. Make a new one with: npm run online passkey");
+	}
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);
 	if (!dry) console.log(told);
+} else if (what === "passkey") {
+	const [address] = addresses();
+	const isUp = () => fetch(`${address}/healthz`, { signal: AbortSignal.timeout(5000) }).then((r) => r.ok, () => false);
+	if (!dry && !(await isUp())) {
+		console.log(`Waiting for ${address} to answer. A new address can take five minutes. Press Enter to go on without waiting.`);
+		await until(isUp, 10);
+	}
+	const { link, hash, sql } = newLink(address);
+	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", `${sql.join("; ")};`], true);
+	if (!dry) {
+		console.log(`\nScan this with your phone, and create your passkey there:\n\n${drawn(link)}\n\nOr open it here: ${link}\n\nIt works once, for 15 minutes. Don't show it to anyone.${process.stdin.isTTY ? " Press Enter to stop waiting." : ""}`);
+		if (await until(async () => (await count(`SELECT count(*) AS n FROM passkey_asks WHERE hash = '${hash}'`)) === 0, 15)) console.log((await count(`SELECT count(*) AS n FROM passkeys WHERE created_at > strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-15 minutes')`)) > 0 ? "\nIt worked: you're signed in, and your passkey is made." : "\nThe code was replaced by a newer one.");
+		else console.log("\nNot waiting any longer. For a new code: npm run online passkey");
+	}
 } else {
 	const [text] = sql("time_zone.mjs", args);
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);

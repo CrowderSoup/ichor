@@ -2,8 +2,7 @@
 //
 //     node tools/time_zone.mjs America/Denver          sets it for the local Ichor (stop `npm run dev` first)
 //     node tools/time_zone.mjs America/Denver --sql    writes the SQL that sets it, for a database elsewhere
-import { join } from "node:path";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { write } from "./local.mjs";
 
 const zone = process.argv.slice(2).find((a) => !a.startsWith("--"));
 let format;
@@ -47,23 +46,6 @@ const sql = `UPDATE site SET time_zone = '${zone.replaceAll("'", "''")}', clock_
 if (process.argv.includes("--sql")) {
 	console.log(`${sql};`);
 } else {
-	if (await fetch("http://localhost:8787/healthz").then(() => true, () => false)) {
-		console.error("Something is running on localhost:8787. Stop `npm run dev` first.");
-		process.exit(1);
-	}
-	const mf = new Miniflare(
-		convertV4MiniflareOptions({
-			modules: true,
-			script: "export default { fetch() { return new Response() } }",
-			compatibilityDate: "2026-12-01",
-			d1Databases: { DB: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" },
-			resourcePersistencePath: join(import.meta.dirname, "../.cloudflare/state/v3"),
-		}),
-	);
-	try {
-		await (await mf.getD1Database("DB")).prepare(sql).run();
-	} finally {
-		await mf.dispose();
-	}
+	await write([sql]);
 	console.log(`The site is on the time of ${zone}.`);
 }

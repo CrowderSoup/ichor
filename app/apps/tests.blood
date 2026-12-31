@@ -19,27 +19,29 @@ priv fn asked(part: core.Part<cf.Response>) -> str {
 }
 
 test "a wrong key is refused, and the right one is written once" {
-    let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
-    req.headers.set("sec-fetch-site", "same-origin")
-    req.body = std.bytes.of_str("key=nope&next=/blog/")
-    let (s, part) = SignIn.start(req)
-    assert asked(part).contains("owner_key")
-    let wrong = rows_said(["[{\"hash\":\"abc\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
-    let .Done { value } = s.hear(wrong)? else { assert false; return }
-    assert value.status == 403
-    assert value.text_body().contains("That isn")
+    provide { cf.Vars.Given([]) } {
+        let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
+        req.headers.set("sec-fetch-site", "same-origin")
+        req.body = std.bytes.of_str("key=nope&next=/blog/")
+        let (s, part) = SignIn.start(req)
+        assert asked(part).contains("owner_key")
+        let wrong = rows_said(["[{\"hash\":\"abc\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
+        let .Done { value } = s.hear(wrong)? else { assert false; return }
+        assert value.status == 403
+        assert value.text_body().contains("That isn")
 
-    let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
-    req.headers.set("sec-fetch-site", "same-origin")
-    req.body = std.bytes.of_str("key=local-owner-key&next=/blog/")
-    let (s, _) = SignIn.start(req)
-    let hash = core.sha256_hex("local-owner-key")
-    let right = rows_said(["[{\"hash\":\"$hash\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
-    let .Ask { what: .D1Batch { stmts, .. } } = s.hear(right)? else { assert false; return }
-    assert stmts[1].sql.contains("INSERT INTO sessions")
-    let .Done { value } = s.hear(rows_said(["[]", "[]"]))? else { assert false; return }
-    assert value.status == 302 && value.headers.get("location") == .Some("/blog/")
-    assert (value.headers.get("set-cookie") ?? "").contains("cookie")
+        let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
+        req.headers.set("sec-fetch-site", "same-origin")
+        req.body = std.bytes.of_str("key=local-owner-key&next=/blog/")
+        let (s, _) = SignIn.start(req)
+        let hash = core.sha256_hex("local-owner-key")
+        let right = rows_said(["[{\"hash\":\"$hash\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
+        let .Ask { what: .D1Batch { stmts, .. } } = s.hear(right)? else { assert false; return }
+        assert stmts[1].sql.contains("INSERT INTO sessions")
+        let .Done { value } = s.hear(rows_said(["[]", "[]"]))? else { assert false; return }
+        assert value.status == 302 && value.headers.get("location") == .Some("/blog/")
+        assert (value.headers.get("set-cookie") ?? "").contains("cookie")
+    }
 }
 
 test "a code is checked before it is used, and used in one write" {

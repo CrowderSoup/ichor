@@ -1,6 +1,7 @@
 /// The Worker's module. It has no imports: what the app wants to know goes out as steps.
 Package {
     name: "ichor_worker"
-    deps: [Dep { name: "ichor" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }]
+    caps: [.Fs]
+    deps: [Dep { name: "ichor", caps: [.Fs] }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }]
     ffi: Ffi { symbols: ["bw_worker_call"] }
 }

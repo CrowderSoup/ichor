@@ -9,7 +9,7 @@ Settings are in two files in the Ichor folder, next to `package.json`. Git ignor
 - `deploy.env`: a copy of `deploy.env.sample`. It holds settings and the **names** of secrets, never secret values. `npm run deploy` and the `npm run online ...` commands read it themselves; you do not load it into the shell. Values in the file win over your shell.
 - `secrets.json`: a JSON object holding the **values** of secrets, one per name in `ICHOR_SECRETS`, for example `{"CONNECTION_KEY": "a long random text", "AKISMET_API_KEY": "your key"}`. `npm run deploy` uploads it when it exists. Only names in `ICHOR_SECRETS` become Worker bindings: deploy refuses a name in `secrets.json` that `ICHOR_SECRETS` does not list and warns about a listed name with no value. A new site needs the two for uploads.
 
-Change a value, then run `npm run deploy`; the site changes only when the deploy succeeds. `npm run deploy -- --dry-run` shows what it would run. Site address, comments, webmentions, connections and the owner key live in the database and are changed in the admin.
+Change a value, then run `npm run deploy`; the site changes only when the deploy succeeds. `npm run deploy -- --dry-run` shows what it would run. Site address, comments, webmentions and connections live in the database and are changed in the admin. So do passkeys and the owner key, which [Maintenance](maintenance.md#passkeys) explains.
 
 **You, not your agent:** creating accounts and API keys at Cloudflare, Turnstile, Akismet, Strava, GitHub or Forgejo, and approving Cloudflare sign-ins, are yours to do.
 

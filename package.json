@@ -1,6 +1,6 @@
 {
 	"name": "ichor",
-	"version": "0.6.0",
+	"version": "0.7.0",
 	"license": "MIT",
 	"private": true,
 	"type": "module",
@@ -13,13 +13,14 @@
 		"deploy": "node tools/online.mjs deploy",
 		"online": "node tools/online.mjs",
 		"pretest": "node tools/packages.mjs",
-		"test": "blood test app && blood test packages/cf && blood test packages/desk && blood test packages/dtl && blood test packages/site_html && blood test packages/photo && blood test packages/script && node --test dev/*.test.mjs",
+		"test": "blood test app && blood test packages/cf && blood test packages/desk && blood test packages/dtl && blood test packages/site_html && blood test packages/passkey && blood test packages/photo && blood test packages/script && node --test dev/*.test.mjs",
 		"look": "node tools/look.mjs",
 		"check": "node dev/check_all.mjs",
 		"embed": "python3 tools/embed.py",
 		"editor": "node tools/editor.mjs",
 		"dev:db": "cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local && cf d1 migrations apply 00000000-0000-4000-8000-000000000000 --local --dir dev/seed --table dev_seeds",
 		"owner-key": "node tools/owner_key.mjs",
+		"passkey": "node tools/passkey.mjs",
 		"time-zone": "node tools/time_zone.mjs",
 		"predev:pretend": "node tools/packages.mjs",
 		"dev:pretend": "ICHOR_PRETEND=http://127.0.0.1:8799 node tools/build.mjs dev"
@@ -36,6 +37,7 @@
 		"@lezer/markdown": "1.8.1",
 		"cf": "^1.4.0",
 		"esbuild": "0.28.2",
+		"uqr": "0.1.3",
 		"wrangler": "^4.177.0"
 	}
 }

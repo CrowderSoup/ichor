@@ -1,0 +1,113 @@
+namespace passkey
+
+/// The site, by its own address. A passkey only works at the host where it was made.
+pub struct Site {
+    pub origin: str
+    pub title: str
+}
+
+pub fn Site.host(s: Site) -> str {
+    let rest: str = s.origin.replace("https://", "").replace("http://", "")
+    rest.split(":")[0].clone()
+}
+
+priv fn Site.party(s: Site) -> web.auth.RelyingParty { web.auth.RelyingParty { id: s.host(), name: if s.title.len() > 0 { s.title.clone() } else { s.host() }, origins: [s.origin.clone()] } }
+
+/// There is one owner.
+const OWNER: str = "owner"
+
+/// How long someone may take, in minutes.
+pub const PATIENCE: i64 = 10
+
+/// What to ask a browser for, as JSON, and the hash of what its answer has to contain. Only the hash is kept.
+pub struct Wanted {
+    pub options: str
+    pub hash: str
+}
+
+priv const KINDS: [web.auth.CoseAlg; 3] = [.Es256, .EdDsa, .Rs256]
+
+/// `random` is 32 bytes or more that nobody can guess. `known` are the passkeys there are, so that a device doesn't make a second one.
+/// None when the site's address can't have passkeys, such as one that is only a number.
+pub fn Site.wants_new(s: Site, random: [u8], known: Vec<str>) -> Option<Wanted> {
+    let user = web.auth.PasskeyUser { id: OWNER, name: s.host(), display_name: s.party().name }
+    let excluded: Vec<web.auth.CredentialDescriptor> = []
+    for id in known { excluded.push(web.auth.CredentialDescriptor { id: id.clone() }) }
+    try {
+        let (options, challenge) = web.auth.begin_registration(s.party(), user, random, 0, web.auth.BeginRegistrationOptions { algorithms: .Some(KINDS.to_vec()), timeout_ms: PATIENCE.to_u64() * 60_000, exclude_credentials: excluded, resident_key: .Required, user_verification: .Required })?
+        Wanted { options: std.json.encode(options), hash: challenge.hash_hex }
+    }
+}
+
+/// Any passkey of this site will do.
+pub fn Site.wants_known(s: Site, random: [u8]) -> Option<Wanted> {
+    try {
+        let (options, challenge) = web.auth.begin_authentication(s.party(), random, 0, web.auth.BeginAuthenticationOptions { timeout_ms: PATIENCE.to_u64() * 60_000, user_verification: .Required })?
+        Wanted { options: std.json.encode(options), hash: challenge.hash_hex }
+    }
+}
+
+/// A passkey, as it is kept.
+@derive(Eq, Show)
+pub struct Key {
+    /// Its id in the browser.
+    pub credential: str
+    pub public_key: str
+    pub kind: i64
+    pub uses: i64
+    /// Whether it is copied to the owner's other devices.
+    pub is_synced: bool
+}
+
+/// What a browser answered when it made a passkey, before anyone knows whether it's right.
+pub struct Made {
+    said: web.auth.RegistrationResponse
+    challenge: Vec<u8>
+    pub credential: str
+    /// Of what it was asked for. Whoever asked has to know this one, and take it only once.
+    pub hash: str
+}
+
+/// The same when it signs in with one.
+pub struct Used {
+    said: web.auth.AuthenticationResponse
+    challenge: Vec<u8>
+    pub credential: str
+    pub hash: str
+}
+
+priv fn challenge_in(client_data: str) -> Option<Vec<u8>> { try { web.auth.parse_client_data_json(web.auth.base64url_decode_strict(client_data, 8192)?)?.challenge_bytes } }
+
+pub fn made_in(json: str) -> Option<Made> {
+    let said: web.auth.RegistrationResponse = (try std.json.decode<web.auth.RegistrationResponse>(json)).ok() ?? return .None
+    let challenge = challenge_in(said.response.client_data_json) ?? return .None
+    .Some(Made { credential: said.id.clone(), hash: web.auth.hash_challenge_bytes(challenge), said, challenge })
+}
+
+pub fn used_in(json: str) -> Option<Used> {
+    let said: web.auth.AuthenticationResponse = (try std.json.decode<web.auth.AuthenticationResponse>(json)).ok() ?? return .None
+    let challenge = challenge_in(said.response.client_data_json) ?? return .None
+    .Some(Used { credential: said.id.clone(), hash: web.auth.hash_challenge_bytes(challenge), said, challenge })
+}
+
+/// The passkey that was made, or None when something about the answer is wrong. Its hash has to be looked up first.
+pub fn Site.made(s: Site, a: Made) -> Option<Key> {
+    try {
+        let asked = web.auth.Challenge.new(a.challenge, .Register, .Some(OWNER), 0)?
+        let made = provide { crypto.Unaudited } { provide { Signatures } { web.auth.verify_registration(s.party(), asked, a.said, 0, web.auth.VerifyRegistrationOptions { allowed_algorithms: .Some(KINDS.to_vec()), require_uv: true })? } }
+        Key { credential: made.id, public_key: std.enc.hex_str(made.public_key), kind: made.alg.to_i64(), uses: made.sign_count.to_i64(), is_synced: made.backup_eligible }
+    }
+}
+
+/// How often the passkey was used by now, or None when this wasn't it. Many always say 0.
+pub fn Site.used(s: Site, a: Used, key: Key) -> Option<i64> {
+    try {
+        let asked = web.auth.Challenge.new(a.challenge, .Authenticate, .Some(OWNER), 0)?
+        let known = web.auth.Passkey {
+            id: key.credential.clone(), user_id: OWNER, label: "", public_key: std.enc.hex_decode_vec(key.public_key)?, alg: web.auth.CoseAlg.from_i64(key.kind) ?? fail std.Malformed { at: 0 }
+            sign_count: key.uses.to_u32(), backup_eligible: key.is_synced, backup_state: false, aaguid_hex: "", created_at_ms: 0, last_used_at_ms: .None
+        }
+        let used = provide { crypto.Unaudited } { provide { Signatures } { web.auth.verify_authentication(s.party(), asked, known, a.said, 0, web.auth.VerifyAuthenticationOptions { require_uv: true })? } }
+        used.sign_count.to_i64()
+    }
+}

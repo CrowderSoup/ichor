@@ -2,7 +2,38 @@
 namespace desk
 
 /// For someone who isn't signed in, so there is no menu and no palette. `problem` is what was wrong with the key, or "".
-pub fn login_page(f: Frame, next: str, problem: str) -> str {
+/// `passkey` is what to ask the browser for, or "" when the site has none.
+pub fn login_page(f: Frame, next: str, problem: str, passkey: str) -> str {
+    f.at_the_door { v =>
+        v.div(class: "wb-card wb-stack") { v =>
+            logo(mut v)
+            put(mut v, "h1", "", "Sign in")
+            put(mut v, "p", "wb-muted", "to look after ${if f.site.len() > 0 { f.site.clone() } else { "your site" }}")
+            if problem.len() > 0 { v.ul(class: "errorlist", role: "alert") { v => put(mut v, "li", "", problem) } }
+            if passkey.len() > 0 {
+                f.island(mut v, passkey_island().with(PasskeyStart { purpose: .Use, options: passkey.clone(), next: next.clone() }))
+                put(mut v, "p", "wb-muted wb-small wb-or", "or")
+            }
+            form(mut v, "/admin/login/", "wb-stack") { v =>
+                hidden(mut v, "next", next)
+                v.div(class: "wb-field") { v =>
+                    v.label(class: "wb-label") { v =>
+                        v.attr("for", "key")
+                        v.text("Owner key")
+                    }
+                    // Browsers offer passkeys in a field that says so.
+                    let its = [("id", "key"), ("name", "key"), ("type", "password"), ("required", "")].to_vec()
+                    if passkey.len() > 0 { its.push(("autocomplete", "current-password webauthn")) } else { its.push(("autocomplete", "current-password")); its.push(("autofocus", "")) }
+                    tag(mut v, "input", its)
+                }
+                send(mut v, if passkey.len() > 0 { "wb-btn wb-ghost" } else { "wb-btn wb-hot" }, "Sign in")
+            }
+        }
+    }
+}
+
+/// A page for someone who isn't in yet.
+fn Frame.at_the_door(f: Frame, body: (mut web.View<()>) -> ()) -> str {
     part { v =>
         v.html(web.Html.trusted("<!doctype html>"))
         v.el("html", lang: "en") { v =>
@@ -11,30 +42,19 @@ pub fn login_page(f: Frame, next: str, problem: str) -> str {
                 tag(mut v, "meta", [("name", "robots"), ("content", "noindex")])
             }
             v.el("body") { v =>
-                v.main(class: "wb-login") { v =>
-                    form(mut v, "", "wb-card wb-stack") { v =>
-                        hidden(mut v, "next", next)
-                        for x in [("wb-for-light", "/static/site_admin/logo.svg"), ("wb-for-dark", "/static/site_admin/logo-dark.svg")] {
-                            v.el("img", class: x.0) { v =>
-                                v.attr("src", x.1)
-                                v.attr("alt", "Ichor")
-                            }
-                        }
-                        put(mut v, "h1", "", "Sign in")
-                        put(mut v, "p", "wb-muted", "to look after ${if f.site.len() > 0 { f.site.clone() } else { "your site" }}")
-                        if problem.len() > 0 { v.ul(class: "errorlist", role: "alert") { v => put(mut v, "li", "", problem) } }
-                        v.div(class: "wb-field") { v =>
-                            v.label(class: "wb-label") { v =>
-                                v.attr("for", "key")
-                                v.text("Owner key")
-                            }
-                            tag(mut v, "input", [("id", "key"), ("name", "key"), ("type", "password"), ("autocomplete", "current-password"), ("required", ""), ("autofocus", "")])
-                        }
-                        send(mut v, "wb-btn wb-hot", "Sign in")
-                    }
-                }
+                v.main(class: "wb-login") { v => body(mut v) }
                 for x in f.files.scripts { script(mut v, x) }
+                f.boot(mut v)
             }
+        }
+    }
+}
+
+fn logo(mut v: web.View<()>) {
+    for x in [("wb-for-light", "/static/site_admin/logo.svg"), ("wb-for-dark", "/static/site_admin/logo-dark.svg")] {
+        v.el("img", class: x.0) { v =>
+            v.attr("src", x.1)
+            v.attr("alt", "Ichor")
         }
     }
 }

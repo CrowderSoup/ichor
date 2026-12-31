@@ -63,7 +63,7 @@ def fields_of(body, form="site-form"):
 
 
 # --- Settings
-for path in (SITE, REDIRECTS, THEMES, "/admin/site/sections/"):
+for path in (SITE, REDIRECTS, THEMES, "/admin/site/sections/", "/admin/site/passkeys/"):
     check(f"{path} needs the owner", http_(path)[0] == 302)
 check("so does saving", http_(SITE, {"title": "x"}, SAME)[0] == 302 and one("SELECT title FROM site")["title"] == "Ichor")
 page = get(SITE)

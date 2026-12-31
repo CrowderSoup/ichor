@@ -5,6 +5,7 @@ namespace ichor.browser
 pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
     web.host.dispatch_all_prod({ m =>
         m.mount_prod(desk.palette_island())
+        m.mount_prod(desk.passkey_island())
         m.mount_prod(desk.writer_island())
         m.mount_prod(desk.inbox_island())
         m.mount_prod(desk.act_island())

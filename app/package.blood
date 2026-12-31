@@ -1,5 +1,7 @@
 /// ichor: the site. `npm test` runs its tests natively; `npm run build` makes the Worker.
+/// Nothing here reads files. Blood's tls says that it may, for certificates of the system, and `packages/passkey` uses its signatures.
 Package {
     name: "ichor"
-    deps: [Dep { name: "cf" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }, Dep { name: "desk" }, Dep { name: "dtl" }, Dep { name: "site_html" }, Dep { name: "photo" }, Dep { name: "script" }, Dep { name: "md", source: .Blood }]
+    caps: [.Fs]
+    deps: [Dep { name: "cf" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }, Dep { name: "desk" }, Dep { name: "dtl" }, Dep { name: "site_html" }, Dep { name: "passkey", caps: [.Fs] }, Dep { name: "photo" }, Dep { name: "script" }, Dep { name: "md", source: .Blood }]
 }

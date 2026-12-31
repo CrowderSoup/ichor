@@ -238,3 +238,42 @@ test "a track goes along once it is there" {
     let form = sent_form(t).1
     assert t.fetches().len() == before + 1 && form.get("gpx") == .Some("ab12")
 }
+
+priv fn passkey_app(purpose: PasskeyFor) -> web.TestApp<PasskeyState, PasskeyMsg> fails { NotFound } { web.TestApp.new(passkey_island(), PasskeyStart { purpose, options: "{}", next: "/blog/" })? }
+
+priv fn replies(mut t: web.TestApp<PasskeyState, PasskeyMsg>, move outcome: web.PasskeyOutcome) {
+    let .Some(id) = t.state().asking else { assert false; return }
+    t.send(.Browser(web.PasskeyReply { id, outcome }))
+}
+
+test "a passkey is offered, asked for and sent" {
+    let t = passkey_app(.Use)?
+    t.send(.Awake)
+    replies(mut t, .Availability(web.PasskeyAvailability { supported: true, platform: true, conditional: true }))
+    // The browser offers it in the field, and saying no to that isn't a problem.
+    let offered = t.state().asking
+    assert offered.is_some() && !t.state().is_busy
+    t.send(.Press)
+    let .Some(old) = offered else { assert false; return }
+    t.send(.Browser(web.PasskeyReply { id: old, outcome: .Error(.Cancelled) }))
+    assert t.state().is_busy && t.state().problem == ""
+    replies(mut t, .Credential("{\"id\":\"x\"}"))
+    let asked = t.fetches()
+    let .Form(form) = asked[0].1.body else { assert false; return }
+    assert asked[0].1.url == "/admin/login/passkey/" && form.get("answer") == .Some("{\"id\":\"x\"}") && form.get("next") == .Some("/blog/")
+    t.reply_error(t.pending_fetches()[0].0, .Status(403, "{\"error\":\"Too late.\"}"))
+    assert t.state().problem == "Too late." && t.state().is_over && t.render_html().contains("Try again")
+}
+
+test "someone who changes their mind can press again" {
+    let t = passkey_app(.Begin)?
+    t.send(.Awake)
+    replies(mut t, .Availability(web.PasskeyAvailability { supported: true, platform: true, conditional: true }))
+    assert t.state().asking.is_none()
+    t.send(.Press)
+    replies(mut t, .Error(.Cancelled))
+    assert !t.state().is_busy && !t.state().is_over && t.state().problem.contains("stopped")
+    t.send(.Press)
+    replies(mut t, .Credential("{}"))
+    assert t.fetches()[0].1.url == "/admin/passkey/"
+}

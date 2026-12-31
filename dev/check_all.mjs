@@ -18,6 +18,8 @@ const DATABASE = "00000000-0000-4000-8000-000000000000";
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { jobs: { type: "string", default: "4" } } });
 
 const known = readdirSync(import.meta.dirname).filter((name) => /^check_\w+\.(py|mjs)$/.test(name) && name !== "check_all.mjs");
+/** What needs Chrome. */
+const CHROME = ["check_editor.mjs", "check_islands.mjs", "check_screens.mjs"];
 const short = (name) => name.replace(/^check_|\.\w+$/g, "");
 const unknown = positionals.filter((name) => !known.some((file) => short(file) === name));
 const jobs = Number(values.jobs);
@@ -25,7 +27,7 @@ if (unknown.length || !(jobs >= 1)) {
 	console.error(unknown.length ? `No such check: ${unknown.join(", ")}. There are: ${known.map(short).join(", ")}` : "--jobs has to be 1 or more");
 	process.exit(1);
 }
-const wanted = known.filter((name) => (positionals.length ? positionals.includes(short(name)) : name.endsWith(".py")));
+const wanted = known.filter((name) => (positionals.length ? positionals.includes(short(name)) : !CHROME.includes(name)));
 
 const servers = new Set();
 const work = mkdtempSync(join(tmpdir(), "ichor-checks-"));

@@ -12,6 +12,7 @@ pub enum Screen {
     Site { at: SiteScreen }
     Menus { at: MenusScreen }
     Redirects { at: RedirectsScreen }
+    Passkeys { at: PasskeysScreen }
     Commits { at: CommitsScreen }
     Sections { at: SectionsScreen }
     Connections { at: ConnectionsScreen }
@@ -83,6 +84,7 @@ priv fn site_part(at: Vec<str>, posted: bool) -> Option<Screen> {
         "sections" => if at.len() == 2 { .Some(.Sections { at: .List }) } else { .None },
         "themes" => if themes_screen(at, posted) is .Some(x) { .Some(.Themes { at: x }) } else { .None },
         "redirects" => if redirects_screen(at, posted) is .Some(x) { .Some(.Redirects { at: x }) } else { .None },
+        "passkeys" => if passkeys_screen(at, posted) is .Some(x) { .Some(.Passkeys { at: x }) } else { .None },
         "menus" => if !posted { .None } else if menus_screen(at) is .Some(x) { .Some(.Menus { at: x }) } else { .None },
         _ => .None,
     }
@@ -127,6 +129,7 @@ pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
         .Site { at } => at.asks(),
         .Menus { at } => at.asks(req),
         .Redirects { at } => at.asks(req),
+        .Passkeys { at } => at.asks(req),
         .Pages { at } => at.asks(req),
         .Media { at } => at.asks(req),
         .Photos { at } => at.asks(req),
@@ -164,6 +167,7 @@ pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen
         .Themes { at } => { let x = at.hear(v, mut a)?; (.Themes { at: x.0 }, x.1) }
         .Site { at } => { let x = at.hear(v, mut a)?; (.Site { at: x.0 }, x.1) }
         .Menus { at } => { let x = at.hear(v, mut a); (.Menus { at: x.0 }, x.1) }
+        .Passkeys { at } => { let x = at.hear(v, mut a)?; (.Passkeys { at: x.0 }, x.1) }
         .Redirects { at } => { let x = at.hear(v, mut a); (.Redirects { at: x.0 }, x.1) }
         .Writer { at } => { let x = at.hear(v, mut a)?; (.Writer { at: x.0 }, x.1) }
         .Posts { at } => { let x = at.hear(v, mut a)?; (.Posts { at: x.0 }, x.1) }

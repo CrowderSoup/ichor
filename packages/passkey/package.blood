@@ -1,0 +1,7 @@
+/// passkey: what a site asks a browser for when someone makes a passkey or signs in with one, and whether the answer is right. It is
+/// blood-web's web.auth, with the kinds of signature that Blood's own cryptography can't check in a Worker yet.
+Package {
+    name: "passkey"
+    caps: [.Fs]
+    deps: [Dep { name: "crypto", source: .Blood }, Dep { name: "tls", source: .Blood, caps: [.Fs] }, Dep { name: "web.auth", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web/auth" } }]
+}

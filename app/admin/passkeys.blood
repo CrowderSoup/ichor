@@ -1,0 +1,64 @@
+/// The owner's passkeys. Making one ends at /admin/passkey/ (apps/passkeys.blood).
+namespace admin
+
+const PASSKEYS: str = "/admin/site/passkeys/"
+
+pub enum PasskeysScreen {
+    List
+    /// What the button asks the browser for is written.
+    Shown { all: Vec<cf.Row>, options: str }
+    Rename { id: i64 }
+    Remove { id: i64 }
+    Renamed
+    Removed
+}
+
+/// Which of them /admin/site/passkeys/.. is.
+fn passkeys_screen(at: Vec<str>, posted: bool) -> Option<PasskeysScreen> {
+    let id: i64 = if at.len() > 2 { std.num.parse_i64(at[2]) ?? 0 } else { 0 }
+    if at.len() == 2 { return if posted { .None } else { .Some(.List) } }
+    if !posted { return .None }
+    if at.len() == 3 { .Some(.Rename { id }) } else if at.len() == 4 && at[3] == "remove" { .Some(.Remove { id }) } else { .None }
+}
+
+fn PasskeysScreen.asks(s: PasskeysScreen, req: cf.Request) -> Vec<cf.Statement> {
+    if !(s is .List) { return [] }
+    [cf.Statement { sql: "SELECT id, name, host, created_at, COALESCE(last_used_at, '') AS last_used_at FROM passkeys ORDER BY id DESC" }, apps.ask_random(), apps.ask_known_passkeys(req)]
+}
+
+fn PasskeysScreen.hear(move s: PasskeysScreen, v: Visit, mut a: core.Answers) -> (PasskeysScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move s {
+        .List => {
+            let all = a.next()
+            let random = apps.random_in(a.next())
+            let .Some(wanted) = apps.passkey_site(v.req, v.c.setting("title")).wants_new(std.bytes.of_str(random), apps.known_passkeys_in(a.next())) else { return (.List, v.passkeys(all, "")?) }
+            (.Shown { all, options: wanted.options.clone() }, .Ask { what: core.ask_all(apps.ask_wanted(wanted, "make", "")) })
+        }
+        .Shown { all, options } => (.List, v.passkeys(all, options)?),
+        .Rename { id } => {
+            let name = dtl.truncate_with(core.field(v.form(), "name").trim(), 100, "…")
+            if name.len() == 0 { return (.List, v.cant(v.form(), PASSKEYS, "Give it a name.")) }
+            (.Renamed, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE passkeys SET name = ? WHERE id = ? RETURNING name", params: [core.text(name), core.int(id)] }]) })
+        }
+        .Renamed => {
+            let rows = a.next()
+            (.List, if rows.len() > 0 { v.says(v.form(), PASSKEYS, Outcome { text: "It's called ${rows[0].text("name")} now." }) } else { NOT_THERE })
+        }
+        // Whoever signed in with it is out too, by the table.
+        .Remove { id } => (.Removed, .Ask { what: core.ask_all([cf.Statement { sql: "DELETE FROM passkeys WHERE id = ? RETURNING name", params: [core.int(id)] }]) }),
+        .Removed => {
+            let rows = a.next()
+            (.List, if rows.len() > 0 { v.says(v.form(), PASSKEYS, Outcome { text: "${rows[0].text("name")} can't sign in any more. Delete it on your device too." }) } else { NOT_THERE })
+        }
+    }
+}
+
+priv fn Visit.passkeys(v: Visit, all: Vec<cf.Row>, options: str) -> core.Part<cf.Response> fails { dtl.Error } {
+    let host = apps.passkey_site(v.req, "").host()
+    let p = desk.Passkeys { all: [], options: options.clone(), next: PASSKEYS }
+    for row in all {
+        let used = v.c.since(row.text("last_used_at"))
+        p.all.push(desk.Passkey { id: row.int("id"), name: row.text("name"), line: "since ${v.c.when(row.text("created_at"), "M j, Y")?} · ${if used.len() > 0 { "used $used" } else { "not used yet" }}", elsewhere: if row.text("host") == host { "" } else { row.text("host") } })
+    }
+    v.shows(desk.passkeys_page(v.frame("Passkeys", PASSKEYS), p))
+}

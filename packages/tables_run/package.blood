@@ -1,6 +1,7 @@
 /// Plugins on a real SQLite, for dev/tables.test.mjs and dev/goals.test.mjs, which have it.
 Package {
     name: "tables_run"
+    caps: [.Fs, .Stdio]
     entry: "tables_run.main"
-    deps: [Dep { name: "cf" }, Dep { name: "dtl" }, Dep { name: "ichor" }, Dep { name: "script" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }]
+    deps: [Dep { name: "cf" }, Dep { name: "dtl" }, Dep { name: "ichor", caps: [.Fs] }, Dep { name: "script" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "26f3f38ece596039213d45986e4810ca047f321c", path: "pkg/web" } }]
 }

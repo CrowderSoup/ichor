@@ -4,14 +4,14 @@ This takes you from an empty Ichor site to one that looks like yours: your name,
 
 ## Before you start
 
-- Ichor is running with an empty database, as at the end of [quickstart.md](quickstart.md) on your computer or [deploy.md](deploy.md) online. Those pages make your owner's key; keep it. Online, `deploy.md` also sets your time zone.
+- Ichor is running with an empty database, as at the end of [quickstart.md](quickstart.md) on your computer or [deploy.md](deploy.md) online. Those pages make your passkey and your owner's key; keep the key. Online, `deploy.md` also sets your time zone.
 - `<your-domain>` means your site's address, such as `example.com`. A local site is at `http://localhost:8787`.
 - Blood, blood-web and their crypto are pre-alpha and unaudited.
 
 ## Sign in
 
 1. Open `https://<your-domain>/admin/` (or `http://localhost:8787/admin/`).
-2. **You, not your agent:** Type your key in `Owner key` and select `Sign in`.
+2. **You, not your agent:** Select `Sign in with a passkey`, or type your key in `Owner key` and select `Sign in`.
 
 You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, `Content`, `Connections` and `Site`. `Projects` stays hidden until something uses it, and `Goals` until you turn it on, under `Site` > `Advanced`.
 

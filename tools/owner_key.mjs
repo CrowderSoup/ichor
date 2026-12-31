@@ -5,8 +5,7 @@
 //
 // It replaces the old key and signs every browser out.
 import { createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { write } from "./local.mjs";
 
 const key = randomBytes(24).toString("base64url");
 const hash = createHash("sha256").update(key).digest("hex");
@@ -17,24 +16,6 @@ const sql = [
 if (process.argv.includes("--sql")) {
 	console.log(`${sql.join(";\n")};`);
 } else {
-	if (await fetch("http://localhost:8787/healthz").then(() => true, () => false)) {
-		console.error("Something is running on localhost:8787. Stop `npm run dev` first.");
-		process.exit(1);
-	}
-	const mf = new Miniflare(
-		convertV4MiniflareOptions({
-			modules: true,
-			script: "export default { fetch() { return new Response() } }",
-			compatibilityDate: "2026-12-01",
-			d1Databases: { DB: process.env.ICHOR_D1_ID ?? "00000000-0000-4000-8000-000000000000" },
-			resourcePersistencePath: join(import.meta.dirname, "../.cloudflare/state/v3"),
-		}),
-	);
-	try {
-		const db = await mf.getD1Database("DB");
-		await db.batch(sql.map((s) => db.prepare(s)));
-	} finally {
-		await mf.dispose();
-	}
+	await write(sql);
 }
 console.error(`The owner's key, which isn't kept anywhere:\n\n    ${key}\n`);

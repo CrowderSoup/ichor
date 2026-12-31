@@ -105,6 +105,22 @@ rclone copy ./backup-r2 r2:ichor-files
 
 `copy` adds and replaces objects without deleting extras. Try them on a spare bucket first. After restoring, check an upload, a theme stylesheet and a project logo in a browser.
 
+## Passkeys
+
+**Site** > **Passkeys** lists them, with when each was last used. You can add, rename and remove them there. Removing one also signs out every browser that came in with it.
+
+Without a device that has one, sign in with the owner key, or make a new passkey from the computer that you deploy from:
+
+```sh
+npm run online passkey
+```
+
+It shows a code to scan and the same as a link. It works once, for 15 minutes, and a new one replaces it. **You, not your agent:** whoever opens it first gets in, so don't show it to anyone.
+
+A passkey only works at the address where it was made. After moving to another domain, run the same command; the deploy reminds you. If you lost a device, remove its passkey too.
+
+For the local site, stop `npm run dev` with Ctrl+C, run `npm run passkey`, and start it again.
+
 ## Replacing a lost owner key
 
 The owner key signs you in at `/admin/login/`, in the field **Owner key**. Only its hash is stored, so a lost key cannot be recovered; make a new one:
@@ -113,7 +129,7 @@ The owner key signs you in at `/admin/login/`, in the field **Owner key**. Only 
 npm run online owner-key
 ```
 
-It replaces the old key, signs every browser out and prints the new key once. Save it in a password manager and sign in. Existing app tokens are not affected. If the login page says there is no owner key, it names both commands: `npm run online owner-key` for an online site, `npm run owner-key` for your computer.
+It replaces the old key, signs every browser out and prints the new key once. Passkeys keep working. Save it in a password manager and sign in. Existing app tokens are not affected. If the login page says there is no owner key, it names both commands: `npm run online owner-key` for an online site, `npm run owner-key` for your computer.
 
 For the local site, stop `npm run dev` with Ctrl+C and run `npm run owner-key`. The local site is created with `local-owner-key`; local and online keys are separate.
 

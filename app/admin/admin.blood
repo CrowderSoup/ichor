@@ -70,7 +70,7 @@ const PLACES: [(str, str, bool); 6] = [
 ]
 
 /// (place, label, address, whether it is reached from the place's first page instead of a tab)
-const TABS: [(str, str, str, bool); 19] = [
+const TABS: [(str, str, str, bool); 20] = [
     ("today", "Today", "/admin/", false), ("inbox", "Inbox", "/admin/inbox/", false),
     ("reader", "Edition", "/admin/reader/", false), ("reader", "Kept", "/admin/reader/kept/", false), ("reader", "Following", "/admin/reader/following/", false),
     ("content", "Posts", "/admin/posts/", false), ("content", "Pages", "/admin/pages/", false), ("content", "Media", "/admin/files/", false), ("content", "Trash", "/admin/trash/", false),
@@ -78,7 +78,7 @@ const TABS: [(str, str, str, bool); 19] = [
     ("connections", "Apps and agents", "/admin/connections/apps/", true),
     ("connections", "Older posts", "/admin/connections/older/", true), ("connections", "What agents did", "/admin/connections/agents/", true),
     ("connections", "Failed requests", "/admin/connections/requests/", true),
-    ("site", "Site", "/admin/site/", false), ("site", "Themes", "/admin/site/themes/", true), ("site", "Redirects", "/admin/site/redirects/", true), ("site", "Sections", "/admin/site/sections/", true),
+    ("site", "Site", "/admin/site/", false), ("site", "Themes", "/admin/site/themes/", true), ("site", "Redirects", "/admin/site/redirects/", true), ("site", "Sections", "/admin/site/sections/", true), ("site", "Passkeys", "/admin/site/passkeys/", true),
 ]
 
 /// A part of the admin that not everyone wants.

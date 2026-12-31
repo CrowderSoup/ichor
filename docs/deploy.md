@@ -28,12 +28,14 @@ cd ichor
 npm run setup
 ```
 
-It opens your browser to sign in to Cloudflare, and asks for a name, your time zone and your domain, if you have one. Then it makes what the site needs, puts it online, and
-shows two things to keep: its address, and the key you sign in with. **You, not your agent:** the key is shown once. Keep it in a password manager, and out of chats.
+It opens your browser to sign in to Cloudflare, and asks for a name, your time zone and your domain, if you have one. Then it makes what the site needs and puts it online.
+
+**You, not your agent:** it shows a code. Scan it with your phone and press **Create your passkey**: from then on you sign in with your face, your finger or your device's PIN.
+After that it shows a key, once, for a day when you have no passkey at hand. Keep it in a password manager. The code and the key both let someone in, so keep them out of chats.
 
 It never replaces something else on your account. If it stops halfway, run `npm run setup` again and it goes on from there.
 
-**Check:** open the address with `/admin/` after it, and paste the key. You come to a page called Today. Do [Your first hour](first-hour.md) next.
+**Check:** your phone shows a page called Today. On another device, open the address with `/admin/` after it. Do [Your first hour](first-hour.md) next.
 
 The rest of this page does the same by hand. Use [step 8](#8-use-your-own-domain) to add a domain later.
 
@@ -113,15 +115,19 @@ It makes the tables and a queue, builds Ichor and puts it online as [two Workers
 
 To see what it would do without doing it, run `npm run deploy -- --dry-run`.
 
-### 6. Make your key
+### 6. Make your key and your passkey
 
-**You, not your agent:** this shows the key that signs you in, once. Keep it in a password manager, and out of chats.
+**You, not your agent:** the first shows a key that signs you in, once. Keep it in a password manager. The second shows a code to scan with your phone, where you make a passkey.
+Both let someone in, so keep them out of chats.
 
 ```sh
 npm run online owner-key
+npm run online passkey
 ```
 
-**Check:** open your address with `/admin/` after it, and paste the key. You come to a page called Today.
+In this order, because a new key signs everyone out.
+
+**Check:** your phone shows a page called Today, and the terminal says that it worked.
 
 Then go to **Site**, write the site's whole address, `https://` included, in **Address**, and save. Feeds and other sites use it.
 
@@ -144,7 +150,8 @@ Skip this if the `workers.dev` address is enough.
 2. If the domain already shows a website, that site is replaced. Delete its `A`, `AAAA` or `CNAME` record for this exact name in Cloudflare's DNS page: the deploy refuses while it is there.
 3. In `deploy.env`, set `ICHOR_DOMAINS=example.com`, with your domain.
 4. Run `npm run deploy` again.
-5. In the admin, under **Site**, set **Address** to `https://example.com` and save.
+5. Run `npm run online passkey` and scan the code. A passkey only works at the address where it was made, so the new address needs its own. Your key works at both.
+6. In the admin, under **Site**, set **Address** to `https://example.com` and save.
 
 **Check:** `https://example.com` shows your site. The `workers.dev` address stops working, which is meant to happen. Apps and agents you had connected have to be connected again.
 
@@ -166,4 +173,5 @@ Skip this if the `workers.dev` address is enough.
 | 404 right after the first deploy | Wait five minutes. |
 | Your own domain can't be found, right after the deploy | If you opened it before the deploy, your computer remembers for up to half an hour that it wasn't there. Try it on your phone, without Wi-Fi. |
 | `This site has no owner key yet` | Do step 6. |
+| `This link is over` | It works once, for 15 minutes. Run `npm run online passkey` for a new one. |
 | Anything else | `npx wrangler login`, then `npx wrangler tail ichor` shows errors as they happen. Use your `ICHOR_NAME` if it isn't `ichor`. |

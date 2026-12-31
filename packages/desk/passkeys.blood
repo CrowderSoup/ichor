@@ -1,0 +1,223 @@
+/// Passkeys: the button that makes one or signs in with one, and the list of those there are.
+namespace desk
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum PasskeyFor {
+    /// To sign in.
+    Use
+    /// The first one, with a link from the terminal.
+    Begin
+    /// One more, by the owner.
+    Add
+}
+
+impl Default for PasskeyFor { fn default() -> PasskeyFor { .Use } }
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct PasskeyStart {
+    pub purpose: PasskeyFor = .Use
+    /// What to ask the browser for. The site knows it, and takes one answer to it.
+    pub options: str = ""
+    /// Where to go on.
+    pub next: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct PasskeyState {
+    pub start: PasskeyStart
+    /// The browser runs this. Before that the button does nothing.
+    pub is_awake: bool = false
+    pub is_busy: bool = false
+    pub problem: str = ""
+    /// It was too late, so only a new page helps.
+    pub is_over: bool = false
+    /// What the browser was asked last. An answer to anything else is too late.
+    pub asking: Option<web.RequestId> = .None
+}
+
+/// The site's answer.
+@derive(Eq, Show, Default, std.Json)
+struct PasskeyAnswer {
+    go: str = ""
+    error: str = ""
+}
+
+@derive(Eq, Show)
+pub enum PasskeyMsg {
+    Awake
+    Press
+    Browser(web.PasskeyReply)
+    Site(Result<web.Response, web.NetError>)
+}
+
+pub fn passkey_island() -> web.App<PasskeyState, PasskeyMsg, PasskeyStart> { web.App.from("passkey", { move start => PasskeyState { start } }, PasskeyState.draw, PasskeyState.on).listen(PasskeyState.listen) }
+
+fn PasskeyState.listen(s: PasskeyState, mut subs: web.Subs<PasskeyMsg>) {
+    if !s.is_awake { subs.after("awake", std.time.millis(0), .Awake) }
+    subs.passkey({ move reply => .Browser(reply) })
+    subs.responses({ _id, move result => .Site(result) })
+}
+
+fn PasskeyState.on(mut s: PasskeyState, move msg: PasskeyMsg, mut cmds: web.Cmds<PasskeyMsg>) {
+    match move msg {
+        .Awake => {
+            s.is_awake = true
+            s.asking = .Some(cmds.passkey_available())
+        }
+        .Press => {
+            if s.is_over { cmds.reload(); return }
+            if s.is_busy { return }
+            s.is_busy = true
+            s.problem = ""
+            // Browsers take one question at a time, and it may still offer passkeys in the field for the key.
+            if s.asking is .Some(id) { cmds.passkey_abort(id) }
+            s.asking = .Some(if s.start.purpose is .Use { cmds.passkey_get(s.start.options) } else { cmds.passkey_create(s.start.options) })
+        }
+        .Browser(reply) => {
+            if s.asking != .Some(reply.id) { return }
+            s.asking = .None
+            match reply.outcome {
+                .Availability(can) => {
+                    if !can.supported { s.problem = NO_PASSKEYS } else if can.conditional && s.start.purpose is .Use && !s.is_busy { s.asking = .Some(cmds.passkey_get(s.start.options, .Conditional)) }
+                }
+                .Credential(json) => {
+                    s.is_busy = true
+                    let form = web.Form.new()
+                    form.add("answer", json)
+                    form.add("next", s.start.next)
+                    let _ = cmds.fetch(ask_site(if s.start.purpose is .Use { "/admin/login/passkey/" } else { "/admin/passkey/" }, form))
+                }
+                .Error(why) => {
+                    // Nobody pressed anything when it only offered them.
+                    if s.is_busy { s.problem = in_words(why) }
+                    s.is_busy = false
+                }
+            }
+        }
+        .Site(result) => {
+            let text: str = match move result {
+                .Ok(response) => response.text(),
+                .Err(.Status(_, text)) => text,
+                .Err(_) => "{\"error\":\"The site didn't answer. Check your connection, and try again.\"}",
+            }
+            let answer = (try std.json.decode<PasskeyAnswer>(text)).ok() ?? PasskeyAnswer { error: "Something went wrong. Try again." }
+            if answer.go.len() > 0 { cmds.load(answer.go); return }
+            s.is_busy = false
+            s.is_over = true
+            s.problem = answer.error
+        }
+    }
+}
+
+const NO_PASSKEYS: str = "This browser can't use passkeys here."
+
+priv fn in_words(e: web.PasskeyError) -> str {
+    match e {
+        .Cancelled => "That was stopped. Try again when you're ready.",
+        .Unsupported | .Security => NO_PASSKEYS,
+        .InvalidState => "This device has a passkey for your site already. Sign in with it.",
+        _ => "Your device couldn't do that. Try again, or use another one.",
+    }
+}
+
+fn PasskeyState.draw(s: PasskeyState, mut v: web.View<PasskeyMsg>) {
+    v.div(class: "wb-stack") { v =>
+        if s.problem.len() > 0 { v.p(key: "problem", class: "errorlist", role: "alert") { v => v.text(s.problem) } }
+        v.el("button", key: "go", class: "wb-btn wb-hot") { v =>
+            v.attr("type", "button")
+            mark(mut v, "disabled", !s.is_awake || s.is_busy)
+            v.on(web.CLICK) { _e => .Some(.Press) }
+            v.text(if s.is_over { "Try again" } else if s.is_busy { "Waiting for your device…" } else { match s.start.purpose {
+                .Use => "Sign in with a passkey",
+                .Begin => "Create your passkey",
+                .Add => "Add a passkey",
+            } })
+        }
+    }
+}
+
+// --- The first one -----------------------------------------------------------------------------
+
+/// What the link from the terminal opens. Without `options` it is too old, or was used.
+pub fn first_passkey_page(f: Frame, options: str) -> str {
+    f.at_the_door { v =>
+        v.div(class: "wb-card wb-stack") { v =>
+            logo(mut v)
+            if options.len() == 0 {
+                put(mut v, "h1", "", "This link is over")
+                put(mut v, "p", "wb-muted", "It works once, for 15 minutes. Make a new one where you set up your site:")
+                put(mut v, "pre", "wb-code", "npm run online passkey")
+                v.p { v => link(mut v, "/admin/login/", "wb-link", "Sign in instead") }
+                return
+            }
+            put(mut v, "h1", "", "Welcome")
+            put(mut v, "p", "wb-muted", "This is where you look after ${if f.site.len() > 0 { f.site.clone() } else { "your site" }}. From now on you get in with your face, your finger or your device's PIN.")
+            f.island(mut v, passkey_island().with(PasskeyStart { purpose: .Begin, options: options.clone() }))
+            v.el("noscript") { v => v.text("This needs JavaScript.") }
+        }
+    }
+}
+
+// --- All of them -------------------------------------------------------------------------------
+
+pub struct Passkey {
+    pub id: i64
+    pub name: str
+    /// When it was made and used.
+    pub line: str
+    /// Where it works, if that isn't here, or "".
+    pub elsewhere: str = ""
+}
+
+pub struct Passkeys {
+    pub all: Vec<Passkey>
+    /// "" where the address can't have any.
+    pub options: str
+    pub next: str
+}
+
+pub fn passkeys_page(f: Frame, p: Passkeys) -> Vec<u8> {
+    f.page { v =>
+        head(mut v, "Passkeys", "Sign in with your face, your finger or your device's PIN.")
+        v.div(class: "wb-two") { v =>
+            v.section(class: "wb-card") { v =>
+                mark(mut v, "data-list")
+                for x in p.all { x.draw(mut v) }
+                v.p(class: "wb-muted", hidden: p.all.len() > 0) { v =>
+                    mark(mut v, "data-empty")
+                    v.text("None yet. You sign in with your owner key.")
+                }
+            }
+            v.section(class: "wb-card wb-stack") { v =>
+                put(mut v, "h2", "", "Add one")
+                if p.options.len() > 0 {
+                    put(mut v, "p", "wb-muted wb-small", "On this device, or on a phone that you scan a code with. Most are copied to your other devices by themselves.")
+                    f.island(mut v, passkey_island().with(PasskeyStart { purpose: .Add, options: p.options.clone(), next: p.next.clone() }))
+                } else { put(mut v, "p", "wb-muted wb-small", "Passkeys need a name for an address, such as localhost, and not a number.") }
+                put(mut v, "p", "wb-muted wb-small", "Your owner key keeps working. Keep it for a day without your devices.")
+            }
+        }
+    }
+}
+
+priv fn Passkey.draw(x: Passkey, mut v: web.View<()>) {
+    let to: str = "/admin/site/passkeys/${x.id}/"
+    v.div(class: "wb-row") { v =>
+        mark(mut v, "data-row")
+        v.div(class: "wb-grow") { v =>
+            put(mut v, "h3", "", x.name)
+            put(mut v, "p", "wb-mono", if x.elsewhere.len() > 0 { "${x.line} · only works at ${x.elsewhere}" } else { x.line })
+            folded(mut v, "", false, "Rename") { v =>
+                form(mut v, to, "wb-bar") { v =>
+                    v.el("input", label: "Its name") { v => for y in [("type", "text"), ("name", "name"), ("value", x.name.clone()), ("maxlength", "100"), ("required", "")] { v.attr(y.0, y.1) } }
+                    send(mut v, "wb-btn wb-ghost wb-sm", "Save")
+                }
+            }
+        }
+        form(mut v, "${to}remove/", "") { v =>
+            confirm(mut v, "Remove it? Browsers that signed in with it are signed out.")
+            mark(mut v, "data-quick")
+            send(mut v, "wb-link", "Remove")
+        }
+    }
+}

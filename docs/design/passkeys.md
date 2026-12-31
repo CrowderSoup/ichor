@@ -1,6 +1,6 @@
 # Passkeys, and a code to scan
 
-Proposed on 2026-12-31. Not built yet.
+Agreed on 2026-12-31, next to the owner's key, which stays.
 
 You sign in with your face, your finger or your device's PIN. The first time, you scan a code that the setup shows in the terminal.
 
@@ -9,9 +9,8 @@ You sign in with your face, your finger or your device's PIN. The first time, yo
 1. `npm run setup` puts the site online, as today, and waits until its address answers. A new one can take some minutes.
 2. It shows a QR code, and the same link as text for who has no phone at hand.
 3. The phone opens a page of the site with one button: **Create your passkey**. The phone asks for a face or a finger.
-4. The phone is signed in and shows Today. The terminal says that it worked, and ends.
-
-No key to copy, and nothing to keep in a password manager by hand.
+4. The phone is signed in and shows Today. The terminal says that it worked.
+5. It shows the owner's key, to keep in a password manager for a day without a passkey.
 
 On this computer, `npm run setup` opens the link in the browser instead. A phone can't reach a site that is only here.
 
@@ -23,15 +22,17 @@ On this computer, `npm run setup` opens the link in the browser instead. A phone
 
 ## The way back in
 
-`npm run online sign-in` shows a new code. It's for a lost phone, and for a new domain: a passkey only works at the address where it was made, so a site that moves from `workers.dev` to its own domain needs a new one. The setup and the deploy notice such a move and say so.
+`npm run online passkey` shows a new code. It's for a lost phone, and for a new domain: a passkey only works at the address where it was made, so a site that moves from `workers.dev` to its own domain needs a new one. The setup and the deploy notice such a move and say so.
 
-Who can run that command has your Cloudflare account, and so has the site already. This makes the owner's key unnecessary.
+Who can run that command has your Cloudflare account, and so has the site already.
+
+The owner's key still signs in too. Whether it can go some day depends on a way back in that is as easy as it is safe, which isn't decided.
 
 ## The link
 
 - It works once, for 15 minutes, and a new one replaces the one before. The database only has its hash.
 - Opening it does nothing yet. Only creating the passkey uses it up, so a preview of the link by some app doesn't.
-- Its secret is behind the `#`, which browsers don't send along, so it's in no log.
+- Its secret is in the address, so Cloudflare's logs of your own account can have it. By then it is used or over. The page sends no referrer, so other sites never see it.
 
 ## In the code
 

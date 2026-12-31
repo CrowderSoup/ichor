@@ -1,11 +1,13 @@
 // Sets up a site, here or online, by asking a few questions: npm run setup
 //
 // It can be run again. What is there already is kept: an existing site's key, time zone and address aren't touched.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseEnv } from "node:util";
+import { write } from "./local.mjs";
+import { newLink } from "./passkey.mjs";
 
 const root = join(import.meta.dirname, "..");
 const settings = join(root, "deploy.env");
@@ -76,8 +78,14 @@ async function here() {
 		show(process.execPath, ["tools/owner_key.mjs"]);
 		await saved();
 	}
-	say("", "Starting. The first time takes a minute or so. Then open http://localhost:8787/admin/ and sign in with your key.", "Ctrl+C stops the site, and `npm run dev` starts it again.", "");
-	process.exitCode = spawnSync("npm", ["run", "--silent", "dev"], { cwd: root, env, stdio: "inherit" }).status ?? 0;
+	const { link, sql } = newLink("http://localhost:8787");
+	await write(sql);
+	say("", "Starting. The first time takes a minute or so. Then your browser opens this, where you make a passkey to sign in with:", "", `    ${link}`, "", "Ctrl+C stops the site, and `npm run dev` starts it again.", "");
+	const site = spawn("npm", ["run", "--silent", "dev"], { cwd: root, env, stdio: "inherit" });
+	site.on("close", (code) => process.exit(code ?? 0));
+	while (!(await fetch("http://localhost:8787/healthz").then((r) => r.ok, () => false))) await new Promise((resolve) => setTimeout(resolve, 1000));
+	// Without a browser there is still the link above.
+	spawn(process.platform === "darwin" ? "open" : "xdg-open", [link], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
 }
 
 function set(name, value) {
@@ -252,10 +260,24 @@ async function online() {
 	const address = domains.length ? `https://${domains[0]}` : must("workers", "get", name).subdomain.url;
 	if (look(site.ICHOR_D1_ID, "SELECT site_url AS x FROM site") === "") must("d1", "query", site.ICHOR_D1_ID, "--sql", `UPDATE site SET site_url = '${address.replaceAll("'", "''")}'`);
 	say("");
+	let key = "";
 	if (look(site.ICHOR_D1_ID, "SELECT count(*) AS x FROM owner_key") === 0) {
 		show(process.execPath, ["tools/online.mjs", "time-zone", zone || (await timeZone())]);
 		say("");
-		show(process.execPath, ["tools/online.mjs", "owner-key"]);
+		// First, because a new key signs everyone out. It shows after the passkey.
+		const made = spawnSync(process.execPath, ["tools/online.mjs", "owner-key"], { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+		if (made.status !== 0) stop("That didn't work. Once it's fixed, run `npm run setup` again: it goes on from here.");
+		key = made.stdout.trim();
+	}
+	if (look(site.ICHOR_D1_ID, `SELECT count(*) AS x FROM passkeys WHERE host = '${new URL(address).hostname}'`) === 0) {
+		// Whatever becomes of this one, the key has to show after it. Ctrl+C only stops the waiting.
+		const go_on = () => {};
+		process.on("SIGINT", go_on);
+		spawnSync(process.execPath, ["tools/online.mjs", "passkey"], { cwd: root, env, stdio: "inherit" });
+		process.off("SIGINT", go_on);
+	}
+	if (key) {
+		say("", "And a key, for a day when you have no passkey at hand.", key);
 		await saved();
 	}
 	say(
@@ -263,7 +285,7 @@ async function online() {
 		`Your site is at ${address}`,
 		`Sign in at       ${address}/admin/`,
 		"",
-		"A new address can take five minutes to work. Keep copies of deploy.env and secrets.json somewhere safe.",
+		"Keep copies of deploy.env and secrets.json somewhere safe.",
 		"What to do next: https://ichorproject.com/page/first-hour/",
 	);
 }
