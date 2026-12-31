@@ -56,9 +56,10 @@ export async function chrome({ width = 1280, height = 900, mobile = false } = {}
 		return value;
 	};
 	const go = async (url) => {
+		// The page before this one is complete too, so it gets a mark that the new one doesn't have.
+		await run("window.isBefore = true");
 		await send("Page.navigate", { url });
-		await nap(150);
-		await until("return document.readyState === 'complete'");
+		await until("return !window.isBefore && document.readyState === 'complete'", 30000);
 		await nap(150);
 	};
 	/** Presses a key, such as "Enter" or "Ctrl+Shift+z". */

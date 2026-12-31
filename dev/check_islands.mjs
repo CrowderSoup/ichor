@@ -31,7 +31,8 @@ const to = async (path) => {
 	await nap(100);
 };
 const said = (words) => until(`return document.querySelector('.wb-toasts').innerText.includes(${JSON.stringify(words)})`);
-const button = (words, within = "body") => run(`[...document.querySelectorAll(${JSON.stringify(`${within} button`)})].find((one) => one.checkVisibility() && one.innerText.trim() === ${JSON.stringify(words)}).click()`);
+/** Presses the button with these words, once it shows. */
+const button = (words, within = "body") => until(`const one = [...document.querySelectorAll(${JSON.stringify(`${within} button`)})].find((one) => one.checkVisibility() && one.innerText.trim() === ${JSON.stringify(words)}); one?.click(); return Boolean(one)`);
 
 await page.go(`${BASE}/admin/login/`);
 await run("document.getElementById('key').value = 'local-owner-key'; document.querySelector('form').submit()");
@@ -70,7 +71,7 @@ await button("Approve");
 await check("a reply goes along", (await said("Your reply is too.")) && db.prepare("SELECT 1 FROM comments WHERE content = 'Thanks jaks'").get());
 await press("j");
 await press("s");
-await check("S is for spam", (await said("Marked as spam.")) && statusOf(3) === "spam" && (await shown()) === "Di", [statusOf(3), await shown()]);
+await check("S is for spam", (await said("Marked as spam.")) && statusOf(3) === "spam" && (await shown()) === "Di", [statusOf(3), await shown(), await run("return document.querySelector('.wb-toasts').innerText + ' / ' + document.activeElement.outerHTML.slice(0, 200) + document.activeElement.value")]);
 await button("Not this one");
 await check("the last one gives its place to the one before", await until("return [...document.querySelectorAll('.wb-details h2')].find((one) => one.checkVisibility())?.innerText === 'Bo'"), await shown());
 await button("Not this one");
