@@ -53,6 +53,18 @@ Nothing waits. A machine is a value that says how far it is. It says what it ask
 
 A small area has one file. One that outgrows its file becomes a folder with a file per job, never a row of files with the same beginning.
 
+## How an island works
+
+An island is a part of a page that Blood keeps drawing in the browser. The Worker draws it first, with the same code, so it is there before anything has loaded.
+
+- They live in `packages/desk`, a folder per area, and `packages/browser` makes one `islands.wasm` of them all. `Frame.island(..)` puts one on a screen.
+- An island is blood-web's `init`, `update` and `view`. It talks to the same addresses that the forms use, with `cmds.fetch`, and shows what they say by drawing `<admin-says>` (`packages/desk/sayings.blood`).
+- Islands on one page tell each other things by broadcast. The reader has one per post, and `reader/news.blood` is what they say.
+- What Blood can't do in a browser is an element that the island draws and that tells it what happened: the text box, choosing files, the map, a tab that opens later, the warning before leaving. They are in `builtin/static/site_admin/js/writer.js`, and each does one thing.
+- Small behaviour of forms that have nothing to keep, such as sorting a list, stays in `admin.js`.
+- `tools/build.mjs` puts `islands.wasm` and blood-web's scripts in a folder named after what is in it, so browsers can keep them for good. Cloudflare serves it without asking the Worker, and `ISLANDS` tells the app where it is.
+- Tests with made-up answers are in `packages/desk/tests.blood`. `npm run check -- islands` does the same things in Chrome.
+
 ## The files
 
 `README.md` says what each folder of `app/` is for. `worker.js` connects the module to Cloudflare, and `host/blood-worker.js` is blood-web's own file, never edited.
@@ -65,6 +77,7 @@ A small area has one file. One that outgrows its file becomes a folder with a fi
 | Public pages, plugins and jobs, the admin, Micropub, sign-in and MCP as machines | done; the bridge, `read_ahead.js` and the memory of queries are gone |
 | Layers, and Strava as a plugin | done, see [strava.md](strava.md) |
 | What goes away | gone, with `migrations/0027_only_blood_web.sql` |
-| Islands | not yet. The admin's scripts are still JavaScript, in `builtin/static/site_admin/js/` |
+| Islands in the admin: the inbox, the palette, the reader, the writer with its tags | done |
+| The public site's scripts: the map, the filters, the bar when signed in | still JavaScript, in `builtin/static/js/`. Themes write the HTML that they work on, and an island draws its own |
 
 `npm run look` shows all of it with a copy of what is online.

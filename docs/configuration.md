@@ -83,6 +83,7 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 | `FILES` | R2 bucket, `<ICHOR_NAME>-files` | `ICHOR_NAME` | Uploads under `media/`; theme files and bundles under `themes/`. Required. |
 | `JOBS` | Queue, `<ICHOR_NAME>-jobs` | `ICHOR_NAME` | Tells the second Worker that there is work. Required; the first deploy makes it. |
 | `TURNSTILE_SITE_KEY`, `FORGEJO_URL`, `FORGEJO_MIRROR_URL`, `MCP_RATE_LIMIT`, `STRAVA_CLIENT_ID` | Text | Same names in `deploy.env` | Read by the app for those features. |
+| `ISLANDS` | Text | `npm run build` | Where the admin's Blood for the browser is. Changes by itself with every change to it. |
 | `PRETEND` | Text | `ICHOR_PRETEND`, checks only | Sends every outbound request to a local test server. |
 | Names in `ICHOR_SECRETS` | Secret | `secrets.json` at deploy | The eight secrets above. |
 
@@ -90,8 +91,8 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 
 | Name | Read by | What it does | Default | Example |
 | --- | --- | --- | --- | --- |
-| `CHROME` | `dev/check_editor.mjs`, `dev/check_screens.mjs` | Chrome executable for those checks. | `google-chrome-stable` | `CHROME=/usr/bin/chromium` |
-| `SHOTS` | `dev/check_editor.mjs`, `dev/check_screens.mjs` | Existing folder for screenshots. | empty | `SHOTS=/tmp/ichor-shots` |
+| `CHROME` | `dev/check_editor.mjs`, `dev/check_screens.mjs`, `dev/check_islands.mjs` | Chrome executable for those checks. | `google-chrome-stable` | `CHROME=/usr/bin/chromium` |
+| `SHOTS` | `dev/check_editor.mjs`, `dev/check_screens.mjs`, `dev/check_islands.mjs` | Existing folder for screenshots. | empty | `SHOTS=/tmp/ichor-shots` |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare tools, noticed by `npm run deploy` | If set, used instead of your Cloudflare sign-in and may not be allowed to deploy. Unset it first. | unset | `unset CLOUDFLARE_API_TOKEN` |
 
 ## If something goes wrong

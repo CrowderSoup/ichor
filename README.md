@@ -111,7 +111,7 @@ of text directly, and `#tag` is not a heading.
     npm test                 # the parts that need no database
     npm run check            # everything else in dev/check_*.py, each with its own site and database
     npm run check -- reader  # only that one
-    npm run check -- editor  # `editor` and `screens` need Chrome, and run when they are named
+    npm run check -- editor  # `editor`, `screens` and `islands` need Chrome, and run when they are named
 
 `npm run check` builds the app once, starts what it needs and cleans up after itself, so `npm run dev` can stay open. To
 look around in a site that a check talks to, run `npm run dev:pretend`, which sends every request for another site to
@@ -133,6 +133,7 @@ the check, and then for example `python3 dev/check_sign_in.py`. That needs a fre
   - `core/`: steps, dates, forms, GPX and other things that know nothing about pages.
 - `plugins/`: the plugins that come with Ichor, in JavaScript.
 - `packages/`: the template language, HTML parsing and photos, which know nothing about Ichor, and `desk`, which draws the admin.
+  What is live there (the writer, the reader, the inbox, the palette) is Blood in the browser too: `browser` makes one module of it.
 - `builtin/`: the built-in theme, the site's own templates, and what MCP says about itself.
   `npm run embed` writes them into `app/builtin.blood`, which is part of the program.
 - `editor/`: what posts and pages are written in, on top of [CodeMirror](https://codemirror.net). `npm run editor` makes
