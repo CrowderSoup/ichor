@@ -63,8 +63,8 @@ priv fn tool_get_site(req: cf.Request, who: Caller) -> str needs { Db, Files, cf
     scopes.sort()
     let card: str = "null"
     let author = c.r.heap.get(c.settings, "site_author_id") ?? dtl.Value.None
-    if author is .Int(id) {
-        let rows = Db.query(HCARD, [int(id)])?
+    if author is .Int(_) {
+        let rows = Db.query(HCARD, [])?
         if rows.len() > 0 {
             let r = rows[0]
             let h = dtl.Heap.new()
