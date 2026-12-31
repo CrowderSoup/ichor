@@ -21,7 +21,7 @@ pub fn Writing.of(w: Writing, name: str) -> str {
 
 /// The whole screen: `bar`, `sheet` and `tray` are inside the form, `after` isn't.
 priv fn Writing.page(
-    w: Writing, f: Frame, bar: (mut web.View<web.Empty>) -> (), sheet: (mut web.View<web.Empty>) -> (), tray: (mut web.View<web.Empty>) -> (), after: (mut web.View<web.Empty>) -> (),
+    w: Writing, f: Frame, bar: (mut web.View<()>) -> (), sheet: (mut web.View<()>) -> (), tray: (mut web.View<()>) -> (), after: (mut web.View<()>) -> (),
 ) -> Vec<u8> {
     f.bare({ v =>
         v.el("form", class: "wb-writer", id: "writer") { v =>
@@ -30,7 +30,7 @@ priv fn Writing.page(
                 v.link(w.back, class: "wb-btn wb-ghost wb-sm", label: "Back to the list") { v => v.text("←") }
                 bar(mut v)
             }
-            v.main_el(class: "wb-sheet") { v =>
+            v.main(class: "wb-sheet") { v =>
                 v.div(class: "wb-problems", role: "alert", hidden: w.problems.len() == 0) { v =>
                     mark(mut v, "data-problems")
                     for x in w.problems { put(mut v, "p", "", x) }
@@ -45,10 +45,10 @@ priv fn Writing.page(
 }
 
 /// One of the form's fields, without its label.
-priv fn Writing.field(w: Writing, mut v: web.View<web.Empty>, name: str, move look: Look, hint: str = "") { Field { name: name.clone(), look, value: w.of(name), placeholder: hint.clone() }.widget(mut v) }
+priv fn Writing.field(w: Writing, mut v: web.View<()>, name: str, move look: Look, hint: str = "") { Field { name: name.clone(), look, value: w.of(name), placeholder: hint.clone() }.widget(mut v) }
 
 /// One of the form's fields that is a choice between (value, label).
-priv fn Writing.choice(w: Writing, mut v: web.View<web.Empty>, name: str, choices: Vec<(str, str)>) {
+priv fn Writing.choice(w: Writing, mut v: web.View<()>, name: str, choices: Vec<(str, str)>) {
     let id = "id_$name"
     v.el("select", id: id) { v =>
         v.attr("name", name)
@@ -56,12 +56,12 @@ priv fn Writing.choice(w: Writing, mut v: web.View<web.Empty>, name: str, choice
     }
 }
 
-priv fn Writing.title(w: Writing, mut v: web.View<web.Empty>) { Field { name: "title", look: .Long, lines: 1, most: 512, value: w.of("title") }.widget(mut v) }
+priv fn Writing.title(w: Writing, mut v: web.View<()>) { Field { name: "title", look: .Long, lines: 1, most: 512, value: w.of("title") }.widget(mut v) }
 
-priv fn Writing.text(w: Writing, mut v: web.View<web.Empty>) { v.div(class: "wb-body") { v => Field { name: "content", look: .Long, lines: 8, value: w.of("content") }.widget(mut v) } }
+priv fn Writing.text(w: Writing, mut v: web.View<()>) { v.div(class: "wb-body") { v => Field { name: "content", look: .Long, lines: 8, value: w.of("content") }.widget(mut v) } }
 
 /// Where it is on the site. `is_out` is whether people may have the link.
-priv fn Writing.address(w: Writing, mut v: web.View<web.Empty>, is_out: bool) {
+priv fn Writing.address(w: Writing, mut v: web.View<()>, is_out: bool) {
     v.label(class: "wb-field") { v =>
         put(mut v, "span", "", "Address")
         Field { name: "slug", most: 255, value: w.of("slug") }.widget(mut v)
@@ -70,7 +70,7 @@ priv fn Writing.address(w: Writing, mut v: web.View<web.Empty>, is_out: bool) {
 }
 
 /// A field under what it asks. `kinds` are the kinds of post that it is for, or "" for all of them.
-priv fn ask(mut v: web.View<web.Empty>, text: str, kinds: str, body: (mut web.View<web.Empty>) -> ()) {
+priv fn ask(mut v: web.View<()>, text: str, kinds: str, body: (mut web.View<()>) -> ()) {
     v.label(class: "wb-field") { v =>
         attr_if(mut v, "data-for", kinds)
         put(mut v, "span", "", text)
@@ -79,7 +79,7 @@ priv fn ask(mut v: web.View<web.Empty>, text: str, kinds: str, body: (mut web.Vi
 }
 
 /// A button for the script, which `flag` tells it.
-priv fn writer_does(mut v: web.View<web.Empty>, class: str, flag: str, value: str, text: str, is_hidden: bool = false) {
+priv fn writer_does(mut v: web.View<()>, class: str, flag: str, value: str, text: str, is_hidden: bool = false) {
     v.el("button", class: class, hidden: is_hidden) { v =>
         v.attr("type", "button")
         v.attr(flag, value)
@@ -88,7 +88,7 @@ priv fn writer_does(mut v: web.View<web.Empty>, class: str, flag: str, value: st
 }
 
 /// A button that sends a form which it isn't in.
-priv fn sends(mut v: web.View<web.Empty>, class: str, form: str, text: str) {
+priv fn sends(mut v: web.View<()>, class: str, form: str, text: str) {
     v.el("button", class: class) { v =>
         v.attr("form", form)
         v.text(text)
@@ -96,7 +96,7 @@ priv fn sends(mut v: web.View<web.Empty>, class: str, form: str, text: str) {
 }
 
 /// A form that such a button sends. `first` is what to read before that.
-priv fn sent(mut v: web.View<web.Empty>, id: str, to: str, first: str, holds: Vec<(str, str)>) {
+priv fn sent(mut v: web.View<()>, id: str, to: str, first: str, holds: Vec<(str, str)>) {
     v.el("form", id: id) { v =>
         v.attr("method", "post")
         v.attr("action", to)
@@ -105,7 +105,7 @@ priv fn sent(mut v: web.View<web.Empty>, id: str, to: str, first: str, holds: Ve
     }
 }
 
-priv fn boxed(mut v: web.View<web.Empty>, name: str, on: bool, text: str) {
+priv fn boxed(mut v: web.View<()>, name: str, on: bool, text: str) {
     v.label { v =>
         v.el("input") { v =>
             for x in [("type", "checkbox"), ("name", name.clone()), ("value", "1")] { v.attr(x.0, x.1) }
@@ -115,7 +115,7 @@ priv fn boxed(mut v: web.View<web.Empty>, name: str, on: bool, text: str) {
     }
 }
 
-priv fn photos(mut v: web.View<web.Empty>) {
+priv fn photos(mut v: web.View<()>) {
     v.section { v =>
         mark(mut v, "data-photos")
         v.label(class: "wb-drop") { v =>
@@ -139,7 +139,7 @@ const TOOLS: [(str, str, str, str, str); 12] = [
     ("heading", "H", "Heading", "Heading (Ctrl+Alt+2, and 3 for a smaller one)", ""), ("list", "•", "List", "List (Ctrl+Shift+8)", ""), ("numbers", "1.", "Numbered list", "Numbered list (Ctrl+Shift+7)", ""), ("quote", "”", "Quote", "Quote (Ctrl+Shift+9)", ""),
 ]
 
-priv fn tools(mut v: web.View<web.Empty>) {
+priv fn tools(mut v: web.View<()>) {
     v.div(class: "wb-tools", role: "toolbar", label: "Formatting", hidden: true) { v =>
         mark(mut v, "data-tools")
         for t in TOOLS { tool(mut v, t) }
@@ -154,7 +154,7 @@ priv fn tools(mut v: web.View<web.Empty>) {
 }
 
 /// A button of the toolbar, or the line between two groups of them.
-priv fn tool(mut v: web.View<web.Empty>, t: (str, str, str, str, str)) {
+priv fn tool(mut v: web.View<()>, t: (str, str, str, str, str)) {
     if t.0.len() == 0 {
         put(mut v, "span", "wb-tools-line", "")
         return
@@ -216,7 +216,7 @@ priv fn PostWriter.is_out(p: PostWriter) -> bool { p.status == "published" }
 priv fn PostWriter.is_due(p: PostWriter) -> bool { p.status == "scheduled" }
 priv fn PostWriter.is_gone(p: PostWriter) -> bool { p.status == "deleted" }
 
-priv fn PostWriter.bar(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.bar(p: PostWriter, mut v: web.View<()>) {
     let kind = p.writing.of("kind")
     v.div(class: "wb-chips wb-kinds", role: "group", label: "Kind of post") { v =>
         for x in FIRST_KINDS {
@@ -265,7 +265,7 @@ priv fn PostWriter.bar(p: PostWriter, mut v: web.View<web.Empty>) {
     send(mut v, "wb-btn wb-hot", if p.is_due() { "Publish now" } else { "Publish" }, "publishing_action", "publish")
 }
 
-priv fn PostWriter.sheet(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.sheet(p: PostWriter, mut v: web.View<()>) {
     let w = p.writing
     v.div { v =>
         v.attr("data-for", "like repost reply rsvp bookmark")
@@ -305,7 +305,7 @@ priv fn PostWriter.sheet(p: PostWriter, mut v: web.View<web.Empty>) {
     w.text(mut v)
 }
 
-priv fn PostWriter.place(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.place(p: PostWriter, mut v: web.View<()>) {
     v.div { v =>
         v.attr("data-for", "checkin")
         v.div(class: "wb-fields") { v =>
@@ -325,7 +325,7 @@ priv fn PostWriter.place(p: PostWriter, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn PostWriter.activity(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.activity(p: PostWriter, mut v: web.View<()>) {
     v.div { v =>
         v.attr("data-for", "activity")
         v.div(class: "wb-fields") { v =>
@@ -359,7 +359,7 @@ priv fn PostWriter.activity(p: PostWriter, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn PostWriter.tray(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.tray(p: PostWriter, mut v: web.View<()>) {
     let w = p.writing
     v.div { v =>
         put(mut v, "span", "wb-label", "Goes to")
@@ -409,7 +409,7 @@ priv fn PostWriter.tray(p: PostWriter, mut v: web.View<web.Empty>) {
 }
 
 /// Its history, and ways to take it back. The script shows this once a new post was saved.
-priv fn PostWriter.more(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.more(p: PostWriter, mut v: web.View<()>) {
     let is_new = p.status == "new"
     v.el("details", class: "wb-more", hidden: is_new) { v =>
         mark(mut v, "data-more")
@@ -429,7 +429,7 @@ priv fn PostWriter.more(p: PostWriter, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn PostWriter.after(p: PostWriter, mut v: web.View<web.Empty>) {
+priv fn PostWriter.after(p: PostWriter, mut v: web.View<()>) {
     if !p.is_out() {
         v.el("dialog", class: "wb-dialog", id: "schedule", label: "Schedule") { v =>
             put(mut v, "h2", "", "When should it go out?")
@@ -463,7 +463,7 @@ pub fn page_writer_page(f: Frame, p: PageWriter) -> Vec<u8> { p.writing.page(f, 
 
 priv fn PageWriter.is_new(p: PageWriter) -> bool { p.slug.len() == 0 }
 
-priv fn PageWriter.bar(p: PageWriter, mut v: web.View<web.Empty>) {
+priv fn PageWriter.bar(p: PageWriter, mut v: web.View<()>) {
     put(mut v, "b", "wb-what", if p.is_new() { "New page" } else { "Page" })
     put(mut v, "span", "wb-space", "")
     v.span(class: "wb-mono", role: "status") { v => mark(mut v, "data-saved") }
@@ -471,14 +471,14 @@ priv fn PageWriter.bar(p: PageWriter, mut v: web.View<web.Empty>) {
     send(mut v, "wb-btn wb-hot", if p.is_new() { "Publish" } else { "Save changes" })
 }
 
-priv fn PageWriter.sheet(p: PageWriter, mut v: web.View<web.Empty>) {
+priv fn PageWriter.sheet(p: PageWriter, mut v: web.View<()>) {
     v.div(class: "wb-title") { v => p.writing.title(mut v) }
     tools(mut v)
     p.writing.text(mut v)
     photos(mut v)
 }
 
-priv fn PageWriter.tray(p: PageWriter, mut v: web.View<web.Empty>) {
+priv fn PageWriter.tray(p: PageWriter, mut v: web.View<()>) {
     p.writing.address(mut v, !p.is_new())
     ask(mut v, "Goes out", "") { v => Field { name: "published_on", look: .Time, is_needed: true, value: p.writing.of("published_on") }.widget(mut v) }
     v.label(class: "wb-check") { v =>
@@ -498,4 +498,4 @@ priv fn PageWriter.tray(p: PageWriter, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn PageWriter.after(p: PageWriter, mut v: web.View<web.Empty>) { if !p.is_new() { sent(mut v, "writer-destroy", "/admin/pages/${p.slug}/delete/", "Delete this page for good? It can't be brought back.", []) } }
+priv fn PageWriter.after(p: PageWriter, mut v: web.View<()>) { if !p.is_new() { sent(mut v, "writer-destroy", "/admin/pages/${p.slug}/delete/", "Delete this page for good? It can't be brought back.", []) } }

@@ -87,7 +87,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 
 ## Working on Ichor
 
-It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.26, which `workspace.blood` pins. After changing that, run `sh tools/pin-blood.sh`, so that `install.sh` knows its checksums.
+It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-lang.org) 0.0.28, which `workspace.blood` pins. After changing that, run `sh tools/pin-blood.sh`, so that `install.sh` knows its checksums.
 
     npm install
     npm run dev:db      # makes a local database with a small site in it
@@ -96,9 +96,11 @@ It needs Node 24, Clang 16 or newer with `wasm-ld`, and [Blood](https://blood-la
 In the local database, `local-dev-token` is an MCP token with `read` and `themes`, which allow 20 of the 41 tools, and `local-owner-key` the owner's key. A real key is long and random
 because a Worker has no time to hash a password slowly.
 
-`packages/cf` gives a Blood program D1, R2, variables and requests to other sites, and `packages/cf_host` is its side in the Worker,
-on blood-web's. They come from [Artery](https://github.com/matthewp/artery), which Ichor ran on before. `packages/cf_host/blood-worker.js`
-is blood-web's own file with one addition, host imports, until blood-web has that itself.
+Ichor never waits inside the module: it answers a request with a step, such as a question for D1, and is called again with
+the answer. `host/blood-worker.js` does what the steps say. It is [blood-web](https://github.com/anomalyco/blood-web)'s own file,
+never edited here. `packages/cf` has requests, answers, D1 and R2 as steps, and began as a part of [Artery](https://github.com/matthewp/artery).
+All requests share one instance of the module, and `host/app.js` looks after that. What isn't written in steps yet runs over
+`packages/cf/bridge.blood`; docs/design/steps.md has the plan.
 
 `worker.js` wraps that Worker. It runs background work after a response and once a minute, and
 every request to another site goes through it: public addresses only, ten seconds, 2 MB. `cf dev`

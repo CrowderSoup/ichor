@@ -1,0 +1,124 @@
+/// The bridge: runs a handler that isn't a state machine yet. docs/design/steps.md says why, and when it goes.
+///
+/// Such a handler asks for something in the middle of a function and wants the answer there. Here each question is noted down with
+/// its answer. When there is a new one, everything the handler asks fails from then on, so it ends, and the question goes
+/// out as a step. With the answer it runs again from the start, and what was asked before is answered from the notes. So
+/// a question is never asked twice, and what a run returns that is still waiting for an answer is thrown away.
+namespace cf
+
+/// The answer to a question, as the handler gets it.
+priv enum Answer {
+    Rows { rows: Vec<Row> },
+    Run { run: D1Run },
+    Object { found: Option<Object> },
+    Info { found: Option<ObjectInfo> },
+    Site { res: Response },
+    Done,
+    Failed { error: BindingError },
+}
+
+priv struct Asked { what: web.worker.Call, answer: Answer }
+
+pub fn Notes.new() -> Notes { Notes {} }
+
+pub struct Notes {
+    priv asked: Vec<Asked> = []
+    /// How many of them this run has asked so far.
+    priv at: u64 = 0
+    /// The question that has no answer yet.
+    priv open: Option<web.worker.Call> = .None
+    /// Set when a run asked something else than the one before. Then nothing can be believed anymore.
+    priv differs: bool = false
+}
+
+const WAITING: str = "still waiting for an answer"
+
+priv fn ask(notes: view std.sync.Shared<std.sync.Mutex<Notes>>, binding: str, move what: web.worker.Call) -> Answer fails { BindingError } {
+    let answer: Answer = std.sync.Shared.with_mutex(notes) { mut n =>
+        if n.open.is_some() || n.differs { return .Failed { error: BindingError { binding: binding.clone(), reason: WAITING } } }
+        if n.at < n.asked.len() {
+            if n.asked[n.at].what != what {
+                n.differs = true
+                return .Failed { error: BindingError { binding: binding.clone(), reason: WAITING } }
+            }
+            n.at += 1
+            return n.asked[n.at - 1].answer.clone()
+        }
+        n.open = .Some(move what)
+        .Failed { error: BindingError { binding: binding.clone(), reason: WAITING } }
+    }
+    if answer is .Failed { error } { fail error.clone() }
+    answer
+}
+
+pub layer D1.Noted(notes: view std.sync.Shared<std.sync.Mutex<Notes>>): D1 {
+    fn query(binding: str, sql: str, params: Vec<Value>) -> Vec<Row> fails { BindingError } {
+        let .Rows { rows } = ask(notes, binding, ask_rows(binding, Statement { sql: sql.clone(), params: params.clone() }))? else { fail unexpected(binding) }
+        rows
+    }
+    fn run(binding: str, sql: str, params: Vec<Value>) -> D1Run fails { BindingError } {
+        let .Run { run } = ask(notes, binding, ask_run(binding, Statement { sql: sql.clone(), params: params.clone() }))? else { fail unexpected(binding) }
+        run
+    }
+    fn batch(binding: str, all: Vec<Statement>) fails { BindingError } { let _ = ask(notes, binding, ask_batch(binding, all))? }
+}
+
+pub layer R2.Noted(notes: view std.sync.Shared<std.sync.Mutex<Notes>>): R2 {
+    fn get(binding: str, key: str) -> Option<Object> fails { BindingError } {
+        let .Object { found } = ask(notes, binding, ask_object(binding, key))? else { fail unexpected(binding) }
+        found
+    }
+    fn put(binding: str, key: str, body: [u8], content_type: str) -> ObjectInfo fails { BindingError } {
+        let .Info { found: .Some(info) } = ask(notes, binding, ask_put(binding, key, body, content_type))? else { fail unexpected(binding) }
+        info
+    }
+    fn head(binding: str, key: str) -> Option<ObjectInfo> fails { BindingError } {
+        let .Info { found } = ask(notes, binding, ask_info(binding, key))? else { fail unexpected(binding) }
+        found
+    }
+    fn delete(binding: str, key: str) fails { BindingError } { let _ = ask(notes, binding, ask_delete(binding, [key.clone()]))? }
+}
+
+pub layer Fetch.Noted(notes: view std.sync.Shared<std.sync.Mutex<Notes>>): Fetch {
+    fn send(req: Request) -> Response fails { BindingError } {
+        let .Site { res } = ask(notes, "fetch", ask_site(req))? else { fail unexpected("fetch") }
+        res
+    }
+}
+
+/// Writes down the answer to the open question.
+pub fn Notes.hear(mut n: Notes, outcome: web.worker.Outcome) {
+    let .Some(what) = std.mem.replace(mut n.open, .None) else { return }
+    let answer: Answer = try {
+        match what {
+            .D1Exec { binding, stmt } => if stmt.mode is .Run { .Run { run: run_of(binding, outcome)? } } else { .Rows { rows: rows_of(binding, outcome)? } },
+            .D1Batch { binding, .. } => { let _ = batch_of(binding, outcome)?; .Done }
+            .R2Get { binding, .. } => .Object { found: object_of(binding, outcome)? },
+            .R2Head { binding, .. } | .R2Put { binding, .. } => .Info { found: info_of(binding, outcome)? },
+            .R2Delete { binding, .. } => { done_of(binding, outcome)?; .Done }
+            _ => .Site { res: answer_of(outcome)? },
+        }
+    } catch { e => .Failed { error: e.clone() } }
+    n.asked.push(Asked { what, answer })
+}
+
+/// Runs the handler as far as it gets: to its answer, or to the next question.
+pub fn Notes.go_on(mut n: Notes, run: (view std.sync.Shared<std.sync.Mutex<Notes>>) -> Response) -> web.worker.Step {
+    n.at = 0
+    let shared = std.sync.Shared.new_mutex(std.mem.replace(mut n, Notes {}))
+    let res = run(shared)
+    match std.sync.Shared.try_unwrap_mutex(move shared) {
+        .Ok(back) => { n = back }
+        .Err(kept) => {
+            std.sync.Shared.release_mutex(move kept)
+            return Response.text(500, "Internal Server Error\n").step().log(.Error, "The bridge lost its notes.")
+        }
+    }
+    if n.differs {
+        // Only the SQL: what else is in a question can be secret.
+        let what: str = if n.at < n.asked.len() { if n.asked[n.at].what is .D1Exec { stmt, .. } { stmt.sql.clone() } else { "it did before" } } else { "it did before" }
+        return Response.text(500, "Internal Server Error\n").step().log(.Error, "The bridge: another run asked something else than $what")
+    }
+    if n.open is .Some(what) { return web.worker.Step.call(what.clone()) }
+    res.step()
+}

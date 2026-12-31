@@ -60,12 +60,12 @@ pub struct Connections {
 }
 
 /// What to ask before a form is sent.
-pub fn confirm(mut v: web.View<web.Empty>, question: str) { v.attr("data-confirm", question) }
+pub fn confirm(mut v: web.View<()>, question: str) { v.attr("data-confirm", question) }
 
-priv fn icon(mut v: web.View<web.Empty>, class: str, text: str) { v.span(class: class, decorative: true) { v => v.text(text) } }
+priv fn icon(mut v: web.View<()>, class: str, text: str) { v.span(class: class, decorative: true) { v => v.text(text) } }
 
 /// A switch in a form that saves itself. `label` is the id of what it is called.
-priv fn switch_input(mut v: web.View<web.Empty>, name: str, value: str, label: str, on: bool) {
+priv fn switch_input(mut v: web.View<()>, name: str, value: str, label: str, on: bool) {
     v.el("input", class: "wb-switch", role: "switch") { v =>
         for x in [("type", "checkbox"), ("name", name.clone())] { v.attr(x.0, x.1) }
         attr_if(mut v, "value", value)
@@ -78,7 +78,7 @@ priv fn switch_input(mut v: web.View<web.Empty>, name: str, value: str, label: s
 
 pub fn connections_page(f: Frame, p: Connections) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Connections.draw(p: Connections, mut v: web.View<web.Empty>) {
+priv fn Connections.draw(p: Connections, mut v: web.View<()>) {
     head(mut v, "Connections", "What feeds your site, what can act on it, and whether it's all working.")
     v.div(class: "wb-two") { v =>
         v.div(class: "wb-stack") { v =>
@@ -103,7 +103,7 @@ priv fn Connections.draw(p: Connections, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Connections.coming_in(p: Connections, mut v: web.View<web.Empty>) {
+priv fn Connections.coming_in(p: Connections, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         v.div(class: "wb-top") { v =>
             put(mut v, "h2", "", "Coming in")
@@ -125,7 +125,7 @@ priv fn Connections.coming_in(p: Connections, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Source.draw(s: Source, mut v: web.View<web.Empty>) {
+priv fn Source.draw(s: Source, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         icon(mut v, "wb-ico wb-plain", s.icon)
         v.div(class: "wb-grow") { v =>
@@ -139,7 +139,7 @@ priv fn Source.draw(s: Source, mut v: web.View<web.Empty>) {
 }
 
 /// One that isn't connected yet.
-priv fn Source.offer(s: Source, mut v: web.View<web.Empty>) {
+priv fn Source.offer(s: Source, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         icon(mut v, "wb-ico wb-plain", s.icon)
         v.div(class: "wb-grow") { v =>
@@ -150,7 +150,7 @@ priv fn Source.offer(s: Source, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Connections.going_out(p: Connections, mut v: web.View<web.Empty>) {
+priv fn Connections.going_out(p: Connections, mut v: web.View<()>) {
     let n = p.sent
     let line: str = "${n.delivered} delivered · ${n.refused} to sites that don't take them"
     if n.queued > 0 { line.push(" · ${n.queued} waiting to go") }
@@ -183,7 +183,7 @@ priv fn Connections.going_out(p: Connections, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Connections.can_act(p: Connections, mut v: web.View<web.Empty>) {
+priv fn Connections.can_act(p: Connections, mut v: web.View<()>) {
     v.section(class: "wb-card", id: "apps") { v =>
         top(mut v, "Apps and agents", "/admin/connections/apps/", "All, or add one →")
         for a in p.apps { a.draw(mut v) }
@@ -206,7 +206,7 @@ priv fn Connections.can_act(p: Connections, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Connections.trouble(p: Connections, mut v: web.View<web.Empty>) {
+priv fn Connections.trouble(p: Connections, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         put(mut v, "h2", "", "Problems")
         for x in p.problems {
@@ -245,7 +245,7 @@ priv fn Connections.trouble(p: Connections, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn AgentChange.draw(c: AgentChange, mut v: web.View<web.Empty>) {
+priv fn AgentChange.draw(c: AgentChange, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         icon(mut v, "wb-ico", "✎")
         v.div(class: "wb-grow") { v =>
@@ -284,7 +284,7 @@ pub struct Account {
     pub photo: str
 }
 
-priv fn Account.head(a: Account, mut v: web.View<web.Empty>, at: str, does: (mut web.View<web.Empty>) -> ()) {
+priv fn Account.head(a: Account, mut v: web.View<()>, at: str, does: (mut web.View<()>) -> ()) {
     v.section(class: "wb-card") { v => v.div(class: "wb-from") { v =>
         if a.photo.len() > 0 { picture(mut v, a.photo, "wb-face") }
         v.div(class: "wb-grow") { v =>
@@ -312,7 +312,7 @@ pub struct Network {
 
 pub fn network_page(f: Frame, p: Network) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Network.draw(p: Network, mut v: web.View<web.Empty>) {
+priv fn Network.draw(p: Network, mut v: web.View<()>) {
     head(mut v, p.label, if p.is_site { "What you write on another site of yours shows up here in full, with a line that says where it appeared first. Only new posts come by themselves." }
         else if p.signs_in { "Your new posts are copied here, with their likes and replies. It only asks to read, and never posts." }
         else { "Your new posts are copied here, with their likes and replies. It only reads what is public, and never posts." })
@@ -357,7 +357,7 @@ pub struct Strava {
 
 pub fn strava_page(f: Frame, p: Strava) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Strava.draw(p: Strava, mut v: web.View<web.Empty>) {
+priv fn Strava.draw(p: Strava, mut v: web.View<()>) {
     head_row(mut v, "Strava", "Your activities as posts, with maps and photos.", "") { v => if p.account.is_some() { link(mut v, "/admin/connections/strava/import/", "wb-btn", "Bring in older ones") } }
     v.div(class: "wb-stack wb-narrow") { v =>
         let .Some(a) = p.account else {
@@ -419,7 +419,7 @@ pub struct StravaImport {
 
 pub fn strava_import_page(f: Frame, p: StravaImport) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn day_field(mut v: web.View<web.Empty>, ask: str, name: str, value: str) {
+priv fn day_field(mut v: web.View<()>, ask: str, name: str, value: str) {
     v.label(class: "wb-field") { v =>
         put(mut v, "span", "", ask)
         v.el("input") { v =>
@@ -430,7 +430,7 @@ priv fn day_field(mut v: web.View<web.Empty>, ask: str, name: str, value: str) {
     }
 }
 
-priv fn StravaImport.draw(p: StravaImport, mut v: web.View<web.Empty>) {
+priv fn StravaImport.draw(p: StravaImport, mut v: web.View<()>) {
     head_row(mut v, "Bring in activities", "Tick the ones to post. They keep their own dates.", "") { v =>
         v.el("form", class: "wb-bar wb-dates") { v =>
             v.attr("method", "get")
@@ -472,7 +472,7 @@ priv fn StravaImport.draw(p: StravaImport, mut v: web.View<web.Empty>) {
     p.turn.draw(mut v)
 }
 
-priv fn Activity.draw(a: Activity, mut v: web.View<web.Empty>) {
+priv fn Activity.draw(a: Activity, mut v: web.View<()>) {
     let label = "Select ${a.name}"
     v.el("tr") { v =>
         v.el("td") { v => if !a.is_here {
@@ -538,7 +538,7 @@ priv fn grouped(n: i64) -> str {
     out
 }
 
-priv fn Older.draw(o: Older, mut v: web.View<web.Empty>) {
+priv fn Older.draw(o: Older, mut v: web.View<()>) {
     let hint = "wb-muted wb-small wb-note"
     if o.stage == "look" {
         put(mut v, "p", "", "Counting. ${grouped(o.count)} so far.")
@@ -611,7 +611,7 @@ pub struct Mentions {
 
 pub fn mentions_page(f: Frame, p: Mentions) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Mentions.draw(p: Mentions, mut v: web.View<web.Empty>) {
+priv fn Mentions.draw(p: Mentions, mut v: web.View<()>) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", "Webmentions")
@@ -659,7 +659,7 @@ priv fn Mention.fate(m: Mention) -> (str, str) {
     }
 }
 
-priv fn Mention.draw(m: Mention, mut v: web.View<web.Empty>) {
+priv fn Mention.draw(m: Mention, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         v.div(class: "wb-grow") { v =>

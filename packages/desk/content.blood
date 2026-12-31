@@ -2,12 +2,12 @@
 namespace desk
 
 /// What a list says when there is nothing in it.
-priv fn nothing(mut v: web.View<web.Empty>, query: str, otherwise: str) { put(mut v, "h2", "", if query.len() > 0 { "Nothing matches “$query”." } else { otherwise.clone() }) }
+priv fn nothing(mut v: web.View<()>, query: str, otherwise: str) { put(mut v, "h2", "", if query.len() > 0 { "Nothing matches “$query”." } else { otherwise.clone() }) }
 
-priv fn heading(mut v: web.View<web.Empty>, class: str, text: str) { put(mut v, "th", class, text) }
+priv fn heading(mut v: web.View<()>, class: str, text: str) { put(mut v, "th", class, text) }
 
 /// The column with what can be done, which only a screen reader has a name for.
-priv fn actions_heading(mut v: web.View<web.Empty>, class: str) { v.el("th", class: class) { v => put(mut v, "span", "sr-only", "Actions") } }
+priv fn actions_heading(mut v: web.View<()>, class: str) { v.el("th", class: class) { v => put(mut v, "span", "sr-only", "Actions") } }
 
 // --- Posts ----------------------------------------------------------------------------------
 
@@ -48,7 +48,7 @@ pub fn posts_page(f: Frame, p: Posts) -> Vec<u8> { f.page { v => p.draw(mut v) }
 
 const PICKS: [(str, str); 4] = [("mine", "made by me"), ("collected", "came in on its own"), ("draft", "drafts"), ("scheduled", "scheduled")]
 
-priv fn Posts.draw(p: Posts, mut v: web.View<web.Empty>) {
+priv fn Posts.draw(p: Posts, mut v: web.View<()>) {
     head_row(mut v, "Posts", "Everything on the site, wherever it came from.", "", { v => head_search(mut v, [("status", p.status.clone()), ("kind", p.kind.clone())], p.query, "Search posts") })
     v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which posts") { v =>
         chip(mut v, "?", p.status.len() == 0 && p.kind.len() == 0, "everything")
@@ -100,7 +100,7 @@ priv fn Posts.draw(p: Posts, mut v: web.View<web.Empty>) {
     p.turn.draw(mut v)
 }
 
-priv fn PostLine.draw(p: PostLine, mut v: web.View<web.Empty>, next: str, has_subjects: bool) {
+priv fn PostLine.draw(p: PostLine, mut v: web.View<()>, next: str, has_subjects: bool) {
     let is_out = p.state == "published"
     v.el("tr") { v =>
         mark(mut v, "data-row")
@@ -157,7 +157,7 @@ pub struct Trash {
 
 pub fn trash_page(f: Frame, p: Trash) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Trash.draw(p: Trash, mut v: web.View<web.Empty>) {
+priv fn Trash.draw(p: Trash, mut v: web.View<()>) {
     head_row(mut v, "Trash", "Off the site, but not gone. Things stay here until you delete them for good.", "", { v => if p.posts.len() > 0 || p.query.len() > 0 { head_search(mut v, [], p.query, "Search the trash") } })
     v.section(class: "wb-card") { v =>
         mark(mut v, "data-list")
@@ -170,7 +170,7 @@ priv fn Trash.draw(p: Trash, mut v: web.View<web.Empty>) {
     p.turn.draw(mut v)
 }
 
-priv fn Gone.draw(p: Gone, mut v: web.View<web.Empty>) {
+priv fn Gone.draw(p: Gone, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         kind_icon(mut v, p.kind)
@@ -215,7 +215,7 @@ pub struct Pages {
 
 pub fn pages_page(f: Frame, p: Pages) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Pages.draw(p: Pages, mut v: web.View<web.Empty>) {
+priv fn Pages.draw(p: Pages, mut v: web.View<()>) {
     head_row(mut v, "Pages", "The ones that aren't posts, like About.", "", { v => v.div(class: "wb-bar") { v =>
         head_search(mut v, [], p.query, "Search pages")
         link(mut v, "/admin/pages/new/", "wb-btn", "New page")
@@ -279,7 +279,7 @@ pub struct Media {
 
 pub fn media_page(f: Frame, p: Media) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Media.draw(p: Media, mut v: web.View<web.Empty>) {
+priv fn Media.draw(p: Media, mut v: web.View<()>) {
     head_row(mut v, "Media", "Every picture and file you've put on the site.", "", { v => head_search(mut v, [("show", p.show.clone()), ("kind", p.kind.clone())], p.query, "Search files") })
     form(mut v, "/admin/files/upload/", "") { v =>
         v.attr("enctype", "multipart/form-data")
@@ -311,7 +311,7 @@ priv fn Media.draw(p: Media, mut v: web.View<web.Empty>) {
     p.turn.draw(mut v)
 }
 
-priv fn Media.shot(p: Media, mut v: web.View<web.Empty>, u: Upload) {
+priv fn Media.shot(p: Media, mut v: web.View<()>, u: Upload) {
     let describes = p.show == "undescribed"
     v.div(class: "wb-shot") { v =>
         if describes { mark(mut v, "data-row") }
@@ -356,7 +356,7 @@ pub struct OneFile {
 
 pub fn file_page(f: Frame, p: OneFile) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn OneFile.draw(p: OneFile, mut v: web.View<web.Empty>) {
+priv fn OneFile.draw(p: OneFile, mut v: web.View<()>) {
     let url = p.file.url()
     head_row(mut v, p.file.kind_label, "${p.name} · uploaded ${p.uploaded}", "wb-mono", { v => link(mut v, p.back, "wb-btn wb-ghost wb-sm", "Back to media") })
     v.div(class: "wb-two") { v =>

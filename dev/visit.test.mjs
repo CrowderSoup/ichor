@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isCounted, isFlood, visitOf } from "../visit.js";
+import { isCounted, isFlood, visitOf } from "../host/visit.js";
 
 test("one address is only counted so often in a minute", () => {
 	const at = 1_800_000_000_000;

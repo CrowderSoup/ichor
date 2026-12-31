@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import test from "node:test";
-import { isPublic } from "../public_address.js";
+import { isPublic } from "../host/public_address.js";
 
 test("public addresses pass", () => {
 	for (const u of ["https://example.com/", "http://example.com:8080/a", "https://1.1.1.1/", "https://[2606:4700::1111]/", "https://172.15.0.1/", "https://xn--caf-dma.example/"]) assert(isPublic(new URL(u)), u);

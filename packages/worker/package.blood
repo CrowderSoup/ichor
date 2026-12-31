@@ -1,9 +1,6 @@
-/// The Worker's module. A package of its own, since its imports would break native tests.
+/// The Worker's module. It has no imports: what the app wants to know goes out as steps.
 Package {
     name: "ichor_worker"
-    deps: [Dep { name: "cf" }, Dep { name: "cf_host", allow_ffi: true }, Dep { name: "ichor" }]
-    ffi: Ffi {
-        symbols: ["bw_http_start", "bw_http_resume", "bw_http_flush", "bw_http_close"]
-        common: Link { ld_flags: ["--allow-undefined"] }
-    }
+    deps: [Dep { name: "ichor" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "423c15a8ccf97de23b2a6db472fd9088d42d9a9e", path: "pkg/web" } }]
+    ffi: Ffi { symbols: ["bw_worker_call"] }
 }

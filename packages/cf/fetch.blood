@@ -7,36 +7,23 @@ pub service Vars { fn get(name: str) -> Option<str>; }
 
 pub service Fetch { fn send(req: Request) -> Response fails { BindingError }; }
 
-/// A request to send, for cloudflare.js: method, address, header count, names and values, body.
-pub fn encode_request(r: Request) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
-    put(mut out, r.method)
-    put(mut out, r.url)
-    out.push_u32_le(r.headers.items.len().to_u32())
-    for h in r.headers.items {
-        put(mut out, h.name)
-        put(mut out, h.value)
+/// The variables that came with a request.
+pub layer Vars.Given(all: Vec<(str, str)>): Vars {
+    fn get(name: str) -> Option<str> {
+        for x in all { if x.0 == name { return .Some(x.1.clone()) } }
+        .None
     }
-    put(mut out, r.body)
-    out
 }
 
-priv fn put(mut out: std.bytes.Bytes, s: [u8]) {
-    out.push_u32_le(s.len().to_u32())
-    out.push_bytes(s)
-}
+// --- As steps ----------------------------------------------------------------------------------
 
-/// A response as the shim sends it back: u32 status, headers as `name: value\n` lines
-/// (u32 length + text), body (u32 length + bytes).
-pub fn decode_response(b: [u8]) -> Response fails { std.Malformed } {
-    let at: u64 = 0
-    let status: u64 = wire_u32(b, mut at)?
-    let lines: str = wire_str(b, mut at)?
-    let body: Vec<u8> = wire_bytes(b, mut at)?
-    let headers: Headers = Headers.new()
-    for line in lines.split("\n") {
-        let i: u64 = line.find(": ") ?? line.len()
-        if i > 0 && i < line.len() { headers.add(line[0..i].clone(), line[i + 2..].clone()) }
-    }
-    Response { status: status.to_u16(), headers, body: std.bytes.Bytes.from_vec(body) }
+/// The most that is read of an answer. worker.js stops much earlier, unless `x-ichor-most` asks for more.
+const MOST_ANSWER: u32 = 100_000_000u32
+
+pub fn ask_site(r: Request) -> web.worker.Call { .Fetch(web.worker.FetchOptions { method: r.method.clone(), url: r.url.clone(), headers: r.headers.items.clone(), body: r.body.clone(), max_bytes: MOST_ANSWER }) }
+
+pub fn answer_of(outcome: web.worker.Outcome) -> Response fails { BindingError } {
+    let .Fetch(f) = outcome else { fail unexpected("fetch") }
+    if f.status == 0 { fail BindingError { binding: "fetch", reason: f.error.clone() } }
+    Response { status: f.status, headers: Headers { items: f.headers.clone() }, body: std.bytes.Bytes.from_vec(f.body.clone()) }
 }

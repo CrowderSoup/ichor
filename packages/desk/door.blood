@@ -11,7 +11,7 @@ pub fn login_page(f: Frame, next: str, problem: str) -> str {
                 tag(mut v, "meta", [("name", "robots"), ("content", "noindex")])
             }
             v.el("body") { v =>
-                v.main_el(class: "wb-login") { v =>
+                v.main(class: "wb-login") { v =>
                     form(mut v, "", "wb-card wb-stack") { v =>
                         hidden(mut v, "next", next)
                         for x in [("wb-for-light", "/static/site_admin/logo.svg"), ("wb-for-dark", "/static/site_admin/logo-dark.svg")] {

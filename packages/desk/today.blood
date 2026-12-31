@@ -55,14 +55,14 @@ pub struct Today {
 pub fn today_page(f: Frame, p: Today) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
 /// What is at the top of a card, with a link to all of it.
-pub fn top(mut v: web.View<web.Empty>, title: str, to: str = "", label: str = "") {
+pub fn top(mut v: web.View<()>, title: str, to: str = "", label: str = "") {
     v.div(class: "wb-top") { v =>
         put(mut v, "h2", "", title)
         if to.len() > 0 { link(mut v, to, "wb-link", label) }
     }
 }
 
-priv fn Today.draw(p: Today, mut v: web.View<web.Empty>) {
+priv fn Today.draw(p: Today, mut v: web.View<()>) {
     head(mut v, p.greeting, p.line)
     v.div(class: "wb-two") { v =>
         v.div(class: "wb-stack") { v =>
@@ -102,7 +102,7 @@ priv fn Today.draw(p: Today, mut v: web.View<web.Empty>) {
 }
 
 /// A note, straight from here.
-priv fn Today.quick(p: Today, mut v: web.View<web.Empty>) {
+priv fn Today.quick(p: Today, mut v: web.View<()>) {
     form(mut v, "/admin/quick-post/", "wb-card wb-quick") { v =>
         v.attr("enctype", "multipart/form-data")
         mark(mut v, "data-quick")
@@ -129,7 +129,7 @@ priv fn Today.quick(p: Today, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Today.needs(p: Today, mut v: web.View<web.Empty>) {
+priv fn Today.needs(p: Today, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         mark(mut v, "data-list")
         top(mut v, "Needs you", "/admin/inbox/", if p.more_waiting > 0 { "Inbox (${p.more_waiting} more) →" } else { "Inbox →" })
@@ -152,7 +152,7 @@ priv fn Today.needs(p: Today, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Message.short(m: Message, mut v: web.View<web.Empty>) {
+priv fn Message.short(m: Message, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         m.face(mut v)
@@ -172,7 +172,7 @@ priv fn Message.short(m: Message, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Came.draw(c: Came, mut v: web.View<web.Empty>) {
+priv fn Came.draw(c: Came, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         kind_icon(mut v, c.kind)
@@ -189,7 +189,7 @@ priv fn Came.draw(c: Came, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Edition.draw(e: Edition, mut v: web.View<web.Empty>) {
+priv fn Edition.draw(e: Edition, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         top(mut v, "${e.name}'s edition")
         for x in e.longs {
@@ -213,7 +213,7 @@ priv fn Edition.draw(e: Edition, mut v: web.View<web.Empty>) {
 }
 
 /// Someone that the reader follows. A picture that is gone becomes the letter.
-pub fn reader_face(mut v: web.View<web.Empty>, photo: str, initial: str, size: str = "rd-face") {
+pub fn reader_face(mut v: web.View<()>, photo: str, initial: str, size: str = "rd-face") {
     let class = "wb-face $size"
     if photo.len() == 0 {
         v.span(class: class, decorative: true) { v => v.text(initial) }
@@ -222,7 +222,7 @@ pub fn reader_face(mut v: web.View<web.Empty>, photo: str, initial: str, size: s
     v.el("img", class: class) { v => for x in [("src", photo.clone()), ("alt", ""), ("loading", "lazy"), ("referrerpolicy", "no-referrer"), ("data-initial", initial.clone())] { v.attr(x.0, x.1) } }
 }
 
-priv fn Bars.draw(b: Bars, mut v: web.View<web.Empty>) {
+priv fn Bars.draw(b: Bars, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         if b.more is .Some(d) { top(mut v, b.title, d.to, "${d.label} →") } else { top(mut v, b.title) }
         for x in b.bars {

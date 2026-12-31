@@ -57,7 +57,7 @@ pub struct Field {
 /// Its element's id, which its label names.
 pub fn Field.id(f: Field) -> str { "id_${f.name}" }
 
-priv fn Field.common(f: Field, mut v: web.View<web.Empty>) {
+priv fn Field.common(f: Field, mut v: web.View<()>) {
     if f.most > 0 { v.attr("maxlength", "${f.most}") }
     if f.is_needed { mark(mut v, "required") }
     attr_if(mut v, "placeholder", f.placeholder)
@@ -65,7 +65,7 @@ priv fn Field.common(f: Field, mut v: web.View<web.Empty>) {
     v.attr("id", f.id())
 }
 
-priv fn Field.input(f: Field, mut v: web.View<web.Empty>, kind: str) {
+priv fn Field.input(f: Field, mut v: web.View<()>, kind: str) {
     v.el("input", class: f.class) { v =>
         v.attr("type", kind)
         v.attr("name", f.name)
@@ -82,7 +82,7 @@ priv fn Field.input(f: Field, mut v: web.View<web.Empty>, kind: str) {
 }
 
 /// What someone types in or picks from, without its label.
-pub fn Field.widget(f: Field, mut v: web.View<web.Empty>) {
+pub fn Field.widget(f: Field, mut v: web.View<()>) {
     match f.look {
         .Long => v.el("textarea", class: f.class) { v =>
             v.attr("name", f.name)
@@ -110,7 +110,7 @@ pub fn Field.widget(f: Field, mut v: web.View<web.Empty>) {
     }
 }
 
-pub fn option(mut v: web.View<web.Empty>, value: str, label: str, on: bool) {
+pub fn option(mut v: web.View<()>, value: str, label: str, on: bool) {
     v.el("option") { v =>
         v.attr("value", value)
         if on { mark(mut v, "selected") }
@@ -118,7 +118,7 @@ pub fn option(mut v: web.View<web.Empty>, value: str, label: str, on: bool) {
     }
 }
 
-priv fn Field.box(f: Field, mut v: web.View<web.Empty>, kind: str, value: str, on: bool) {
+priv fn Field.box(f: Field, mut v: web.View<()>, kind: str, value: str, on: bool) {
     v.el("input") { v =>
         v.attr("type", kind)
         v.attr("name", f.name)
@@ -128,13 +128,13 @@ priv fn Field.box(f: Field, mut v: web.View<web.Empty>, kind: str, value: str, o
     }
 }
 
-pub fn errors(mut v: web.View<web.Empty>, all: Vec<str>) {
+pub fn errors(mut v: web.View<()>, all: Vec<str>) {
     if all.len() == 0 { return }
     v.ul(class: "errorlist") { v => for x in all { put(mut v, "li", "", x) } }
 }
 
 /// The field with everything that belongs to it.
-pub fn Field.draw(f: Field, mut v: web.View<web.Empty>) {
+pub fn Field.draw(f: Field, mut v: web.View<()>) {
     match f.look {
         .Rows => {
             for r in f.rows {
@@ -211,7 +211,7 @@ pub fn Field.draw(f: Field, mut v: web.View<web.Empty>) {
 }
 
 /// What there is now, a file to put in its place, and an action that finds one.
-priv fn Field.draw_picture(f: Field, mut v: web.View<web.Empty>) {
+priv fn Field.draw_picture(f: Field, mut v: web.View<()>) {
     v.div(class: "wb-wide") { v =>
         v.div(class: "wb-title-row") { v =>
             if f.face is .Some(now) { face(mut v, now, true) }

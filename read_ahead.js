@@ -4,6 +4,7 @@
 // with other values, goes to the database as ever.
 //
 // This also notices when something was written that a public page could show (see `changed`).
+import { tookIn } from "./host/app.js";
 
 const MOST_PLANS = 300;
 const MOST_QUERIES = 40;
@@ -152,39 +153,32 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 
 	const DB = {
 		prepare(sql) {
-			return {
-				bind(...values) {
-					return {
-						async raw(options) {
-							if (!isRead(sql)) {
-								const rows = await db.prepare(sql).bind(...values).raw(options);
-								if (rows.length > 1) writes(sql);
-								else ready = null;
-								return rows;
-							}
-							const early = ready ? await ready.get(id(sql, values)) : null;
-							// It may have been written to while this waited.
-							if (early && ready) {
-								const columns = early.length ? Object.keys(early[0]) : [];
-								asked.push([sql, values]);
-								return [columns, ...early.map((row) => Object.values(row))];
-							}
-							const rows = await db.prepare(sql).bind(...values).raw(options);
-							// Answers to a batch come by column name, so two of one name can't be told apart there.
-							if (new Set(rows[0]).size === (rows[0]?.length ?? 0) && !/\bsessions\b/.test(sql)) asked.push([sql, values]);
-							return rows;
-						},
-						async run() {
-							const result = await db.prepare(sql).bind(...values).run();
-							// The rows of a view that takes writes aren't counted.
-							if ((result.meta?.changes ?? 1) > 0 || /\bpost_writes\b/.test(sql)) writes(sql);
+			const bound = (values) => {
+				const real = () => db.prepare(sql).bind(...values);
+				return {
+					async all() {
+						if (!isRead(sql)) {
+							const result = await real().all();
+							if (result.results.length > 0) writes(sql);
+							else ready = null;
 							return result;
-						},
-						sql,
-						values,
-					};
-				},
+						}
+						const early = ready ? await ready.get(id(sql, values)) : null;
+						if (!/\bsessions\b/.test(sql)) asked.push([sql, values]);
+						// It may have been written to while this waited.
+						return early && ready ? { success: true, results: early, meta: {} } : real().all();
+					},
+					async run() {
+						const result = await real().run();
+						// The rows of a view that takes writes aren't counted.
+						if ((result.meta?.changes ?? 1) > 0 || /\bpost_writes\b/.test(sql)) writes(sql);
+						return result;
+					},
+					sql,
+					values,
+				};
 			};
+			return { ...bound([]), bind: (...values) => bound(values) };
 		},
 		async batch(all) {
 			const results = await db.batch(all.map(({ sql, values }) => db.prepare(sql).bind(...values)));
@@ -203,7 +197,13 @@ export async function readAhead(request, env, { page = false, anyone = false } =
 				if (made) keep(compiled, key, made, MOST_COMPILED);
 				return made ?? null;
 			}
-			if (options || !BUNDLE.test(key)) return files.get(key, options);
+			// With options it is on its way to a reader, and never gets into the module.
+			if (options) return files.get(key, options);
+			if (!BUNDLE.test(key)) {
+				const object = await files.get(key);
+				if (object) tookIn(object.size);
+				return object;
+			}
 			let kept = bundles.get(key);
 			if (!kept) {
 				const object = await files.get(key);

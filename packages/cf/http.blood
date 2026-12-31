@@ -1,10 +1,10 @@
-/// What a handler is given and what it answers with: blood-web's `web.WorkerReq` and
-/// `web.WorkerAction`, with bodies that are bytes and an answer that can still be changed.
+/// What a handler is given and what it answers with: blood-web's `web.worker.FetchEvent` and `web.worker.Reply`, with
+/// an answer that can still be changed.
 // Adapted from Artery (https://github.com/matthewp/artery), MIT: see LICENSE-Artery.
 namespace cf
 
 /// Header names and values, in order. Names match whatever their case.
-pub struct Headers { priv items: Vec<web.Header> }
+pub struct Headers { priv items: Vec<web.worker.Header> }
 
 pub fn Headers.new() -> Headers { Headers { items: [] } }
 
@@ -18,7 +18,7 @@ pub fn Headers.get(h: Headers, name: str) -> Option<str> {
 /// value can't add a header of its own.
 pub fn Headers.add(mut h: Headers, name: str, value: str) {
     if name.contains("\n") || name.contains("\r") || value.contains("\n") || value.contains("\r") || name.contains(":") { return }
-    h.items.push(web.Header.new(name, value))
+    h.items.push(web.worker.Header.new(name, value))
 }
 
 /// Sets `name` to `value` instead of every earlier value.
@@ -36,26 +36,8 @@ pub struct Request {
     pub body: Vec<u8> = []
 }
 
-/// The request in what blood-web's Worker wrote. The body is taken as it came: `web.WorkerReq` holds
-/// it as text, which a picture wouldn't survive.
-pub fn Request.read(raw: [u8]) -> Request {
-    let end = head_end(raw)
-    let r = web.WorkerReq.parse(std.text.from_utf8_lossy(raw[0..end]))
-    Request { method: r.method.clone(), url: r.url.clone(), headers: Headers { items: r.headers.clone() }, body: raw[end..raw.len()].to_vec() }
-}
-
-/// Where the body starts: after seven lines, the headers and an empty line.
-priv fn head_end(raw: [u8]) -> u64 {
-    let lines: u64 = 0
-    let start: u64 = 0
-    for i in 0..raw.len() {
-        if raw[i] != '\n' { continue }
-        if lines >= 7 && i == start { return i + 1 }
-        lines += 1
-        start = i + 1
-    }
-    raw.len()
-}
+/// What came in, once its body is here.
+pub fn Request.from_event(e: web.worker.FetchEvent, move body: Vec<u8>) -> Request { Request { method: e.method.clone(), url: e.url.clone(), headers: Headers { items: e.headers.clone() }, body: move body } }
 
 /// The path, still percent-encoded, without the query (`/hello/you`).
 pub fn Request.path(r: Request) -> str {
@@ -145,11 +127,16 @@ pub fn url_decode(s: str, plus: bool) -> str {
     out.into_str_lossy()
 }
 
-/// An answer that is still being made. `action` is what blood-web sends.
+/// An object in R2.
+pub struct Stored { pub binding: str, pub key: str }
+
+/// An answer that is still being made. `step` is what blood-web sends.
 pub struct Response {
     pub status: u16 = 200
     pub headers: Headers = Headers.new()
     pub body: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The object to send instead of a body.
+    pub stored: Option<Stored> = .None
     /// A line for the Worker's log, never sent.
     pub log: str = ""
 }
@@ -179,12 +166,14 @@ pub fn Response.not_found() -> Response { Response.text(404, "Not Found\n") }
 /// The body as text.
 pub fn Response.text_body(r: Response) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
 
-/// The same as blood-web's action. Text goes as it is, and what isn't text as base64.
-pub fn Response.action(r: Response) -> web.WorkerAction {
+pub fn Response.step(r: Response) -> web.worker.Step {
     let headers = r.headers.items.clone()
-    let text = r.text_body()
-    if std.bytes.eq(text, r.body.view_of()) { return web.WorkerAction.Reply { status: r.status, headers, body: text } }
-    web.WorkerAction.ReplyBytes { status: r.status, headers, body: r.body.view_of().to_vec() }
+    let reply: web.worker.Reply = match r.stored {
+        .Some(o) => .R2Stream(web.worker.R2StreamOptions { binding: o.binding.clone(), key: o.key.clone(), headers }),
+        .None => .Http { status: r.status, headers, body: r.body.view_of().to_vec() },
+    }
+    let step = web.worker.Step.reply(reply)
+    if r.log.len() > 0 { step.log(.Error, r.log) } else { step }
 }
 
 /// Cookie `name` in a Cookie header.

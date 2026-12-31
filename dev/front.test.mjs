@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import test from "node:test";
-import { FOR, guard, isForAnyone, keepFor, tidy } from "../edge.js";
+import { FOR, guard, isForAnyone, keepFor, tidy } from "../host/edge.js";
 import front from "../front/worker.js";
 
 const get = (path, headers = {}, method = "GET") => new Request(`https://example.com${path}`, { method, headers });

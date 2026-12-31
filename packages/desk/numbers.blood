@@ -62,7 +62,7 @@ pub fn thousands(n: i64) -> str {
     out
 }
 
-priv fn Numbers.draw(p: Numbers, mut v: web.View<web.Empty>) {
+priv fn Numbers.draw(p: Numbers, mut v: web.View<()>) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", "Numbers")
@@ -85,7 +85,7 @@ priv fn Numbers.draw(p: Numbers, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Numbers.views(p: Numbers, mut v: web.View<web.Empty>) {
+priv fn Numbers.views(p: Numbers, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         v.div(class: "wb-top") { v =>
             put(mut v, "h2", "", "${thousands(p.total)} page ${many(p.total, "view")}")
@@ -107,7 +107,7 @@ priv fn Numbers.views(p: Numbers, mut v: web.View<web.Empty>) {
 }
 
 /// A card with the most of something. `row` draws what is around each.
-priv fn counted(mut v: web.View<web.Empty>, title: str, rows: Vec<Counted>, row: (mut web.View<web.Empty>, Counted) -> ()) {
+priv fn counted(mut v: web.View<()>, title: str, rows: Vec<Counted>, row: (mut web.View<()>, Counted) -> ()) {
     v.section(class: "wb-card") { v =>
         put(mut v, "h2", "", title)
         for x in rows { row(mut v, x) }
@@ -115,7 +115,7 @@ priv fn counted(mut v: web.View<web.Empty>, title: str, rows: Vec<Counted>, row:
     }
 }
 
-priv fn Counted.draw(c: Counted, mut v: web.View<web.Empty>, is_country: bool = false) {
+priv fn Counted.draw(c: Counted, mut v: web.View<()>, is_country: bool = false) {
     v.attr("style", "--w:${c.width}%")
     v.span { v =>
         if is_country { v.attr("data-country", c.key) }

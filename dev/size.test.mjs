@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import test from "node:test";
-import { bounded } from "../size.js";
+import { bounded } from "../host/size.js";
 
 const known = (yes) => ({ DB: { prepare: () => ({ bind: () => ({ first: async () => (yes ? { 1: 1 } : null) }) }) } });
 const post = (path, size, headers = {}, stated = true) => new Request(`https://example.com${path}`, { method: "POST", body: new Uint8Array(size), headers: { ...(stated ? { "content-length": String(size) } : {}), ...headers } });

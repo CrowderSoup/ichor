@@ -132,14 +132,14 @@ pub fn reader_kept_page(f: Frame, p: ReaderKept) -> Vec<u8> { f.reader { v => p.
 pub fn reader_back_page(f: Frame, p: ReaderBack) -> Vec<u8> { f.reader { v => p.draw(mut v, f.tabs) } }
 
 /// A page that has its tabs in a place of its own, or none.
-pub fn Frame.reader(f: Frame, content: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
+pub fn Frame.reader(f: Frame, content: (mut web.View<()>) -> ()) -> Vec<u8> {
     let bare = f.clone()
     bare.tabs = []
     bare.page(content)
 }
 
 /// The tabs, with the editions before and after next to them.
-pub fn reader_tabs(mut v: web.View<web.Empty>, tabs: Vec<Tab>, day: Option<ReaderDay> = .None) {
+pub fn reader_tabs(mut v: web.View<()>, tabs: Vec<Tab>, day: Option<ReaderDay> = .None) {
     v.div(class: "rd-top") { v =>
         v.nav(class: "wb-tabs", label: "Reader") { v =>
             for t in tabs {
@@ -159,7 +159,7 @@ pub fn reader_tabs(mut v: web.View<web.Empty>, tabs: Vec<Tab>, day: Option<Reade
 }
 
 /// A link to what someone else wrote. Their site isn't told where the reader came from.
-pub fn away(mut v: web.View<web.Empty>, to: str, class: str, text: str, title: str = "") {
+pub fn away(mut v: web.View<()>, to: str, class: str, text: str, title: str = "") {
     v.link(to, class: class) { v =>
         attr_if(mut v, "title", title)
         v.attr("target", "_blank")
@@ -170,7 +170,7 @@ pub fn away(mut v: web.View<web.Empty>, to: str, class: str, text: str, title: s
 
 // --- Pages ----------------------------------------------------------------------------------
 
-priv fn ReaderEdition.draw(p: ReaderEdition, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+priv fn ReaderEdition.draw(p: ReaderEdition, mut v: web.View<()>, tabs: Vec<Tab>) {
     let day = p.day
     v.div(class: "rd") { v =>
         mark(mut v, "data-reader")
@@ -193,7 +193,7 @@ priv fn ReaderEdition.draw(p: ReaderEdition, mut v: web.View<web.Empty>, tabs: V
     }
 }
 
-priv fn ReaderEdition.end(p: ReaderEdition, mut v: web.View<web.Empty>) {
+priv fn ReaderEdition.end(p: ReaderEdition, mut v: web.View<()>) {
     let day = p.day
     v.footer(class: "rd-end") { v =>
         put(mut v, "h2", "", if p.has_posts { "That's ${day.name}." } else { "A day off." })
@@ -212,7 +212,7 @@ priv fn ReaderEdition.end(p: ReaderEdition, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn ReaderSince.draw(p: ReaderSince, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+priv fn ReaderSince.draw(p: ReaderSince, mut v: web.View<()>, tabs: Vec<Tab>) {
     v.div(class: "rd") { v =>
         mark(mut v, "data-reader")
         v.attr("data-write", "/admin/posts/new/")
@@ -231,7 +231,7 @@ priv fn ReaderSince.draw(p: ReaderSince, mut v: web.View<web.Empty>, tabs: Vec<T
     }
 }
 
-priv fn ReaderKept.draw(p: ReaderKept, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+priv fn ReaderKept.draw(p: ReaderKept, mut v: web.View<()>, tabs: Vec<Tab>) {
     v.div(class: "rd") { v =>
         mark(mut v, "data-reader")
         v.div { v =>
@@ -249,7 +249,7 @@ priv fn ReaderKept.draw(p: ReaderKept, mut v: web.View<web.Empty>, tabs: Vec<Tab
     }
 }
 
-priv fn ReaderBack.draw(p: ReaderBack, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+priv fn ReaderBack.draw(p: ReaderBack, mut v: web.View<()>, tabs: Vec<Tab>) {
     v.div(class: "rd") { v =>
         mark(mut v, "data-reader")
         v.div { v =>
@@ -285,7 +285,7 @@ priv fn ReaderBack.draw(p: ReaderBack, mut v: web.View<web.Empty>, tabs: Vec<Tab
 
 // --- Posts ----------------------------------------------------------------------------------
 
-priv fn ReaderPosts.draw(p: ReaderPosts, mut v: web.View<web.Empty>) {
+priv fn ReaderPosts.draw(p: ReaderPosts, mut v: web.View<()>) {
     if p.longs.len() > 0 {
         v.section(class: "rd-part", id: "long") { v =>
             put(mut v, "h2", "", "Long reads")
@@ -307,7 +307,7 @@ priv fn ReaderPosts.draw(p: ReaderPosts, mut v: web.View<web.Empty>) {
 }
 
 /// What is in it, beside it.
-priv fn ReaderPosts.rail(p: ReaderPosts, mut v: web.View<web.Empty>) {
+priv fn ReaderPosts.rail(p: ReaderPosts, mut v: web.View<()>) {
     v.aside(class: "rd-rail", label: "In this edition") { v =>
         if p.longs.len() > 0 {
             put(mut v, "h2", "", "Long reads")
@@ -335,7 +335,7 @@ priv fn ReaderPosts.rail(p: ReaderPosts, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn ReaderPerson.draw(p: ReaderPerson, mut v: web.View<web.Empty>) {
+priv fn ReaderPerson.draw(p: ReaderPerson, mut v: web.View<()>) {
     let id = "person-${p.feed}"
     v.section(class: "rd-person", id: id, label: p.who) { v =>
         reader_face(mut v, p.face, p.initial)
@@ -351,7 +351,7 @@ priv fn ReaderPerson.draw(p: ReaderPerson, mut v: web.View<web.Empty>) {
 }
 
 /// A button that the reader's script knows.
-priv fn does(mut v: web.View<web.Empty>, class: str, what: str, text: str) {
+priv fn does(mut v: web.View<()>, class: str, what: str, text: str) {
     v.el("button", class: class) { v =>
         v.attr("type", "button")
         v.attr("data-do", what)
@@ -360,19 +360,19 @@ priv fn does(mut v: web.View<web.Empty>, class: str, what: str, text: str) {
 }
 
 /// What the script has to know about it.
-priv fn ReaderPost.data(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.data(p: ReaderPost, mut v: web.View<()>) {
     for x in [("data-id", "${p.id}"), ("data-url", p.url.clone()), ("data-title", p.title.clone()), ("data-first", p.first.clone()), ("data-host", p.host.clone()), ("data-site", "${p.feed}")] { v.attr(x.0, x.1) }
     mark(mut v, "data-kept", p.is_kept)
     mark(mut v, "data-reposted", p.is_reposted)
     mark(mut v, "data-bookmarked", p.is_bookmarked)
 }
 
-priv fn ReaderPost.body(p: ReaderPost, mut v: web.View<web.Empty>, class: str = "rd-body") { v.div(class: class) { v => v.html(web.Html.trusted(p.html)) } }
+priv fn ReaderPost.body(p: ReaderPost, mut v: web.View<()>, class: str = "rd-body") { v.div(class: class) { v => v.html(web.Html.trusted(p.html)) } }
 
 /// "Someone · Dec 3 · 4 min"
 priv fn ReaderPost.about(p: ReaderPost) -> str { "${p.who}${if p.day.len() > 0 { " · ${p.day}" } else { "" }} · ${p.minutes} min" }
 
-priv fn ReaderPost.long(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.long(p: ReaderPost, mut v: web.View<()>) {
     let id = "post-${p.id}"
     let class = "rd-item rd-long${if p.is_lead { " rd-first" } else { "" }}${if p.is_wide { " rd-wide" } else { "" }}"
     v.el("article", class: class, id: id) { v =>
@@ -408,7 +408,7 @@ priv fn ReaderPost.long(p: ReaderPost, mut v: web.View<web.Empty>) {
 /// A note with more words than this is cut off, until someone asks for the rest.
 const CUT_ABOVE: i64 = 260
 
-priv fn ReaderPost.note(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.note(p: ReaderPost, mut v: web.View<()>) {
     let is_cut = p.words > CUT_ABOVE
     v.el("article", class: "rd-item rd-note", hidden: p.is_folded) { v =>
         p.data(mut v)
@@ -420,7 +420,7 @@ priv fn ReaderPost.note(p: ReaderPost, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn ReaderPost.passing(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.passing(p: ReaderPost, mut v: web.View<()>) {
     v.div(class: "rd-item") { v =>
         p.data(mut v)
         v.div(class: "rd-line") { v =>
@@ -436,7 +436,7 @@ priv fn ReaderPost.passing(p: ReaderPost, mut v: web.View<web.Empty>) {
 }
 
 /// One to start with, after some days away.
-priv fn ReaderPost.pick(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.pick(p: ReaderPost, mut v: web.View<()>) {
     v.div(class: "wb-row rd-item") { v =>
         p.data(mut v)
         reader_face(mut v, p.face, p.initial, "")
@@ -448,7 +448,7 @@ priv fn ReaderPost.pick(p: ReaderPost, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn ReaderPost.kept(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.kept(p: ReaderPost, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         reader_face(mut v, p.face, p.initial, "")
@@ -484,7 +484,7 @@ const DOTS: str = """
     """
 
 /// A button with only an icon.
-priv fn icon_button(mut v: web.View<web.Empty>, what: str, label: str, icon: str, more: Vec<(str, str)>) {
+priv fn icon_button(mut v: web.View<()>, what: str, label: str, icon: str, more: Vec<(str, str)>) {
     v.el("button", class: "rd-act", label: label, title: label) { v =>
         v.attr("type", "button")
         v.attr("data-do", what)
@@ -493,7 +493,7 @@ priv fn icon_button(mut v: web.View<web.Empty>, what: str, label: str, icon: str
     }
 }
 
-priv fn ReaderPost.acts(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.acts(p: ReaderPost, mut v: web.View<()>) {
     let is_passing = p.shape == "passing"
     v.div(class: "rd-acts") { v =>
         if p.shape == "long" {
@@ -516,7 +516,7 @@ priv fn ReaderPost.acts(p: ReaderPost, mut v: web.View<web.Empty>) {
 }
 
 /// Where a reply is written, and then shown.
-priv fn ReaderPost.answer(p: ReaderPost, mut v: web.View<web.Empty>) {
+priv fn ReaderPost.answer(p: ReaderPost, mut v: web.View<()>) {
     v.div { v =>
         mark(mut v, "data-reply")
         if p.replied.len() > 0 {

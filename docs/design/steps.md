@@ -37,7 +37,8 @@ A small area has one file. One that outgrows its file becomes a folder with a fi
 worker.js                  entry: page cache, work after a response, timer
 host/
   blood-worker.js          blood-web's own file, never edited
-  actions.js               what blood-web lacks, such as safe outgoing requests
+  app.js                   the instance that all requests share, and what happens when it crashes
+  fetch.js                 safe requests to other sites
   edge.js  public_address.js  size.js  visit.js
 front/                     the Worker near the reader
 
@@ -85,7 +86,7 @@ packages/
   dtl/  site_html/  photo/
 ```
 
-At the end `packages/cf_host/`, the bridge, `read_ahead.js`, `collect/strava.blood` and `plugins/moved.blood` are gone. Files move when their area is converted, not all at once.
+At the end the bridge, `read_ahead.js`, `collect/strava.blood` and `plugins/moved.blood` are gone. Files move when their area is converted, not all at once.
 
 ## The order
 
@@ -93,6 +94,6 @@ At the end `packages/cf_host/`, the bridge, `read_ahead.js`, `collect/strava.blo
 2. **Public pages**, the post page first. Every page is compared with the live site.
 3. **Plugins and jobs**, where the bridge is slowest. Nothing is deployed before this.
 4. **The admin, Micropub, sign-in and MCP**, one at a time.
-5. **The bridge goes**, and with it `packages/cf_host/`.
+5. **The bridge goes.**
 
 Layers and Strava (strava.md) come after 3, so that Strava is written this way from the start.

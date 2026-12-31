@@ -57,11 +57,11 @@ pub struct Frame {
 }
 
 /// A whole page. `content` draws what is in the middle.
-pub fn Frame.page(f: Frame, content: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
+pub fn Frame.page(f: Frame, content: (mut web.View<()>) -> ()) -> Vec<u8> {
     f.bare({ v =>
         v.div(class: "wb-app") { v =>
             f.menu(mut v)
-            v.main_el(class: "wb-main") { v =>
+            v.main(class: "wb-main") { v =>
                 f.above(mut v)
                 content(mut v)
             }
@@ -71,8 +71,8 @@ pub fn Frame.page(f: Frame, content: (mut web.View<web.Empty>) -> ()) -> Vec<u8>
 }
 
 /// A page without the menu, such as the writer. `after` comes last, for scripts of its own.
-pub fn Frame.bare(f: Frame, body: (mut web.View<web.Empty>) -> (), after: (mut web.View<web.Empty>) -> ()) -> Vec<u8> {
-    let v = web.View.from_core<web.Empty>(web.ViewCore.new_ssr(32768))
+pub fn Frame.bare(f: Frame, body: (mut web.View<()>) -> (), after: (mut web.View<()>) -> ()) -> Vec<u8> {
+    let text = web.render_html { v =>
     v.html(web.Html.trusted("<!doctype html>"))
     v.el("html", lang: "en") { v =>
         v.el("head") { v => f.head(mut v) }
@@ -86,36 +86,31 @@ pub fn Frame.bare(f: Frame, body: (mut web.View<web.Empty>) -> (), after: (mut w
             after(mut v)
         }
     }
-    let web.View { core, routed: _ } = v
-    core.into_ssr_bytes()
+    }
+    std.slice.to_vec(text)
 }
 
 /// Part of a page, without anything around it.
-pub fn part(body: (mut web.View<web.Empty>) -> ()) -> str {
-    let v = web.View.from_core<web.Empty>(web.ViewCore.new_ssr(4096))
-    body(mut v)
-    let web.View { core, routed: _ } = v
-    core.into_ssr_html()
-}
+pub fn part(body: (mut web.View<()>) -> ()) -> str { web.render_html(body) }
 
 /// An icon of the admin's own.
-pub fn svg(mut v: web.View<web.Empty>, icon: str) { v.html(web.Html.trusted(icon)) }
+pub fn svg(mut v: web.View<()>, icon: str) { v.html(web.Html.trusted(icon)) }
 
-pub fn script(mut v: web.View<web.Empty>, src: str) { v.el("script") { v => v.attr("src", src) } }
+pub fn script(mut v: web.View<()>, src: str) { v.el("script") { v => v.attr("src", src) } }
 
 /// Data for a script. What is in it can't end it.
-pub fn json(mut v: web.View<web.Empty>, id: str, data: str) {
+pub fn json(mut v: web.View<()>, id: str, data: str) {
     v.el("script", id: id) { v =>
         v.attr("type", "application/json")
         v.html(web.Html.trusted(data.replace(">", "\\u003E").replace("<", "\\u003C").replace("&", "\\u0026")))
     }
 }
 
-priv fn tag(mut v: web.View<web.Empty>, name: str, attrs: Vec<(str, str)>) { v.el(name) { v => for x in attrs { v.attr(x.0, x.1) } } }
+priv fn tag(mut v: web.View<()>, name: str, attrs: Vec<(str, str)>) { v.el(name) { v => for x in attrs { v.attr(x.0, x.1) } } }
 
 const FONTS: str = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap"
 
-pub fn Frame.head(f: Frame, mut v: web.View<web.Empty>) {
+pub fn Frame.head(f: Frame, mut v: web.View<()>) {
     let its = f.files
     tag(mut v, "meta", [("charset", "utf-8")])
     tag(mut v, "meta", [("name", "viewport"), ("content", "width=device-width,initial-scale=1,viewport-fit=cover")])
@@ -134,7 +129,7 @@ pub fn Frame.head(f: Frame, mut v: web.View<web.Empty>) {
 }
 
 /// The tabs of a place, or the way back to it.
-priv fn Frame.above(f: Frame, mut v: web.View<web.Empty>) {
+priv fn Frame.above(f: Frame, mut v: web.View<()>) {
     if f.back is .Some(back) {
         v.p(class: "wb-below") { v => link(mut v, back.url, "wb-link", "← ${back.label}") }
         return
@@ -153,7 +148,7 @@ priv fn Frame.above(f: Frame, mut v: web.View<web.Empty>) {
 }
 
 /// How many messages wait, which a script keeps up to date.
-priv fn waiting(mut v: web.View<web.Empty>, tag: str, class: str, n: i64) {
+priv fn waiting(mut v: web.View<()>, tag: str, class: str, n: i64) {
     v.el(tag, class: class, title: "To review", hidden: n == 0) { v =>
         mark(mut v, "data-waiting")
         mark(mut v, "data-waiting-badge")
@@ -161,11 +156,11 @@ priv fn waiting(mut v: web.View<web.Empty>, tag: str, class: str, n: i64) {
     }
 }
 
-priv fn Frame.log_out(f: Frame, mut v: web.View<web.Empty>) {
+priv fn Frame.log_out(f: Frame, mut v: web.View<()>) {
     form(mut v, "/admin/logout/", "") { v => quiet(mut v, "submit", "", "Log out") }
 }
 
-priv fn quiet(mut v: web.View<web.Empty>, kind: str, flag: str, text: str) {
+priv fn quiet(mut v: web.View<()>, kind: str, flag: str, text: str) {
     v.el("button", class: "wb-quiet") { v =>
         v.attr("type", kind)
         if flag.len() > 0 { mark(mut v, flag) }
@@ -173,7 +168,7 @@ priv fn quiet(mut v: web.View<web.Empty>, kind: str, flag: str, text: str) {
     }
 }
 
-priv fn Frame.menu(f: Frame, mut v: web.View<web.Empty>) {
+priv fn Frame.menu(f: Frame, mut v: web.View<()>) {
     v.aside(class: "wb-side") { v =>
         v.link("/", class: "wb-brand") { v =>
             if f.favicon.len() > 0 { picture(mut v, f.favicon) } else { v.span(class: "wb-brand-letter", decorative: true) { v => v.text(first_letter(f.site)) } }
@@ -226,7 +221,7 @@ priv fn Frame.menu(f: Frame, mut v: web.View<web.Empty>) {
 }
 
 /// One that says nothing, because what it is of is next to it.
-pub fn picture(mut v: web.View<web.Empty>, src: str, class: str = "") {
+pub fn picture(mut v: web.View<()>, src: str, class: str = "") {
     v.el("img", class: class) { v =>
         v.attr("src", src)
         v.attr("alt", "")
@@ -234,7 +229,7 @@ pub fn picture(mut v: web.View<web.Empty>, src: str, class: str = "") {
 }
 
 /// The menu on a small screen.
-priv fn Frame.bottom(f: Frame, mut v: web.View<web.Empty>) {
+priv fn Frame.bottom(f: Frame, mut v: web.View<()>) {
     v.nav(class: "wb-tabbar", label: "Admin, small screens") { v =>
         for p in f.places {
             if p.key != "today" && p.key != "inbox" && p.key != "reader" { continue }
@@ -255,7 +250,7 @@ priv fn Frame.bottom(f: Frame, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Frame.palette(f: Frame, mut v: web.View<web.Empty>) {
+priv fn Frame.palette(f: Frame, mut v: web.View<()>) {
     v.el("dialog", class: "wb-palette", id: "admin-palette", label: "Find or do") { v =>
         v.attr("data-find-url", "/admin/find/")
         v.el("input", label: "Find or do", role: "combobox") { v =>

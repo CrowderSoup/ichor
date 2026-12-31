@@ -1,0 +1,54 @@
+/// A request on its way through its steps. app.blood says which area answers it.
+namespace ichor
+
+/// How far it is.
+priv enum At {
+    /// Its body is still coming in.
+    Body { event: web.worker.FetchEvent },
+    /// It is answered by what isn't a state machine yet.
+    Bridge { req: cf.Request, notes: cf.Notes },
+    Done,
+}
+
+pub struct Running {
+    /// The Worker's variables and secrets.
+    vars: Vec<(str, str)>
+    at: At
+}
+
+/// How large a body may be is up to worker.js (host/size.js), which knows who sent it before it is read.
+const ANY_SIZE: u32 = 4_000_000_000u32
+
+pub fn start_request(move event: web.worker.FetchEvent) -> (Running, web.worker.Step) {
+    let r = Running { vars: event.env.clone(), at: .Done }
+    if event.has_body {
+        r.at = .Body { event }
+        return (r, web.worker.Step.call(.ReadBody { max_bytes: ANY_SIZE }))
+    }
+    let step = r.begin(cf.Request.from_event(event, []))
+    (r, step)
+}
+
+pub fn step_request(mut r: Running, move outcome: web.worker.Outcome) -> web.worker.Step {
+    match std.mem.replace(mut r.at, .Done) {
+        .Body { event } => match outcome {
+            .Body(.Ok(body)) => r.begin(cf.Request.from_event(event, body.clone())),
+            .Body(.Err(.TooLarge)) => cf.Response.text(413, "That is too large.\n").step(),
+            _ => cf.Response.text(400, "Bad Request\n").step(),
+        }
+        .Bridge { req, notes } => {
+            notes.hear(outcome)
+            r.over_bridge(req, notes)
+        }
+        .Done => cf.Response.text(500, "Internal Server Error\n").step().log(.Error, "An answer came for a request that is done."),
+    }
+}
+
+priv fn Running.begin(mut r: Running, move req: cf.Request) -> web.worker.Step { r.over_bridge(req, cf.Notes.new()) }
+
+priv fn Running.over_bridge(mut r: Running, move req: cf.Request, move notes: cf.Notes) -> web.worker.Step {
+    let vars = r.vars.clone()
+    let step = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), Db.Live, Files.Live } { answer_request(req) } }
+    if step.kind is .Call(_) { r.at = .Bridge { req, notes } }
+    step
+}

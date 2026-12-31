@@ -198,9 +198,9 @@ pub fn check_one() -> bool needs { Db, cf.Fetch } fails { cf.BindingError } {
     let page = get_page(source)
     let why: str = ""
     let later = false
-    if page.refused || page.status == 410 { why = if page.refused { page.problem } else { "Source is gone (410)" } }
+    if page.refused || page.status == 410 { why = if page.refused { page.problem.clone() } else { "Source is gone (410)" } }
     else if page.problem.len() > 0 || page.status != 200 {
-        why = if page.problem.len() > 0 { page.problem } else { "Source answered with status ${page.status}" }
+        why = if page.problem.len() > 0 { page.problem.clone() } else { "Source answered with status ${page.status}" }
         later = true
     } else if !page.content_type.contains("html") { why = "Source is not HTML" }
     else if !links_to(page, row.text("target")) { why = "Source does not link to target" }

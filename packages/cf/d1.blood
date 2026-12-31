@@ -79,118 +79,88 @@ pub fn Row.is_null(r: Row, name: str) -> bool {
     r.get(name) is Value.Null
 }
 
-// ── Wire format (the shim's side is js/shim.mjs) ──────────────────────────────────────────
-//
-// A value is a tag byte then its payload: 0 null; 1 int, i64 LE; 2 real, f64 bits LE; 3 text and
-// 4 blob, u32 LE length then bytes. Params cross as u32 count then values; rows come back as
-// u32 column count, columns (u32 length + UTF-8), u32 row count, then values row by row. A run
-// comes back as changes (u64 LE) and last rowid (i64 LE). A batch is a u32 count, then for each
-// statement its SQL (u32 length + UTF-8) and its params.
+// --- As steps ----------------------------------------------------------------------------------
 
-priv fn put_u64(mut out: std.bytes.Bytes, v: u64) {
-    out.push_u64_le(v)
+priv fn Statement.step(s: Statement, mode: web.worker.D1Mode) -> web.worker.D1Stmt {
+    let params: Vec<web.worker.D1Value> = []
+    for v in s.params {
+        params.push(match v {
+            .Null => .Null,
+            .Int { value } => .Int(value),
+            .Real { value } => .Float(value),
+            .Text { value } => .Text(value.clone()),
+            .Blob { value } => .Blob(value.clone()),
+        })
+    }
+    web.worker.D1Stmt { sql: s.sql.clone(), params, mode }
 }
 
-pub fn encode_values(values: Vec<Value>) -> std.bytes.Bytes {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_u32_le(values.len().to_u32())
-    for v in values {
-        match v {
-            Value.Null => out.push_byte(0),
-            Value.Int { value } => { out.push_byte(1); put_u64(mut out, value.to_u64()) },
-            Value.Real { value } => { out.push_byte(2); put_u64(mut out, value.to_bits()) },
-            Value.Text { value } => { out.push_byte(3); out.push_u32_le(value.len().to_u32()); out.push_str(value) },
-            Value.Blob { value } => { out.push_byte(4); out.push_u32_le(value.len().to_u32()); out.push_bytes(value) },
-        }
-    }
+/// Asks for the rows that a statement gives. `rows_of` has them.
+pub fn ask_rows(binding: str, s: Statement) -> web.worker.Call { .D1Exec { binding: binding.clone(), stmt: s.step(.All) } }
+
+/// Runs a statement that gives no rows. `run_of` says what it did.
+pub fn ask_run(binding: str, s: Statement) -> web.worker.Call { .D1Exec { binding: binding.clone(), stmt: s.step(.Run) } }
+
+/// All of them in one transaction and one trip: if one fails, none of them happened. `batch_of` has the rows of each.
+pub fn ask_batch(binding: str, all: Vec<Statement>) -> web.worker.Call {
+    let stmts: Vec<web.worker.D1Stmt> = []
+    for s in all { stmts.push(s.step(.All)) }
+    .D1Batch { binding: binding.clone(), stmts }
+}
+
+pub fn unexpected(binding: str) -> BindingError { BindingError { binding: binding.clone(), reason: "the answer was to something else" } }
+
+pub fn rows_of(binding: str, outcome: web.worker.Outcome) -> Vec<Row> fails { BindingError } {
+    let .D1(res) = outcome else { fail unexpected(binding) }
+    rows_in(binding, res)?
+}
+
+pub fn run_of(binding: str, outcome: web.worker.Outcome) -> D1Run fails { BindingError } {
+    let .D1(res) = outcome else { fail unexpected(binding) }
+    if !res.ok { fail BindingError { binding: binding.clone(), reason: res.error.clone() } }
+    D1Run { changes: res.changes, last_row_id: res.last_row_id }
+}
+
+pub fn batch_of(binding: str, outcome: web.worker.Outcome) -> Vec<Vec<Row>> fails { BindingError } {
+    let .D1Batch(all) = outcome else { fail unexpected(binding) }
+    let out: Vec<Vec<Row>> = []
+    for res in all { out.push(rows_in(binding, res)?) }
     out
 }
 
-pub fn encode_statements(all: Vec<Statement>) -> std.bytes.Bytes {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_u32_le(all.len().to_u32())
-    for x in all {
-        out.push_u32_le(x.sql.len().to_u32())
-        out.push_str(x.sql)
-        out.push_bytes(encode_values(x.params).view_of())
-    }
-    out
-}
-
-priv fn rd_u8(b: [u8], mut at: u64) -> u8 fails { std.Malformed } {
-    if at + 1 > b.len() { fail std.Malformed { at } }
-    let v: u8 = b[at]
-    at += 1
-    v
-}
-
-pub fn wire_u32(b: [u8], mut at: u64) -> u64 fails { std.Malformed } {
-    if at + 4 > b.len() { fail std.Malformed { at } }
-    let v: u64 = b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
-    at += 4
-    v
-}
-
-pub fn wire_u64(b: [u8], mut at: u64) -> u64 fails { std.Malformed } {
-    let lo: u64 = wire_u32(b, mut at)?
-    let hi: u64 = wire_u32(b, mut at)?
-    lo | (hi << 32)
-}
-
-pub fn wire_bytes(b: [u8], mut at: u64) -> Vec<u8> fails { std.Malformed } {
-    let n: u64 = wire_u32(b, mut at)?
-    if at + n > b.len() { fail std.Malformed { at } }
-    let v: Vec<u8> = b[at..at + n].to_vec()
-    at += n
-    v
-}
-
-pub fn wire_str(b: [u8], mut at: u64) -> str fails { std.Malformed } {
-    let n: u64 = wire_u32(b, mut at)?
-    if at + n > b.len() { fail std.Malformed { at } }
-    let s: str = std.text.from_utf8_lossy(b[at..at + n])
-    at += n
-    s
-}
-
-priv fn rd_value(b: [u8], mut at: u64) -> Value fails { std.Malformed } {
-    let start: u64 = at
-    match rd_u8(b, mut at)? {
-        0 => Value.Null,
-        1 => Value.Int { value: wire_u64(b, mut at)?.to_i64() },
-        2 => Value.Real { value: std.f64.from_bits(wire_u64(b, mut at)?) },
-        3 => Value.Text { value: wire_str(b, mut at)? },
-        4 => Value.Blob { value: wire_bytes(b, mut at)? },
-        _ => fail std.Malformed { at: start },
-    }
-}
-
-pub fn decode_values(b: [u8]) -> Vec<Value> fails { std.Malformed } {
-    let at: u64 = 0
-    let n: u64 = wire_u32(b, mut at)?
-    let out: Vec<Value> = []
-    for _ in 0..n { out.push(rd_value(b, mut at)?) }
-    out
-}
-
-pub fn decode_rows(b: [u8]) -> Vec<Row> fails { std.Malformed } {
-    let at: u64 = 0
-    let ncols: u64 = wire_u32(b, mut at)?
-    let columns: Vec<str> = []
-    for _ in 0..ncols { columns.push(wire_str(b, mut at)?) }
-    let nrows: u64 = wire_u32(b, mut at)?
+/// Rows come as a JSON list of objects.
+priv fn rows_in(binding: str, res: web.worker.D1Result) -> Vec<Row> fails { BindingError } {
+    if !res.ok { fail BindingError { binding: binding.clone(), reason: res.error.clone() } }
+    let read = std.json.Value.parse(res.rows_json) catch { _ => fail BindingError { binding: binding.clone(), reason: "its rows can't be read" } }
+    let .List { items } = read else { fail BindingError { binding: binding.clone(), reason: "its rows can't be read" } }
     let rows: Vec<Row> = []
-    for _ in 0..nrows {
-        let values: Vec<Value> = []
-        for _ in 0..ncols { values.push(rd_value(b, mut at)?) }
-        rows.push(Row { columns: columns.clone(), values })
+    for i in 0..items.len() {
+        let .Object { keys, values: given } = items[i] else { continue }
+        let row = Row { columns: [], values: [] }
+        for j in 0..given.len() {
+            row.columns.push(keys[j].clone())
+            row.values.push(from_json(given[j]))
+        }
+        rows.push(row)
     }
     rows
 }
 
-pub fn decode_run(b: [u8]) -> D1Run fails { std.Malformed } {
-    let at: u64 = 0
-    let changes: u64 = wire_u64(b, mut at)?
-    let last: u64 = wire_u64(b, mut at)?
-    D1Run { changes, last_row_id: last.to_i64() }
+priv fn from_json(v: std.json.Value) -> Value {
+    match v {
+        .Null => .Null,
+        .Bool { value } => .Int { value: if value { 1 } else { 0 } },
+        .Str { value } => .Text { value: value.clone() },
+        .Number { value } => {
+            if (try std.num.parse_i64(value.text)).ok() is .Some(n) { return .Int { value: n } }
+            .Real { value: (try std.num.parse_f64(value.text)).ok() ?? 0.0 }
+        }
+        // A blob is a list of its bytes.
+        .List { items } => {
+            let bytes: Vec<u8> = []
+            for i in 0..items.len() { if items[i] is .Number { value } { bytes.push(((try std.num.parse_i64(value.text)).ok() ?? 0).to_u8()) } }
+            .Blob { value: bytes }
+        }
+        .Object { .. } => .Null,
+    }
 }

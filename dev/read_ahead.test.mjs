@@ -8,13 +8,12 @@ beforeEach(forget);
 function pretend(answers) {
 	const trips = [];
 	const rows = (sql, values) => (typeof answers[sql] === "function" ? answers[sql](...values) : (answers[sql] ?? []));
-	const raw = (list) => (list.length ? [Object.keys(list[0]), ...list.map((r) => Object.values(r))] : [[]]);
 	const DB = {
 		prepare: (sql) => ({
 			bind: (...values) => ({
 				sql,
 				values,
-				raw: async () => (trips.push([sql]), raw(rows(sql, values))),
+				all: async () => (trips.push([sql]), { results: rows(sql, values) }),
 				run: async () => (trips.push([sql]), { meta: { changes: 1 } }),
 			}),
 		}),
@@ -30,7 +29,7 @@ const get = (path) => new Request(`https://example.com${path}`);
 async function visit(env, path, statements, who = { page: true, anyone: true }) {
 	const it = await readAhead(get(path), env, who);
 	const out = [];
-	for (const [sql, ...values] of statements) out.push(await it.env.DB.prepare(sql).bind(...values).raw({ columnNames: true }));
+	for (const [sql, ...values] of statements) out.push((await it.env.DB.prepare(sql).bind(...values).all()).results);
 	await it.learn();
 	return out;
 }
@@ -49,7 +48,7 @@ test("other values are asked for, and never answered with what was asked ahead",
 	const { trips, env } = pretend({ "SELECT day": (d) => [{ d }] });
 	await visit(env, "/", [["SELECT day", "monday"]]);
 	const [rows] = await visit(env, "/", [["SELECT day", "tuesday"]]);
-	assert.deepEqual(rows, [["d"], ["tuesday"]]);
+	assert.deepEqual(rows, [{ d: "tuesday" }]);
 	assert.equal(trips.length, 3);
 });
 
@@ -61,7 +60,7 @@ test("a page nobody has seen uses what others like it asked, with its own addres
 	trips.length = 0;
 	const out = await visit(env, "/blog/post/three/", post("three", 3));
 	assert.deepEqual(trips, [["SELECT moved", "SELECT post", "SELECT card"], ["SELECT near"]]);
-	assert.deepEqual(out.map((r) => r[1][0]), ["/blog/post/three/", "three", 3, 7]);
+	assert.deepEqual(out.map((r) => Object.values(r[0])[0]), ["/blog/post/three/", "three", 3, 7]);
 });
 
 test("after a write, nothing old is used", async () => {
@@ -69,9 +68,9 @@ test("after a write, nothing old is used", async () => {
 	await visit(env, "/", [["SELECT a"], ["SELECT b"]]);
 	trips.length = 0;
 	const it = await readAhead(get("/"), env, { page: true, anyone: true });
-	await it.env.DB.prepare("SELECT a").bind().raw();
+	await it.env.DB.prepare("SELECT a").bind().all();
 	await it.env.DB.prepare("UPDATE posts SET title = ?").bind("x").run();
-	await it.env.DB.prepare("SELECT b").bind().raw();
+	await it.env.DB.prepare("SELECT b").bind().all();
 	assert.deepEqual(trips.slice(1), [["UPDATE posts SET title = ?"], ["SELECT b"]]);
 	assert(it.changed());
 });
@@ -94,14 +93,6 @@ test("a batch that fails leaves the page as it was without one", async () => {
 	const { env } = pretend(answers);
 	const first = await visit(env, "/", [["SELECT broken"]]);
 	assert.deepEqual(await visit(env, "/", [["SELECT broken"]]), first);
-});
-
-test("two columns of one name are never asked ahead", async () => {
-	const { trips, env } = pretend({});
-	env.DB.prepare = (sql) => ({ bind: () => ({ raw: async () => (trips.push([sql]), [["id", "id"], [1, 2]]) }) });
-	await visit(env, "/", [["SELECT twice"]]);
-	await visit(env, "/", [["SELECT twice"]]);
-	assert.deepEqual(trips, [["SELECT twice"], ["SELECT twice"]]);
 });
 
 test("a session is never remembered, nor is what the owner sees used for others", async () => {

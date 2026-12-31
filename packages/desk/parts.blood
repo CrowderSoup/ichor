@@ -2,16 +2,16 @@
 namespace desk
 
 /// An attribute without a value, if it applies.
-pub fn mark(mut v: web.View<web.Empty>, name: str, on: bool = true) { if on { v.attr(name, "") } }
+pub fn mark(mut v: web.View<()>, name: str, on: bool = true) { if on { v.attr(name, "") } }
 
 /// An attribute, unless there is nothing to say.
-pub fn attr_if(mut v: web.View<web.Empty>, name: str, value: str) { if value.len() > 0 { v.attr(name, value) } }
+pub fn attr_if(mut v: web.View<()>, name: str, value: str) { if value.len() > 0 { v.attr(name, value) } }
 
-pub fn put(mut v: web.View<web.Empty>, tag: str, class: str, text: str) { v.el(tag, class: class) { v => v.text(text) } }
+pub fn put(mut v: web.View<()>, tag: str, class: str, text: str) { v.el(tag, class: class) { v => v.text(text) } }
 
-pub fn link(mut v: web.View<web.Empty>, to: str, class: str, text: str) { v.link(to, class: class) { v => v.text(text) } }
+pub fn link(mut v: web.View<()>, to: str, class: str, text: str) { v.link(to, class: class) { v => v.text(text) } }
 
-pub fn hidden(mut v: web.View<web.Empty>, name: str, value: str) {
+pub fn hidden(mut v: web.View<()>, name: str, value: str) {
     v.el("input") { v =>
         v.attr("type", "hidden")
         v.attr("name", name)
@@ -20,7 +20,7 @@ pub fn hidden(mut v: web.View<web.Empty>, name: str, value: str) {
 }
 
 /// A form that belongs to the admin. `body` can still give it attributes, before anything that is in it.
-pub fn form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut web.View<web.Empty>) -> ()) {
+pub fn form(mut v: web.View<()>, to: str, class: str, body: (mut web.View<()>) -> ()) {
     v.el("form", class: class) { v =>
         v.attr("method", "post")
         attr_if(mut v, "action", to)
@@ -29,7 +29,7 @@ pub fn form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut web.View
 }
 
 /// A button that sends its form, with a name and value if it has them.
-pub fn send(mut v: web.View<web.Empty>, class: str, text: str, name: str = "", value: str = "") {
+pub fn send(mut v: web.View<()>, class: str, text: str, name: str = "", value: str = "") {
     v.el("button", class: class) { v =>
         if name.len() > 0 {
             v.attr("name", name)
@@ -43,7 +43,7 @@ pub fn send(mut v: web.View<web.Empty>, class: str, text: str, name: str = "", v
 pub fn many(n: i64, one: str) -> str { if n == 1 { one.clone() } else { "${one}s" } }
 
 /// The first page's heading, with what can be done next to it.
-pub fn head(mut v: web.View<web.Empty>, title: str, line: str = "") {
+pub fn head(mut v: web.View<()>, title: str, line: str = "") {
     v.header(class: "wb-head") { v =>
         put(mut v, "h1", "", title)
         if line.len() > 0 { put(mut v, "p", "", line) }
@@ -51,7 +51,7 @@ pub fn head(mut v: web.View<web.Empty>, title: str, line: str = "") {
 }
 
 /// What a kind of post looks like in a list.
-pub fn kind_icon(mut v: web.View<web.Empty>, kind: str) {
+pub fn kind_icon(mut v: web.View<()>, kind: str) {
     v.span(class: if kind == "article" { "wb-ico" } else { "wb-ico wb-plain" }, decorative: true) { v =>
         v.text(match kind {
             "article" => "A",
@@ -77,7 +77,7 @@ pub struct Face {
     pub name: str = ""
 }
 
-pub fn face(mut v: web.View<web.Empty>, f: Face, large: bool = false) {
+pub fn face(mut v: web.View<()>, f: Face, large: bool = false) {
     if f.url.len() > 0 {
         v.el("img", class: if large { "wb-ico wb-logo wb-lg" } else { "wb-ico wb-logo" }) { v =>
             v.attr("src", f.url)
@@ -108,7 +108,7 @@ pub fn first_letter(name: str) -> str {
 }
 
 /// Something to say above a form that wasn't saved.
-pub fn problems(mut v: web.View<web.Empty>, bold: str, text: str) {
+pub fn problems(mut v: web.View<()>, bold: str, text: str) {
     v.div(class: "wb-problems", role: "alert") { v =>
         put(mut v, "b", "", bold)
         v.text(" $text")
@@ -125,7 +125,7 @@ pub struct Turn {
     pub next_label: str = "Next →"
 }
 
-pub fn Turn.draw(t: Turn, mut v: web.View<web.Empty>) {
+pub fn Turn.draw(t: Turn, mut v: web.View<()>) {
     if t.previous.len() == 0 && t.next.len() == 0 { return }
     v.nav(class: "wb-pages", label: "Pages") { v =>
         put(mut v, "span", "wb-mono", t.line)
@@ -136,7 +136,7 @@ pub fn Turn.draw(t: Turn, mut v: web.View<web.Empty>) {
 }
 
 /// A link to another site, in a tab of its own.
-pub fn outside(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
+pub fn outside(mut v: web.View<()>, to: str, class: str, text: str) {
     v.link(to, class: class) { v =>
         v.attr("rel", "noopener nofollow")
         v.attr("target", "_blank")
@@ -145,7 +145,7 @@ pub fn outside(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
 }
 
 /// One of several lists to look at.
-pub fn chip(mut v: web.View<web.Empty>, to: str, on: bool, text: str) {
+pub fn chip(mut v: web.View<()>, to: str, on: bool, text: str) {
     v.link(to, class: "wb-chip") { v =>
         if on { v.attr("aria-current", "page") }
         v.text(text)
@@ -153,7 +153,7 @@ pub fn chip(mut v: web.View<web.Empty>, to: str, on: bool, text: str) {
 }
 
 /// Text as someone typed it, with its line breaks.
-pub fn paragraphs(mut v: web.View<web.Empty>, text: str) {
+pub fn paragraphs(mut v: web.View<()>, text: str) {
     for x in text.replace("\r\n", "\n").split("\n\n") {
         if x.trim().len() == 0 { continue }
         v.p { v =>
@@ -168,7 +168,7 @@ pub fn paragraphs(mut v: web.View<web.Empty>, text: str) {
 }
 
 /// A search within a page. `keeps` is what else its address says.
-pub fn search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, placeholder: str, label: str) {
+pub fn search(mut v: web.View<()>, keeps: Vec<(str, str)>, query: str, placeholder: str, label: str) {
     v.el("form") { v =>
         v.attr("method", "get")
         for x in keeps { hidden(mut v, x.0, x.1) }
@@ -177,7 +177,7 @@ pub fn search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, pl
 }
 
 /// The page's heading, with something at the end of the same line.
-pub fn head_row(mut v: web.View<web.Empty>, title: str, line: str, class: str, aside: (mut web.View<web.Empty>) -> ()) {
+pub fn head_row(mut v: web.View<()>, title: str, line: str, class: str, aside: (mut web.View<()>) -> ()) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", title)
@@ -188,7 +188,7 @@ pub fn head_row(mut v: web.View<web.Empty>, title: str, line: str, class: str, a
 }
 
 /// The search at the top of a list. `keeps` is what else its address says.
-pub fn head_search(mut v: web.View<web.Empty>, keeps: Vec<(str, str)>, query: str, label: str) {
+pub fn head_search(mut v: web.View<()>, keeps: Vec<(str, str)>, query: str, label: str) {
     v.el("form", class: "wb-search", role: "search") { v =>
         v.attr("method", "get")
         for x in keeps { if x.1.len() > 0 { hidden(mut v, x.0, x.1) } }

@@ -55,7 +55,7 @@ pub fn following_page(f: Frame, p: Following) -> Vec<u8> { f.reader { v => p.dra
 pub fn reader_start_page(f: Frame, p: ReaderStart) -> Vec<u8> { f.reader { v => p.draw(mut v) } }
 
 /// Follows one more site, or everyone on a list. `has_list` is whether there is one to take along.
-priv fn add_sites(mut v: web.View<web.Empty>, has_list: bool) {
+priv fn add_sites(mut v: web.View<()>, has_list: bool) {
     form(mut v, "/admin/reader/follow/", "rd-add") { v =>
         v.el("input", label: "Follow a site") { v =>
             for x in [("type", "text"), ("name", "address"), ("inputmode", "url"), ("autocapitalize", "none"), ("autocomplete", "off"), ("spellcheck", "false"), ("placeholder", "Paste a site's address"), ("required", "")] { v.attr(x.0, x.1) }
@@ -81,7 +81,7 @@ priv fn add_sites(mut v: web.View<web.Empty>, has_list: bool) {
 }
 
 /// Choices that save themselves. Without scripts there is a button for that.
-priv fn switch_to(mut v: web.View<web.Empty>, name: str, label: str, all: Vec<Choice>, value: str) {
+priv fn switch_to(mut v: web.View<()>, name: str, label: str, all: Vec<Choice>, value: str) {
     v.el("select", label: label) { v =>
         v.attr("name", name)
         mark(mut v, "data-switch")
@@ -89,9 +89,9 @@ priv fn switch_to(mut v: web.View<web.Empty>, name: str, label: str, all: Vec<Ch
     }
 }
 
-priv fn without_scripts(mut v: web.View<web.Empty>, button: str) { v.el("noscript") { v => send(mut v, "wb-btn wb-sm", button) } }
+priv fn without_scripts(mut v: web.View<()>, button: str) { v.el("noscript") { v => send(mut v, "wb-btn wb-sm", button) } }
 
-priv fn ReaderStart.draw(p: ReaderStart, mut v: web.View<web.Empty>) {
+priv fn ReaderStart.draw(p: ReaderStart, mut v: web.View<()>) {
     v.div(class: "wb-narrow rd-mid") { v =>
         mark(mut v, "data-reader")
         let knows_some = p.sites.len() > 0
@@ -122,7 +122,7 @@ priv fn ReaderStart.draw(p: ReaderStart, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn KnownSite.draw(s: KnownSite, mut v: web.View<web.Empty>) {
+priv fn KnownSite.draw(s: KnownSite, mut v: web.View<()>) {
     v.label { v =>
         v.el("input") { v =>
             for x in [("type", "checkbox"), ("name", "site"), ("value", s.host.clone())] { v.attr(x.0, x.1) }
@@ -137,7 +137,7 @@ priv fn KnownSite.draw(s: KnownSite, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Following.draw(p: Following, mut v: web.View<web.Empty>, tabs: Vec<Tab>) {
+priv fn Following.draw(p: Following, mut v: web.View<()>, tabs: Vec<Tab>) {
     v.div(class: "wb-narrow rd-mid") { v =>
         mark(mut v, "data-reader")
         mark(mut v, "data-coming", p.is_coming)
@@ -168,7 +168,7 @@ priv fn Following.draw(p: Following, mut v: web.View<web.Empty>, tabs: Vec<Tab>)
 }
 
 /// A form that changes the site, after which the list is drawn again.
-priv fn FollowedSite.form(s: FollowedSite, mut v: web.View<web.Empty>, body: (mut web.View<web.Empty>) -> ()) {
+priv fn FollowedSite.form(s: FollowedSite, mut v: web.View<()>, body: (mut web.View<()>) -> ()) {
     form(mut v, "/admin/reader/sites/${s.id}/", "") { v =>
         mark(mut v, "data-quick")
         v.attr("data-refresh", "#following")
@@ -176,7 +176,7 @@ priv fn FollowedSite.form(s: FollowedSite, mut v: web.View<web.Empty>, body: (mu
     }
 }
 
-priv fn FollowedSite.draw(s: FollowedSite, mut v: web.View<web.Empty>, level: str, places: Vec<Choice>) {
+priv fn FollowedSite.draw(s: FollowedSite, mut v: web.View<()>, level: str, places: Vec<Choice>) {
     v.div(class: "rd-f") { v =>
         reader_face(mut v, s.photo, s.initial, "")
         v.el("details", class: "wb-grow") { v =>
@@ -194,7 +194,7 @@ priv fn FollowedSite.draw(s: FollowedSite, mut v: web.View<web.Empty>, level: st
     }
 }
 
-priv fn FollowedSite.edit(s: FollowedSite, mut v: web.View<web.Empty>) {
+priv fn FollowedSite.edit(s: FollowedSite, mut v: web.View<()>) {
     s.form(mut v) { v =>
         v.el("input", label: "What to call them") { v => for x in [("name", "name"), ("value", s.name.clone()), ("maxlength", "60"), ("required", "")] { v.attr(x.0, x.1) } }
         send(mut v, "wb-btn wb-ghost wb-sm", "Rename")

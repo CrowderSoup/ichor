@@ -39,7 +39,7 @@ pub struct Themes {
 
 pub fn themes_page(f: Frame, p: Themes) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Themes.draw(p: Themes, mut v: web.View<web.Empty>) {
+priv fn Themes.draw(p: Themes, mut v: web.View<()>) {
     head(mut v, "Themes", "To change a theme, ask Claude or upload a zip. Visitors see nothing until you publish it.")
     v.div(class: "wb-stack wb-narrow") { v =>
         if p.lost.len() > 0 { put(mut v, "p", "wb-problems", "The site is set to use ${p.lost}, which has nothing published, so visitors see the built-in theme.") }
@@ -77,7 +77,7 @@ priv fn Themes.draw(p: Themes, mut v: web.View<web.Empty>) {
 
 priv fn Theme.is_active(t: Theme) -> bool { t.slug == t.active }
 
-priv fn Theme.name(t: Theme, mut v: web.View<web.Empty>) {
+priv fn Theme.name(t: Theme, mut v: web.View<()>) {
     v.h3 { v =>
         v.text(t.label)
         if t.is_active() {
@@ -88,7 +88,7 @@ priv fn Theme.name(t: Theme, mut v: web.View<web.Empty>) {
 }
 
 /// The site as it would be, in a tab of its own.
-priv fn preview(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
+priv fn preview(mut v: web.View<()>, to: str, class: str, text: str) {
     v.link(to, class: class) { v =>
         v.attr("target", "_blank")
         v.attr("rel", "noopener")
@@ -97,7 +97,7 @@ priv fn preview(mut v: web.View<web.Empty>, to: str, class: str, text: str) {
 }
 
 /// A button that asks before it does something. `sends` has the ids that this page showed, so that it does what it says or nothing.
-priv fn Theme.act(t: Theme, mut v: web.View<web.Empty>, action: str, label: str, question: str, sends: Vec<(str, i64)>, is_hot: bool = false) {
+priv fn Theme.act(t: Theme, mut v: web.View<()>, action: str, label: str, question: str, sends: Vec<(str, i64)>, is_hot: bool = false) {
     form(mut v, "/admin/site/themes/", "") { v =>
         v.attr("data-confirm", question)
         hidden(mut v, "action", action)
@@ -111,9 +111,9 @@ priv fn Theme.act(t: Theme, mut v: web.View<web.Empty>, action: str, label: str,
 /// " · “what someone said about it”", if they did.
 priv fn ThemeVersion.said(x: ThemeVersion) -> str { if x.note.len() > 0 { " · “${x.note}”" } else { "" } }
 
-priv fn Theme.download(t: Theme, mut v: web.View<web.Empty>, id: i64) { link(mut v, "/admin/site/themes/${t.slug}/$id.zip", "wb-link", "Download") }
+priv fn Theme.download(t: Theme, mut v: web.View<()>, id: i64) { link(mut v, "/admin/site/themes/${t.slug}/$id.zip", "wb-link", "Download") }
 
-pub fn Theme.draw(t: Theme, mut v: web.View<web.Empty>) {
+pub fn Theme.draw(t: Theme, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         v.span(class: "wb-ico", decorative: true) { v => v.text(first_letter(t.label)) }
         v.div(class: "wb-grow") { v =>
@@ -132,7 +132,7 @@ pub fn Theme.draw(t: Theme, mut v: web.View<web.Empty>) {
     if t.versions.len() > 1 { t.draw_versions(mut v) }
 }
 
-priv fn Theme.draw_draft(t: Theme, mut v: web.View<web.Empty>, x: ThemeVersion) {
+priv fn Theme.draw_draft(t: Theme, mut v: web.View<()>, x: ThemeVersion) {
     let was_published = t.published.is_some()
     v.div(class: "wb-material wb-note") { v =>
         put(mut v, "h3", "", "A draft is waiting")
@@ -160,7 +160,7 @@ priv fn Theme.draw_draft(t: Theme, mut v: web.View<web.Empty>, x: ThemeVersion) 
     }
 }
 
-priv fn Theme.draw_versions(t: Theme, mut v: web.View<web.Empty>) {
+priv fn Theme.draw_versions(t: Theme, mut v: web.View<()>) {
     let now: i64 = if t.published is .Some(x) { x.id } else { 0 }
     folded(mut v, "wb-note", false, "Earlier versions") { v =>
         for x in t.versions {

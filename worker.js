@@ -1,80 +1,12 @@
-// The Worker: blood-web's with D1 and R2 (packages/cf_host), plus what is Ichor's own. That is work after a response and once
+// The Worker: the app (host/app.js), plus what is around it. That is work after a response and once
 // a minute, and care with requests to addresses that strangers give us.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import app from "./build/worker.js";
-import { FOR, guard, isForAnyone, keepFor } from "./edge.js";
-import { isPublic } from "./public_address.js";
+import { app, background } from "./build/worker.js";
+import { FOR, guard, isForAnyone, keepFor } from "./host/edge.js";
+import { pretendAt } from "./host/fetch.js";
 import { readAhead } from "./read_ahead.js";
-import { bounded } from "./size.js";
-import { isFlood, isCounted, visitOf } from "./visit.js";
-
-const MAX_BYTES = 2_000_000;
-const TIMEOUT = 10_000;
-const HOPS = 5;
-const send = globalThis.fetch;
-/** Only for checks: where every request goes instead, so that none leaves this machine. */
-let pretend = "";
-
-async function start(response, most) {
-	const chunks = [];
-	let size = 0;
-	if (response.body) {
-		const reader = response.body.getReader();
-		while (size < most) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			chunks.push(value.subarray(0, most - size));
-			size += value.length;
-		}
-		if (size >= most) reader.cancel().catch(() => {});
-	}
-	return new Uint8Array(await new Blob(chunks).arrayBuffer());
-}
-
-// Every request the app makes goes through here: public addresses only, at each redirect too, ten
-// seconds at most, and the first 2 MB unless x-ichor-most says otherwise. x-ichor-url says where it
-// ended up.
-globalThis.fetch = async (input, init = {}) => {
-	let url = new URL(input);
-	let { method = "GET", body } = init;
-	const headers = new Headers(init.headers);
-	const most = Number(headers.get("x-ichor-most")) || MAX_BYTES;
-	headers.delete("x-ichor-most");
-	const signal = AbortSignal.timeout(TIMEOUT);
-	for (let hop = 0; hop <= HOPS; hop++) {
-		const here = pretend && url.origin === pretend;
-		if (!here && !isPublic(url)) throw new Error("refused: not a public address");
-		if (pretend) headers.set("x-query", url.search);
-		const response = await send(pretend && !here ? `${pretend}/${url.hostname}${url.pathname}` : url, { method, headers, body, redirect: "manual", signal });
-		const to = response.headers.get("location");
-		if ([301, 302, 303, 307, 308].includes(response.status) && to) {
-			await response.body?.cancel();
-			const next = new URL(to, url);
-			// What is in a form is for the site that was asked. Only the same one, now with https, gets it too.
-			if (body && response.status >= 307 && next.origin !== url.origin && !(next.hostname === url.hostname && next.protocol === "https:")) throw new Error("refused: the answer sends a form to another site");
-			if (next.origin !== url.origin) headers.delete("authorization");
-			if (response.status < 307 && method !== "GET") {
-				method = "GET";
-				body = undefined;
-				headers.delete("content-type");
-			}
-			url = next;
-			continue;
-		}
-		let bytes = await start(response, most);
-		const out = new Headers(response.headers);
-		for (const name of ["content-encoding", "content-length", "set-cookie"]) out.delete(name);
-		const charset = /charset="?([\w-]+)/i.exec(out.get("content-type") ?? "")?.[1];
-		if (charset && !/^utf-?8$/i.test(charset)) {
-			try {
-				bytes = new TextEncoder().encode(new TextDecoder(charset).decode(bytes));
-			} catch {}
-		}
-		out.set("x-ichor-url", url.href);
-		return new Response([204, 205, 304].includes(response.status) ? null : bytes, { status: response.status, headers: out });
-	}
-	throw new Error("too many redirects");
-};
+import { bounded } from "./host/size.js";
+import { isFlood, isCounted, visitOf } from "./host/visit.js";
 
 // Cloudflare takes only so many of these in a minute, so changes that come together share one, and one
 // that is refused is tried again. If all fail, pages are ten minutes behind at worst.
@@ -110,7 +42,7 @@ async function work(env, ctx, { most, spare = false }) {
 		for (let i = 0; i < most; i++) {
 			const request = new Request(`https://ichor.internal/_ichor/work${spare ? "?spare=1" : ""}`, { method: "POST" });
 			const db = await readAhead(request, env);
-			const response = await app.fetch(request, db.env, ctx);
+			const response = await background(request, db.env, ctx);
 			changed ||= db.changed();
 			// One piece that fails says nothing about the next.
 			if (response.status === 200 && (await response.text()) !== "more") return;
@@ -124,7 +56,7 @@ async function work(env, ctx, { most, spare = false }) {
 async function visited(visit, env, ctx) {
 	if (isFlood(visit.address)) return;
 	try {
-		await app.fetch(new Request("https://ichor.internal/_ichor/visit", { method: "POST", body: JSON.stringify(visit) }), env, ctx);
+		await app(new Request("https://ichor.internal/_ichor/visit", { method: "POST", body: JSON.stringify(visit) }), env, ctx);
 	} catch (error) {
 		console.error("visit not counted:", error);
 	}
@@ -140,7 +72,7 @@ export class Visits extends WorkerEntrypoint {
 // What a page shows where a picture isn't there anymore. Browsers show a picture that comes with a 404,
 // and everyone else hears from the status that there is none.
 async function lostPicture(request, env, ctx) {
-	const picture = await app.fetch(new Request(new URL("/static/lost-picture.svg", request.url)), env, ctx);
+	const picture = await app(new Request(new URL("/static/lost-picture.svg", request.url)), env, ctx);
 	return new Response(picture.body, { status: 404, headers: { "content-type": "image/svg+xml", "cache-control": "no-store" } });
 }
 
@@ -154,7 +86,7 @@ async function answer(request, env, ctx) {
 	if (!request) return new Response("That is too large.\n", { status: 413 });
 	const anyone = isForAnyone(request);
 	const db = await readAhead(request, env, { page: request.method === "GET" && !/^\/(static|media|theme-files|healthz)(\/|$)/.test(path), anyone });
-	const response = await app.fetch(request, db.env, ctx);
+	const response = await app(request, db.env, ctx);
 	if (response.status < 400) ctx.waitUntil(db.learn());
 	if (db.changed()) purge(ctx);
 	// With a picture's name it doesn't matter who asks: Cloudflare would keep what a crawler got, and give it to browsers.
@@ -181,11 +113,11 @@ async function answer(request, env, ctx) {
 
 export default {
 	async fetch(request, env, ctx) {
-		pretend = env.PRETEND ?? "";
+		pretendAt(env.PRETEND ?? "");
 		return answer(request, env, ctx);
 	},
 	async scheduled(_event, env, ctx) {
-		pretend = env.PRETEND ?? "";
+		pretendAt(env.PRETEND ?? "");
 		await work(env, ctx, { most: 20, spare: true });
 	},
 };

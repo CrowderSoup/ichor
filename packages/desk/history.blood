@@ -34,7 +34,7 @@ pub struct History {
 
 pub fn history_page(f: Frame, p: History) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn History.draw(p: History, mut v: web.View<web.Empty>) {
+priv fn History.draw(p: History, mut v: web.View<()>) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", "History")
@@ -75,7 +75,7 @@ priv fn History.draw(p: History, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Difference.draw(d: Difference, mut v: web.View<web.Empty>) {
+priv fn Difference.draw(d: Difference, mut v: web.View<()>) {
     for x in d.fields {
         v.p(class: "wb-changed") { v =>
             put(mut v, "b", "", x.label)

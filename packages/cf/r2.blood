@@ -32,33 +32,50 @@ pub service R2 {
     fn delete(binding: str, key: str) fails { BindingError };
 }
 
-/// Answers with an object, which goes from R2 to the reader without passing through here: cf_host/cloudflare.js
-/// sees these headers and takes them off. It does ranges and If-None-Match too. Other headers are kept.
-pub fn serve(binding: str, key: str) -> Response {
-    let res = Response {}
-    res.headers.set("x-cf-r2-bucket", binding)
-    res.headers.set("x-cf-r2-key", url_encode(key))
-    res
+/// Answers with an object, which goes from R2 to the reader without passing through here. blood-web does ranges and
+/// If-None-Match too. Other headers are kept.
+pub fn serve(binding: str, key: str) -> Response { Response { stored: .Some(Stored { binding: binding.clone(), key: key.clone() }) } }
+
+// --- As steps ----------------------------------------------------------------------------------
+
+/// The most that is read of one object.
+const MOST: u32 = 100_000_000u32
+
+pub fn ask_object(binding: str, key: str) -> web.worker.Call { .R2Get { binding: binding.clone(), key: key.clone(), max_bytes: MOST } }
+
+pub fn ask_info(binding: str, key: str) -> web.worker.Call { .R2Head { binding: binding.clone(), key: key.clone() } }
+
+pub fn ask_put(binding: str, key: str, body: [u8], content_type: str) -> web.worker.Call {
+    .R2Put { binding: binding.clone(), key: key.clone(), body: body.to_vec(), options: web.worker.R2PutOptions { content_type: content_type.clone() } }
 }
 
-priv fn rd_info(b: [u8], mut at: u64) -> ObjectInfo fails { std.Malformed } {
-    let key: str = wire_str(b, mut at)?
-    let etag: str = wire_str(b, mut at)?
-    let content_type: str = wire_str(b, mut at)?
-    let size: u64 = wire_u64(b, mut at)?
-    let uploaded: u64 = wire_u64(b, mut at)?
-    ObjectInfo { key, size, etag, content_type, uploaded }
+pub fn ask_delete(binding: str, keys: Vec<str>) -> web.worker.Call { .R2Delete { binding: binding.clone(), keys: keys.clone() } }
+
+priv fn kind_of(m: web.worker.R2Meta) -> str { if m.content_type.len() > 0 { m.content_type.clone() } else { "application/octet-stream" } }
+
+pub fn object_of(binding: str, outcome: web.worker.Outcome) -> Option<Object> fails { BindingError } {
+    match outcome {
+        .R2Object(.Ok(.Some(o))) => .Some(Object { key: o.0.key.clone(), size: o.0.size, etag: o.0.etag.clone(), content_type: kind_of(o.0), uploaded: o.0.uploaded_ms.to_u64(), body: o.1.clone() }),
+        .R2Object(.Ok(.None)) => .None,
+        .R2Object(.Err(reason)) => fail BindingError { binding: binding.clone(), reason: reason.clone() },
+        _ => fail unexpected(binding),
+    }
 }
 
-pub fn decode_object_info(b: [u8]) -> ObjectInfo fails { std.Malformed } {
-    let at: u64 = 0
-    rd_info(b, mut at)?
+/// What is known of an object, after asking for that or after a put.
+pub fn info_of(binding: str, outcome: web.worker.Outcome) -> Option<ObjectInfo> fails { BindingError } {
+    match outcome {
+        .R2Meta(.Ok(.Some(m))) => .Some(ObjectInfo { key: m.key.clone(), size: m.size, etag: m.etag.clone(), content_type: kind_of(m), uploaded: m.uploaded_ms.to_u64() }),
+        .R2Meta(.Ok(.None)) => .None,
+        .R2Meta(.Err(reason)) => fail BindingError { binding: binding.clone(), reason: reason.clone() },
+        _ => fail unexpected(binding),
+    }
 }
 
-pub fn decode_object(b: [u8]) -> Object fails { std.Malformed } {
-    let at: u64 = 0
-    let i: ObjectInfo = rd_info(b, mut at)?
-    let body: Vec<u8> = wire_bytes(b, mut at)?
-    Object { key: i.key, size: i.size, etag: i.etag, content_type: i.content_type, uploaded: i.uploaded, body }
+pub fn done_of(binding: str, outcome: web.worker.Outcome) fails { BindingError } {
+    match outcome {
+        .Unit(.Ok(_)) => {}
+        .Unit(.Err(reason)) => fail BindingError { binding: binding.clone(), reason: reason.clone() },
+        _ => fail unexpected(binding),
+    }
 }
-

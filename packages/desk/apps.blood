@@ -14,7 +14,7 @@ pub struct App {
 priv fn app_url(id: i64) -> str { "/admin/connections/apps/$id/" }
 
 /// A form that ends a token.
-priv fn ends_token(mut v: web.View<web.Empty>, token: i64, text: str, question: str = "") {
+priv fn ends_token(mut v: web.View<()>, token: i64, text: str, question: str = "") {
     form(mut v, "/admin/connections/tokens/$token/revoke/", "") { v =>
         if question.len() > 0 { confirm(mut v, question) }
         mark(mut v, "data-quick")
@@ -22,7 +22,7 @@ priv fn ends_token(mut v: web.View<web.Empty>, token: i64, text: str, question: 
     }
 }
 
-pub fn App.draw(a: App, mut v: web.View<web.Empty>) {
+pub fn App.draw(a: App, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text(first_letter(a.name)) }
@@ -57,7 +57,7 @@ pub struct Apps {
 pub fn apps_page(f: Frame, p: Apps) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
 /// Text to take along, which selects itself when clicked. `copies` is what the button has that says so.
-priv fn to_copy(mut v: web.View<web.Empty>, text: str, label: str, button: str, copies: str) {
+priv fn to_copy(mut v: web.View<()>, text: str, label: str, button: str, copies: str) {
     v.div(class: "wb-log wb-note") { v =>
         v.el("input", label: label) { v => for x in [("type", "text"), ("readonly", ""), ("value", text.clone()), ("data-select", "")] { v.attr(x.0, x.1) } }
         v.el("button", class: button) { v =>
@@ -68,7 +68,7 @@ priv fn to_copy(mut v: web.View<web.Empty>, text: str, label: str, button: str, 
     }
 }
 
-priv fn Apps.draw(p: Apps, mut v: web.View<web.Empty>) {
+priv fn Apps.draw(p: Apps, mut v: web.View<()>) {
     head(mut v, "Apps and agents", "Anything that signs in with your site, and what it can do.")
     v.div(class: "wb-two") { v =>
         v.div(class: "wb-stack") { v =>
@@ -119,7 +119,7 @@ priv fn Apps.draw(p: Apps, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn PastApp.draw(x: PastApp, mut v: web.View<web.Empty>) {
+priv fn PastApp.draw(x: PastApp, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         v.div(class: "wb-grow") { v =>
@@ -134,7 +134,7 @@ priv fn PastApp.draw(x: PastApp, mut v: web.View<web.Empty>) {
 }
 
 /// A list of boxes to tick, each on its own line.
-priv fn boxes(mut v: web.View<web.Empty>, f: Field) {
+priv fn boxes(mut v: web.View<()>, f: Field) {
     v.el("fieldset", class: "wb-checks wb-tight") { v =>
         put(mut v, "legend", "", f.ask)
         for i in 0..f.choices.len() {
@@ -176,7 +176,7 @@ pub struct AppPage {
 
 pub fn app_page(f: Frame, p: AppPage) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn AppPage.draw(p: AppPage, mut v: web.View<web.Empty>) {
+priv fn AppPage.draw(p: AppPage, mut v: web.View<()>) {
     head(mut v, p.title, if p.id > 0 { p.address } else { "Only needed for one that can't describe itself." })
     v.div(class: "wb-stack wb-narrow") { v =>
         if p.id > 0 {
@@ -245,7 +245,7 @@ pub struct AgentLog {
 
 pub fn agent_log_page(f: Frame, p: AgentLog) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn AgentLog.draw(p: AgentLog, mut v: web.View<web.Empty>) {
+priv fn AgentLog.draw(p: AgentLog, mut v: web.View<()>) {
     head(mut v, "What agents did", "Everything they asked your site to do, kept for ${p.days} days. Posts can be put back from their history.")
     v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which calls") { v =>
         chip(mut v, "?", p.status.len() == 0 && p.tool.len() == 0, "everything")
@@ -259,7 +259,7 @@ priv fn AgentLog.draw(p: AgentLog, mut v: web.View<web.Empty>) {
     p.turn.draw(mut v)
 }
 
-priv fn Call.draw(x: Call, mut v: web.View<web.Empty>) {
+priv fn Call.draw(x: Call, mut v: web.View<()>) {
     v.el("details", class: "wb-row wb-entry") { v =>
         v.el("summary") { v =>
             put(mut v, "h3", "", x.title)
@@ -297,7 +297,7 @@ pub struct RequestLog {
 
 pub fn request_log_page(f: Frame, p: RequestLog) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn RequestLog.draw(p: RequestLog, mut v: web.View<web.Empty>) {
+priv fn RequestLog.draw(p: RequestLog, mut v: web.View<()>) {
     head_row(mut v, "Failed requests", "Apps and bots that asked your site to post or sign in, and were turned away.", "") { v =>
         head_search(mut v, if p.source.len() > 0 { [("source", p.source.clone())] } else { [] }, p.query, "Search failed requests")
     }

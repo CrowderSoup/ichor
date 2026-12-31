@@ -95,10 +95,10 @@ priv fn has_wrong(all: Vec<CardLink>) -> bool {
     false
 }
 
-priv fn fields(mut v: web.View<web.Empty>, class: str, all: Vec<Field>) { v.div(class: class) { v => for x in all { x.draw(mut v) } } }
+priv fn fields(mut v: web.View<()>, class: str, all: Vec<Field>) { v.div(class: class) { v => for x in all { x.draw(mut v) } } }
 
 /// Something folded, behind a line that says what it is.
-priv fn folded(mut v: web.View<web.Empty>, class: str, is_open: bool, line: str, body: (mut web.View<web.Empty>) -> ()) {
+priv fn folded(mut v: web.View<()>, class: str, is_open: bool, line: str, body: (mut web.View<()>) -> ()) {
     v.el("details", class: class) { v =>
         if is_open { mark(mut v, "open") }
         put(mut v, "summary", "wb-link", line)
@@ -107,14 +107,14 @@ priv fn folded(mut v: web.View<web.Empty>, class: str, is_open: bool, line: str,
 }
 
 /// A box to check. Only when it is on does a form say so.
-priv fn tick(mut v: web.View<web.Empty>, form: str, name: str, on: bool, is_switch: bool = false) {
+priv fn tick(mut v: web.View<()>, form: str, name: str, on: bool, is_switch: bool = false) {
     v.el("input", class: if is_switch { "wb-switch" } else { "" }, role: if is_switch { "switch" } else { "" }) { v =>
         for x in [("form", form.clone()), ("type", "checkbox"), ("name", name.clone()), ("id", "id_$name")] { v.attr(x.0, x.1) }
         mark(mut v, "checked", on)
     }
 }
 
-priv fn Site.draw(p: Site, mut v: web.View<web.Empty>) {
+priv fn Site.draw(p: Site, mut v: web.View<()>) {
     head(mut v, "Site", "Who you are, how it looks, and what shows where. Everything is on this one page.")
     v.div(class: "wb-set") { v =>
         v.nav(class: "wb-setnav wb-swipe", label: "On this page") { v => for x in PARTS { link(mut v, "#${x.0}", "", x.1) } }
@@ -165,7 +165,7 @@ priv fn Site.draw(p: Site, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Site.draw_you(p: Site, mut v: web.View<web.Empty>) {
+priv fn Site.draw_you(p: Site, mut v: web.View<()>) {
     v.section(class: "wb-card", id: "you") { v =>
         put(mut v, "h2", "", "You")
         fields(mut v, "wb-fields wb-detail-body", p.you)
@@ -195,7 +195,7 @@ priv fn Site.draw_you(p: Site, mut v: web.View<web.Empty>) {
 }
 
 /// One of the owner's photos. The first is the main one.
-priv fn Site.portrait(p: Site, mut v: web.View<web.Empty>, i: u64) {
+priv fn Site.portrait(p: Site, mut v: web.View<()>, i: u64) {
     let photo = p.photos[i]
     v.div(class: "wb-portrait") { v =>
         v.el("img") { v =>
@@ -214,7 +214,7 @@ priv fn Site.portrait(p: Site, mut v: web.View<web.Empty>, i: u64) {
     }
 }
 
-priv fn CardLink.draw(x: CardLink, mut v: web.View<web.Empty>, form: str) {
+priv fn CardLink.draw(x: CardLink, mut v: web.View<()>, form: str) {
     v.div(class: "wb-log") { v =>
         tag(mut v, "input", [("form", form.clone()), ("type", "hidden"), ("name", "${x.start}-id"), ("value", x.id.clone()), ("id", "id_${x.start}-id")])
         let name: str = "${x.start}-value"
@@ -234,7 +234,7 @@ priv fn CardLink.draw(x: CardLink, mut v: web.View<web.Empty>, form: str) {
 }
 
 /// A form of a menu, which is sent in the background and then shows the menus as they are.
-priv fn menu_form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut web.View<web.Empty>) -> ()) {
+priv fn menu_form(mut v: web.View<()>, to: str, class: str, body: (mut web.View<()>) -> ()) {
     form(mut v, to, class) { v =>
         mark(mut v, "data-quick")
         v.attr("data-refresh", "#menus")
@@ -243,14 +243,14 @@ priv fn menu_form(mut v: web.View<web.Empty>, to: str, class: str, body: (mut we
 }
 
 /// What a link of a menu is called, or where it goes.
-priv fn menu_input(mut v: web.View<web.Empty>, label: str, attrs: Vec<(str, str)>) {
+priv fn menu_input(mut v: web.View<()>, label: str, attrs: Vec<(str, str)>) {
     v.el("input", label: label) { v =>
         for x in attrs { v.attr(x.0, x.1) }
         mark(mut v, "required")
     }
 }
 
-priv fn Site.draw_menus(p: Site, mut v: web.View<web.Empty>) {
+priv fn Site.draw_menus(p: Site, mut v: web.View<()>) {
     v.section(class: "wb-card", id: "menus") { v =>
         v.div(class: "wb-top") { v =>
             put(mut v, "h2", "", "Menus")
@@ -275,7 +275,7 @@ priv fn Site.draw_menus(p: Site, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn MenuPlace.draw(p: MenuPlace, mut v: web.View<web.Empty>) {
+priv fn MenuPlace.draw(p: MenuPlace, mut v: web.View<()>) {
     v.div { v =>
         put(mut v, "p", "wb-label", p.label)
         v.div { v =>
@@ -293,7 +293,7 @@ priv fn MenuPlace.draw(p: MenuPlace, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn MenuLink.draw(x: MenuLink, mut v: web.View<web.Empty>) {
+priv fn MenuLink.draw(x: MenuLink, mut v: web.View<()>) {
     v.div(class: "wb-row wb-menu-row") { v =>
         v.attr("data-sort-id", "${x.id}")
         let label = "Move ${x.text}. Use the arrow keys."
@@ -326,7 +326,7 @@ priv fn MenuLink.draw(x: MenuLink, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Site.draw_placements(p: Site, mut v: web.View<web.Empty>) {
+priv fn Site.draw_placements(p: Site, mut v: web.View<()>) {
     v.section(class: "wb-card", id: "feeds") { v =>
         put(mut v, "h2", "", "What shows where")
         put(mut v, "p", "wb-muted wb-small wb-detail-body", "The main feed is your homepage, stream and RSS. “Stream only” shows when someone asks for everything. Hidden posts still have their own address.")
@@ -354,7 +354,7 @@ priv fn Site.draw_placements(p: Site, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Placed.draw(p: Placed, mut v: web.View<web.Empty>, shown: Vec<Choice>, form: str) {
+priv fn Placed.draw(p: Placed, mut v: web.View<()>, shown: Vec<Choice>, form: str) {
     v.el("tr") { v =>
         v.el("td") { v => put(mut v, "b", "", p.label) }
         for x in shown {
@@ -371,7 +371,7 @@ priv fn Placed.draw(p: Placed, mut v: web.View<web.Empty>, shown: Vec<Choice>, f
     }
 }
 
-priv fn Site.switch(p: Site, mut v: web.View<web.Empty>, name: str, on: bool, label: str, line: str) {
+priv fn Site.switch(p: Site, mut v: web.View<()>, name: str, on: bool, label: str, line: str) {
     v.label(class: "wb-row") { v =>
         v.span(class: "wb-grow") { v =>
             put(mut v, "b", "", label)
@@ -382,7 +382,7 @@ priv fn Site.switch(p: Site, mut v: web.View<web.Empty>, name: str, on: bool, la
 }
 
 /// The form that all of those fields belong to, which shows once something changed.
-priv fn Site.save_bar(p: Site, mut v: web.View<web.Empty>) {
+priv fn Site.save_bar(p: Site, mut v: web.View<()>) {
     v.el("form", id: p.form) { v =>
         v.attr("method", "post")
         v.attr("enctype", "multipart/form-data")
@@ -402,7 +402,7 @@ priv fn Site.save_bar(p: Site, mut v: web.View<web.Empty>) {
 }
 
 /// What fields for an address offer while someone types.
-priv fn destinations(mut v: web.View<web.Empty>, all: Vec<(str, str)>) {
+priv fn destinations(mut v: web.View<()>, all: Vec<(str, str)>) {
     v.el("datalist", id: "destinations") { v =>
         for x in all {
             v.el("option") { v =>
@@ -413,14 +413,14 @@ priv fn destinations(mut v: web.View<web.Empty>, all: Vec<(str, str)>) {
     }
 }
 
-priv fn missing(mut v: web.View<web.Empty>, all: Vec<Missing>) {
+priv fn missing(mut v: web.View<()>, all: Vec<Missing>) {
     v.div { v =>
         mark(mut v, "data-list")
         for x in all { x.draw(mut v) }
     }
 }
 
-priv fn Missing.draw(x: Missing, mut v: web.View<web.Empty>) {
+priv fn Missing.draw(x: Missing, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
         v.span(class: "wb-ico wb-plain", decorative: true) { v => v.text("404") }
@@ -466,7 +466,7 @@ pub struct Redirects {
 
 pub fn redirects_page(f: Frame, p: Redirects) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn Redirects.draw(p: Redirects, mut v: web.View<web.Empty>) {
+priv fn Redirects.draw(p: Redirects, mut v: web.View<()>) {
     v.header(class: "wb-head wb-head-row") { v =>
         v.div { v =>
             put(mut v, "h1", "", "Redirects")
@@ -507,7 +507,7 @@ priv fn Redirects.draw(p: Redirects, mut v: web.View<web.Empty>) {
     destinations(mut v, p.destinations)
 }
 
-priv fn Redirect.draw(x: Redirect, mut v: web.View<web.Empty>) {
+priv fn Redirect.draw(x: Redirect, mut v: web.View<()>) {
     let to: str = "/admin/site/redirects/${x.id}/"
     v.div(class: "wb-row") { v =>
         mark(mut v, "data-row")
@@ -544,7 +544,7 @@ pub fn sections_page(f: Frame, all: Vec<Extra>) -> Vec<u8> {
     }
 }
 
-priv fn Extra.draw(x: Extra, mut v: web.View<web.Empty>) {
+priv fn Extra.draw(x: Extra, mut v: web.View<()>) {
     v.section(class: "wb-card") { v =>
         v.div(class: "wb-section-title") { v =>
             v.span(class: "wb-ico") { v => svg(mut v, x.icon) }

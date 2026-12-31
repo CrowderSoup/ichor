@@ -2,8 +2,8 @@
 // lets Cloudflare answer from its cache when that has the page. Only without one does the app run.
 //
 // This is an extra: without it the site works the same, only slower. See docs/configuration.md.
-import { FOR, isForAnyone, tidy } from "../edge.js";
-import { isCounted, visitOf } from "../visit.js";
+import { FOR, isForAnyone, tidy } from "../host/edge.js";
+import { isCounted, visitOf } from "../host/visit.js";
 
 /** Whether a browser still has the very page that is about to be sent to it. */
 function hasIt(asked, etag) {

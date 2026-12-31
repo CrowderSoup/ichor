@@ -70,7 +70,7 @@ async function prepare() {
 	if (!built.ok) return built;
 	const site = join(work, "start");
 	mkdirSync(site);
-	for (const name of readdirSync(root)) if (/\.(js|ts)$/.test(name) || ["package.json", "build", "migrations"].includes(name)) cpSync(join(root, name), join(site, name), { recursive: true });
+	for (const name of readdirSync(root)) if (/\.(js|ts)$/.test(name) || ["package.json", "build", "host", "migrations"].includes(name)) cpSync(join(root, name), join(site, name), { recursive: true });
 	cpSync(join(root, "dev/seed"), join(site, "dev/seed"), { recursive: true });
 	symlinkSync(join(root, "node_modules"), join(site, "node_modules"));
 	for (const more of [[], ["--dir", "dev/seed", "--table", "dev_seeds"]]) {

@@ -33,7 +33,7 @@ pub struct PluginSettings {
 
 pub fn plugin_settings_page(f: Frame, p: PluginSettings) -> Vec<u8> { f.page { v => p.draw(mut v) } }
 
-priv fn PluginSettings.draw(p: PluginSettings, mut v: web.View<web.Empty>) {
+priv fn PluginSettings.draw(p: PluginSettings, mut v: web.View<()>) {
     head_row(mut v, p.label, p.about, "") { v => if p.home.len() > 0 { link(mut v, p.home, "wb-btn", "Open") } }
     v.div(class: "wb-stack wb-narrow") { v =>
         if p.home.len() == 0 {
@@ -64,7 +64,7 @@ priv fn PluginSettings.draw(p: PluginSettings, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Hook.draw(h: Hook, mut v: web.View<web.Empty>) {
+priv fn Hook.draw(h: Hook, mut v: web.View<()>) {
     v.div(class: "wb-row") { v =>
         v.div(class: "wb-grow") { v =>
             put(mut v, "h3", "", h.label)
@@ -75,7 +75,7 @@ priv fn Hook.draw(h: Hook, mut v: web.View<web.Empty>) {
     }
 }
 
-priv fn Asked.draw(a: Asked, mut v: web.View<web.Empty>) {
+priv fn Asked.draw(a: Asked, mut v: web.View<()>) {
     if a.worker.len() > 0 {
         v.div(class: "wb-field") { v =>
             put(mut v, "span", "wb-label", a.field.ask)

@@ -27,6 +27,15 @@ function put(name, bytes) {
 	renameSync(`${file}.new`, file);
 }
 
+// Work in the background has an instance to itself, so that a crash there stops no reader.
+const WORKER = `// Written by tools/build.mjs.
+import module from "./app.wasm";
+import { appOf } from "../host/app.js";
+
+export const app = appOf(module);
+export const background = appOf(module);
+`;
+
 async function make() {
 	mkdirSync(build, { recursive: true });
 	const made = join(build, `app.${process.pid}.tmp`);
@@ -36,9 +45,7 @@ async function make() {
 	} finally {
 		rmSync(made, { force: true });
 	}
-	// Next to the module, so that build/ has everything.
-	for (const name of ["cloudflare.js", "blood-worker.js"]) put(name, readFileSync(join(root, "packages/cf_host", name)));
-	put("worker.js", Buffer.from('// Written by tools/build.mjs.\nimport app from "./app.wasm";\nimport { cloudflare } from "./cloudflare.js";\n\nexport default { fetch: cloudflare(app) };\n'));
+	put("worker.js", Buffer.from(WORKER));
 	return true;
 }
 
