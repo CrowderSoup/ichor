@@ -126,7 +126,3 @@ priv fn Ready.to_set(r: Ready, mut f: admin.Filled) -> Vec<cf.Statement> needs {
     }
     out
 }
-
-// --- Where functions still wait ---
-
-pub fn heard_now(p: Plugin) -> Vec<Heard> needs { core.Db, cf.Vars } fails { cf.BindingError } { if ready_in(core.ask_now(ask_ready(p.name))?[0]) is .Some(r) { r.heard() } else { [] } }

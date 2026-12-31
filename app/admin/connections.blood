@@ -65,6 +65,10 @@ priv fn feeding() -> Vec<Feeding> needs { core.Db, cf.Vars } fails { cf.BindingE
         }
         out.push(Feeding { icon: dtl.sub(by.label, 0, 1), name: by.label.clone(), on: who.len() > 0, what: if by.is_site { "What you write there" } else { "Posts, plus likes and replies" }, who: std.text.join(who, ", "), url: connector_home(by), states })
     }
+    for row in core.ask_now(plugins.ask_on())? {
+        let .Some(r) = plugins.ready_in(core.ask_now(plugins.ask_ready(row.text("name")))?[0]) else { continue }
+        for x in r.heard() { out.push(Feeding { icon: dtl.sub(x.label, 0, 1), name: x.label.clone(), on: x.is_on, what: "For ${r.p.label}", url: plugins.settings_home(r.p.name), last_what: "last push", states: [x.state.clone()] }) }
+    }
     out.push(Feeding { icon: "@", name: "Webmentions", on: true, what: "Links from other sites", url: MENTIONS, action: "All", last: if row[0].is_null("mentioned") { "" } else { row[0].text("mentioned") }, last_what: "last one" })
     out
 }

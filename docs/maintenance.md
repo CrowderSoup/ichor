@@ -134,7 +134,7 @@ Edit `secrets.json` (and `deploy.env` if names or text settings change), keep `I
 | `GITHUB_WEBHOOK_SECRET` or `FORGEJO_WEBHOOK_SECRET` | Deliveries return 403 `The signature doesn't match.` | Set the same new secret in the GitHub or Forgejo webhook. Forgejo also needs `FORGEJO_URL`. |
 | `GITHUB_TOKEN` or `FORGEJO_TOKEN` | Private repositories and starting projects from them fail; public ones still work with lower limits. | Put the new token in `secrets.json` and deploy. |
 
-Changing `FORGEJO_URL` sends Forgejo projects to the new server; update project repository addresses if you moved servers. Changing `MCP_RATE_LIMIT` applies to the next tool call; `0` blocks all calls. Changing `BLUESKY_HANDLE` starts resolving the new handle; old posts stay. **You, not your agent:** creating new keys and revoking old ones at the providers is yours to do.
+Changing `FORGEJO_URL` sends Forgejo projects to the new server; update project repository addresses if you moved servers. Changing `MCP_RATE_LIMIT` applies to the next tool call; `0` blocks all calls. **You, not your agent:** creating new keys and revoking old ones at the providers is yours to do.
 
 ## Reading logs
 
