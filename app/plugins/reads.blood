@@ -23,7 +23,7 @@ fn list_of_json(given: std.json.Value, name: str) -> Option<cf.Value> fails { Ba
     .Some(core.text("$v"))
 }
 
-fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { core.day_text(core.day_of(clock.local(t))) } else { "" } }
+pub fn local_day(clock: dtl.Heap, at: str) -> str { if dtl.DateTime.parse(at) is .Some(t) { core.day_text(core.day_of(clock.local(t))) } else { "" } }
 
 /// `posts({ kinds, tag, ids, like, from, to, limit, after })`, newest first. `like` is a word in the title or a tag, or a sport.
 /// One that has subjects can ask for those `about` some of its rows. It is also told which a post is about or names, and the `key` that

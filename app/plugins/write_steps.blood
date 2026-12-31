@@ -2,6 +2,8 @@
 /// there before that. Then it is asked what the site shows now.
 namespace plugins
 
+pub const CHANGED_SINCE: str = "It was changed since, so that can't be undone anymore."
+
 const MAX_LOGO: u64 = 1048576
 
 priv enum WriteAt {
@@ -87,7 +89,7 @@ pub fn WriteSteps.hear(mut s: WriteSteps, mut a: core.Answers) -> core.Part<Wrot
         .Writing => {
             if a.refusal().len() > 0 {
                 let why = s.r.p.refusal(a.refusal())?
-                return .Done { value: if s.back.len() > 0 { .Refused { why: "It was changed since, so that can't be undone anymore." } } else { why } }
+                return .Done { value: if s.back.len() > 0 { .Refused { why: CHANGED_SINCE } } else { why } }
             }
             let (steps, part) = ShowSteps.start(s.r.p.name)
             s.at = .Showing { steps }

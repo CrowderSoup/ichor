@@ -2,5 +2,5 @@
 Package {
     name: "tables_run"
     entry: "tables_run.main"
-    deps: [Dep { name: "cf" }, Dep { name: "dtl" }, Dep { name: "ichor" }, Dep { name: "script" }]
+    deps: [Dep { name: "cf" }, Dep { name: "dtl" }, Dep { name: "ichor" }, Dep { name: "script" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "423c15a8ccf97de23b2a6db472fd9088d42d9a9e", path: "pkg/web" } }]
 }

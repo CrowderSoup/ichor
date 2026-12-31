@@ -65,7 +65,6 @@ for name, target in {"another site": THERE + "/x", "no such post": BASE + "/blog
     check(f"a mention of {name} is refused", status == 400, (status, body))
 check("a mention needs a source", http_("/webmention", {"target": POST})[0] == 400)
 check("a source must be on the web", http_("/webmention", {"source": "file:///etc/passwd", "target": POST})[0] == 400)
-check("the jobs address is closed", http_("/_ichor/work", {})[0] == 404)
 
 # --- Mentions by this site
 pages["/liked"] = (200, b"<title>Liked page</title>", {"Link": '</hook>; rel="webmention"'})

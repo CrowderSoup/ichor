@@ -8,6 +8,7 @@ import hashlib
 import html
 import json
 import re
+import time
 from pathlib import Path
 
 from checks import check, db, done, http_, one, plugins_ready, until
@@ -62,8 +63,8 @@ def undo(answer):
     return do(answer["undo"]["fields"], at=answer["undo"]["url"])
 
 
-db.execute("INSERT INTO goals (title, slug, mode, target, starts_on, ends_on) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30')")
-db.execute("INSERT INTO goals (title, slug, mode, target, unit, year) VALUES ('Forty hikes', 'forty-hikes', 'linked_posts', 40, 'hikes', strftime('%Y', 'now'))")
+db.execute("INSERT INTO plugin_goals_goals (title, slug, mode, target, starts, ends, active, options) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30', 1, '{\"kinds\":[],\"metric\":\"\",\"sports\":[]}')")
+db.execute("INSERT INTO plugin_goals_goals (title, slug, mode, target, unit, year, active, options) VALUES ('Forty hikes', 'forty-hikes', 'linked_posts', 40, 'hikes', strftime('%Y', 'now'), 1, '{\"kinds\":[],\"metric\":\"\",\"sports\":[]}')")
 for n, (title, when) in enumerate((("Solstice hike", "+0 days"), ("Hike to nowhere", "-1 hours"), ("Soup today", "+0 days"), ("Old hike", "-60 days"))):
     db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES (?, ?, 'article', 'x', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds', ?))", (title, f"hike-{n}", when))
 plugins_ready()
@@ -261,11 +262,11 @@ plugins_ready()
 check("it doesn't run", one("SELECT shown_day FROM plugins WHERE name = 'goals'")["shown_day"] == "never")
 do({"section": "goals", "on": "1"}, at="/admin/site/sections/")
 check("and all of it comes back at once", [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")] == kept and "<h2>Goals</h2>" in get("/admin/") and TOOLS <= names(ALL) and one("SELECT shown_day FROM plugins")["shown_day"] != "never")
-db.execute("UPDATE goals SET title = 'Old'")
+time.sleep(1)  # What was woken by all of this is done then.
 db.execute("UPDATE plugins SET version = '0.0.1'")
 check("with another version it waits for its tables", "still being set up" in get(AT) and "still being set up" in do(log, 400)["text"] and "still being set up" in tool("list_goals"))
 plugins_ready()
 until("then it works", "SELECT version FROM plugins", want={"version": json.load(open(PLUGIN_JSON))["version"]})
-check("what there was before moves over only once", [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")] == kept and not rows("SELECT 1 FROM plugin_goals_goals WHERE title = 'Old'"))
+check("and all of it is still there", [r[0] for r in rows("SELECT id FROM plugin_goals_goals ORDER BY id")] == kept)
 check("it all went well", one("SELECT * FROM collector_states WHERE name = 'plugin-goals'") is None)
 done()

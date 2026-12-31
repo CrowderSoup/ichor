@@ -37,14 +37,14 @@ priv fn ask(what: web.worker.Call) -> core.Answers needs { std.sys.Stdio } fails
         .Str { value } => fail cf.BindingError { binding: "DB", reason: value.clone() },
         .List { items } => {
             let out: Vec<web.worker.D1Result> = []
-            for i in 0..items.len() { out.push(web.worker.D1Result { ok: true, rows_json: "${items.get(i)}" }) }
+            for i in 0..items.len() { out.push(web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, error: "", rows_json: "${items.get(i)}" }) }
             core.Answers.from(.D1Batch(out))?
         }
         _ => fail cf.BindingError { binding: "DB", reason: "no rows" },
     }
 }
 
-priv fn rows(s: cf.Statement) -> Vec<cf.Row> needs { std.sys.Stdio } fails { cf.BindingError } { ask(core.ask_all([s]))?.last() }
+priv fn rows(s: cf.Statement) -> Vec<cf.Row> needs { std.sys.Stdio } fails { cf.BindingError } { ask(core.ask_all([s.clone()]))?.last() }
 
 /// Writes it, and says what came of that.
 priv fn writes(p: plugins.Plugin, all: Vec<cf.Statement>) -> str needs { std.sys.Stdio } fails { cf.BindingError } {
@@ -70,11 +70,22 @@ priv fn runs(p: plugins.Plugin, clock: dtl.Heap, code: str, function: str, given
 
 /// What a plugin shows, or why there is nothing.
 priv fn shown(p: plugins.Plugin, code: str) -> str needs { std.sys.Stdio } fails { cf.BindingError } {
-    let now = rows(cf.Statement { sql: "SELECT ${core.NOW} AS now" })?[0].text("now")
-    let said = runs(p, dtl.Heap.new(), code, "show", "{\"site\":{\"today\":${core.quoted(dtl.sub(now, 0, 10))},\"now\":${core.quoted(now)},\"units\":\"mi\",\"settings\":{},\"hidden\":0}}")?
+    let site = rows(cf.Statement { sql: "SELECT ${core.NOW} AS now, activity_units, clock_changes FROM site" })?[0]
+    let clock = dtl.Heap.new()
+    clock.clock = core.clock_of(site.text("clock_changes"))
+    let o = core.Obj.new()
+    o.text("today", plugins.local_day(clock, site.text("now")))
+    o.text("now", site.text("now"))
+    o.text("units", site.text("activity_units"))
+    let said = runs(p, clock, code, "show", "{\"site\":${o.done()}}")?
     match plugins.returned("show", said) {
         .Err(t) => core.quoted(t.why),
-        .Ok(v) => match p.shown(v) { .Err(why) => core.quoted(why), .Ok(all) => plugins.names_shown(all) },
+        .Ok(v) => match p.shown(v) { .Err(why) => core.quoted(why), .Ok(all) => {
+            // As themes get it.
+            let h = dtl.Heap.new()
+            let v = core.from_json(mut h, plugins.names_shown(all))
+            dtl.json_text(h, v)
+        } },
     }
 }
 
@@ -99,7 +110,8 @@ priv fn does(line: str) -> str needs { std.sys.Stdio } {
         if plugins.member(v, "undo") is .Some(id) {
             let kept = rows(plugins.ask_before_write(p.name, id.as_str() ?? ""))?
             if kept.len() == 0 { return "\"refused: That can't be undone anymore.\"" }
-            return writes(p, p.puts_back(id.as_str() ?? "", std.json.Value.parse(kept[0].text("data"))?))?
+            let said = writes(p, p.puts_back(id.as_str() ?? "", std.json.Value.parse(kept[0].text("data"))?))?
+            return if said == "\"done\"" { said } else { core.quoted("refused: ${plugins.CHANGED_SINCE}") }
         }
         let last = rows(plugins.ask_last_ids())?
         if plugins.member(v, "found") is .Some(found) { return writes(p, p.writes_found(dtl.Heap.new(), found, last)?)? }

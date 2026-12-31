@@ -10,9 +10,6 @@ import { goals, site } from "./plugin_site.mjs";
 
 const root = join(import.meta.dirname, "..");
 const code = readFileSync(join(root, "plugins/goals/plugin.js"), "utf8");
-const copying = readFileSync(join(root, "app/plugins/moved.blood"), "utf8").split("fn moved_in(")[1];
-/** The statements that put the site's goals into the plugin's tables, as Ichor has them. */
-const copy = [...copying.matchAll(/"""([\s\S]*?)"""|^ {8}"((?:DELETE|INSERT).*)",$/gm)].map((m) => m[1] ?? m[2].replaceAll('\\"', '"'));
 
 function empty() {
 	const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: true });
@@ -53,21 +50,19 @@ function fill(db, d) {
 		const from = d.upto(1000);
 		const dates = d.chance(0.6) ? [d.one([2024, 2025, 2026, 2027]), null, null] : [null, day(from), day(from + d.upto(300))];
 		const target = mode === "strava_best" ? d.one([5000, 21097.5, 10250, 3600, 7325, 0.25]) : d.one([1, 3, 12, 40, 1200, 2.5, 0.125, 1234567.891]);
-		run("INSERT INTO goals (id, title, slug, note, mode, target, unit, year, starts_on, ends_on, tag_id, kinds, metric, activity_types, sort_order, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, d.one(["books", "Books", "hikes", `Goal ${id}`]), `goal-${id}`, d.one(["", "Slowly & <i>well</i>"]), mode, target, d.one(["", "books"]), ...dates, d.one([null, 1, 2]), JSON.stringify(d.some(KINDS)), mode === "strava_best" ? d.one(["distance", "moving_time", "elevation"]) : "", JSON.stringify(d.some(SPORTS)), d.upto(3), d.chance(0.85) ? 1 : 0);
-		if (mode === "items") for (let i = d.one([0, 2, 12, 620]); i > 0; i--) run("INSERT INTO goal_items (goal_id, title, creator, date, url) VALUES (?, ?, ?, ?, ?)", id, `Thing ${i}`, d.one(["", "Someone"]), d.chance(0.2) ? null : day(d.upto(1100)), d.one(["", "https://a.example/x?y=1&z"]));
-		if (mode === "linked_posts") for (let post = 1; post <= Math.min(count, 40); post++) if (d.chance(0.3)) for (const declined of d.one([[0], [1], [0, 1]])) run("INSERT INTO goal_posts (goal_id, post_id, declined) VALUES (?, ?, ?)", id, post, declined);
+		run("INSERT INTO plugin_goals_goals (id, title, slug, note, mode, target, unit, year, starts, ends, tag, options, place, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id, d.one(["books", "Books", "hikes", `Goal ${id}`]), `goal-${id}`, d.one(["", "Slowly & <i>well</i>"]), mode, target, d.one(["", "books"]), ...dates, d.one(["", "hike", "book"]), JSON.stringify({ kinds: d.some(KINDS), metric: mode === "strava_best" ? d.one(["distance", "moving_time", "elevation"]) : "", sports: d.some(SPORTS) }), d.upto(3), d.chance(0.85) ? 1 : 0);
+		if (mode === "items") for (let i = d.one([0, 2, 12, 620]); i > 0; i--) run("INSERT INTO plugin_goals_items (goal, title, creator, day, url) VALUES (?, ?, ?, ?, ?)", id, `Thing ${i}`, d.one(["", "Someone"]), d.chance(0.2) ? null : day(d.upto(1100)), d.one(["", "https://a.example/x?y=1&z"]));
+		if (mode === "linked_posts") for (let post = 1; post <= Math.min(count, 40); post++) if (d.chance(0.3)) run("INSERT INTO plugin_goals_picks (goal, post, counts) VALUES (?, ?, ?)", id, post, d.one([1, 0, 1]));
 	}
 }
 
 test("it says what Ichor did of any goals, on any day", async () => {
-	assert.equal(copy.length, 5);
 	const expected = JSON.parse(readFileSync(join(root, "dev/goals.expected.json"), "utf8"));
 	assert.equal(Object.keys(expected).length, 60);
 	for (const [seed, days] of Object.entries(expected)) {
 		const at = site(empty());
-		fill(at.db, dice(seed * 7919));
 		await at.make();
-		for (const sql of copy) at.db.exec(sql);
+		fill(at.db, dice(seed * 7919));
 		for (const [now, said] of Object.entries(days)) {
 			at.now = now;
 			const { goals: shown } = await at.does({ plugin: goals, show: code });

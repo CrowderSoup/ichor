@@ -24,6 +24,8 @@ fn PostsSteps.hear(mut s: PostsSteps, mut w: Work, mut a: core.Answers) -> core.
                 return .Done { value: false }
             }
             let r = remote_from(rows[0].text("data"))
+            // Whatever its data says.
+            r.remote_id = rows[0].text("remote_id")
             // One that breaks this every time mustn't hold up the rest.
             if rows[0].int("tries") > 3 {
                 w.p.failed = "A post could not be collected: ${r.remote_id}"
