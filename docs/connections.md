@@ -102,10 +102,6 @@ Optional older posts: use **Connections → Older posts** and the Bluesky sectio
 
 Open **Connections → Bluesky** and click **Disconnect**. Posts already copied stay.
 
-**If you had `BLUESKY_HANDLE` in `deploy.env`**
-
-That was how to connect Bluesky before. Ichor connects that handle by itself, once, and goes on where it was. After that the variable does nothing, so you can take it out.
-
 ## Your other sites
 
 **What you get**

@@ -88,9 +88,8 @@ async function check(name) {
 	const own = join(site, "tmp");
 	mkdirSync(own);
 	const env = { ...process.env, ICHOR_CHECKS_PORT: String(pretend), TMPDIR: own };
-	for (const key of ["ICHOR_NAME", "ICHOR_D1_ID", "ICHOR_DOMAINS", "ICHOR_SECRETS", "ICHOR_PRETEND", "BLUESKY_HANDLE", "MCP_RATE_LIMIT"]) delete env[key];
+	for (const key of ["ICHOR_NAME", "ICHOR_D1_ID", "ICHOR_DOMAINS", "ICHOR_SECRETS", "ICHOR_PRETEND", "MCP_RATE_LIMIT"]) delete env[key];
 	if (name.endsWith(".py")) env.ICHOR_PRETEND = `http://127.0.0.1:${pretend}`;
-	if (short(name) === "social") env.BLUESKY_HANDLE = "@Alice.example";
 	const base = `http://localhost:${port}`;
 	const server = spawn("node_modules/.bin/cf", ["dev", "--port", String(port), "--inspector-port", String(inspector)], { cwd: site, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 	servers.add(server);

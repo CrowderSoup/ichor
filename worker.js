@@ -7,7 +7,7 @@ const app = createWorker(module, {
 	// The table `jobs` says what there is to do. A message only says: look.
 	actions: { wake: (_, { env }) => env.JOBS.send("look").then(() => null) },
 	envKeys: [
-		"AKISMET_API_KEY", "BLUESKY_HANDLE", "CONNECTION_KEY", "FORGEJO_MIRROR_URL", "FORGEJO_TOKEN", "FORGEJO_URL", "FORGEJO_WEBHOOK_SECRET", "GITHUB_TOKEN", "GITHUB_WEBHOOK_SECRET",
+		"AKISMET_API_KEY", "CONNECTION_KEY", "FORGEJO_MIRROR_URL", "FORGEJO_TOKEN", "FORGEJO_URL", "FORGEJO_WEBHOOK_SECRET", "GITHUB_TOKEN", "GITHUB_WEBHOOK_SECRET",
 		"MCP_RATE_LIMIT", "PRETEND", "STRAVA_CLIENT_ID", "STRAVA_CLIENT_SECRET", "TURNSTILE_SECRET_KEY", "TURNSTILE_SITE_KEY",
 	],
 	maxSteps: 4000,

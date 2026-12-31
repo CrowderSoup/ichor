@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check what is copied from Mastodon and Bluesky: posts, threads, edits, deletions, and what people made of them.
 
-    BLUESKY_HANDLE=@Alice.example npm run dev:pretend     (in another terminal, after npm run dev:db)
+    npm run dev:pretend     (in another terminal, after npm run dev:db)
     python3 dev/check_social.py [http://localhost:8787]
 """
 import hashlib
@@ -560,6 +560,10 @@ check("one that breaks it every time doesn't hold up the rest", contents() == ["
 
 # --- Bluesky
 fresh(started=False)
+BSKY = "/admin/connections/bluesky/"
+json_owner = {**owner, "Accept": "application/json"}
+s, body, _ = http_(BSKY + "connect/", {"account": "alice.example"}, json_owner)
+same("it is connected by its handle", s, 200)
 skeets.add("1", "Old")
 run("bluesky")
 skeets.add("2", "Hello\nthere")
@@ -569,11 +573,8 @@ p = only()
 fine("bluesky")
 same("a post on Bluesky becomes a note", (p["title"], p["content"], p["source"], p["source_id"], p["source_url"]), ("Hello", "Hello  \nthere", "bluesky", at_uri("2"), f"https://bsky.app/profile/{DID}/post/2"))
 same("its account is looked up once", skeets.requests.count("getProfile"), 1)
-# BLUESKY_HANDLE is how it was connected before. It becomes an account by itself, once.
 alice = one("SELECT account_id, name, username, photo_url FROM accounts WHERE network = 'bluesky'")
-same("the handle that was set became an account", tuple((alice or {}).values()), (DID, "Alice", "alice.example", "https://cdn.example/img/avatar_thumbnail/plain/a"))
-BSKY = "/admin/connections/bluesky/"
-json_owner = {**owner, "Accept": "application/json"}
+same("who that is is kept", tuple((alice or {}).values()), (DID, "Alice", "alice.example", "https://cdn.example/img/avatar_thumbnail/plain/a"))
 page = html.unescape(http_(BSKY, headers=owner)[1])
 check("its page shows it", "@alice.example" in page and "Disconnect" in page, page[-2000:])
 check("its page needs the owner", "/admin/login/" in http_(BSKY)[2].get("Location", ""))

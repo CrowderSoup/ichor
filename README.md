@@ -118,8 +118,7 @@ of text directly, and `#tag` is not a heading.
 
 `npm run check` builds the app once, starts what it needs and cleans up after itself, so `npm run dev` can stay open. To
 look around in a site that a check talks to, run `npm run dev:pretend`, which sends every request for another site to
-the check, and then for example `python3 dev/check_sign_in.py`. That needs a fresh local database, and
-`check_social.py` also needs `BLUESKY_HANDLE=@Alice.example`.
+the check, and then for example `python3 dev/check_sign_in.py`. That needs a fresh local database.
 
 ## Where things are
 

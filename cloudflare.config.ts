@@ -44,7 +44,6 @@ export default defineConfig({
 			...(process.env.FORGEJO_MIRROR_URL ? { FORGEJO_MIRROR_URL: bindings.text(process.env.FORGEJO_MIRROR_URL) } : {}),
 			// How Bluesky was connected before. Accounts are connected in the admin now, and Mastodon and Strava need the
 			// secret CONNECTION_KEY (32 characters or more) to encrypt their tokens with.
-			...(process.env.BLUESKY_HANDLE ? { BLUESKY_HANDLE: bindings.text(process.env.BLUESKY_HANDLE) } : {}),
 			// How many tools a token can use in a minute over MCP, instead of 60.
 			...(process.env.MCP_RATE_LIMIT ? { MCP_RATE_LIMIT: bindings.text(process.env.MCP_RATE_LIMIT) } : {}),
 			// Your own app on strava.com/settings/api. Secret: STRAVA_CLIENT_SECRET.
