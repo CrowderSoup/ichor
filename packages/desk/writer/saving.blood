@@ -1,0 +1,120 @@
+/// When the writer saves, and what the site said about it. One save at a time, and what someone asks for meanwhile comes after it. A post that
+/// nobody can see yet saves itself a moment after the last change.
+namespace desk
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum WritingStatus { New, Draft, Scheduled, Published, Deleted }
+
+impl Default for WritingStatus { fn default() -> Self { .New } }
+
+/// Why it is saved.
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Goal {
+    ByItself
+    /// So that the preview is of what is written now.
+    Preview
+    Save
+    Draft
+    Publish
+    Schedule
+}
+
+/// Whether nobody pressed a button for it, so that it doesn't bother them with what is still missing.
+fn Goal.is_quiet(g: Goal) -> bool { g is .ByItself | .Preview }
+
+/// As the form calls it.
+fn Goal.action(g: Goal) -> str { match g { .ByItself | .Preview => "", .Save => "save", .Draft => "draft", .Publish => "publish", .Schedule => "schedule" } }
+
+fn goal_of(action: str) -> Option<Goal> { match action { "save" => .Some(.Save), "draft" => .Some(.Draft), "publish" => .Some(.Publish), "schedule" => .Some(.Schedule), _ => .None } }
+
+/// A save that is on its way.
+@derive(Copy, Eq, Show, web.Wire)
+struct Save {
+    id: web.RequestId
+    goal: Goal
+    /// How many changes there had been.
+    edits: u64
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Saving {
+    pub is_post: bool = false
+    pub status: WritingStatus = .New
+    pub version: str = ""
+    /// Where it is edited, or "" for what was never saved.
+    pub edit: str = ""
+    pub preview: str = ""
+    /// How many changes there were, how many of those are saved, and how many there were at the last try.
+    pub edits: u64 = 0
+    pub saved: u64 = 0
+    pub tried: u64 = 0
+    pub now: Option<Save> = .None
+    /// What to do once it can.
+    pub next: Option<Goal> = .None
+    /// Someone else changed it, so it waits for a decision.
+    pub is_paused: bool = false
+    /// The site couldn't be reached.
+    pub has_failed: bool = false
+    pub is_leaving: bool = false
+    /// What the bar says, and why.
+    pub note: str = ""
+    pub why: str = ""
+}
+
+/// What the site answers.
+@derive(Eq, Show, Default, std.Json)
+struct SaveAnswer {
+    text: str = ""
+    go: str = ""
+    edit_url: str = ""
+    slug: str = ""
+    version: str = ""
+    preview_url: str = ""
+    photos: Vec<WriterPhoto> = []
+    /// Someone else changed it.
+    changed: bool = false
+    /// People can see it by now.
+    live: bool = false
+}
+
+fn Saving.saves_itself(s: Saving) -> bool { s.is_post && s.status is .New | .Draft | .Scheduled && !s.is_paused }
+fn Saving.is_unsaved(s: Saving) -> bool { s.edits != s.saved }
+/// Whether someone waits for it, so its buttons rest.
+fn Saving.is_busy(s: Saving) -> bool { (s.now is .Some(x) && !x.goal.is_quiet()) || (s.next is .Some(g) && !g.is_quiet()) }
+
+/// Something changed. `is_empty` is whether there is nothing in it yet.
+fn Saving.changed(mut s: Saving, is_empty: bool) {
+    s.edits += 1
+    s.has_failed = false
+    if s.saves_itself() { if !(s.status is .New && is_empty) { s.note = "Saving…" } } else if !(s.status is .Deleted) { s.note = "Not saved yet" }
+}
+
+/// What Ctrl S does, or Enter in a field.
+fn Saving.usual(s: Saving) -> Goal { if s.saves_itself() { .ByItself } else if s.status is .New | .Draft { .Draft } else { .Save } }
+
+/// When it saves itself.
+fn Saving.listen<M: std.Storable>(s: Saving, mut subs: web.Subs<M>, is_empty: bool, move save: M) {
+    if !s.saves_itself() || !s.is_unsaved() || s.now.is_some() || s.next.is_some() || (s.status is .New && is_empty) { return }
+    let key = "save ${s.edits} ${s.has_failed}"
+    if s.has_failed { subs.after(key, std.time.seconds(10), save) } else if s.tried != s.edits { subs.after(key, std.time.millis(1500), save) }
+}
+
+fn Saving.sent(mut s: Saving, id: web.RequestId, goal: Goal) {
+    s.now = .Some(Save { id, goal, edits: s.edits })
+    s.tried = s.edits
+    s.has_failed = false
+    s.note = "Saving…"
+    s.why = ""
+}
+
+/// The site has it.
+fn Saving.done(mut s: Saving, save: Save, a: SaveAnswer) {
+    s.is_paused = false
+    s.saved = save.edits
+    s.version = a.version.clone()
+    s.edit = a.edit_url.clone()
+    s.preview = a.preview_url.clone()
+    if s.status is .New { s.status = if s.is_post { .Draft } else { .Published } }
+    s.note = if s.is_unsaved() { "Saving…" } else { "Saved just now" }
+    s.is_leaving = a.go.len() > 0
+}

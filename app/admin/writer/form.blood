@@ -303,55 +303,26 @@ struct Opened {
     track_key: str
     last: Vec<cf.Row>
     changes: i64
-    photos: str
+    photos: Vec<desk.WriterPhoto>
 }
 
 /// The writer, from what was already asked.
 priv fn show_post(v: Visit, d: posts.Draft, f: Filled, o: Opened) -> cf.Response fails { dtl.Error } {
     let c = v.c
-    let status: str = if d.id == 0 { "new" } else { d.status() }
-    let subjects: Vec<(str, str)> = []
-    let known = core.Obj.new()
-    for p in o.subjects {
-        if subjects.len() == 0 { subjects.push(("", "No project")) }
-        let public = p.int("is_public") == 1
-        subjects.push(("${p.int("id")}", if public { p.text("name") } else { "${p.text("name")} (private)" }))
-        let one = core.Obj.new()
-        one.text("name", p.text("name"))
-        one.bool("public", public)
-        known.raw("${p.int("id")}", one.done())
+    let status: desk.WritingStatus = if d.id == 0 { .New } else { match d.status() { "scheduled" => .Scheduled, "published" => .Published, "deleted" => .Deleted, _ => .Draft } }
+    let posted = v.is_post()
+    let p = desk.WriterStart {
+        is_post: true, status, version: o.version.clone(), back: back_url(v.req, c, "/admin/posts/"), problems: f.lines(), follows_title: slug_follows(d, o.went_live), photos: o.photos.clone(), preview: preview_link(c, d)
+        week: if week_asked(c) is .Some(day) { core.day_text(day) } else { "" }, changes: o.changes
+        fields: [("gpx_trim", if !posted || f.of("gpx_trim") == "1" { "1" } else { "" }), ("gpx_trim_distance", if posted { f.of("gpx_trim_distance") } else { "500" })]
     }
-    let places = core.Obj.new()
+    for x in f.values { p.fields.push((x.0.clone(), x.1.clone())) }
+    for x in o.subjects { p.subjects.push(desk.Subject { id: x.int("id"), name: x.text("name"), is_public: x.int("is_public") == 1 }) }
     for k in posts.KINDS {
         let shown = posts.placement(c, k.0)
-        let one = core.Obj.new()
-        one.bool("main", shown == "main_feed")
-        one.text("label", posts.placement_label(shown))
-        places.raw(k.0, one.done())
+        p.goes_to.push(desk.GoesTo { kind: k.0.clone(), label: posts.placement_label(shown), is_main: shown == "main_feed" })
     }
-    let preview = preview_link(c, d)
-    let data = core.Obj.new()
-    data.text("version", o.version)
-    data.raw("photos", o.photos)
-    data.text("uploadUrl", "/admin/posts/upload-photo/")
-    data.text("deleteUrl", "/admin/posts/delete-photo/")
-    data.bool("isPost", true)
-    data.text("status", status)
-    data.text("previewUrl", preview)
-    data.bool("slugFollows", slug_follows(d, o.went_live))
-    data.text("week", if week_asked(c) is .Some(day) { core.day_text(day) } else { "" })
-    data.raw("placements", places.done())
-    data.raw("projects", known.done())
-    data.text("commitsUrl", "/admin/write/commits/")
-    data.text("linkUrl", "/admin/write/link/")
-    data.text("placesUrl", "/admin/posts/nearby-places/")
-
-    let posted = v.is_post()
     let title: str = "Write"
-    let p = desk.PostWriter {
-        writing: desk.Writing { back: back_url(v.req, c, "/admin/posts/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, status, subjects, preview
-        trims: !posted || f.of("gpx_trim") == "1", trim_distance: if posted { f.of("gpx_trim_distance") } else { "500" }, blurs: f.of("gpx_blur") == "1", drops_times: f.of("gpx_remove_timestamps") == "1"
-    }
     for x in own_posts_in(o.own) {
         title = x.title.clone()
         p.edit = x.edit_url()
@@ -364,14 +335,14 @@ priv fn show_post(v: Visit, d: posts.Draft, f: Filled, o: Opened) -> cf.Response
     }
     if o.track_key.len() > 0 {
         let parts = o.track_key.split("/")
-        p.track = .Some(desk.Track { url: "/media/${o.track_key}", name: parts[parts.len() - 1].clone() })
+        p.track_url = "/media/${o.track_key}"
+        p.track_name = parts[parts.len() - 1].clone()
     }
-    if o.last.len() > 0 {
-        p.changes = o.changes
-        p.last_change = "${changed_by(o.last[0])}, ${c.since(o.last[0].text("at"))}"
-    }
+    if o.last.len() > 0 { p.last_change = "${changed_by(o.last[0])}, ${c.since(o.last[0].text("at"))}" }
     let around = v.frame(title, "/admin/posts/")
-    for x in ["js/text.js", "js/editor.js"] { around.files.scripts.push(ichor.builtin.asset(x)) }
-    around.files.deferred.push(ichor.builtin.asset("tag_input.js"))
-    admin_page(v.req, desk.post_writer_page(around, p))
+    writer_scripts(mut around)
+    admin_page(v.req, desk.writer_page(around, p))
 }
+
+/// The elements of the writer, and the editor that they put on the text.
+pub fn writer_scripts(mut f: desk.Frame) { for x in ["js/text.js", "js/writer.js"] { f.files.scripts.push(ichor.builtin.asset(x)) } }

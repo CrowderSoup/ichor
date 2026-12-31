@@ -1,0 +1,428 @@
+/// The writer, for posts and pages, as one island. This is what it knows and what happens; how it looks is in sheet.blood. Its parts each have
+/// a file: saving, photos, tags, and what it looks up (around.blood). What an island can't do is in writer.js as elements that it draws:
+/// the text editor, files, the map, and a tab for the preview. Without scripts it is an ordinary form.
+namespace desk
+
+/// Something that a post can be about.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Subject {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub is_public: bool = false
+}
+
+/// Where a kind of post shows up.
+@derive(Eq, Show, Default, web.Wire)
+pub struct GoesTo {
+    pub kind: str = ""
+    pub label: str = ""
+    /// It is in the main feed.
+    pub is_main: bool = false
+}
+
+/// What the writer starts with.
+@derive(Eq, Show, Default, web.Wire)
+pub struct WriterStart {
+    pub is_post: bool = false
+    pub status: WritingStatus = .New
+    pub version: str = ""
+    /// The list to go back to.
+    pub back: str = ""
+    /// Where it is edited and where people read it, or "" for a new one.
+    pub edit: str = ""
+    pub url: str = ""
+    /// When a scheduled one goes out.
+    pub goes_out: str = ""
+    /// What each field of the form holds, by its name. The first of a name counts.
+    pub fields: Vec<(str, str)> = []
+    /// What kept it from being saved.
+    pub problems: Vec<str> = []
+    /// The address follows the title, until someone types their own.
+    pub follows_title: bool = false
+    pub photos: Vec<WriterPhoto> = []
+    pub subjects: Vec<Subject> = []
+    pub goes_to: Vec<GoesTo> = []
+    /// The Monday of the week that it is about, if it is about one.
+    pub week: str = ""
+    pub track_url: str = ""
+    pub track_name: str = ""
+    /// How many changes it had, and who made the last one when.
+    pub changes: i64 = 0
+    pub last_change: str = ""
+    /// Shows it to someone before it is out.
+    pub preview: str = ""
+    /// What it was collected from, and where it is there.
+    pub from: str = ""
+    pub from_url: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct WriterState {
+    pub start: WriterStart = WriterStart {}
+    pub saving: Saving = Saving {}
+    pub photos: Photos = Photos {}
+    pub tags: Tags = Tags {}
+    pub about: About = About {}
+    pub material: Material = Material {}
+    pub nearby: Nearby = Nearby {}
+    /// The island is there, so its elements can begin.
+    pub is_awake: bool = false
+    pub shows_title: bool = true
+    /// Pictures in the text: "waiting" while some are on their way, "failed" when one didn't arrive.
+    pub pictures: str = ""
+    /// Lines to add to the text, each time with a number of its own.
+    pub lines: str = ""
+    pub added: u64 = 0
+    /// Where the tab for the preview goes, likewise.
+    pub preview: str = ""
+    pub previewed: u64 = 0
+    /// How often someone asked where they are.
+    pub located: u64 = 0
+    /// The time in the dialog before someone opened it.
+    pub time_before: Option<str> = .None
+    /// The name of a track to send, a line break, and the track.
+    pub track: str = ""
+    pub sayings: Sayings<bool> = Sayings {}
+}
+
+@derive(Eq, Show)
+pub enum WriterMsg {
+    /// A field has other text now.
+    Type(str, str)
+    /// Someone is done with a field.
+    Leave(str)
+    Choose(str, str)
+    Check(str, bool)
+    Save(Goal)
+    Submit(web.Form)
+    /// Ctrl S.
+    SaveKey
+    Visible(bool)
+    /// Enter in the title.
+    ToText
+    Tags(TagsMsg)
+    Photos(PhotosMsg)
+    Pictures(str)
+    Track(str)
+    Take(Option<u64>)
+    /// Latitude, longitude and maybe a name, from the map or a place nearby.
+    Place(str, str, str)
+    Locate
+    OpenSchedule
+    CloseSchedule
+    ScheduleGone
+    Answer(web.RequestId, Result<web.Response, web.NetError>)
+    Said(u64, Heard)
+}
+
+pub fn writer_island() -> web.App<WriterState, WriterMsg, WriterStart> { web.App.from("writer", writer_starts, WriterState.draw, WriterState.on).listen(WriterState.listen).on_mount(WriterState.wake) }
+
+fn writer_starts(move p: WriterStart) -> WriterState {
+    let s = WriterState { photos: Photos { all: p.photos.clone() } }
+    s.saving = Saving { is_post: p.is_post, status: p.status, version: p.version.clone(), edit: p.edit.clone(), preview: p.preview.clone() }
+    s.saving.note = match p.status { .New => "", .Draft => "Draft", .Scheduled => "Goes out ${p.goes_out}", .Published => if p.is_post { "Published" } else { "" }, .Deleted => "In the trash" }
+    s.start = move p
+    s.tags = Tags.of(s.of("tags_text"))
+    s.shows_title = s.has_title()
+    s
+}
+
+// --- What is in it -------------------------------------------------------------------------------
+
+/// What a field holds.
+fn WriterState.of(s: WriterState, name: str) -> str {
+    for x in s.start.fields { if x.0 == name { return x.1.clone() } }
+    ""
+}
+
+fn WriterState.set(mut s: WriterState, name: str, value: str) {
+    for i in 0..s.start.fields.len() {
+        if s.start.fields[i].0 == name {
+            s.start.fields[i] = (name.clone(), value.clone())
+            return
+        }
+    }
+    s.start.fields.push((name.clone(), value.clone()))
+}
+
+fn WriterState.has(s: WriterState, name: str) -> bool { s.of(name).trim().len() > 0 }
+fn WriterState.kind(s: WriterState) -> str { if s.start.is_post { s.of("kind") } else { "" } }
+
+const EMPTY_WITHOUT: [str; 8] = ["title", "content", "like_of", "repost_of", "in_reply_to", "bookmark_of", "checkin_name", "event_location"]
+
+fn WriterState.is_empty(s: WriterState) -> bool {
+    for x in EMPTY_WITHOUT { if s.has(x) { return false } }
+    s.photos.all.len() == 0
+}
+
+fn WriterState.uses_photos(s: WriterState) -> bool { !s.start.is_post || s.kind() == "photo" || s.kind() == "activity" || s.kind() == "checkin" }
+fn WriterState.has_title(s: WriterState) -> bool { !s.start.is_post || ["article", "event", "release", "digest", "bookmark", "activity", "photo"].to_vec().contains(s.kind()) || s.has("title") }
+
+/// The field with the page that this kind of post is about, or "".
+fn about_field(kind: str) -> str { match kind { "like" => "like_of", "repost" => "repost_of", "reply" | "rsvp" => "in_reply_to", "bookmark" => "bookmark_of", _ => "" } }
+
+/// Whether leaving loses something.
+fn WriterState.loses(s: WriterState) -> bool {
+    let is_blank = s.saving.status is .New && s.is_empty()
+    !s.saving.is_leaving && (s.pictures.len() > 0 || (s.saving.is_unsaved() && !(s.saving.status is .Deleted) && !is_blank))
+}
+
+/// An address from a title, about as the site will make it.
+fn address_of(title: str) -> str {
+    let out = ""
+    let gap = false
+    for i in 0..title.lower().len() {
+        let b = title.lower().byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' {
+            if gap && out.len() > 0 { out.push("-") }
+            gap = false
+            out.push(std.text.from_utf8_lossy([b]))
+        } else if b == ' ' || b == '-' || b == '\n' { gap = true }
+    }
+    out
+}
+
+/// What the site gets.
+fn WriterState.form(s: WriterState, goal: Goal) -> web.Form {
+    let form = web.Form.new()
+    for x in s.start.fields { if form.get(x.0).is_none() { form.set(x.0, x.1) } }
+    form.set("version", s.saving.version)
+    if s.start.is_post { form.set("tags_text", s.tags.value(!goal.is_quiet())) }
+    if s.start.follows_title {
+        // The site makes the address from the title, and knows more letters than address_of does.
+        form.set("slug", if s.start.is_post { s.of("title") } else { "" })
+        if s.start.is_post { form.set("slug_follows", "1") }
+    }
+    s.photos.fill(mut form)
+    if goal.is_quiet() { form.set("autosave", "1") } else {
+        if s.start.is_post { form.set("publishing_action", goal.action()) }
+        if (try s.track.split_once("\n")).ok() is .Some(track) {
+            form.set("gpx_name", track.before)
+            form.set("gpx_text", track.after)
+        }
+    }
+    form
+}
+
+// --- What happens --------------------------------------------------------------------------------
+
+fn WriterState.changed(mut s: WriterState) { s.saving.changed(s.is_empty()) }
+
+/// The first time in the browser.
+fn WriterState.wake(mut s: WriterState, _env: web.Env, mut cmds: web.Cmds<WriterMsg>) {
+    s.is_awake = true
+    if s.start.is_post {
+        s.look(mut cmds)
+        s.material.look(s.of("project"), s.start.week, mut cmds)
+    }
+    if s.saving.status is .New { cmds.focus_target(.Select(if s.shows_title { "[name=title]" } else { "writer-text" })) }
+}
+
+/// Looks up what goes with this kind of post.
+fn WriterState.look(mut s: WriterState, mut cmds: web.Cmds<WriterMsg>) {
+    let field = about_field(s.kind())
+    s.about.look(if field.len() > 0 { s.of(field).trim() } else { "" }, mut cmds)
+    if s.kind() == "checkin" { s.nearby.look(s.of("checkin_latitude"), s.of("checkin_longitude"), mut cmds) }
+}
+
+fn WriterState.on(mut s: WriterState, move msg: WriterMsg, mut cmds: web.Cmds<WriterMsg>) {
+    match move msg {
+        .Type(name, text) => s.typed(name, text),
+        .Leave(name) => if name == about_field(s.kind()) || name == "checkin_latitude" || name == "checkin_longitude" { s.look(mut cmds) }
+        .Choose(name, value) => {
+            if name == "kind" && value.len() == 0 { return }
+            s.typed(name, value)
+            if name == "kind" {
+                s.shows_title = s.has_title()
+                s.look(mut cmds)
+            }
+            if name == "project" {
+                s.start.week = ""
+                s.material.look(value, "", mut cmds)
+            }
+        }
+        .Check(name, on) => s.typed(name, if on { "1" } else { "" }),
+        .Save(goal) => s.save(goal, mut cmds),
+        .Submit(form) => {
+            s.time_before = .None
+            cmds.close_dialog(web.Id.root().child("schedule"))
+            s.save(goal_of(form.get("publishing_action") ?? "") ?? (if s.start.is_post { s.saving.usual() } else { .Save }), mut cmds)
+        }
+        .SaveKey => if !(s.saving.status is .Deleted) { s.save(s.saving.usual(), mut cmds) }
+        .Visible(on) => if !on && s.saving.saves_itself() && s.saving.is_unsaved() && !s.is_empty() { s.save(.ByItself, mut cmds) }
+        .ToText => {
+            cmds.prevent_default()
+            cmds.focus_target(.Select("writer-text"))
+        }
+        .Tags(msg) => {
+            if msg == .Enter { cmds.prevent_default() }
+            if s.tags.on(move msg, s.of("title"), s.of("content"), mut cmds) { s.changed() }
+        }
+        .Photos(msg) => {
+            let did = s.photos.on(move msg, s.saving.now.is_some(), mut cmds)
+            if did is .Failed(why) { s.sayings.tell(true, why, "error") }
+            if did == .Changed { s.changed() }
+            if s.photos.coming > 0 { s.saving.note = "Uploading…" } else { s.go_on(mut cmds) }
+        }
+        .Pictures(how) => {
+            s.pictures = how
+            s.go_on(mut cmds)
+        }
+        .Track(text) => {
+            s.track = text
+            s.changed()
+        }
+        .Take(one) => {
+            let lines = s.material.take(one)
+            if lines.len() == 0 { return }
+            s.lines = std.text.join(lines, "\n")
+            s.added += 1
+        }
+        .Place(latitude, longitude, name) => {
+            s.set("checkin_latitude", latitude)
+            s.set("checkin_longitude", longitude)
+            if name.len() > 0 { s.set("checkin_name", name) }
+            s.changed()
+            s.look(mut cmds)
+        }
+        .Locate => { s.located += 1 }
+        .OpenSchedule => {
+            s.time_before = .Some(s.of("published_on"))
+            cmds.show_modal(web.Id.root().child("schedule"))
+        }
+        .CloseSchedule => cmds.close_dialog(web.Id.root().child("schedule")),
+        // Unless it was closed because it is being scheduled, the time goes back to what it was.
+        .ScheduleGone => if std.mem.replace(mut s.time_before, .None) is .Some(before) { s.set("published_on", before) }
+        .Answer(id, result) => s.answered(id, move result, mut cmds),
+        .Said(id, heard) => { let _ = s.sayings.hear(id, heard) }
+    }
+}
+
+fn WriterState.typed(mut s: WriterState, name: str, text: str) {
+    s.set(name, text)
+    if name == "slug" { s.start.follows_title = text.trim().len() == 0 && !(s.saving.status is .Published) }
+    if name == "title" && s.start.follows_title { s.set("slug", address_of(text)) }
+    // A time in the dialog counts once it is scheduled.
+    if name != "published_on" || s.saving.status is .Published || !s.start.is_post { s.changed() }
+}
+
+/// Saves, as soon as that can be.
+fn WriterState.save(mut s: WriterState, goal: Goal, mut cmds: web.Cmds<WriterMsg>) {
+    let is_new = s.saving.status is .New
+    if goal.is_quiet() && is_new && s.is_empty() {
+        if goal is .Preview { s.sayings.tell(true, "Write something first.") }
+        return
+    }
+    let is_coming = s.photos.coming > 0 || s.pictures == "waiting"
+    if s.saving.now.is_some() || (is_coming && !(goal is .ByItself)) {
+        // What someone asked for isn't replaced by what happens by itself.
+        if s.saving.next.is_none() || !goal.is_quiet() { s.saving.next = .Some(goal) }
+        if is_coming { s.saving.note = "Uploading…" }
+        return
+    }
+    if s.pictures == "failed" && !goal.is_quiet() {
+        s.saving.note = "Not saved yet"
+        s.sayings.tell(true, "A picture in the text didn't arrive. Try it again or remove it, then save.", "warning")
+        return
+    }
+    if goal.is_quiet() && !s.saving.is_unsaved() && !is_new {
+        if goal is .Preview { s.show_preview() }
+        return
+    }
+    let to = if s.saving.edit.len() > 0 { s.saving.edit.clone() } else { s.new_url() }
+    s.saving.sent(cmds.fetch(ask_site(to, s.form(goal))), goal)
+}
+
+/// After something that a save may have waited for.
+fn WriterState.go_on(mut s: WriterState, mut cmds: web.Cmds<WriterMsg>) {
+    if s.saving.now.is_some() { return }
+    if std.mem.replace(mut s.saving.next, .None) is .Some(goal) { s.save(goal, mut cmds) }
+}
+
+fn WriterState.new_url(s: WriterState) -> str { if s.start.is_post { "/admin/posts/new/" } else { "/admin/pages/new/" } }
+
+/// Sends the tab that is waiting to the preview, or closes it when there is none.
+fn WriterState.show_preview(mut s: WriterState) {
+    s.preview = if s.saving.is_unsaved() { "" } else { s.saving.preview.clone() }
+    s.previewed += 1
+}
+
+fn WriterState.answered(mut s: WriterState, id: web.RequestId, move result: Result<web.Response, web.NetError>, mut cmds: web.Cmds<WriterMsg>) {
+    if s.saving.now is .Some(save) && save.id == id {
+        s.saving.now = .None
+        s.saved(save, move result, mut cmds)
+        if !s.saving.is_leaving { s.go_on(mut cmds) }
+        return
+    }
+    if s.about.hear(id, result) {
+        // A bookmark without a title gets that of the page.
+        if s.kind() == "bookmark" && s.about.page.title.len() > 0 && !s.has("title") { s.typed("title", s.about.page.title.clone()) }
+        return
+    }
+    s.tags.hear(id, result)
+    s.material.hear(id, result)
+    s.nearby.hear(id, result)
+}
+
+fn WriterState.saved(mut s: WriterState, save: Save, move result: Result<web.Response, web.NetError>, mut cmds: web.Cmds<WriterMsg>) {
+    let (went_well, text): (bool, str) = match move result { .Ok(response) => (true, response.text()), .Err(.Status(_, text)) => (false, text), .Err(_) => (false, "") }
+    let said = (try std.json.decode<SaveAnswer>(text)).ok()
+    let .Some(a) = said else {
+        s.saving.note = "Not saved"
+        s.saving.has_failed = true
+        if save.goal is .Preview { s.show_preview() }
+        if !save.goal.is_quiet() { s.sayings.tell(true, "That didn't save. Check your connection and try again. Your text is still here.", "warning") }
+        return
+    }
+    if a.changed {
+        s.saving.is_paused = true
+        s.saving.version = a.version.clone()
+    }
+    if a.live { s.saving.status = .Published }
+    if !went_well {
+        s.saving.note = "Not saved yet"
+        if save.goal is .Preview { s.show_preview() }
+        let wrong = problems_of(text)
+        if wrong.len() == 0 { s.sayings.show(true, text) } else if save.goal.is_quiet() { s.saving.why = a.text.clone() } else {
+            s.start.problems = []
+            for x in wrong { s.start.problems.push(x.1.clone()) }
+            cmds.scroll_into_view(.Select(".wb-problems"), block: .Center)
+            let first = wrong[0].0
+            if !first.starts_with("_") { cmds.focus_target(.Select(if first == "content" { "writer-text" } else { "[name=$first]" }), prevent_scroll: true) }
+        }
+        return
+    }
+    let was_at = s.saving.edit.clone()
+    s.saving.done(save, a)
+    s.start.problems = []
+    s.photos.saved(a.photos)
+    // What was typed since then comes with the next one.
+    if !s.saving.is_unsaved() { s.set("slug", a.slug) }
+    if a.edit_url != was_at { cmds.navigate(a.edit_url, replace: true) }
+    if save.goal is .Preview { s.show_preview() }
+    if a.go.len() > 0 { cmds.load(a.go) } else if !save.goal.is_quiet() { s.sayings.tell(true, a.text, "success") }
+}
+
+/// What is wrong, as (field, why).
+fn problems_of(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(all) = (try std.json.Value.parse(text)).ok() else { return out }
+    if all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != "errors" { continue }
+            if values.get(i) is .Object { keys: names, values: whys } {
+                for j in 0..names.len() { if whys.get(j) is .List { items } { for k in 0..items.len() { out.push((names.get(j).clone(), items.get(k).as_str() ?? "")) } } }
+            }
+        }
+    }
+    out
+}
+
+fn WriterState.listen(s: WriterState, mut subs: web.Subs<WriterMsg>) {
+    subs.responses({ id, move result => .Answer(id, result) })
+    subs.visible({ on => .Visible(on) })
+    subs.shortcut("s", .SaveKey, ctrl: true, ignore_inputs: false)
+    subs.shortcut("s", .SaveKey, meta: true, ignore_inputs: false)
+    s.saving.listen(mut subs, s.is_empty(), .Save(.ByItself))
+    if s.start.is_post { s.tags.listen(mut subs, .Tags(.Look)) }
+}

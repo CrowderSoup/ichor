@@ -37,7 +37,7 @@ struct Saved {
     edit: str
     slug: str
     version: str
-    photos: str
+    photos: Vec<desk.WriterPhoto>
     form: Vec<(str, str)>
 }
 
@@ -86,7 +86,7 @@ priv fn ask_form(slug: str, req: cf.Request) -> Vec<cf.Statement> {
 priv fn form_on(v: Visit, slug: str, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     let rows = if slug.len() > 0 { a.next() } else { [] }
     let version = if slug.len() > 0 { page_hash(a.next()) } else { "" }
-    let photos = if slug.len() > 0 { photos_in(a.next(), false) } else { "[]" }
+    let photos = if slug.len() > 0 { photos_in(a.next(), false) } else { [] }
     if slug.len() > 0 && rows.len() == 0 { return (.Form { slug: slug.clone() }, NOT_THERE) }
     let id: i64 = if rows.len() > 0 { rows[0].int("id") } else { 0 }
     let title_was: str = if rows.len() > 0 { rows[0].text("title") } else { "" }
@@ -217,7 +217,7 @@ priv fn say_saved(v: Visit, saved: Saved) -> core.Part<cf.Response> {
     out.text("edit_url", saved.edit)
     out.text("slug", saved.slug)
     out.text("version", saved.version)
-    out.raw("photos", saved.photos)
+    out.raw("photos", std.json.encode(saved.photos))
     let res = private_json(200, out.done())
     if saved.is_new { say(v.req, mut res, "success", "Saved.") }
     .Done { value: res }
@@ -255,18 +255,13 @@ priv fn page_filled(v: Visit, rows: Vec<cf.Row>) -> Filled {
     Filled { values: [("title", rows[0].text("title")), ("slug", rows[0].text("slug")), ("content", rows[0].text("content")), ("published_on", v.c.for_input(rows[0].text("published_on"))), ("is_gallery", if rows[0].int("is_gallery") == 1 { "on" } else { "" })] }
 }
 
-priv fn show(v: Visit, id: i64, f: Filled, version: str, photos: str, title: str, slug: str) -> core.Part<cf.Response> fails { dtl.Error } {
-    let data = core.Obj.new()
-    data.text("version", version)
-    data.raw("photos", photos)
-    data.text("uploadUrl", "/admin/posts/upload-photo/")
-    data.text("deleteUrl", "/admin/posts/delete-photo/")
-    data.bool("isPost", false)
-    data.text("status", if id > 0 { "page" } else { "new" })
-    data.bool("slugFollows", id == 0)
-    let heading: str = if title.len() > 0 { title.clone() } else { "New page" }
-    let p = desk.PageWriter { writing: desk.Writing { back: back_to(v.req, v.param("next"), "/admin/pages/"), values: f.values.clone(), problems: f.lines(), data: data.done() }, slug: slug.clone() }
-    let frame = v.frame(heading, "/admin/pages/")
-    for x in ["js/text.js", "js/editor.js"] { frame.files.scripts.push(ichor.builtin.asset(x)) }
-    v.shows(desk.page_writer_page(frame, p))
+priv fn show(v: Visit, id: i64, f: Filled, version: str, photos: Vec<desk.WriterPhoto>, title: str, slug: str) -> core.Part<cf.Response> fails { dtl.Error } {
+    let p = desk.WriterStart { status: if id > 0 { .Published } else { .New }, version: version.clone(), back: back_to(v.req, v.param("next"), "/admin/pages/"), fields: f.values.clone(), problems: f.lines(), follows_title: id == 0, photos: photos.clone() }
+    if id > 0 {
+        p.edit = "/admin/pages/$slug/"
+        p.url = "/page/$slug/"
+    }
+    let frame = v.frame(if title.len() > 0 { title.clone() } else { "New page" }, "/admin/pages/")
+    writer_scripts(mut frame)
+    v.shows(desk.writer_page(frame, p))
 }

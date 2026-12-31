@@ -183,7 +183,7 @@ await check("and is asked about all the same", await until("return document.acti
 await run("window.requestAnimationFrame = window.laterFrame");
 
 await start("End");
-await run("window.realUrl = JSON.parse(document.getElementById('writer-data').textContent).uploadUrl; const { open } = XMLHttpRequest.prototype; XMLHttpRequest.prototype.open = function (method, url) { open.call(this, method, window.isBroken ? '/admin/nothing/' : url) }; window.isBroken = true");
+await run("const { open } = XMLHttpRequest.prototype; XMLHttpRequest.prototype.open = function (method, url) { open.call(this, method, window.isBroken ? '/admin/nothing/' : url) }; window.isBroken = true");
 await paste("data.items.add(await picture('lost.png', 60, 40, '#000'))");
 await check("one that doesn't arrive says so", await until("return document.querySelector('.cm-failed')?.innerText.includes('lost.png')"));
 await type("Kept");

@@ -1,10 +1,10 @@
 // The editor for posts and pages: Markdown that looks like what it will be. builtin/static/site_admin/js/text.js is made
-// from this folder by `npm run editor`; the page around it is editor.js there.
+// from this folder by `npm run editor`; the page around it is packages/desk/writer, which starts it in writer.js there.
 //
 // It sits on a <textarea>, which always holds the text, so that the form, autosave and everything else that knows about
 // a textarea works as before.
 //
-//   const text = ichorText.mount(textarea, { tools, upload, find, toast, takesFiles })
+//   const text = ichorText.mount(textarea, { tools, upload, find, toast, takesFiles, pictures })
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { deleteMarkupBackward } from "@codemirror/lang-markdown";
 import { closeSearchPanel, findNext, findPrevious, openSearchPanel, search } from "@codemirror/search";
@@ -15,7 +15,7 @@ import { bold, code, deeper, enter, headings, italic, lineBreak, link, list, num
 import { follow, links } from "./links.js";
 import { inCode, markdown } from "./markdown.js";
 import { paste } from "./paste.js";
-import { host, insertPictures, onTheirWay, settled } from "./pictures.js";
+import { arrival, host, insertPictures, onTheirWay, replaced } from "./pictures.js";
 import { preview } from "./preview.js";
 import { atSelection, bar, covered, menu, plus } from "./tools.js";
 
@@ -23,7 +23,7 @@ const keys = [
   { key: "Mod-b", run: bold, preventDefault: true },
   { key: "Mod-i", run: italic, preventDefault: true },
   { key: "Mod-e", run: code, preventDefault: true },
-  // Elsewhere in the admin this finds things (admin.js).
+  // Elsewhere in the admin this finds things (packages/desk/palette.blood).
   { key: "Mod-k", run: link, preventDefault: true, stopPropagation: true },
   ...headings.map((run, i) => ({ key: `Mod-Alt-${i + 1}`, run, preventDefault: true })),
   { key: "Mod-Shift-7", run: numbers, preventDefault: true },
@@ -68,7 +68,7 @@ const once = EditorView.inputHandler.of((view, from, to, text) => {
 const outside = Annotation.define();
 const SOURCE = "ichor-editor-source";
 
-function mount(textarea, { tools, upload, find, toast, takesFiles = () => false }) {
+function mount(textarea, { tools, upload, find, toast, takesFiles = () => false, pictures = () => {} }) {
   const shown = new Compartment();
   const hint = new Compartment();
   const drawn = () => [preview(), blocks(), atSelection, plus];
@@ -94,6 +94,11 @@ function mount(textarea, { tools, upload, find, toast, takesFiles = () => false 
   };
   tools.querySelector("[data-source]").setAttribute("aria-pressed", isSource);
 
+  const tellTextarea = (update) => {
+    textarea.value = update.state.doc.toString();
+    if (!update.transactions.some((tr) => tr.annotation(outside))) textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
   const box = document.createElement("div");
   box.className = "wb-text";
   const view = new EditorView({
@@ -104,6 +109,7 @@ function mount(textarea, { tools, upload, find, toast, takesFiles = () => false 
       markdown(),
       shown.of(isSource ? plain() : drawn()),
       onTheirWay,
+      replaced,
       links,
       menu,
       dragging(takeFiles),
@@ -133,9 +139,10 @@ function mount(textarea, { tools, upload, find, toast, takesFiles = () => false 
       Prec.default(keymap.of(keys)),
       EditorView.contentAttributes.of({ "aria-label": textarea.getAttribute("aria-label") || "Text", spellcheck: "true", autocorrect: "on", autocapitalize: "sentences" }),
       EditorView.updateListener.of((update) => {
-        if (!update.docChanged) return;
-        textarea.value = update.state.doc.toString();
-        if (!update.transactions.some((tr) => tr.annotation(outside))) textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        if (update.docChanged) tellTextarea(update);
+        // After the text, which has the picture by then
+        const how = arrival(update.state);
+        if (how !== arrival(update.startState)) pictures(how);
       }),
     ],
   });
@@ -153,7 +160,6 @@ function mount(textarea, { tools, upload, find, toast, takesFiles = () => false 
   textarea.addEventListener("input", () => set(textarea.value));
 
   return {
-    set,
     focus: () => view.focus(),
     hint: (words) => view.dispatch({ effects: hint.reconfigure(placeholder(words)) }),
     /** Lines at the end, as more of the list there if it ends with one */
@@ -165,11 +171,6 @@ function mount(textarea, { tools, upload, find, toast, takesFiles = () => false 
       view.dispatch({ changes: { from: text.length, to: doc.length, insert }, selection: { anchor: text.length + insert.length }, scrollIntoView: true, userEvent: "input" });
       view.focus();
     },
-    /** Whether pictures are still on their way, or didn't make it */
-    waiting: () => view.state.field(onTheirWay).length > 0,
-    /** Waits for them. False when one is left that didn't arrive. */
-    settled: () => settled(view),
-    view,
   };
 }
 

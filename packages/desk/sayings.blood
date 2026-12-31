@@ -43,13 +43,13 @@ pub fn Sayings.say<T: std.Storable>(mut s: Sayings<T>, move about: T, move resul
 }
 
 /// Shows an answer that is already there.
-priv fn Sayings.show<T: std.Storable>(mut s: Sayings<T>, move about: T, answer: str) {
+fn Sayings.show<T: std.Storable>(mut s: Sayings<T>, move about: T, answer: str) {
     s.next += 1
     s.all.push(Saying { id: s.next, about, answer: answer.clone() })
 }
 
 /// Shows words of the island's own.
-pub fn Sayings.tell<T: std.Storable>(mut s: Sayings<T>, move about: T, text: str) { s.show(about, "{\"text\":${std.json.encode(text)}}") }
+pub fn Sayings.tell<T: std.Storable>(mut s: Sayings<T>, move about: T, text: str, level: str = "info") { s.show(about, "{\"text\":${std.json.encode(text)},\"level\":\"$level\"}") }
 
 /// What a message was about, if what it says was undone.
 pub fn Sayings.hear<T: std.Storable + std.Clone>(mut s: Sayings<T>, id: u64, heard: Heard) -> Option<T> {

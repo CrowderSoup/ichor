@@ -1,0 +1,154 @@
+/// The tags of a post, as chips. Enter or a comma makes a chip of what is typed. The site suggests tags that it has, for what is typed or
+/// for the whole text. A part of the writer's island, which passes its messages on.
+namespace desk
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Tags {
+    pub all: Vec<str> = []
+    pub typed: str = ""
+    pub offered: Vec<str> = []
+    pub asking: Option<web.RequestId> = .None
+    /// What was typed when it last asked, so that it asks once for each.
+    pub asked_for: str = ""
+    /// It asks for tags that fit the text.
+    pub is_reading: bool = false
+}
+
+@derive(Eq, Show)
+pub enum TagsMsg {
+    Type(str)
+    Enter
+    /// Backspace, which takes the last one away when nothing is typed.
+    Back
+    Add(str)
+    Remove(str)
+    Look
+    /// Asks for tags that fit the text.
+    Read
+}
+
+/// What the site answers.
+@derive(Eq, Show, Default, std.Json)
+struct TagsFound { tags: Vec<str> = [] }
+
+/// The text to find tags for.
+@derive(std.Json)
+struct TagsWanted { title: str, content: str }
+
+fn Tags.of(text: str) -> Tags {
+    let t = Tags {}
+    t.add(text)
+    t
+}
+
+/// Adds what is between the commas. Whether that is anything new.
+fn Tags.add(mut t: Tags, text: str) -> bool {
+    let before = t.all.len()
+    for part in text.split(",") {
+        let tag = part.trim().lower()
+        if tag.len() > 0 && !t.all.contains(tag) { t.all.push(tag) }
+    }
+    t.all.len() > before
+}
+
+/// As the form sends them. What is typed but isn't a chip yet counts once someone saves it themselves.
+fn Tags.value(t: Tags, with_typed: bool) -> str {
+    let all = t.clone()
+    if with_typed { all.add(t.typed) }
+    std.text.join(all.all, ",")
+}
+
+/// Whether the tags are different now.
+fn Tags.on<M: std.Storable>(mut t: Tags, move msg: TagsMsg, title: str, content: str, mut cmds: web.Cmds<M>) -> bool {
+    match move msg {
+        .Type(text) => {
+            // A phone's keyboard doesn't say which key was pressed, so commas are looked for here.
+            let parts = text.split(",")
+            t.typed = (parts.pop() ?? "").clone()
+            if t.typed.trim().len() == 0 { t.offered = [] }
+            if parts.len() == 0 { return false }
+            t.typed = t.typed.trim_start().clone()
+            t.offered = []
+            t.add(std.text.join(parts, ","))
+        }
+        .Enter => {
+            let typed = std.mem.replace(mut t.typed, "")
+            t.offered = []
+            t.add(typed)
+        }
+        .Back => t.typed.len() == 0 && (try t.all.pop()).ok().is_some(),
+        .Add(tag) => {
+            t.typed = ""
+            t.offered.retain({ x => x != tag })
+            t.add(tag)
+        }
+        .Remove(tag) => {
+            t.all.retain({ x => x != tag })
+            true
+        }
+        .Look => {
+            t.asked_for = t.typed.trim().clone()
+            t.ask(web.Request.get("/blog/tags/suggest/?q=${web.percent_encode(t.asked_for)}"), mut cmds)
+            false
+        }
+        .Read => {
+            t.ask(web.Request.post_json("/blog/tags/suggest-for-content/", TagsWanted { title: title.clone(), content: content.clone() }), mut cmds)
+            t.is_reading = true
+            false
+        }
+    }
+}
+
+fn Tags.ask<M: std.Storable>(mut t: Tags, move req: web.Request, mut cmds: web.Cmds<M>) {
+    if t.asking is .Some(id) { cmds.abort(id) }
+    t.is_reading = false
+    t.asking = .Some(cmds.fetch(move req))
+}
+
+/// Takes an answer, if it is one for the tags.
+fn Tags.hear(mut t: Tags, id: web.RequestId, result: Result<web.Response, web.NetError>) {
+    if t.asking != .Some(id) { return }
+    t.asking = .None
+    let was_reading = std.mem.replace(mut t.is_reading, false)
+    // Someone who emptied the field meanwhile doesn't want them.
+    if !was_reading && t.typed.trim().len() == 0 { return }
+    let .Ok(response) = result else { return }
+    let .Ok(found) = response.json<TagsFound>() else { return }
+    t.offered = []
+    for x in found.tags { if !t.all.contains(x) { t.offered.push(x.clone()) } }
+}
+
+fn Tags.listen<M: std.Storable>(t: Tags, mut subs: web.Subs<M>, move look: M) {
+    let typed: str = t.typed.trim()
+    if typed.len() == 0 || typed == t.asked_for { return }
+    let key = "tags $typed"
+    subs.after(key, std.time.millis(200), look)
+}
+
+fn Tags.draw<M: std.Storable>(t: Tags, mut v: web.View<M>, tell: (move TagsMsg) -> M) {
+    v.div(class: "wb-top wb-tight") { v =>
+        put(mut v, "span", "wb-label", "Tags")
+        v.button("read", if t.is_reading { "Suggesting…" } else { "Suggest tags" }, tell(.Read), class: "wb-link", disabled: t.is_reading)
+    }
+    v.div(class: "tag-input") { v =>
+        v.div(class: "tag-chips") { v =>
+            for tag in t.all {
+                let label = "Remove tag $tag"
+                v.button(tag, "#$tag ×", tell(.Remove(tag.clone())), class: "tag-chip", label: label)
+            }
+        }
+        v.el("input", key: "tags-field", class: "tag-input__field", id: "id_tags_text", label: "Add tags") { v =>
+            for x in [("type", "text"), ("placeholder", "Add tags"), ("autocomplete", "off"), ("spellcheck", "false")] { v.attr(x.0, x.1) }
+            v.value(t.typed)
+            v.on(web.INPUT) { e => if e.composing { .None } else { .Some(tell(.Type(e.value.clone()))) } }
+            v.on(web.KEY_DOWN) { e =>
+                if e.composing { return .None }
+                match e.key { "Enter" => .Some(tell(.Enter)), "Backspace" => if t.typed.len() == 0 { .Some(tell(.Back)) } else { .None }, _ => .None }
+            }
+        }
+        v.div(class: "tag-suggestions", hidden: t.offered.len() == 0) { v =>
+            v.div(class: "tag-suggestions__list") { v => for tag in t.offered { v.button(tag, "#$tag", tell(.Add(tag.clone())), class: "tag-suggestion") } }
+        }
+    }
+    hidden(mut v, "tags_text", t.value(true))
+}

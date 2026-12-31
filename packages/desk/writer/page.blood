@@ -1,0 +1,37 @@
+/// The page around the writer.
+namespace desk
+
+pub fn writer_page(f: Frame, move start: WriterStart) -> Vec<u8> {
+    let kind = if start.is_post { start.kind_now() } else { "" }
+    let tags = ""
+    for x in start.fields { if x.0 == "tags_text" && tags.len() == 0 { tags = x.1.clone() } }
+    f.bare({ v =>
+        if start.is_post { writer_without_scripts(mut v, kind, tags, start.subjects.len() > 0, start.status) }
+        f.island(mut v, writer_island().with(start.clone()))
+    }, { _v => () })
+}
+
+priv fn WriterStart.kind_now(s: WriterStart) -> str {
+    for x in s.fields { if x.0 == "kind" { return x.1.clone() } }
+    ""
+}
+
+/// What the island needs scripts for, as fields of its form. They come first, and the first of a name counts.
+priv fn writer_without_scripts(mut v: web.View<()>, kind: str, tags: str, has_projects: bool, status: WritingStatus) {
+    v.el("noscript") { v =>
+        v.div(class: "wb-wbar") { v =>
+            v.el("select", class: "wb-chip", label: "Kind of post") { v =>
+                for x in [("name", "kind"), ("form", "writer")] { v.attr(x.0, x.1) }
+                for x in FIRST_KINDS { v.option(x.0, x.1, x.0 == kind) }
+                kind_groups(mut v, kind, has_projects)
+            }
+            v.el("input", label: "Tags") { v => for x in [("type", "text"), ("name", "tags_text"), ("form", "writer"), ("placeholder", "Tags"), ("value", tags.clone())] { v.attr(x.0, x.1) } }
+            if status is .New | .Draft | .Scheduled {
+                v.el("button", class: "wb-btn wb-ghost wb-sm") { v =>
+                    for x in [("form", "writer"), ("name", "publishing_action"), ("value", if status is .Scheduled { "save" } else { "draft" })] { v.attr(x.0, x.1) }
+                    v.text("Save draft")
+                }
+            }
+        }
+    }
+}

@@ -48,10 +48,6 @@ def entries(slug):
     return [dict(r) for r in db.execute("SELECT r.* FROM post_revisions r JOIN posts p ON p.id = r.post_id WHERE p.slug = ? ORDER BY r.id DESC", (slug,))]
 
 
-def data(path):
-    return json.loads(re.search(r'id="writer-data"[^>]*>(.*?)</script>', http_(path, headers=owner)[1], re.S)[1])
-
-
 # --- Saving while someone types
 first = auto(title="Soup", slug="soup", content="A")
 check("the first autosave makes a draft", first["edit_url"] == "/admin/posts/soup/" and not first["go"] and post("soup")["published_on"] is None and post("soup")["author_id"] == 1, first)
@@ -68,7 +64,7 @@ title = post(note["slug"])["title"]
 again = auto(note["edit_url"], kind="note", content="Hi there")
 check("a note keeps its address and made-up title", again["slug"] == note["slug"] and post(note["slug"])["title"] == title and re.fullmatch(r"Note: \d+", title), title)
 body = get(note["edit_url"])
-check("which isn't shown", re.search(r'<textarea name="title"[^>]*>\s*</textarea>', body) and data(note["edit_url"])["slugFollows"] is True, body[3000:6000])
+check("which isn't shown", re.search(r'<textarea [^>]*name="title"[^>]*>\s*</textarea>', body), body[3000:6000])
 half = auto(kind="bookmark")
 check("half finished is fine", post(half["slug"])["content"] == "")
 check("until it goes out", save(half["edit_url"], 400, kind="bookmark", publishing_action="publish")["errors"] == {"bookmark_of": ["Provide a URL to bookmark."]})
@@ -110,6 +106,7 @@ send("/admin/posts/delete-photo/", 200, {"id": photo["id"]})
 check("dropped when unused", http_(photo["url"])[0] == 404)
 page, headers = send(NEW, 302, {"kind": "photo", "content": "No scripts", "publishing_action": "publish"}, [("photos", "a.png", png())], "text/html")
 row = one("SELECT p.* FROM posts p JOIN attachments a ON a.owner_type = 'post' AND a.owner_id = p.id WHERE p.content = 'No scripts'")
+check("the kind and the tags have fields without scripts", re.search(r'<noscript>.*<select [^>]*name="kind"[^>]*form="writer".*name="tags_text".*</noscript>.*<form', get(NEW), re.S))
 check("without scripts", row and row["published_on"] and headers["Location"] == f"/admin/posts/{row['slug']}/", row)
 
 # --- Shared from a phone
@@ -123,7 +120,8 @@ _, headers = send(SHARE, 303, {"text": "Look at this"}, [("photos", "a.png", png
 shared = re.search(r"photos=(\d+)%2C(\d+)&text=Look%20at%20this$", headers["Location"])
 check("pictures wait in the writer", shared and "kind=photo" in headers["Location"], headers["Location"])
 page = http_(headers["Location"], headers=owner)[1]
-check("which shows them in their order", re.search(rf'"kind":\s*"uploaded",\s*"id":\s*{shared[1]}.*"uploaded",\s*"id":\s*{shared[2]}', page.replace("&quot;", '"').replace("&#34;", '"')) and "Look at this" in page, page[-3000:])
+keys = [one("SELECT key FROM files WHERE id = ?", shared[n])["key"] for n in (1, 2)]
+check("which shows them in their order", 0 < page.find(f'src="/media/{keys[0]}"') < page.find(f'src="/media/{keys[1]}"') and "Look at this" in page, page[-3000:])
 send(SHARE, 302, {"text": "x"}, [("photos", "a.svg", b"<svg/>")], "text/html")
 
 # --- Publishing
@@ -132,7 +130,7 @@ check("it says where it went", now["text"] == "Published to the main feed." and 
 check("tags and project", [r[0] for r in db.execute("SELECT t.tag FROM post_tags x JOIN tags t ON t.id = x.tag_id WHERE x.post_id = ? ORDER BY 1", (post(now["slug"])["id"],))] == ["red-soup", "soup"] and post(now["slug"])["subject_id"] == 1)
 exact = "2026-12-01T10:11:12.345+00:00"
 db.execute("UPDATE posts SET published_on = ? WHERE slug = ?", (exact, now["slug"]))
-shown = re.search(r'name="published_on" value="([^"]+)"', get(now["go"]))[1]
+shown = re.search(r'name="published_on"[^>]* value="([^"]+)"', get(now["go"]))[1]
 kept = save(now["go"], title="Out", slug=now["slug"], content="y", published_on=shown, publishing_action="save")
 check("saving a live post keeps its exact time", post(now["slug"])["published_on"] == exact and post(now["slug"])["content"] == "y" and kept["go"] == "" and kept["text"] == "Saved.", (post(now["slug"]), kept))
 check("no time to schedule", "published_on" in save(NEW, 400, content="x", publishing_action="schedule")["errors"] and "published_on" in save(NEW, 400, content="x", publishing_action="schedule", published_on="2020-01-01T00:00")["errors"] and "published_on" in save(NEW, 400, content="x", publishing_action="schedule", published_on="2027-02-31T00:00")["errors"])
@@ -202,8 +200,8 @@ check("the latest commits when it was quiet", found == {"label": "Latest commits
 found = json.loads(get("/admin/write/commits/?project=2&week=2026-10-08"))
 check("a week's", found["label"] == "Week of Oct 5" and len(found["commits"]) == 1 and json.loads(get("/admin/write/commits/?project=2&week=9999-12-31"))["commits"] == [], found)
 get("/admin/write/commits/?project=999", 404)
-info = data(NEW + "?project=ichor&week=2026-10-08")
-check("an article about a project", info["week"] == "2026-10-05" and info["projects"]["2"] == {"name": "Secret", "public": False} and '<option value="1" selected>Ichor' in get(NEW + "?project=ichor"), info)
+page = get(NEW + "?project=ichor&week=2026-10-08")
+check("an article about a project", re.search(r'<option value="1"[^>]* selected[^>]*>Ichor', page) and "Secret (private)</option>" in page and re.search(r'data-kind-value="article"[^>]*aria-pressed="true"', page), page[3000:])
 pages["/soup"] = "<title>Soup</title><article class=h-entry><h1 class=p-name>Soup</h1><a class='p-author h-card' href=/ada>Ada</a><p class=e-content>Hot</p></article>"
 found = json.loads(get(f"/admin/write/link/?url={THERE}/soup"))
 check("a link's title", (found["title"], found["author"]) == ("Soup", "Ada"), found)
@@ -217,7 +215,7 @@ get("/admin/pages/new/")
 made = send("/admin/pages/new/", 200, {"title": "Uses  this", "content": "Stuff", "published_on": "2026-12-01T08:00", "is_gallery": "on", "uploaded_ids": other["id"], "uploaded_positions": 0, "uploaded_alts": "Pot", "uploaded_captions": ""})
 check("a page", made["go"] == "/admin/pages/uses-this/" and [p["alt"] for p in made["photos"]] == ["Pot"] and "Stuff" in get("/page/uses-this/"), made)
 check("the same name twice", send("/admin/pages/new/", 200, {"title": "Uses this", "content": "x", "published_on": "2026-12-01T08:00"})["slug"] == "uses-this-2")
-version = data(made["go"])["version"]
+version = made["version"]
 db.execute("UPDATE pages SET content = 'Theirs' WHERE slug = 'uses-this'")
 fields = {"title": "Uses", "slug": "uses-this", "content": "Mine", "published_on": "2026-12-01T08:00"}
 check("someone else's page stays", send(made["go"], 409, {**fields, "version": version})["changed"] and one("SELECT content FROM pages WHERE slug = 'uses-this'")["content"] == "Theirs")

@@ -62,19 +62,11 @@ pub fn ask_photos_of(ids: str) -> cf.Statement {
     cf.Statement { sql: "SELECT f.id, f.key, f.alt_text, f.caption FROM json_each(?) j JOIN files f ON f.id = j.value WHERE f.kind = 'image' ORDER BY j.key", params: [core.text(core.array(all))] }
 }
 
-/// Those rows, for the writer's script. `are_new` when no post has them yet.
-pub fn photos_in(rows: Vec<cf.Row>, are_new: bool) -> str {
-    let out: Vec<str> = []
-    for row in rows {
-        let o = core.Obj.new()
-        o.text("kind", if are_new { "uploaded" } else { "existing" })
-        o.int("id", row.int("id"))
-        o.text("url", "/media/${row.text("key")}")
-        o.text("alt", row.text("alt_text"))
-        o.text("caption", row.text("caption"))
-        out.push(o.done())
-    }
-    core.array(out)
+/// Those rows, for the writer. `are_new` when no post has them yet.
+pub fn photos_in(rows: Vec<cf.Row>, are_new: bool) -> Vec<desk.WriterPhoto> {
+    let out: Vec<desk.WriterPhoto> = []
+    for row in rows { out.push(desk.WriterPhoto { kind: if are_new { "uploaded" } else { "existing" }, id: row.int("id"), url: "/media/${row.text("key")}", alt: row.text("alt_text"), caption: row.text("caption") }) }
+    out
 }
 
 /// Pictures sent with the form itself, as happens without scripts: each with the kind it is.

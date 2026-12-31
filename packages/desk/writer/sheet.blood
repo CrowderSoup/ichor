@@ -1,0 +1,474 @@
+/// How the writer looks: a bar of buttons, the text, and a tray of details.
+namespace desk
+
+const FIRST_KINDS: [(str, str); 3] = [("note", "Note"), ("article", "Article"), ("photo", "Photo")]
+
+priv fn more_kinds() -> Vec<(str, Vec<(str, str)>)> {
+    [
+        ("Respond", [("reply", "Reply"), ("like", "Like"), ("repost", "Repost"), ("rsvp", "RSVP")]), ("Places & events", [("checkin", "Check-in"), ("activity", "Activity"), ("event", "Event")]),
+        ("Save", [("bookmark", "Bookmark")]), ("Projects", [("release", "Release"), ("digest", "Digest")]),
+    ]
+}
+
+/// The choice of kinds that aren't buttons. Sites without projects see nothing about them.
+fn kind_groups<M: std.Storable>(mut v: web.View<M>, kind: str, has_projects: bool) {
+    for g in more_kinds() {
+        if g.0 == "Projects" && !has_projects && kind != "release" && kind != "digest" { continue }
+        v.el("optgroup") { v =>
+            v.attr("label", g.0)
+            for x in g.1 { v.option(x.0, x.1, x.0 == kind) }
+        }
+    }
+}
+
+priv fn hint_of(kind: str) -> str {
+    match kind {
+        "" | "article" => "Start anywhere. Type / to add something.",
+        "note" => "Say something.",
+        "photo" => "Add a caption if you like.",
+        "activity" => "How was it?",
+        "event" => "What's happening?",
+        "release" => "What's new?",
+        "digest" => "What happened?",
+        "reply" => "Write your reply.",
+        "checkin" => "Anything to say about it?",
+        _ => "Add a comment if you like.",
+    }
+}
+
+fn WriterState.draw(s: WriterState, mut v: web.View<WriterMsg>) {
+    let to = if s.saving.edit.len() > 0 { s.saving.edit.clone() } else { s.new_url() }
+    v.form("form", to, { move form => .Submit(form) }) { v =>
+        v.class("wb-writer")
+        if s.start.is_post && s.kind() != "article" { v.class("wb-short") }
+        for x in [("id", "writer"), ("enctype", "multipart/form-data"), ("novalidate", "")] { v.attr(x.0, x.1) }
+        v.div(class: "wb-wbar") { v =>
+            v.link(s.start.back, class: "wb-btn wb-ghost wb-sm", label: "Back to the list") { v => v.text("←") }
+            if s.start.is_post { s.post_bar(mut v) } else { s.page_bar(mut v) }
+        }
+        v.main(class: "wb-sheet") { v =>
+            v.div(key: "problems", class: "wb-problems", role: "alert", hidden: s.start.problems.len() == 0) { v => for x in s.start.problems { put(mut v, "p", "", x) } }
+            if s.start.is_post { s.post_sheet(mut v) } else { s.page_sheet(mut v) }
+        }
+        v.aside(class: "wb-tray", label: "Details") { v => if s.start.is_post { s.post_tray(mut v) } else { s.page_tray(mut v) } }
+    }
+    if s.start.is_post { s.after_post(mut v) } else if s.start.edit.len() > 0 { sent(mut v, "writer-destroy", "${s.start.edit}delete/", "Delete this page for good? It can't be brought back.", []) }
+    if s.loses() { v.el("leave-guard", key: "guard") { _v => () } }
+    s.sayings.draw(mut v) { id, heard => .Said(id, heard) }
+}
+
+// --- Fields --------------------------------------------------------------------------------------
+
+/// One of the form's fields, without its label.
+fn WriterState.field(s: WriterState, mut v: web.View<WriterMsg>, name: str, kind: str, hint: str = "", most: i64 = 0) {
+    let id = "id_$name"
+    v.el("input", key: name, id: id) { v =>
+        v.attr("type", kind)
+        v.attr("name", name)
+        attr_if(mut v, "placeholder", hint)
+        if kind == "number" { v.attr("step", "any") }
+        if most > 0 { v.attr("maxlength", "$most") }
+        s.hears(mut v, name)
+    }
+}
+
+/// Makes a field say what is in it.
+fn WriterState.hears(s: WriterState, mut v: web.View<WriterMsg>, name: str) {
+    v.value(s.of(name))
+    v.on(web.INPUT) { e => .Some(.Type(name.clone(), e.value.clone())) }
+    v.on(web.CHANGE) { _ => .Some(.Leave(name.clone())) }
+}
+
+/// One of the form's fields that is a choice between (value, label).
+fn WriterState.choice(s: WriterState, mut v: web.View<WriterMsg>, name: str, choices: Vec<(str, str)>) {
+    let id = "id_$name"
+    v.el("select", key: name, id: id) { v =>
+        v.attr("name", name)
+        v.on(web.CHANGE) { e => .Some(.Choose(name.clone(), e.value.clone())) }
+        for x in choices { v.option(x.0, x.1, x.0 == s.of(name)) }
+    }
+}
+
+fn WriterState.box(s: WriterState, mut v: web.View<WriterMsg>, name: str, text: str) {
+    v.label { v =>
+        v.el("input", key: name) { v =>
+            for x in [("type", "checkbox"), ("name", name.clone()), ("value", "1")] { v.attr(x.0, x.1) }
+            mark(mut v, "checked", s.has(name))
+            v.on(web.CHANGE) { e => .Some(.Check(name.clone(), e.checked)) }
+        }
+        v.text(" $text")
+    }
+}
+
+/// A field under what it asks.
+fn ask(mut v: web.View<WriterMsg>, text: str, class: str, body: (mut web.View<WriterMsg>) -> ()) {
+    v.label(class: class) { v =>
+        put(mut v, "span", "", text)
+        body(mut v)
+    }
+}
+
+const FIELD: str = "wb-field"
+
+fn WriterState.title(s: WriterState, mut v: web.View<WriterMsg>, hint: str) {
+    v.div(class: "wb-title", hidden: !s.shows_title) { v =>
+        v.el("textarea", key: "title", id: "id_title", label: "Title") { v =>
+            for x in [("name", "title"), ("rows", "1"), ("maxlength", "512"), ("placeholder", hint.clone())] { v.attr(x.0, x.1) }
+            s.hears(mut v, "title")
+            v.on(web.KEY_DOWN) { e => if e.key == "Enter" && !e.composing { .Some(.ToText) } else { .None } }
+        }
+    }
+}
+
+/// The text. <writer-text> puts the editor (editor/) on it, which keeps the text in the textarea.
+fn WriterState.text(s: WriterState, mut v: web.View<WriterMsg>) {
+    tools(mut v)
+    v.el("writer-text", key: "text", class: "wb-body") { v =>
+        mark(mut v, "awake", s.is_awake)
+        // A photo post shows its photos on their own, and not in its text.
+        mark(mut v, "files-apart", s.start.is_post && s.uses_photos())
+        v.attr("hint", hint_of(s.kind()))
+        if s.added > 0 { v.attr("add", "${s.added}\n${s.lines}") }
+        v.on(web.CHANGE) { e => .Some(.Pictures(e.value.clone())) }
+        v.el("textarea", key: "content", id: "id_content", label: "Text") { v =>
+            for x in [("name", "content"), ("rows", "8"), ("placeholder", hint_of(s.kind()))] { v.attr(x.0, x.1) }
+            v.value(s.of("content"))
+            v.on(web.INPUT) { e => .Some(.Type("content", e.value.clone())) }
+        }
+    }
+}
+
+/// Where it is on the site.
+fn WriterState.address(s: WriterState, mut v: web.View<WriterMsg>) {
+    v.label(class: FIELD) { v =>
+        put(mut v, "span", "", "Address")
+        s.field(mut v, "slug", "text", "", 255)
+        put(mut v, "small", "wb-mono", if s.saving.status is .Published { "Changing it breaks links people already have." } else { "Follows the title until you change it." })
+    }
+}
+
+/// (what the editor does, what it says, its name, its title, the element that its text is in)
+const TOOLS: [(str, str, str, str, str); 12] = [
+    ("more", "+", "Add something", "Add something (/)", ""), ("image", "Image", "Image", "Put a picture here", ""), ("", "", "", "", ""),
+    ("bold", "B", "Bold", "Bold (Ctrl+B)", "b"), ("italic", "I", "Italic", "Italic (Ctrl+I)", "i"), ("link", "Link", "Link", "Link (Ctrl+K)", ""), ("code", "‹›", "Code", "Code (Ctrl+E)", ""), ("", "", "", "", ""),
+    ("heading", "H", "Heading", "Heading (Ctrl+Alt+2, and 3 for a smaller one)", ""), ("list", "•", "List", "List (Ctrl+Shift+8)", ""), ("numbers", "1.", "Numbered list", "Numbered list (Ctrl+Shift+7)", ""), ("quote", "”", "Quote", "Quote (Ctrl+Shift+9)", ""),
+]
+
+/// The editor's own bar. It shows it, and keeps what is in it.
+fn tools(mut v: web.View<WriterMsg>) {
+    v.div(key: "tools", class: "wb-tools", role: "toolbar", label: "Formatting", hidden: true) { v =>
+        mark(mut v, "data-tools")
+        for t in TOOLS { tool(mut v, t) }
+        put(mut v, "span", "wb-space", "")
+        v.el("button", class: "wb-undescribed", hidden: true) { v => for x in [("type", "button"), ("data-undescribed", "")] { v.attr(x.0, x.1) } }
+        v.span(class: "wb-count-words") { v => mark(mut v, "data-count") }
+        v.el("button", title: "Show the Markdown as it is") { v =>
+            for x in [("type", "button"), ("aria-pressed", "false"), ("data-source", "")] { v.attr(x.0, x.1) }
+            v.text("Markdown")
+        }
+    }
+}
+
+/// A button of the toolbar, or the line between two groups of them.
+fn tool(mut v: web.View<WriterMsg>, t: (str, str, str, str, str)) {
+    if t.0.len() == 0 {
+        put(mut v, "span", "wb-tools-line", "")
+        return
+    }
+    v.el("button", class: if t.0 == "more" { "wb-add" } else { "" }, title: t.3, label: t.2) { v =>
+        v.attr("type", "button")
+        v.attr("data-md", t.0)
+        if t.4.len() > 0 { put(mut v, t.4, "", t.1) } else { v.text(t.1) }
+    }
+}
+
+/// A button that sends a form which it isn't in.
+fn sends(mut v: web.View<WriterMsg>, class: str, form: str, text: str) {
+    v.el("button", class: class) { v =>
+        v.attr("form", form)
+        v.text(text)
+    }
+}
+
+/// A form that such a button sends. `first` is what to read before that.
+fn sent(mut v: web.View<WriterMsg>, id: str, to: str, first: str, holds: Vec<(str, str)>) {
+    v.el("form", key: id, id: id) { v =>
+        v.attr("method", "post")
+        v.attr("action", to)
+        attr_if(mut v, "data-confirm", first)
+        for x in holds { hidden(mut v, x.0, x.1) }
+    }
+}
+
+/// A button that saves. `action` is what to do with it then.
+fn WriterState.saves(s: WriterState, mut v: web.View<WriterMsg>, class: str, action: str, text: str) {
+    let key = "save-$action"
+    v.el("button", key: key, class: class, disabled: s.saving.is_busy()) { v =>
+        if action.len() > 0 { for x in [("name", "publishing_action"), ("value", action.clone())] { v.attr(x.0, x.1) } }
+        v.text(text)
+    }
+}
+
+/// How saving goes.
+fn WriterState.note(s: WriterState, mut v: web.View<WriterMsg>) {
+    v.span(key: "saved", class: "wb-mono", role: "status") { v =>
+        mark(mut v, "data-saved")
+        attr_if(mut v, "title", s.saving.why)
+        v.text(s.saving.note)
+    }
+}
+
+// --- Posts ---------------------------------------------------------------------------------------
+
+fn WriterState.post_bar(s: WriterState, mut v: web.View<WriterMsg>) {
+    let kind = s.kind()
+    v.div(class: "wb-chips wb-kinds", role: "group", label: "Kind of post") { v =>
+        let is_other = true
+        for x in FIRST_KINDS {
+            if x.0 == kind { is_other = false }
+            v.el("button", key: x.0, class: "wb-chip") { v =>
+                for y in [("type", "button"), ("data-kind-value", x.0.clone())] { v.attr(y.0, y.1) }
+                v.aria(.Pressed(x.0 == kind))
+                v.on_click(.Choose("kind", x.0.clone()))
+                v.text(x.1)
+            }
+        }
+        v.el("select", key: "more", class: "wb-chip", label: "Other kinds of post") { v =>
+            mark(mut v, "data-other", is_other)
+            v.on(web.CHANGE) { e => .Some(.Choose("kind", e.value.clone())) }
+            v.option("", "More…", !is_other)
+            kind_groups(mut v, kind, s.start.subjects.len() > 0)
+        }
+        hidden(mut v, "kind", kind)
+    }
+    put(mut v, "span", "wb-space", "")
+    s.note(mut v)
+    let small = "wb-btn wb-ghost wb-sm"
+    match s.saving.status {
+        .Published => {
+            if s.start.url.len() > 0 { link(mut v, s.start.url, small, "View") }
+            s.saves(mut v, "wb-btn wb-hot", "save", "Save changes")
+        }
+        .Deleted => sends(mut v, "wb-btn wb-hot", "writer-restore", "Put it back"),
+        _ => {
+            let is_due = s.saving.status is .Scheduled
+            // The tab has to open with the click, and gets its address once this is saved.
+            v.el("later-tab", key: "preview") { v =>
+                mark(mut v, "nothing", s.saving.status is .New && s.is_empty())
+                if s.previewed > 0 { v.attr("to", "${s.previewed} ${s.preview}") }
+                v.button("preview", "Preview", .Save(.Preview), class: small)
+            }
+            v.button("schedule-it", if is_due { "Change time" } else { "Schedule" }, .OpenSchedule, class: small)
+            s.saves(mut v, "wb-btn wb-hot", "publish", if is_due { "Publish now" } else { "Publish" })
+        }
+    }
+}
+
+/// A part of the form for some kinds of post. It is there for the others too, so that a browser without scripts can show all of them.
+fn WriterState.part(s: WriterState, mut v: web.View<WriterMsg>, kinds: str, class: str, body: (mut web.View<WriterMsg>) -> ()) {
+    v.div(key: kinds, class: class, hidden: !kinds.split(" ").contains(s.kind())) { v =>
+        v.attr("data-for", kinds)
+        body(mut v)
+    }
+}
+
+fn WriterState.post_sheet(s: WriterState, mut v: web.View<WriterMsg>) {
+    let kind = s.kind()
+    for x in [("like", "What do you like?", "like_of"), ("repost", "What are you sharing?", "repost_of"), ("reply rsvp", if kind == "rsvp" { "Which event?" } else { "What are you replying to?" }, "in_reply_to"), ("bookmark", "What are you saving?", "bookmark_of")] {
+        s.part(mut v, x.0, "") { v => ask(mut v, x.1, FIELD) { v => s.field(mut v, x.2, "url", "https://") } }
+    }
+    s.about.draw(mut v)
+    s.part(mut v, "rsvp", "") { v => ask(mut v, "Are you going?", FIELD) { v => s.choice(mut v, "rsvp_value", [("", "---"), ("yes", "Yes"), ("no", "No"), ("maybe", "Maybe"), ("interested", "Interested")]) } }
+    s.photos.draw(mut v, s.uses_photos() || s.photos.all.len() > 0) { move msg => .Photos(msg) }
+    s.title(mut v, if ["article", "event", "release", "digest"].to_vec().contains(kind) { "Title" } else { "Title, if you like" })
+    s.part(mut v, "event", "wb-fields") { v =>
+        ask(mut v, "Starts", FIELD) { v => s.field(mut v, "event_start", "datetime-local") }
+        ask(mut v, "Ends, if you know", FIELD) { v => s.field(mut v, "event_end", "datetime-local") }
+        ask(mut v, "Where", FIELD) { v => s.field(mut v, "event_location", "text") }
+        ask(mut v, "Its own page, if it has one", FIELD) { v => s.field(mut v, "event_url", "url") }
+    }
+    s.part(mut v, "checkin", "") { v => s.place(mut v) }
+    s.part(mut v, "activity", "") { v => s.activity(mut v) }
+    s.text(mut v)
+}
+
+fn WriterState.place(s: WriterState, mut v: web.View<WriterMsg>) {
+    v.div(class: "wb-fields") { v =>
+        ask(mut v, "Where are you?", "wb-field wb-wide") { v => s.field(mut v, "checkin_name", "text") }
+        ask(mut v, "Latitude", FIELD) { v => s.field(mut v, "checkin_latitude", "number") }
+        ask(mut v, "Longitude", FIELD) { v => s.field(mut v, "checkin_longitude", "number") }
+    }
+    v.div(class: "wb-bar") { v =>
+        v.button("locate", "Use my location", .Locate, class: "wb-btn wb-ghost wb-sm")
+        put(mut v, "span", "wb-mono", "or click the map")
+    }
+    // It says "latitude longitude" once someone clicks it, or the browser knows where they are.
+    v.el("place-map", key: "map", class: "wb-map") { v =>
+        mark(mut v, "awake", s.is_awake && s.kind() == "checkin")
+        v.attr("at", "${s.of("checkin_latitude")} ${s.of("checkin_longitude")}")
+        if s.located > 0 { v.attr("locate", "${s.located}") }
+        v.on(web.CHANGE) { e => if (try e.value.split_once(" ")).ok() is .Some(at) { .Some(.Place(at.before.clone(), at.after.clone(), "")) } else { .None } }
+    }
+    s.nearby.draw(mut v) { x => .Place(std.text.fmt_f64_fixed(x.latitude, 6), std.text.fmt_f64_fixed(x.longitude, 6), x.name.clone()) }
+}
+
+fn WriterState.activity(s: WriterState, mut v: web.View<WriterMsg>) {
+    v.div(class: "wb-fields") { v =>
+        ask(mut v, "What did you do?", FIELD) { v =>
+            v.el("input", key: "activity_type", id: "id_activity_type") { v =>
+                for x in [("type", "text"), ("name", "activity_type"), ("list", "activity-type-list"), ("placeholder", "Hike")] { v.attr(x.0, x.1) }
+                s.hears(mut v, "activity_type")
+            }
+        }
+        ask(mut v, "GPX track, for the map", FIELD) { v =>
+            v.el("track-file", key: "track") { v =>
+                v.on(web.CHANGE) { e => .Some(.Track(e.value.clone())) }
+                v.el("input") { v => for x in [("type", "file"), ("name", "gpx_file"), ("accept", ".gpx,application/gpx+xml")] { v.attr(x.0, x.1) } }
+            }
+        }
+    }
+    v.el("datalist", id: "activity-type-list") { v => for x in ["Hike", "Bike ride", "Run", "Walk", "Trail run"] { v.el("option") { v => v.attr("value", x) } } }
+    if s.start.track_url.len() > 0 {
+        v.p(class: "wb-mono") { v =>
+            link(mut v, s.start.track_url, "", s.start.track_name)
+            v.text(" · ")
+            s.box(mut v, "gpx_remove", "take it off")
+        }
+    }
+    v.el("fieldset", class: "wb-checks") { v =>
+        put(mut v, "legend", "", "Before the track is saved")
+        s.box(mut v, "gpx_trim", "Cut the first and last")
+        v.text(" ")
+        v.label { v =>
+            v.el("input", key: "gpx_trim_distance", label: "Meters to cut") { v =>
+                for x in [("type", "number"), ("name", "gpx_trim_distance"), ("min", "0"), ("step", "10")] { v.attr(x.0, x.1) }
+                s.hears(mut v, "gpx_trim_distance")
+            }
+            v.text(" meters, so it doesn't show where you live")
+        }
+        s.box(mut v, "gpx_blur", "Blur the route by 5 to 20 meters")
+        s.box(mut v, "gpx_remove_timestamps", "Remove the times")
+    }
+}
+
+fn WriterState.post_tray(s: WriterState, mut v: web.View<WriterMsg>) {
+    let subject = Subject {}
+    for x in s.start.subjects { if "${x.id}" == s.of("project") { subject = x.clone() } }
+    v.div { v =>
+        put(mut v, "span", "wb-label", "Goes to")
+        v.p(class: "wb-bar") { v =>
+            mark(mut v, "data-goes-to")
+            for x in s.start.goes_to { if x.kind == s.kind() { put(mut v, "span", if x.is_main { "wb-pill wb-go" } else { "wb-pill" }, x.label) } }
+            if subject.is_public { put(mut v, "span", "wb-pill", "${subject.name}'s page") }
+        }
+        v.p(class: "wb-mono") { v =>
+            v.text("Decided by the kind of post. ")
+            link(mut v, "/admin/site/", "wb-link", "Change")
+        }
+    }
+    if s.saving.status is .Published { ask(mut v, "Published", FIELD) { v => s.field(mut v, "published_on", "datetime-local") } }
+    if s.start.subjects.len() > 0 {
+        let choices: Vec<(str, str)> = [("", "No project")]
+        for x in s.start.subjects { choices.push(("${x.id}", if x.is_public { x.name.clone() } else { "${x.name} (private)" })) }
+        ask(mut v, "Project", FIELD) { v => s.choice(mut v, "project", choices) }
+        s.material.draw(mut v, subject.name) { one => .Take(one) }
+    }
+    v.div(key: "tags") { v => s.tags.draw(mut v) { move msg => .Tags(msg) } }
+    s.address(mut v)
+    if s.start.from.len() > 0 {
+        v.p(class: "wb-mono") { v =>
+            v.text("Collected from ${s.start.from}")
+            if s.start.from_url.len() > 0 {
+                v.text(": ")
+                link(mut v, s.start.from_url, "wb-link", "see it there")
+            }
+        }
+    }
+    s.more(mut v)
+}
+
+/// Its history, and ways to take it back, once it was saved.
+fn WriterState.more(s: WriterState, mut v: web.View<WriterMsg>) {
+    let status = s.saving.status
+    if status is .New { return }
+    v.el("details", key: "more", class: "wb-more") { v =>
+        put(mut v, "summary", "wb-link", "History and more")
+        v.div(class: "wb-stack") { v =>
+            let n = s.start.changes
+            if n > 0 { put(mut v, "p", "wb-mono", "$n ${many(n, "change")}. Last by ${s.start.last_change}.") }
+            let history = "${s.saving.edit}history/"
+            link(mut v, history, "wb-link", "See what changed, or go back")
+            if status is .Draft | .Scheduled { ask(mut v, "Private link, works for 7 days", FIELD) { v => v.el("input") { v => for x in [("type", "text"), ("readonly", ""), ("value", s.saving.preview.clone())] { v.attr(x.0, x.1) } } } }
+            if status is .Published { s.saves(mut v, "wb-link", "draft", "Take it off the site and make it a draft") }
+            if status is .Scheduled { s.saves(mut v, "wb-link", "draft", "Don't send it, make it a draft") }
+            if status is .Deleted { sends(mut v, "wb-link", "writer-destroy", "Delete it for good") } else { sends(mut v, "wb-link", "writer-trash", "Move to the trash") }
+        }
+    }
+}
+
+fn WriterState.after_post(s: WriterState, mut v: web.View<WriterMsg>) {
+    if !(s.saving.status is .Published) {
+        v.el("dialog", key: "schedule", class: "wb-dialog", id: "schedule", label: "Schedule") { v =>
+            v.on(web.CLOSE) { _ => .Some(.ScheduleGone) }
+            put(mut v, "h2", "", "When should it go out?")
+            ask(mut v, "Date and time", FIELD) { v =>
+                v.el("input", key: "published_on") { v =>
+                    for x in [("type", "datetime-local"), ("name", "published_on"), ("form", "writer")] { v.attr(x.0, x.1) }
+                    s.hears(mut v, "published_on")
+                }
+            }
+            v.div(class: "wb-bar") { v =>
+                v.el("button", class: "wb-btn") { v =>
+                    for x in [("form", "writer"), ("name", "publishing_action"), ("value", "schedule")] { v.attr(x.0, x.1) }
+                    v.text("Schedule it")
+                }
+                v.button("cancel", "Cancel", .CloseSchedule, class: "wb-btn wb-ghost")
+            }
+        }
+    }
+    if s.saving.edit.len() == 0 { return }
+    let trash = "${s.saving.edit}trash/"
+    sent(mut v, "writer-trash", trash, "", [])
+    if s.saving.status is .Deleted {
+        sent(mut v, "writer-restore", trash, "", [("restore", "1"), ("next", s.saving.edit.clone())])
+        sent(mut v, "writer-destroy", "${s.saving.edit}delete-permanent/", "Delete this for good? It can't be brought back.", [])
+    }
+}
+
+// --- Pages ---------------------------------------------------------------------------------------
+
+fn WriterState.page_bar(s: WriterState, mut v: web.View<WriterMsg>) {
+    let is_new = s.start.edit.len() == 0
+    put(mut v, "b", "wb-what", if is_new { "New page" } else { "Page" })
+    put(mut v, "span", "wb-space", "")
+    s.note(mut v)
+    if !is_new { link(mut v, s.start.url, "wb-btn wb-ghost wb-sm", "View") }
+    s.saves(mut v, "wb-btn wb-hot", "", if is_new { "Publish" } else { "Save changes" })
+}
+
+fn WriterState.page_sheet(s: WriterState, mut v: web.View<WriterMsg>) {
+    s.title(mut v, "Title")
+    s.text(mut v)
+    s.photos.draw(mut v, true) { move msg => .Photos(msg) }
+}
+
+fn WriterState.page_tray(s: WriterState, mut v: web.View<WriterMsg>) {
+    s.address(mut v)
+    ask(mut v, "Goes out", FIELD) { v => s.field(mut v, "published_on", "datetime-local") }
+    v.label(class: "wb-check") { v =>
+        v.el("input", key: "is_gallery", id: "id_is_gallery") { v =>
+            for x in [("type", "checkbox"), ("name", "is_gallery"), ("value", "1")] { v.attr(x.0, x.1) }
+            mark(mut v, "checked", s.has("is_gallery"))
+            v.on(web.CHANGE) { e => .Some(.Check("is_gallery", e.checked)) }
+        }
+        v.span { v =>
+            v.text("This is a gallery")
+            put(mut v, "small", "wb-mono", "Its photos show as a slider.")
+        }
+    }
+    if s.start.edit.len() == 0 { return }
+    v.el("details", class: "wb-more") { v =>
+        put(mut v, "summary", "wb-link", "More")
+        v.div(class: "wb-stack") { v => sends(mut v, "wb-link", "writer-destroy", "Delete this page") }
+    }
+}

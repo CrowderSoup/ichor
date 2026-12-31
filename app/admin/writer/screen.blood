@@ -59,6 +59,14 @@ priv enum Wish {
     Exactly { slug: str }
 }
 
+/// The track that was sent: a file, or from the writer's island its text.
+priv fn track_in(sent: core.Form) -> Option<core.Upload> {
+    for u in sent.files { if u.field == "gpx_file" { return .Some(core.Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } }
+    let text = core.field(sent.fields, "gpx_text")
+    if text.len() == 0 { return .None }
+    .Some(core.Upload { field: "", name: core.field(sent.fields, "gpx_name"), bytes: std.bytes.of_str(text) })
+}
+
 struct Questions {
     all: Vec<cf.Statement>
     wish: Wish
@@ -83,7 +91,7 @@ priv fn questions(req: cf.Request, slug: str) -> Questions {
     let base = slug_base(wanted)
     let wish: Wish = if posted && follows && base.len() > 0 { .Like { base } } else if posted && !follows && wanted.len() > 0 && wanted != slug { .Exactly { slug: wanted } } else { .None }
     let q = Questions { all: [], wish, has_project: posted && project.len() > 0, has_recent: posted && core.field(sent.fields, "autosave") == "1" && slug.len() > 0, has_seed: false }
-    for u in sent.files { if u.field == "gpx_file" { q.has_seed = true } }
+    q.has_seed = track_in(sent).is_some()
     let here = core.text(slug)
     q.all.push(if slug.len() == 0 { posts.ask_new() } else { posts.ask_draft(slug) })
     q.all.push(cf.Statement { sql: "SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE slug = ?", params: [here.clone()] })
@@ -215,8 +223,7 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
     let more = if auto { Vec<(Vec<u8>, str)>.new() } else { sent_photos(sent, mut f) }
     d.arrange(photos.removed, photos.places, photos.added)
     let never_had = (before == "published" || before == "scheduled") && d.text("kind") == "activity" && d.files("gpx").len() == 0
-    let track: Option<core.Upload> = .None
-    if !auto { for u in sent.files { if u.field == "gpx_file" { track = .Some(core.Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } } }
+    let track: Option<core.Upload> = if auto { .None } else { track_in(sent) }
     let drop_track = track.is_some() || (!auto && f.of("gpx_remove") == "1")
     if drop_track { d.arrange(d.files("gpx"), [], []) }
     let out_by_default = action.len() == 0 && !auto && before != "published" && before != "scheduled" && f.of("published_on").trim().len() == 0
@@ -314,7 +321,7 @@ priv fn finish(v: Visit, move d: posts.Draft, work: Work) -> (WriterScreen, core
     (.After { saved }, .Ask { what: core.ask_all([cf.Statement { sql: "SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE slug = ?", params: [core.text(slug)] }, ask_photos("post", id)]) })
 }
 
-priv fn saved_json(v: Visit, saved: SavedPost, version: str, photos: str) -> cf.Response {
+priv fn saved_json(v: Visit, saved: SavedPost, version: str, photos: Vec<desk.WriterPhoto>) -> cf.Response {
     let d = saved.draft
     let words = said(v.c, d, saved.before)
     let edit = "/admin/posts/${d.text("slug")}/"
@@ -326,7 +333,7 @@ priv fn saved_json(v: Visit, saved: SavedPost, version: str, photos: str) -> cf.
     out.text("edit_url", edit)
     out.text("slug", d.text("slug"))
     out.text("version", version)
-    out.raw("photos", photos)
+    out.raw("photos", std.json.encode(photos))
     out.text("preview_url", preview_link(v.c, d))
     out.text("history_url", "${edit}history/")
     out.text("trash_url", "${edit}trash/")

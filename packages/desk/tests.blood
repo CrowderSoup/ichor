@@ -70,3 +70,154 @@ test "the palette looks for what was typed last" {
     t.send(.Closed)
     assert t.state().query == "" && t.state().rows().len() == 2
 }
+
+// --- The writer ----------------------------------------------------------------------------------
+
+priv fn writer_app(status: WritingStatus, fields: Vec<(str, str)>) -> web.TestApp<WriterState, WriterMsg> fails { NotFound } {
+    let edit = if status is .New { "" } else { "/admin/posts/soup/" }
+    web.TestApp.new(writer_island(), WriterStart { is_post: true, status, version: "one", edit, fields: fields.clone(), follows_title: status is .New })?
+}
+
+/// The form that is on its way.
+priv fn sent_form(t: web.TestApp<WriterState, WriterMsg>) -> (str, web.Form) {
+    let waiting = t.pending_fetches()
+    let req = waiting[waiting.len() - 1].1
+    if req.body is .Form(form) { return (req.url.clone(), form.clone()) }
+    (req.url.clone(), web.Form.new())
+}
+
+const SAVED: str = "{\"text\":\"Saved as a draft.\",\"go\":\"\",\"edit_url\":\"/admin/posts/soup/\",\"slug\":\"soup\",\"version\":\"two\",\"photos\":[],\"preview_url\":\"https://x.example/p\"}"
+
+test "a new post saves itself, and what is typed meanwhile comes after" {
+    let t = writer_app(.New, [("kind", "article"), ("title", ""), ("content", "")])?
+    t.send(.Type("content", " "))
+    t.send(.Save(.ByItself))
+    assert t.state().saving.note == ""
+    t.send(.Type("title", "Soup & more"))
+    assert t.state().of("slug") == "soup-more" && t.state().saving.note == "Saving…"
+    let before = t.fetches().len()
+    t.send(.Save(.ByItself))
+    let (to, form) = sent_form(t)
+    assert t.fetches().len() == before + 1 && to == "/admin/posts/new/"
+    assert form.get("autosave") == .Some("1") && form.get("slug_follows") == .Some("1") && form.get("slug") == .Some("Soup & more") && form.get("publishing_action").is_none()
+    // While it is on its way
+    t.send(.Type("title", "Soup"))
+    t.send(.Save(.Publish))
+    assert t.fetches().len() == before + 1 && t.state().saving.is_busy()
+    says(mut t, SAVED)
+    assert t.fetches().len() == before + 2 && t.state().saving.status is .Draft && t.state().loses()
+    let (then, last) = sent_form(t)
+    assert then == "/admin/posts/soup/" && last.get("publishing_action") == .Some("publish") && last.get("version") == .Some("two") && last.get("autosave").is_none()
+    says(mut t, SAVED.replace("\"go\":\"\"", "\"go\":\"/admin/posts/soup/\""))
+    assert t.loads()[0] == "/admin/posts/soup/" && !t.state().loses()
+}
+
+test "what people can see never saves itself, and what is wrong shows" {
+    let t = writer_app(.Published, [("kind", "article"), ("title", "Soup"), ("content", "Hot")])?
+    let before = t.fetches().len()
+    t.send(.Type("content", ""))
+    t.send(.Visible(false))
+    assert t.fetches().len() == before && t.state().saving.note == "Not saved yet" && t.state().loses()
+    t.send(.SaveKey)
+    assert sent_form(t).1.get("publishing_action") == .Some("save")
+    t.reply_error(t.pending_fetches()[0].0, .Status(400, "{\"text\":\"Write something first.\",\"level\":\"error\",\"errors\":{\"content\":[\"Write something first.\"]}}"))
+    assert t.state().start.problems == ["Write something first."] && t.render_html().contains("Write something first.")
+}
+
+test "someone else's change stops it, until the owner says so" {
+    let t = writer_app(.Draft, [("kind", "note"), ("content", "Mine")])?
+    t.send(.Type("content", "Mine!"))
+    t.send(.Save(.ByItself))
+    t.reply_error(t.pending_fetches()[0].0, .Status(409, "{\"text\":\"This changed.\",\"level\":\"warning\",\"version\":\"theirs\",\"changed\":true}"))
+    assert !t.state().saving.saves_itself() && t.state().sayings.all.len() == 1
+    t.send(.SaveKey)
+    assert sent_form(t).1.get("version") == .Some("theirs") && sent_form(t).1.get("publishing_action") == .Some("draft")
+    says(mut t, SAVED)
+    assert t.state().saving.saves_itself() && t.state().saving.note == "Saved just now"
+}
+
+test "without a connection it tries again" {
+    let t = writer_app(.Draft, [("kind", "note"), ("content", "a")])?
+    t.send(.Type("content", "ab"))
+    t.send(.Save(.ByItself))
+    t.reply_error(t.pending_fetches()[0].0, .Offline)
+    assert t.state().saving.note == "Not saved" && t.state().saving.has_failed && t.state().loses()
+    t.send(.Save(.ByItself))
+    says(mut t, SAVED)
+    assert !t.state().loses()
+}
+
+test "publishing waits for pictures" {
+    let t = writer_app(.Draft, [("kind", "photo"), ("content", "a")])?
+    let before = t.fetches().len()
+    t.send(.Photos(.Told("{\"coming\":1}")))
+    t.send(.Pictures("waiting"))
+    t.send(.Save(.Publish))
+    t.send(.Photos(.Told("{\"coming\":0,\"id\":7,\"url\":\"/media/a.png\"}")))
+    assert t.fetches().len() == before
+    t.send(.Pictures(""))
+    assert t.fetches().len() == before + 1
+    let form = sent_form(t).1
+    assert form.get("uploaded_ids") == .Some("7") && form.get("uploaded_positions") == .Some("0") && form.get("publishing_action") == .Some("publish")
+    // The post may be getting it right now, so it is taken off the next time.
+    t.send(.Photos(.Remove(7)))
+    says(mut t, SAVED.replace("\"photos\":[]", "\"photos\":[{\"kind\":\"existing\",\"id\":7,\"url\":\"/media/a.png\",\"alt\":\"\",\"caption\":\"\"}]"))
+    assert t.state().photos.removed == [7] && t.state().loses()
+    t.send(.Pictures("failed"))
+    let then = t.fetches().len()
+    t.send(.Save(.Publish))
+    assert t.fetches().len() == then && t.state().saving.next.is_none()
+}
+
+test "photos in another order" {
+    let p = Photos { all: [WriterPhoto { id: 1 }, WriterPhoto { id: 2, kind: "existing" }, WriterPhoto { id: 3 }] }
+    let cmds = web.Cmds.new<WriterMsg>()
+    assert p.on(.Move(3, -1), false, mut cmds) == .Changed && p.on(.Move(1, -1), false, mut cmds) == .Nothing
+    assert p.on(.Remove(2), false, mut cmds) == .Changed
+    let form = web.Form.new()
+    p.fill(mut form)
+    assert form.all("uploaded_ids") == ["1", "3"] && form.all("existing_remove_ids") == ["2"]
+}
+
+test "tags" {
+    let t = writer_app(.Draft, [("kind", "note"), ("tags_text", "Red Soup, soup")])?
+    assert t.state().tags.all == ["red soup", "soup"]
+    t.send(.Tags(.Type("hot")))
+    assert t.state().tags.value(false) == "red soup,soup" && t.state().tags.value(true) == "red soup,soup,hot" && !t.state().loses()
+    t.send(.Tags(.Look))
+    says(mut t, "{\"tags\":[\"hotpot\",\"soup\"]}")
+    assert t.state().tags.offered == ["hotpot"]
+    t.send(.Tags(.Add("hotpot")))
+    t.send(.Tags(.Type("a, B,")))
+    t.send(.Tags(.Back))
+    assert t.state().tags.all == ["red soup", "soup", "hotpot", "a"] && t.state().tags.typed == "" && t.state().loses()
+}
+
+test "commits go in the text once" {
+    let t = writer_app(.Draft, [("kind", "article"), ("project", "")])?
+    t.send(.Choose("project", "3"))
+    assert sent_form(t).0 == "/admin/write/commits/?project=3&week="
+    says(mut t, "{\"label\":\"Latest commits\",\"commits\":[{\"subject\":\"a\",\"markdown\":\"- a\"},{\"subject\":\"b\",\"markdown\":\"- b\"}]}")
+    t.send(.Take(.Some(1)))
+    assert t.state().lines == "- b"
+    t.send(.Take(.None))
+    assert t.state().lines == "- a" && t.state().added == 2
+    t.send(.Take(.None))
+    assert t.state().added == 2
+}
+
+test "a time counts once it is scheduled" {
+    let t = writer_app(.Draft, [("kind", "note"), ("content", "x"), ("published_on", "")])?
+    t.send(.OpenSchedule)
+    t.send(.Type("published_on", "2027-01-01T10:00"))
+    t.send(.CloseSchedule)
+    t.send(.ScheduleGone)
+    assert t.state().of("published_on") == "" && !t.state().loses()
+    t.send(.OpenSchedule)
+    t.send(.Type("published_on", "2027-01-01T10:00"))
+    let form = web.Form.new()
+    form.set("publishing_action", "schedule")
+    t.send(.Submit(form))
+    t.send(.ScheduleGone)
+    assert sent_form(t).1.get("published_on") == .Some("2027-01-01T10:00") && sent_form(t).1.get("publishing_action") == .Some("schedule")
+}

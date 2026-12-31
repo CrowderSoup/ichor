@@ -1,0 +1,148 @@
+/// What the writer looks up while someone writes: the page a post is about, commits to write about, and places nearby. Parts of its island.
+namespace desk
+
+// --- The page someone answers, likes or saves ---------------------------------------------------
+
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct AboutPage {
+    pub title: str = ""
+    pub author: str = ""
+    pub excerpt: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct About {
+    pub url: str = ""
+    pub page: AboutPage = AboutPage {}
+    pub asking: Option<web.RequestId> = .None
+}
+
+fn About.look<M: std.Storable>(mut a: About, url: str, mut cmds: web.Cmds<M>) {
+    if url == a.url { return }
+    if a.asking is .Some(id) { cmds.abort(id) }
+    a = About { url: url.clone() }
+    if !(url.starts_with("https://") || url.starts_with("http://")) || !url.contains(".") || url.contains(" ") { return }
+    a.asking = .Some(cmds.fetch(web.Request.get("/admin/write/link/?url=${web.percent_encode(url)}")))
+}
+
+/// Takes an answer. Whether it was one for this.
+fn About.hear(mut a: About, id: web.RequestId, result: Result<web.Response, web.NetError>) -> bool {
+    if a.asking != .Some(id) { return false }
+    a.asking = .None
+    match result {
+        .Ok(response) => { a.page = response.json<AboutPage>().ok() ?? AboutPage {} }
+        // The next time it asks again.
+        .Err(_) => { a.url = "" }
+    }
+    true
+}
+
+fn About.draw<M: std.Storable>(a: About, mut v: web.View<M>) {
+    let name = if a.page.title.len() > 0 { a.page.title } else { a.page.excerpt }
+    if name.len() == 0 { return }
+    v.p(key: "about", class: "wb-linked") { v =>
+        put(mut v, "b", "", name)
+        if a.page.author.len() > 0 { v.text(" by ${a.page.author}") }
+    }
+}
+
+// --- Commits to write about ----------------------------------------------------------------------
+
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct Commit {
+    pub subject: str = ""
+    pub markdown: str = ""
+}
+
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct Commits {
+    pub label: str = ""
+    pub commits: Vec<Commit> = []
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Material {
+    pub found: Commits = Commits {}
+    /// Those that are in the text already.
+    pub used: Vec<u64> = []
+    pub asking: Option<web.RequestId> = .None
+}
+
+fn Material.look<M: std.Storable>(mut m: Material, project: str, week: str, mut cmds: web.Cmds<M>) {
+    if m.asking is .Some(id) { cmds.abort(id) }
+    m = Material {}
+    if project.len() > 0 { m.asking = .Some(cmds.fetch(web.Request.get("/admin/write/commits/?project=$project&week=$week"))) }
+}
+
+fn Material.hear(mut m: Material, id: web.RequestId, result: Result<web.Response, web.NetError>) {
+    if m.asking != .Some(id) { return }
+    m.asking = .None
+    if result is .Ok(response) { m.found = response.json<Commits>().ok() ?? Commits {} }
+}
+
+/// Takes one that isn't used yet, or all of those. The lines for the text.
+fn Material.take(mut m: Material, one: Option<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..m.found.commits.len() {
+        if m.used.contains(i) || (one is .Some(x) && x != i) { continue }
+        m.used.push(i)
+        out.push(m.found.commits[i].markdown.clone())
+    }
+    out
+}
+
+fn Material.draw<M: std.Storable>(m: Material, mut v: web.View<M>, project: str, take: (Option<u64>) -> M) {
+    if m.found.commits.len() == 0 { return }
+    v.div(key: "material", class: "wb-material") { v =>
+        put(mut v, "span", "wb-label", "$project: ${m.found.label}")
+        put(mut v, "p", "wb-mono", "Commits you can pull in as notes.")
+        v.ul { v =>
+            for i in 0..m.found.commits.len() {
+                let subject = m.found.commits[i].subject
+                let label = "Add “$subject”"
+                let key = "commit-$i"
+                v.li(key: key) { v =>
+                    v.button("add", "＋", take(.Some(i)), class: "wb-link", label: label, disabled: m.used.contains(i))
+                    put(mut v, "span", "", subject)
+                }
+            }
+        }
+        v.button("all", "Add all of them", take(.None), class: "wb-link")
+    }
+}
+
+// --- Places nearby -------------------------------------------------------------------------------
+
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct NearPlace {
+    pub name: str = ""
+    pub latitude: f64 = 0.0
+    pub longitude: f64 = 0.0
+}
+
+@derive(Eq, Show, Default, web.Wire, std.Json)
+pub struct NearPlaces { pub places: Vec<NearPlace> = [] }
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Nearby {
+    pub found: NearPlaces = NearPlaces {}
+    pub asking: Option<web.RequestId> = .None
+}
+
+fn Nearby.look<M: std.Storable>(mut n: Nearby, latitude: str, longitude: str, mut cmds: web.Cmds<M>) {
+    if n.asking is .Some(id) { cmds.abort(id) }
+    n.asking = .None
+    if (try std.num.parse_f64(latitude)).ok().is_none() || (try std.num.parse_f64(longitude)).ok().is_none() { return }
+    n.asking = .Some(cmds.fetch(web.Request.get("/admin/posts/nearby-places/?lat=$latitude&lng=$longitude")))
+}
+
+fn Nearby.hear(mut n: Nearby, id: web.RequestId, result: Result<web.Response, web.NetError>) {
+    if n.asking != .Some(id) { return }
+    n.asking = .None
+    n.found = match result { .Ok(response) => response.json<NearPlaces>().ok() ?? NearPlaces {}, .Err(_) => NearPlaces {} }
+}
+
+fn Nearby.draw<M: std.Storable>(n: Nearby, mut v: web.View<M>, choose: (NearPlace) -> M) {
+    if n.found.places.len() == 0 { return }
+    v.div(key: "nearby", class: "wb-chips") { v => for x in n.found.places { v.button(x.name, x.name, choose(x), class: "wb-chip") } }
+}

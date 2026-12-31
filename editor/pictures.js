@@ -202,6 +202,14 @@ export function describeNext(view) {
 }
 export const undescribed = (state) => sheetOf(state).pictures.filter((one) => !one.alt.trim());
 
+/** One more picture that is being replaced, or with -1 one less */
+const replacing = StateEffect.define();
+/** How many are */
+export const replaced = StateField.define({
+  create: () => 0,
+  update: (count, tr) => tr.effects.reduce((sum, effect) => sum + (effect.is(replacing) ? effect.value : 0), count),
+});
+
 /** Asks for pictures. */
 export function choose(use, multiple = true) {
   const input = make("input", { type: "file", accept: "image/*", multiple });
@@ -214,16 +222,15 @@ function replacePicture(view, figure) {
     const { upload, toast } = view.state.facet(host);
     const address = blockOf(view, figure).picture.address;
     figure.classList.add("cm-busy");
-    const work = upload(file, () => {});
-    working.add(work);
+    view.dispatch({ effects: replacing.of(1) });
     try {
-      const { url } = await work;
+      const { url } = await upload(file, () => {});
       const found = sheetOf(view.state).pictures.find((one) => one.address === address);
       if (found) view.dispatch({ changes: { ...found.url, insert: asAddress(url) }, annotations: isolateHistory.of("full"), userEvent: "input" });
     } catch (error) {
       toast({ level: "error", text: `${file.name}: ${error.message}` });
     } finally {
-      working.delete(work);
+      view.dispatch({ effects: replacing.of(-1) });
       figure.classList.remove("cm-busy");
     }
   }, false);
@@ -239,7 +246,6 @@ const stays = StateEffect.define();
 
 /** By id: the file, and what someone wrote about it while it was on its way */
 const files = new Map();
-const working = new Set();
 let lastId = 0;
 
 class Waiting extends WidgetType {
@@ -332,37 +338,33 @@ function forget(view, id) {
   view.dispatch({ effects: drop.of(id) });
 }
 
-function send(view, id) {
-  const work = (async () => {
-    const { file } = files.get(id);
-    view.dispatch({ effects: change.of({ id, progress: 0, problem: "" }) });
-    let answer;
-    try {
-      answer = await view.state.facet(host).upload(file, (progress) => view.dispatch({ effects: change.of({ id, progress }) }));
-    } catch (error) {
-      view.dispatch({ effects: change.of({ id, problem: error.message }) });
-      return;
-    }
-    const item = view.state.field(onTheirWay).find((one) => one.id === id);
-    if (!item) return; // taken out meanwhile
-    const { asks } = files.get(id);
-    const box = boxOf(view, id);
-    const at = box && box === document.activeElement ? box.selectionStart : undefined;
-    const { state } = view;
-    const place = blockPlace(state, item.pos);
-    const { insert, start } = asBlock(state.doc, place, `![${escape(stored(files.get(id).alt))}](${asAddress(answer.url)})`);
-    const image = figureSize(view, id);
-    if (image) sizes.set(asAddress(answer.url), image);
-    // A cursor that waited there has the picture picked now, and doesn't end up inside of it.
-    const { main } = state.selection;
-    const selection = main.empty && main.head === place ? { anchor: start, head: start + insert.trim().length } : undefined;
-    view.dispatch({ changes: { from: place, insert }, selection, effects: drop.of(id), annotations: isolateHistory.of("full"), userEvent: "input.upload" });
-    if (at !== undefined || asks) describe(view, start, at ?? 0);
-    URL.revokeObjectURL(item.preview);
-    files.delete(id);
-  })();
-  working.add(work);
-  return work.finally(() => working.delete(work));
+async function send(view, id) {
+  const { file } = files.get(id);
+  view.dispatch({ effects: change.of({ id, progress: 0, problem: "" }) });
+  let answer;
+  try {
+    answer = await view.state.facet(host).upload(file, (progress) => view.dispatch({ effects: change.of({ id, progress }) }));
+  } catch (error) {
+    view.dispatch({ effects: change.of({ id, problem: error.message }) });
+    return;
+  }
+  const item = view.state.field(onTheirWay).find((one) => one.id === id);
+  if (!item) return; // taken out meanwhile
+  const { asks } = files.get(id);
+  const box = boxOf(view, id);
+  const at = box && box === document.activeElement ? box.selectionStart : undefined;
+  const { state } = view;
+  const place = blockPlace(state, item.pos);
+  const { insert, start } = asBlock(state.doc, place, `![${escape(stored(files.get(id).alt))}](${asAddress(answer.url)})`);
+  const image = figureSize(view, id);
+  if (image) sizes.set(asAddress(answer.url), image);
+  // A cursor that waited there has the picture picked now, and doesn't end up inside of it.
+  const { main } = state.selection;
+  const selection = main.empty && main.head === place ? { anchor: start, head: start + insert.trim().length } : undefined;
+  view.dispatch({ changes: { from: place, insert }, selection, effects: drop.of(id), annotations: isolateHistory.of("full"), userEvent: "input.upload" });
+  if (at !== undefined || asks) describe(view, start, at ?? 0);
+  URL.revokeObjectURL(item.preview);
+  files.delete(id);
 }
 const figureSize = (view, id) => {
   const image = view.contentDOM.querySelector(`[data-waiting="${id}"] img`);
@@ -397,15 +399,11 @@ export async function insertPictures(view, list, pos = view.state.selection.main
     box.focus();
   });
   // One at a time, so that they stay in order.
-  const all = (async () => {
-    for (const id of ids) if (files.has(id)) await send(view, id);
-  })();
-  working.add(all);
-  await all.finally(() => working.delete(all));
+  for (const id of ids) if (files.has(id)) await send(view, id);
 }
 
-/** Once nothing is on its way any more: whether all of it arrived */
-export async function settled(view) {
-  while (working.size) await Promise.allSettled([...working]);
-  return !view.state.field(onTheirWay).length;
-}
+/** Whether pictures are on their way ("waiting"), or one didn't make it ("failed") */
+export const arrival = (state) => {
+  const list = state.field(onTheirWay);
+  return state.field(replaced) || list.some((one) => !one.problem) ? "waiting" : list.length ? "failed" : "";
+};
