@@ -1,0 +1,67 @@
+/// Puts files with the uploads: names nobody can guess, the files themselves, and then their rows.
+///
+/// Phones write where they are into every picture and film. That is between them and their owner, so it is gone before a file is
+/// stored: whatever is stored, anyone can download.
+namespace posts
+
+pub struct Upload {
+    bytes: Vec<u8>
+    /// image, video or doc.
+    kind: str
+    extension: str
+    alt: str = ""
+}
+
+priv enum KeepAt {
+    Names
+    Files
+    Rows
+}
+
+pub struct KeepSteps {
+    files: Vec<Upload>
+    keys: Vec<str> = []
+    /// How many are stored.
+    count: u64 = 0
+    at: KeepAt = .Names
+}
+
+/// Ends with the ids of their rows, in the same order.
+pub fn KeepSteps.start(move files: Vec<Upload>) -> (KeepSteps, core.Part<Vec<i64>>) {
+    let s = KeepSteps { files }
+    if s.files.len() == 0 { return (s, .Done { value: [] }) }
+    for i in 0..s.files.len() {
+        if s.files[i].kind == "image" { let _ = photo.forget_place(mut s.files[i].bytes) }
+        if s.files[i].kind == "video" { let _ = photo.forget_film_place(mut s.files[i].bytes) }
+    }
+    let names: Vec<cf.Statement> = []
+    for f in s.files { names.push(cf.Statement { sql: "SELECT 'uploads/${f.kind}/' || strftime('%Y/%m/', 'now') || lower(hex(randomblob(16))) || '.${f.extension}' AS key" }) }
+    (s, .Ask { what: core.ask_all(names) })
+}
+
+pub fn KeepSteps.hear(mut s: KeepSteps, mut a: core.Answers) -> core.Part<Vec<i64>> fails { cf.BindingError } {
+    match s.at {
+        .Names => {
+            for _ in 0..s.files.len() { s.keys.push(a.next()[0].text("key")) }
+            s.at = .Files
+        }
+        .Files => {
+            let _ = a.info()?
+            s.count += 1
+        }
+        .Rows => {
+            let ids: Vec<i64> = []
+            for _ in 0..s.files.len() { ids.push(a.next()[0].int("id")) }
+            return .Done { value: ids }
+        }
+    }
+    if s.count < s.files.len() {
+        // Taken, not copied: a film can be most of the memory there is.
+        let bytes = std.mem.take(mut s.files[s.count].bytes)
+        return .Ask { what: cf.ask_put("FILES", "media/${s.keys[s.count]}", bytes, site.content_type(".${s.files[s.count].extension}")) }
+    }
+    let rows: Vec<cf.Statement> = []
+    for i in 0..s.files.len() { rows.push(cf.Statement { sql: "INSERT INTO files (kind, key, alt_text, created_at) VALUES (?, ?, ?, ${core.NOW}) RETURNING id", params: [core.text(s.files[i].kind), core.text(s.keys[i]), core.text(dtl.truncate_with(s.files[i].alt, 255, ""))] }) }
+    s.at = .Rows
+    .Ask { what: core.ask_all(rows) }
+}

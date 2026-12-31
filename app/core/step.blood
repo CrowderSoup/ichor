@@ -13,15 +13,21 @@ pub enum Part<T> {
 /// Questions for the database that go together, in one trip.
 pub fn ask_all(all: Vec<cf.Statement>) -> web.worker.Call { cf.ask_batch("DB", all) }
 
-/// The answers to those, taken in the order of the questions.
+/// What came of a question: rows, in the order of the questions, or what storage or another site said.
 pub struct Answers {
     priv all: Vec<Vec<cf.Row>>
     priv at: u64 = 0
+    priv other: Option<web.worker.Outcome> = .None
 }
 
+/// For the first time that something is asked to go on, when there are none yet.
 pub fn Answers.none() -> Answers { Answers { all: [] } }
 
-pub fn Answers.from(outcome: web.worker.Outcome) -> Answers fails { cf.BindingError } { Answers { all: cf.batch_of("DB", outcome)? } }
+/// Fails when the database did. What storage and other sites say can go wrong, and is for whoever asked them.
+pub fn Answers.from(outcome: web.worker.Outcome) -> Answers fails { cf.BindingError } {
+    if outcome is .D1Batch(_) || outcome is .D1(_) { return Answers { all: cf.batch_of("DB", outcome)? } }
+    Answers { all: [], other: .Some(outcome.clone()) }
+}
 
 /// The rows of the next question. None when it wasn't asked.
 pub fn Answers.next(mut a: Answers) -> Vec<cf.Row> {
@@ -29,6 +35,25 @@ pub fn Answers.next(mut a: Answers) -> Vec<cf.Row> {
     a.at += 1
     a.all[a.at - 1].clone()
 }
+
+/// The rows of the last question.
+pub fn Answers.last(a: Answers) -> Vec<cf.Row> { if a.all.len() > 0 { a.all[a.all.len() - 1].clone() } else { [] } }
+
+priv fn Answers.outcome(a: Answers) -> web.worker.Outcome fails { cf.BindingError } {
+    let .Some(o) = a.other else { fail cf.unexpected("answers") }
+    o.clone()
+}
+
+/// A file from storage, or None when it isn't there.
+pub fn Answers.object(a: Answers) -> Option<cf.Object> fails { cf.BindingError } { cf.object_of("FILES", a.outcome()?)? }
+
+/// That a file was put there, or what is known of one.
+pub fn Answers.info(a: Answers) -> Option<cf.ObjectInfo> fails { cf.BindingError } { cf.info_of("FILES", a.outcome()?)? }
+
+pub fn Answers.deleted(a: Answers) fails { cf.BindingError } { cf.done_of("FILES", a.outcome()?)? }
+
+/// What another site said.
+pub fn Answers.site(a: Answers) -> cf.Response fails { cf.BindingError } { cf.answer_of(a.outcome()?)? }
 
 /// Has the Worker for jobs look for work, after an answer to a GET. After anything else it does so anyway.
 pub fn with_work(move res: cf.Response) -> cf.Response {

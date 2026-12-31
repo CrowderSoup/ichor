@@ -1,0 +1,37 @@
+/// Saves a change to a post: what has to be known first, and then everything it writes in one batch.
+namespace posts
+
+pub struct SaveSteps {
+    draft: Draft
+    who: Actor
+    action: str
+    summary: str
+    /// What else is written with it, all or nothing.
+    also: Vec<cf.Statement>
+    is_writing: bool = false
+}
+
+/// Ends with the post as it was saved.
+pub fn SaveSteps.start(move draft: Draft, who: Actor, action: str, summary: str, move also: Vec<cf.Statement>) -> (SaveSteps, core.Part<Draft>) {
+    let s = SaveSteps { draft, who: who.clone(), action: action.clone(), summary: summary.clone(), also }
+    let all = s.draft.asks()
+    let part: core.Part<Draft> = if all.len() > 0 { .Ask { what: core.ask_all(all) } } else { s.write() }
+    (s, part)
+}
+
+priv fn SaveSteps.write(mut s: SaveSteps) -> core.Part<Draft> {
+    s.is_writing = true
+    let all = s.also.clone()
+    for x in s.draft.writes(s.who, s.action, s.summary) { all.push(x.clone()) }
+    .Ask { what: core.ask_all(all) }
+}
+
+pub fn SaveSteps.hear(mut s: SaveSteps, mut a: core.Answers) -> core.Part<Draft> {
+    if !s.is_writing {
+        s.draft.takes(mut a)
+        return s.write()
+    }
+    let id = a.last()
+    if id.len() > 0 { s.draft.id = id[0].int("id") }
+    .Done { value: s.draft.clone() }
+}

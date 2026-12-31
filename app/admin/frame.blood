@@ -11,9 +11,15 @@ pub fn admin_files() -> desk.Files {
     }
 }
 
-/// What is around a screen that is part of a tab, by that tab's address.
+/// The same, where functions still wait.
 pub fn frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame needs { core.Db } fails { cf.BindingError } {
-    let on = sections()?
+    Visit { req: req.clone(), c: c.clone(), owner: site.owner_of(c)?, on: plugins.plugins_on()?, waiting: waiting_count()? }.frame(title, tab)
+}
+
+/// What is around a screen that is part of a tab, by that tab's address.
+pub fn Visit.frame(v: Visit, title: str, tab: str) -> desk.Frame {
+    let c = v.c
+    let on = sections(v.on)
     let tabs_of = all_tabs()
     let place: str = ""
     for t in tabs_of { if t.2 == tab { place = t.0.clone() } }
@@ -51,13 +57,13 @@ pub fn frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk.Frame n
     } }
     offers.push(link_to("View site", "/", "go"))
 
-    let owner = site.owner_of(c)?
+    let owner = v.owner
     let favicon = c.setting("favicon_key")
     desk.Frame {
         title: title.clone(), site: if c.setting("title").len() > 0 { c.setting("title") } else { "Site" }, favicon: if favicon.len() > 0 { "/media/$favicon" } else { "" }
         files: admin_files()
-        places, tabs, back, has_more, waiting: waiting_count()?, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
-        destinations: core.array(offers), messages: messages_of(req)
+        places, tabs, back, has_more, waiting: v.waiting, me: owner.name.clone(), photo: owner.photo.clone(), initials: site.initials(owner.name), pen: admin_icon("write"), more: admin_icon("more")
+        destinations: core.array(offers), messages: messages_of(v.req)
     }
 }
 
@@ -138,10 +144,15 @@ pub struct OwnPost {
 pub fn OwnPost.edit_url(p: OwnPost) -> str { "/admin/posts/${p.slug}/" }
 pub fn OwnPost.url(p: OwnPost) -> str { "/blog/post/${p.slug}/" }
 
-/// Posts, with `rest` as the end of the query, from its WHERE on.
+/// The same as `own_posts_in`, where functions still wait. `rest` is the end of the query, from its WHERE on.
 pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { core.Db } fails { cf.BindingError } {
+    own_posts_in(core.Db.query("$OWN_POST $rest", params)?)
+}
+
+/// Rows of OWN_POST as posts.
+pub fn own_posts_in(rows: Vec<cf.Row>) -> Vec<OwnPost> {
     let out: Vec<OwnPost> = []
-    for row in core.Db.query("$OWN_POST $rest", params)? {
+    for row in rows {
         let kind = row.text("kind")
         out.push(OwnPost {
             id: row.int("id"), slug: row.text("slug"), title: admin_title(row.text("title"), kind, row.text("content")), kind_label: posts.kind_label(kind), content: row.text("content"), source: row.text("source")
@@ -152,11 +163,12 @@ pub fn own_posts(rest: str, params: Vec<cf.Value>) -> Vec<OwnPost> needs { core.
     out
 }
 
-const OWN_POST: str = """
+const OWN_POST: str = "$OWN_POST_COLUMNS FROM ${posts.POSTS}"
+
+const OWN_POST_COLUMNS: str = """
     SELECT p.id, p.slug, p.title, p.kind, p.content, p.source, p.source_url, COALESCE(p.published_on, '') AS published_on, COALESCE(su.name, '') AS about, COALESCE(su.slug, '') AS about_slug, COALESCE(su.is_public, 0) AS about_is_public,
       COALESCE((SELECT MAX(created_at) FROM post_revisions WHERE post_id = p.id), '') AS edited,
       CASE WHEN p.deleted THEN 'deleted' WHEN p.published_on IS NULL THEN 'draft' WHEN p.published_on > ${core.NOW} THEN 'scheduled' ELSE 'published' END AS state
-    FROM ${posts.POSTS}
     """
 
 /// A post as a row of a list.
@@ -165,8 +177,23 @@ pub fn OwnPost.row(p: OwnPost, line: str) -> desk.Row { desk.Row { kind: p.kind.
 /// Where this request went, with its query, for forms that come back.
 pub fn address_of(req: cf.Request) -> str { "${req.path()}${if req.query_string().len() > 0 { "?${req.query_string()}" } else { "" }}" }
 
+/// Asks how many rows there are, and for one page of them. `rest` is "FROM .. WHERE ..", with its parameters by number.
+pub fn ask_paged(columns: str, rest: str, order: str, per: i64, page: str, params: Vec<cf.Value>) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "SELECT COUNT(*) AS n $rest", params: params.clone() },
+        cf.Statement { sql: "$columns $rest $order LIMIT $per OFFSET ${core.offset_of(page, per, rest)}", params: params.clone() },
+    ]
+}
+
 /// The pages around page `number` of `last`. `query` is what else their addresses say.
 pub fn turn(number: i64, last: i64, line: str, query: str) -> desk.Turn {
     let start: str = if query.len() > 0 { "?$query&page=" } else { "?page=" }
     desk.Turn { line: line.clone(), previous: if number > 1 { "$start${number - 1}" } else { "" }, next: if number < last { "$start${number + 1}" } else { "" } }
+}
+
+/// The same, from how many there are in all and on this page, with the rest of this page's query.
+pub fn Visit.turn_of(v: Visit, total: i64, per: i64, shown: u64) -> desk.Turn {
+    let last = std.num.max((total + per - 1) / per, 1)
+    let number = site.page_number(v.c, last)
+    turn(number, last, "${(number - 1) * per + 1}–${(number - 1) * per + shown.to_i64()} of $total", other_query(v.c))
 }

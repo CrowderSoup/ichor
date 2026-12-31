@@ -7,6 +7,7 @@ pub enum Machine {
     Page { steps: site.PageSteps }
     Comment { steps: posts.CommentSteps }
     File { steps: site.FileSteps }
+    Admin { steps: admin.AdminSteps }
 }
 
 /// An answer that takes no steps at all.
@@ -14,6 +15,12 @@ priv fn done(req: cf.Request, move res: cf.Response) -> Option<(Machine, core.Pa
 
 pub fn machine_for(req: cf.Request) -> Option<(Machine, core.Part<cf.Response>)> {
     let path = req.path()
+    if path.starts_with("/admin/") && path.ends_with("/") {
+        if admin.screen_at(req) is .Some(screen) {
+            let (steps, part) = admin.AdminSteps.start(req, screen)
+            return .Some((.Admin { steps }, part))
+        }
+    }
     if req.method == "GET" || req.method == "HEAD" {
         if site.FileSteps.start(req) is .Some((steps, part)) { return .Some((.File { steps }, part)) }
         // Over the bridge until each has its steps.
@@ -44,6 +51,10 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
         .File { steps } => {
             let part = steps.hear(outcome)?
             (.File { steps }, part)
+        }
+        .Admin { steps } => {
+            let part = steps.hear(outcome)?
+            (.Admin { steps }, part)
         }
     }
 }
@@ -132,7 +143,7 @@ pub fn broken(reason: str) -> cf.Response {
 priv fn trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError } {
     if !apps.is_own_form(req) { return apps.forbidden() }
     if !apps.is_owner(req)? { return cf.Response.text(401, "") }
-    let .Some(d) = site.post_to_change(slug)? else { return cf.Response.not_found() }
-    d.set_deleted(site.Actor { source: "admin" }, true)?
+    let .Some(d) = posts.post_to_change(slug)? else { return cf.Response.not_found() }
+    d.set_deleted(posts.Actor { source: "admin" }, true)?
     site.moved(302, site.open_site(req)?.posts_index())
 }

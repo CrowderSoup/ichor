@@ -1,0 +1,370 @@
+/// A post that is being changed, whoever changes it. It is held as the JSON that post_states has for it. This only says what a change
+/// needs to know (`asks`) and what it writes (`writes`); `save_steps.blood` does the asking.
+namespace posts
+
+/// Who makes a change, and through what.
+pub struct Actor {
+    /// micropub, mcp, admin, or a collector.
+    source: str
+    token_id: i64 = 0
+    client_id: str = ""
+}
+
+/// A post that is being changed.
+pub struct Draft {
+    /// 0 for a new one.
+    id: i64
+    h: dtl.Heap
+    state: dtl.Value
+    /// This moment, as the database writes it, and in seconds since 1970.
+    now: str
+    at: i64
+    /// The site's clock and address.
+    clock: dtl.Heap
+    site_url: str
+    /// The slug that was asked for, until it is known whether another post has it.
+    wanted: str = ""
+    /// What happens to its photos, in order, once it is known which of them are here.
+    photos: Vec<PhotoChange> = []
+    /// Photos to copy from elsewhere: (address, description).
+    fetch: Vec<(str, str)> = []
+    /// Descriptions for photos from here that have none.
+    described: Vec<(i64, str)> = []
+}
+
+priv enum PhotoChange {
+    Add { url: str, alt: str }
+    /// With no addresses, all of them.
+    Remove { urls: Vec<str> }
+}
+
+pub fn Draft.text(d: Draft, key: str) -> str { core.text_at(d.h, d.state, key) }
+
+pub fn Draft.put(mut d: Draft, key: str, value: str) { core.set_text(mut d.h, d.state, key, value.clone()) }
+
+/// draft, scheduled, published or deleted.
+pub fn Draft.status(d: Draft) -> str {
+    if core.true_at(d.h, d.state, "deleted") { return "deleted" }
+    let at = d.text("published_on")
+    if at.len() == 0 { "draft" } else if at > d.now { "scheduled" } else { "published" }
+}
+
+const ABOUT_NOW: str = "s.clock_changes, s.site_url, ${core.NOW} AS now, CAST(strftime('%s', 'now') AS INTEGER) AS at"
+
+/// Asks what a new post has to know.
+pub fn ask_new() -> cf.Statement { cf.Statement { sql: "SELECT 0 AS id, '' AS state, $ABOUT_NOW FROM site s" } }
+
+/// Asks for the post with a slug, deleted or not. `draft_in` reads the answer.
+pub fn ask_draft(slug: str) -> cf.Statement { cf.Statement { sql: "SELECT p.id, p.state, $ABOUT_NOW FROM site s, post_states p WHERE p.slug = ?", params: [core.text(slug)] } }
+
+/// The same for many, by id.
+pub fn ask_drafts(ids: Vec<i64>) -> cf.Statement {
+    let all: Vec<str> = []
+    for id in ids { all.push("$id") }
+    cf.Statement { sql: "SELECT p.id, p.state, $ABOUT_NOW FROM site s, post_states p WHERE p.id IN (SELECT value FROM json_each(?))", params: [core.text(core.array(all))] }
+}
+
+pub fn new_draft(kind: str, rows: Vec<cf.Row>) -> Draft {
+    let d = draft_of(rows[0])
+    d.state = core.from_json(mut d.h, "{\"title\":\"\",\"slug\":\"\",\"content\":\"\",\"mf2\":{},\"deleted\":false,\"like_of\":\"\",\"repost_of\":\"\",\"in_reply_to\":\"\",\"bookmark_of\":\"\",\"published_on\":null,\"project\":null,\"tags\":[],\"attachments\":[]}")
+    d.put("kind", kind)
+    d
+}
+
+pub fn draft_in(rows: Vec<cf.Row>) -> Option<Draft> { if rows.len() > 0 { .Some(draft_of(rows[0])) } else { .None } }
+
+pub fn draft_of(row: cf.Row) -> Draft {
+    let h = dtl.Heap.new()
+    let clock = dtl.Heap.new()
+    clock.clock = core.clock_of(row.text("clock_changes"))
+    let state = core.from_json(mut h, row.text("state"))
+    Draft { id: row.int("id"), h, state, now: row.text("now"), at: row.int("at"), clock, site_url: row.text("site_url").trim_bytes({ b => b == '/' || b == ' ' }) }
+}
+
+/// Gives a post a moment to be public from. Text that is no time is now.
+pub fn Draft.publish_at(mut d: Draft, given: str) {
+    let when = dtl.DateTime.parse(given.trim())
+    let .Some(t) = when else {
+        let now = d.now.clone()
+        d.put("published_on", now)
+        return
+    }
+    let seconds = t.seconds()
+    let day = std.i64.div_floor(seconds, 86400)
+    // A time without a zone is the site's.
+    let stored = if t.aware { core.moment(dtl.Heap.new(), day, seconds - day * 86400) } else { core.moment(d.clock, day, seconds - day * 86400) }
+    d.put("published_on", stored)
+}
+
+pub fn Draft.unpublish(mut d: Draft) { d.h.set(d.state, "published_on", dtl.Value.None) }
+
+pub fn Draft.tags(d: Draft) -> Vec<str> {
+    let out: Vec<str> = []
+    let list = d.h.get(d.state, "tags") ?? dtl.Value.None
+    for i in 0..d.h.list_len(list) { out.push(d.h.str_of(d.h.at(list, i))) }
+    out
+}
+
+pub fn Draft.set_tags(mut d: Draft, tags: Vec<str>) {
+    let out: Vec<dtl.Value> = []
+    let seen: Vec<str> = []
+    for t in tags {
+        let slug = dtl.slugify(t)
+        if slug.len() == 0 || seen.contains(slug) { continue }
+        seen.push(slug.clone())
+        out.push(d.h.text(slug))
+    }
+    let list = d.h.list(move out)
+    d.h.set(d.state, "tags", list)
+}
+
+priv fn Draft.attached(d: Draft) -> Vec<dtl.Value> {
+    let out: Vec<dtl.Value> = []
+    let list = d.h.get(d.state, "attachments") ?? dtl.Value.None
+    for i in 0..d.h.list_len(list) { out.push(d.h.at(list, i)) }
+    out
+}
+
+/// Attaches a file that is already here.
+pub fn Draft.attach(mut d: Draft, file: i64, role: str) {
+    let all = d.attached()
+    let order: i64 = 0
+    for a in all { if d.h.get(a, "sort_order") is .Some(.Int(n)) { order = std.num.max(order, n + 1) } }
+    let made = d.h.dict()
+    d.h.set(made, "asset_id", dtl.Value.Int(file))
+    core.set_text(mut d.h, made, "role", role.clone())
+    d.h.set(made, "sort_order", dtl.Value.Int(order))
+    all.push(made)
+    let list = d.h.list(move all)
+    d.h.set(d.state, "attachments", list)
+}
+
+/// Where an upload is stored, from an address of it on whatever host serves it, or "".
+pub fn upload_key(url: str) -> str {
+    let path = site_html.split_url(url).path
+    let at = (try path.find("/uploads/")).ok() ?? path.len()
+    if at == path.len() { "" } else { cf.url_decode(dtl.sub(path, at + 1, path.len()), false) }
+}
+
+/// Adds a photo by its address: one from here is attached, and others are copied later.
+pub fn Draft.add_photo(mut d: Draft, url: str, alt: str) {
+    if url.starts_with("![") {
+        d.put("content", "${d.text("content")}\n$url\n")
+        return
+    }
+    d.photos.push(.Add { url: url.clone(), alt: alt.clone() })
+}
+
+/// Takes photos off a post. With no addresses, all of them. The files stay, for undoing it.
+pub fn Draft.remove_photos(mut d: Draft, urls: Vec<str>) { d.photos.push(.Remove { urls: urls.clone() }) }
+
+/// Takes files off by their ids, puts photos in the places given, and adds new ones: (id, place).
+pub fn Draft.arrange(mut d: Draft, removed: Vec<i64>, places: Vec<(i64, i64)>, added: Vec<(i64, i64)>) {
+    let left: Vec<dtl.Value> = []
+    let here: Vec<i64> = []
+    for a in d.attached() {
+        let id: i64 = if d.h.get(a, "asset_id") is .Some(.Int(n)) { n } else { 0 }
+        if removed.contains(id) { continue }
+        for p in places { if p.0 == id { d.h.set(a, "sort_order", dtl.Value.Int(p.1)) } }
+        if core.text_at(d.h, a, "role") == "photo" {
+            here.push(id)
+            // It can arrive twice, if the answer to a save got lost.
+            for p in added { if p.0 == id { d.h.set(a, "sort_order", dtl.Value.Int(p.1)) } }
+        }
+        left.push(a)
+    }
+    for p in added {
+        if here.contains(p.0) { continue }
+        here.push(p.0)
+        let made = d.h.dict()
+        d.h.set(made, "asset_id", dtl.Value.Int(p.0))
+        core.set_text(mut d.h, made, "role", "photo")
+        d.h.set(made, "sort_order", dtl.Value.Int(p.1))
+        left.push(made)
+    }
+    let list = d.h.list(move left)
+    d.h.set(d.state, "attachments", list)
+}
+
+/// The files with a role, by id.
+pub fn Draft.files(d: Draft, role: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for a in d.attached() { if core.text_at(d.h, a, "role") == role { if d.h.get(a, "asset_id") is .Some(.Int(n)) { out.push(n) } } }
+    out
+}
+
+/// Addresses of screens under /admin/posts/, which no post can have.
+pub const POST_SCREENS: [str; 5] = ["new", "nearby-places", "bulk", "upload-photo", "delete-photo"]
+
+/// A slug, or with a number after it if it is taken.
+pub fn untaken(base: str, taken: Vec<str>) -> str {
+    if !taken.contains(base) { return base.clone() }
+    let n: i64 = 2
+    while taken.contains("$base-$n") { n += 1 }
+    "$base-$n"
+}
+
+/// Gives a new post the slug that was asked for, if there is anything in it to use.
+pub fn Draft.want_slug(mut d: Draft, raw: str) {
+    let base = dtl.slugify(raw)
+    if base.len() > 0 { d.wanted = dtl.sub(base, 0, std.num.min(base.len(), 240)).trim_bytes({ b => b == '-' }) }
+}
+
+/// What a response says when its author said nothing.
+pub fn default_content(kind: str, about: str) -> str {
+    match kind {
+        "like" => "Liked $about",
+        "repost" => "Reposted $about",
+        "reply" => "Reply to $about",
+        "bookmark" => "Bookmarked $about",
+        "checkin" => "Checked in",
+        _ => "",
+    }
+}
+
+// --- Saving ------------------------------------------------------------------------------------
+
+/// What has to be known before it can be written: which slugs are taken, and which of its photos are here. Mostly nothing.
+pub fn Draft.asks(mut d: Draft) -> Vec<cf.Statement> {
+    if d.text("title").trim().len() == 0 {
+        // Its slug comes from what it is, and not from this.
+        if d.wanted.len() == 0 && d.text("slug").len() == 0 { d.wanted = "${d.text("kind")}-${d.at}" }
+        d.put("title", "${kind_label(d.text("kind"))}: ${d.at}")
+    }
+    if d.wanted.len() == 0 && d.text("slug").len() == 0 {
+        let base = dtl.slugify(d.text("title"))
+        base = dtl.sub(base, 0, std.num.min(base.len(), 200)).trim_bytes({ b => b == '-' })
+        d.wanted = "${if base.len() > 0 { base } else { d.text("kind") }}-${d.at}"
+    }
+    let out: Vec<cf.Statement> = []
+    if d.wanted.len() > 0 { out.push(cf.Statement { sql: "SELECT slug FROM posts WHERE id <> ?1 AND (slug = ?2 OR substr(slug, 1, length(?2) + 1) = ?2 || '-')", params: [core.int(d.id), core.text(d.wanted)] }) }
+    if d.photos.len() > 0 {
+        let keys: Vec<str> = []
+        for p in d.photos { match p {
+            .Add { url, .. } => { if upload_key(url).len() > 0 { keys.push(upload_key(url)) } }
+            .Remove { urls } => { for u in urls { keys.push(upload_key(u)) } }
+        } }
+        let ids: Vec<str> = []
+        for a in d.attached() { if d.h.get(a, "asset_id") is .Some(.Int(n)) { ids.push("$n") } }
+        out.push(cf.Statement { sql: "SELECT id, key, kind FROM files WHERE key IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?)) ORDER BY id", params: [core.text(core.text_array(keys)), core.text(core.array(ids))] })
+    }
+    out
+}
+
+/// Takes the answers to that.
+pub fn Draft.takes(mut d: Draft, mut a: core.Answers) {
+    if d.wanted.len() > 0 {
+        let taken: Vec<str> = POST_SCREENS.to_vec()
+        for row in a.next() { taken.push(row.text("slug")) }
+        d.put("slug", untaken(d.wanted, taken))
+        d.wanted = ""
+    }
+    if d.photos.len() == 0 { return }
+    let here = a.next()
+    for p in std.mem.take(mut d.photos) {
+        match p {
+            .Add { url, alt } => {
+                let key = upload_key(url)
+                let id: i64 = 0
+                for f in here { if key.len() > 0 && f.text("key") == key { id = f.int("id") } }
+                if id > 0 {
+                    d.attach(id, "photo")
+                    d.described.push((id, dtl.truncate_with(alt, 255, "")))
+                } else if site_html.is_web(url) { d.fetch.push((url.clone(), alt.clone())) }
+            }
+            .Remove { urls } => {
+                let gone: Vec<i64> = []
+                for f in here {
+                    if f.text("kind") != "image" { continue }
+                    let named = urls.len() == 0
+                    for u in urls { if upload_key(u) == f.text("key") { named = true } }
+                    if named { gone.push(f.int("id")) }
+                }
+                d.arrange(gone, [], [])
+            }
+        }
+    }
+}
+
+/// Everything that a change writes, for one batch. `RETURNING` and what is asked last give the post's id.
+pub fn Draft.writes(d: Draft, who: Actor, action: str, summary: str) -> Vec<cf.Statement> {
+    let nothing = cf.Value.Null
+    let slug = core.text(d.text("slug"))
+    let out: Vec<cf.Statement> = [cf.Statement {
+        sql: "INSERT INTO post_writes (post_id, state, action, summary, source, token_id, client_id) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        params: [if d.id > 0 { core.int(d.id) } else { nothing.clone() }, core.text(dtl.json_text(d.h, d.state)), core.text(action), core.text(summary), core.text(who.source), if who.token_id > 0 { core.int(who.token_id) } else { nothing }, core.text(who.client_id)]
+    }]
+    for x in d.described { if x.1.len() > 0 { out.push(cf.Statement { sql: "UPDATE files SET alt_text = ? WHERE id = ? AND alt_text = ''", params: [core.text(x.1), core.int(x.0)] }) } }
+    for f in d.fetch { out.push(cf.Statement { sql: "INSERT INTO photo_downloads (post_id, url, alt_text, next_try_at) SELECT id, ?, ?, ${core.NOW} FROM posts WHERE slug = ?", params: [core.text(f.0), core.text(f.1), slug.clone()] }) }
+    if d.status() != "deleted" {
+        let about: Vec<(str, str)> = [("like", d.text("like_of")), ("repost", d.text("repost_of")), ("reply", d.text("in_reply_to")), ("bookmark", d.text("bookmark_of"))]
+        // A post that just became public is found by the background work. One that already was may link to more now.
+        if tell_others(d.text("slug"), d.text("content"), about, d.site_url) is .Some(s) { out.push(s) }
+        let pages: Vec<str> = []
+        for x in about { pages.push(x.1.clone()) }
+        if jobs.look_at(pages) is .Some(s) { out.push(s) }
+    }
+    out.push(cf.Statement { sql: "SELECT id FROM posts WHERE slug = ?", params: [slug] })
+    out
+}
+
+/// Puts a post in the trash, or takes it out. False when it is there already.
+pub fn Draft.put_away(mut d: Draft, deleted: bool) -> bool {
+    if core.true_at(d.h, d.state, "deleted") == deleted { return false }
+    d.h.set(d.state, "deleted", dtl.Value.Bool(deleted))
+    true
+}
+
+/// Everything that puts it in the trash, or takes it out.
+pub fn Draft.trash(mut d: Draft, who: Actor, deleted: bool) -> Vec<cf.Statement> {
+    if !d.put_away(deleted) { return [] }
+    let action: str = if deleted { "delete" } else { "undelete" }
+    d.writes(who, action, action)
+}
+
+/// Asks what a post was before a change, whether another has the slug that it had then, and how many of its files are still here.
+pub fn ask_before(slug: str, revision: i64) -> cf.Statement {
+    cf.Statement {
+        sql: """
+        SELECT r.snapshot, EXISTS (SELECT 1 FROM posts o WHERE o.slug = r.snapshot ->> 'slug' AND o.id <> r.post_id) AS is_taken,
+          (SELECT COUNT(*) FROM json_each(r.snapshot, '$$.attachments') j WHERE j.value ->> 'asset_id' NOT IN (SELECT id FROM files)) AS gone
+        FROM post_revisions r JOIN posts p ON p.id = r.post_id WHERE p.slug = ? AND r.id = ?
+        """
+        params: [core.text(slug), core.int(revision)]
+    }
+}
+
+/// Puts it back the way it was, from the answer to that, without saving it. How many of its files are gone for good, or why it can't.
+pub fn Draft.go_back(mut d: Draft, rows: Vec<cf.Row>) -> Result<i64, str> {
+    if rows.len() == 0 { return .Err("that change belongs to a different post") }
+    if rows[0].is_null("snapshot") { return .Err("there is nothing before it") }
+    let before = core.from_json(mut d.h, rows[0].text("snapshot"))
+    if before is .None { return .Err("what was kept of it can't be read") }
+    d.state = before
+    if rows[0].int("is_taken") == 1 { return .Err("another post now uses the address ${d.text("slug")}") }
+    .Ok(rows[0].int("gone"))
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+pub fn new_post(kind: str) -> Draft needs { core.Db } fails { cf.BindingError } { new_draft(kind, core.ask_now(ask_new())?) }
+
+pub fn post_to_change(slug: str) -> Option<Draft> needs { core.Db } fails { cf.BindingError } { draft_in(core.ask_now(ask_draft(slug))?) }
+
+pub fn Draft.save(mut d: Draft, who: Actor, action: str, summary: str) needs { core.Db } fails { cf.BindingError } {
+    let answers = core.ask_each(d.asks())?
+    d.takes(mut answers)
+    core.Db.batch(d.writes(who, action, summary))?
+    d.id = core.Db.query("SELECT id FROM posts WHERE slug = ?", [core.text(d.text("slug"))])?[0].int("id")
+}
+
+pub fn Draft.revert(mut d: Draft, who: Actor, revision: i64) -> Result<i64, str> needs { core.Db } fails { cf.BindingError } {
+    let was = d.go_back(core.ask_now(ask_before(d.text("slug"), revision))?)
+    if was is .Ok(_) { d.save(who, "revert", "revert to before revision $revision")? }
+    was
+}
+
+pub fn Draft.set_deleted(mut d: Draft, who: Actor, deleted: bool) needs { core.Db } fails { cf.BindingError } {
+    let all = d.trash(who, deleted)
+    if all.len() > 0 { core.Db.batch(all)? }
+}

@@ -1,0 +1,186 @@
+/// The posts in a list, and what can be done to them there. The trash is one more list.
+namespace admin
+
+pub enum PostsScreen {
+    List
+    /// What was removed.
+    Gone
+    /// Something is done with those that were picked.
+    Bulk
+    /// One goes to the trash, or comes back.
+    Trash { slug: str }
+    /// One is deleted for good.
+    Destroy { slug: str }
+    /// It is written, and this is what to say then.
+    Written { to: str, form: Vec<(str, str)>, say: Outcome }
+}
+
+/// Which of them the address /admin/posts/.. is.
+pub fn posts_screen(at: Vec<str>, posted: bool) -> Option<PostsScreen> {
+    match at.len() {
+        1 => if posted { .None } else { .Some(.List) },
+        2 => if posted && at[1] == "bulk" { .Some(.Bulk) } else { .None },
+        3 => match at[2] {
+            "trash" => if posted { .Some(.Trash { slug: at[1].clone() }) } else { .None },
+            "delete-permanent" => if posted { .Some(.Destroy { slug: at[1].clone() }) } else { .None },
+            _ => .None,
+        }
+        _ => .None,
+    }
+}
+
+pub fn PostsScreen.asks(s: PostsScreen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .List => ask_list(req),
+        .Gone => ask_gone(req),
+        .Bulk => [posts.ask_drafts(picked(core.form_of(req)))],
+        .Trash { slug } => [posts.ask_draft(slug)],
+        .Destroy { slug } => [cf.Statement { sql: "SELECT id, deleted FROM posts WHERE slug = ?", params: [core.text(slug)] }],
+        .Written { .. } => [],
+    }
+}
+
+pub fn PostsScreen.hear(move s: PostsScreen, v: Visit, mut a: core.Answers) -> (PostsScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
+    match move s {
+        .List => (.List, v.shows(list_page(v, mut a)?)),
+        .Gone => (.Gone, v.shows(gone_page(v, mut a)?)),
+        .Bulk => bulk(v, a.next()),
+        .Trash { slug } => {
+            let form = v.form()
+            let .Some(d) = posts.draft_in(a.next()) else { return (.Trash { slug }, NOT_THERE) }
+            let restore = core.field(form, "restore").len() > 0
+            let say = if restore { Outcome { text: "Put back." } } else { Outcome { text: "Moved to the trash.", undo: "/admin/posts/$slug/trash/", undo_fields: [("restore", "1")] } }
+            write(v, d.trash(ADMIN, !restore), "/admin/posts/", form, say)
+        }
+        .Destroy { slug } => {
+            let found = a.next()
+            if found.len() == 0 { return (.Destroy { slug }, NOT_THERE) }
+            // Only from the trash, so it always takes two decisions.
+            if found[0].int("deleted") == 0 { return (.Destroy { slug }, v.cant(v.form(), "/admin/posts/", "Move it to the trash first.")) }
+            let id = core.int(found[0].int("id"))
+            write(v, [
+                cf.Statement { sql: "DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ?", params: [id.clone()] },
+                cf.Statement { sql: "DELETE FROM posts WHERE id = ?", params: [id] },
+            ], "/admin/trash/", v.form(), Outcome { text: "Deleted for good." })
+        }
+        .Written { to, form, say } => {
+            let part = v.says(form, to, say.clone())
+            (.Written { to, form, say }, part)
+        }
+    }
+}
+
+/// Writes all of it, and says so then.
+priv fn write(v: Visit, all: Vec<cf.Statement>, to: str, form: Vec<(str, str)>, say: Outcome) -> (PostsScreen, core.Part<cf.Response>) {
+    let next: PostsScreen = .Written { to: to.clone(), form: form.clone(), say: say.clone() }
+    (next, if all.len() == 0 { v.says(form, to, say) } else { .Ask { what: core.ask_all(all) } })
+}
+
+// --- The list ----------------------------------------------------------------------------------
+
+/// Who made a post, when that was a program.
+const MADE_BY: str = """
+    (SELECT CASE WHEN r.source IN ('mcp', 'micropub') THEN COALESCE(NULLIF(k.name, ''), NULLIF(t.name, ''), iif(r.source = 'mcp', 'An agent', 'An app')) END
+        FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id WHERE r.action = 'create' AND r.post_id = p.id ORDER BY r.id DESC LIMIT 1) AS made_by
+    """
+
+const PER_LIST: i64 = 25
+
+priv fn ask_list(req: cf.Request) -> Vec<cf.Statement> {
+    let where: str = match asked(req, "status") {
+        "draft" => "p.published_on IS NULL",
+        "scheduled" => "p.published_on > ${core.NOW}",
+        "published" => "p.published_on <= ${core.NOW}",
+        "mine" => "p.source = 'manual'",
+        "collected" => "p.source <> 'manual'",
+        _ => "1",
+    }
+    let rest: str = "FROM ${posts.POSTS} WHERE p.deleted = 0 AND $where AND (?1 = '' OR p.kind = ?1) AND (?2 = '' OR instr(lower(p.title), lower(?2)) OR instr(lower(p.slug), lower(?2)) OR instr(lower(p.content), lower(?2)))"
+    // Drafts first: they're what's left to do.
+    let out = ask_paged("$OWN_POST_COLUMNS, $MADE_BY", rest, "ORDER BY p.published_on DESC NULLS FIRST, p.id DESC", PER_LIST, asked(req, "page"), [core.text(kind_asked(req)), core.text(asked(req, "q").trim())])
+    out.push(cf.Statement { sql: "SELECT DISTINCT kind FROM posts WHERE deleted = 0" })
+    out.push(posts.ask_subjects())
+    out
+}
+
+/// The kind that `?kind=` asks for, if it is one.
+priv fn kind_asked(req: cf.Request) -> str {
+    let kind = asked(req, "kind")
+    if posts.kind_label(kind) != kind { kind } else { "" }
+}
+
+priv fn list_page(v: Visit, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
+    let total = site.count_in(a.next())
+    let rows = a.next()
+    let used: Vec<str> = []
+    for row in a.next() { used.push(row.text("kind")) }
+    let kinds: Vec<(str, str)> = []
+    for k in posts.KINDS { if used.contains(k.0) { kinds.push((k.0.clone(), k.1.lower())) } }
+    let found = own_posts_in(rows)
+    let lines: Vec<desk.PostLine> = []
+    for i in 0..found.len() {
+        let p = found[i]
+        let from: str = if p.source != "manual" { p.source_label.clone() } else if rows[i].is_null("made_by") { "You" } else { rows[i].text("made_by") }
+        lines.push(desk.PostLine {
+            id: p.id, slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), state: p.state.clone(), when: v.c.when(p.published, if p.state == "scheduled" { "M j, g:i A" } else { "M j, Y" })?, from
+            about: p.about.clone(), about_is_public: p.about_is_public
+        })
+    }
+    let at = address_of(v.req)
+    desk.posts_page(v.frame("Posts", "/admin/posts/"), desk.Posts {
+        status: v.param("status"), kind: v.param("kind"), query: v.param("q").trim(), next: dtl.quote(at, "/"), at, kinds, has_subjects: a.next().len() > 0, posts: lines, turn: v.turn_of(total, PER_LIST, found.len())
+    })
+}
+
+// --- The trash ---------------------------------------------------------------------------------
+
+priv fn ask_gone(req: cf.Request) -> Vec<cf.Statement> {
+    let rest: str = "FROM ${posts.POSTS} WHERE p.deleted = 1 AND (?1 = '' OR instr(lower(p.title), lower(?1)) OR instr(lower(p.slug), lower(?1)) OR instr(lower(p.content), lower(?1)))"
+    let removed: str = "(SELECT MAX(created_at) FROM post_revisions WHERE action = 'delete' AND post_id = p.id) AS removed"
+    ask_paged("$OWN_POST_COLUMNS, $removed", rest, "ORDER BY p.id DESC", PER_LIST, asked(req, "page"), [core.text(asked(req, "q").trim())])
+}
+
+priv fn gone_page(v: Visit, mut a: core.Answers) -> Vec<u8> fails { dtl.Error } {
+    let total = site.count_in(a.next())
+    let rows = a.next()
+    let found = own_posts_in(rows)
+    let gone: Vec<desk.Gone> = []
+    for i in 0..found.len() {
+        let p = found[i]
+        gone.push(desk.Gone { slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), from: if p.source == "manual" { "" } else { p.source_label.clone() }, when: v.c.when(rows[i].text("removed"), "M j, Y")? })
+    }
+    desk.trash_page(v.frame("Trash", "/admin/trash/"), desk.Trash { query: v.param("q").trim(), posts: gone, turn: v.turn_of(total, PER_LIST, found.len()) })
+}
+
+// --- Several at once ---------------------------------------------------------------------------
+
+/// The posts that were picked, by id.
+priv fn picked(form: Vec<(str, str)>) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for x in core.all_of(form, "post_ids") {
+        let id = std.num.parse_i64(x) ?? 0
+        if id > 0 { ids.push(id) }
+    }
+    ids
+}
+
+priv fn bulk(v: Visit, rows: Vec<cf.Row>) -> (PostsScreen, core.Part<cf.Response>) {
+    let form = v.form()
+    let back = back_to(v.req, core.field(form, "next"), "/admin/posts/")
+    if picked(form).len() == 0 { return (.Bulk, v.says([], back, Outcome { text: "Select at least one post.", level: "warning" })) }
+    let action = core.field(form, "action")
+    if action != "draft" && action != "remove" && action != "restore" { return (.Bulk, v.cant([], back, "Choose what to do with them.")) }
+    let all: Vec<cf.Statement> = []
+    let n: u64 = 0
+    for row in rows {
+        let d = posts.draft_of(row)
+        let state = d.status()
+        if (state == "deleted") != (action == "restore") || action == "draft" && state == "draft" { continue }
+        n += 1
+        if action == "draft" { d.unpublish() }
+        let more = if action == "draft" { d.writes(ADMIN, "status", "set status to draft") } else { d.trash(ADMIN, action == "remove") }
+        for s in more { all.push(s.clone()) }
+    }
+    let count: str = "$n post${if n == 1 { "" } else { "s" }}"
+    write(v, all, back, [], Outcome { text: match action { "draft" => "$count now ${if n == 1 { "a draft" } else { "drafts" }}.", "remove" => "Moved $count to the trash.", _ => "Put back $count." } })
+}

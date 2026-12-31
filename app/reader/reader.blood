@@ -374,17 +374,17 @@ priv fn field_of(kind: str) -> str {
 priv fn respond(kind: str, url: str, title: str, on: bool) needs { core.Db } fails { cf.BindingError } {
     let rows = core.Db.query("SELECT slug, deleted FROM posts WHERE kind = ? AND ${field_of(kind)} = ? ORDER BY deleted, id DESC", [core.text(kind), core.text(url)])?
     if !on {
-        for r in rows { if r.int("deleted") == 0 { if site.post_to_change(r.text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } } }
+        for r in rows { if r.int("deleted") == 0 { if posts.post_to_change(r.text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } } }
         return
     }
     if rows.len() > 0 {
-        if rows[0].int("deleted") == 1 { if site.post_to_change(rows[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, false)? } }
+        if rows[0].int("deleted") == 1 { if posts.post_to_change(rows[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, false)? } }
         return
     }
-    let d = site.new_post(kind)?
+    let d = posts.new_post(kind)?
     d.put(field_of(kind), url)
-    d.put("content", site.default_content(kind, if title.len() > 0 { title.clone() } else { url.clone() }))
-    d.publish_at("")?
+    d.put("content", posts.default_content(kind, if title.len() > 0 { title.clone() } else { url.clone() }))
+    d.publish_at("")
     d.save(admin.ADMIN, "create", "create $kind from the reader")?
 }
 
@@ -412,7 +412,7 @@ priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs
             if !on {
                 // Only one that was a reply to this post.
                 let mine = core.Db.query("SELECT slug FROM posts WHERE slug = ? AND in_reply_to = ? AND deleted = 0", [core.text(core.field(form, "slug")), core.text(url)])?
-                if mine.len() > 0 { if site.post_to_change(mine[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } }
+                if mine.len() > 0 { if posts.post_to_change(mine[0].text("slug"))? is .Some(d) { d.set_deleted(admin.ADMIN, true)? } }
                 return .Some(core.with_work(admin.done(req, form, READER, admin.Outcome { text: "Taken back." })))
             }
             let said: str = dtl.normalize_newlines(core.field(form, "content")).trim()
@@ -420,10 +420,10 @@ priv fn act_on(req: cf.Request, id: i64, what: str) -> Option<cf.Response> needs
             // When the answer to the first try got lost, the same words come again. They are one reply.
             let same = core.Db.query("SELECT slug FROM posts WHERE kind = 'reply' AND in_reply_to = ? AND content = ? AND deleted = 0 LIMIT 1", [core.text(url), core.text(said)])?
             let slug: str = if same.len() > 0 { same[0].text("slug") } else {
-                let d = site.new_post("reply")?
+                let d = posts.new_post("reply")?
                 d.put("content", said)
                 d.put("in_reply_to", url)
-                d.publish_at("")?
+                d.publish_at("")
                 d.save(admin.ADMIN, "create", "create reply from the reader")?
                 d.text("slug")
             }

@@ -1,0 +1,105 @@
+/// The way of every screen of the admin.
+///
+/// 1. Who is it? What goes around a screen, and what the screen can ask by its address alone, comes along in that one trip.
+/// 2. The screen goes on by itself, until it has an answer. A 404 is the site's own page for that.
+namespace admin
+
+/// One request of the owner's, and what every screen gets.
+pub struct Visit {
+    req: cf.Request
+    c: site.Ctx
+    owner: site.Owner
+    /// The plugins that are on.
+    on: Vec<str>
+    /// How many messages wait in the inbox.
+    waiting: i64
+}
+
+pub fn Visit.param(v: Visit, name: str) -> str { v.c.param(name) }
+
+pub fn Visit.is_post(v: Visit) -> bool { v.req.method == "POST" }
+
+pub fn Visit.form(v: Visit) -> Vec<(str, str)> { core.form_of(v.req) }
+
+/// A screen, in its frame.
+pub fn Visit.shows(v: Visit, body: Vec<u8>) -> core.Part<cf.Response> { .Done { value: admin_page(v.req, body) } }
+
+/// The same as `done`, as the end of a screen.
+pub fn Visit.says(v: Visit, form: Vec<(str, str)>, to: str, o: Outcome) -> core.Part<cf.Response> { .Done { value: done(v.req, form, to, o) } }
+
+pub fn Visit.cant(v: Visit, form: Vec<(str, str)>, to: str, why: str) -> core.Part<cf.Response> { .Done { value: cant(v.req, form, to, why) } }
+
+/// There is no such thing.
+pub const NOT_THERE: core.Part<cf.Response> = .Done { value: cf.Response { status: 404 } }
+
+/// What is asked of a screen's address, before there is a visit.
+pub fn asked(req: cf.Request, name: str) -> str { site.param_of(site.parse_query(req.query_string()), name) }
+
+const WAITING: str = """
+    SELECT (SELECT COUNT(*) FROM comments WHERE status = 'pending') + (SELECT COUNT(*) FROM social_responses WHERE status = 'pending' AND kind = 'reply')
+      + (SELECT COUNT(*) FROM webmentions WHERE incoming = 1 AND status = 'pending' AND next_try_at IS NULL) AS n
+    """
+
+/// Asks how many messages wait.
+pub fn ask_waiting() -> cf.Statement { cf.Statement { sql: WAITING } }
+
+priv enum AdminAt {
+    First
+    Screen { visit: Visit }
+    Missing { steps: site.PageSteps }
+}
+
+pub struct AdminSteps {
+    req: cf.Request
+    screen: Screen
+    at: AdminAt = .First
+}
+
+/// Whoever isn't signed in, or comes from another site.
+priv fn turned_away(req: cf.Request) -> cf.Response {
+    // The bar asks on every page of the site, whoever is looking.
+    if req.path() == "/admin/bar/" { return cf.Response.text(204, "") }
+    if wants_json(req) { return cf.Response.json(401, "{\"text\":\"You're signed out. Sign in again in another tab, then come back.\",\"level\":\"error\"}") }
+    if req.method == "POST" { site.moved(302, "/admin/login/") } else { apps.to_sign_in(req) }
+}
+
+pub fn AdminSteps.start(req: cf.Request, move screen: Screen) -> (AdminSteps, core.Part<cf.Response>) {
+    let s = AdminSteps { req: req.clone(), screen }
+    if apps.get_cookie(req, "ichor_session").len() == 0 { return (s, .Done { value: turned_away(req) }) }
+    if req.method == "POST" && !apps.is_own_form(req) { return (s, .Done { value: apps.forbidden() }) }
+    let all: Vec<cf.Statement> = [apps.ask_session(req), site.ask_site_row(), site.ask_card(), plugins.ask_on(), ask_waiting()]
+    for x in s.screen.asks(req) { all.push(x.clone()) }
+    (s, .Ask { what: core.ask_all(all) })
+}
+
+pub fn AdminSteps.hear(mut s: AdminSteps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    match std.mem.replace(mut s.at, .First) {
+        .First => {
+            let a = core.Answers.from(outcome)?
+            if !apps.has_session(s.req, a.next()) { return .Done { value: turned_away(s.req) } }
+            // The theme has no say here, nor has a preview of one.
+            let c = site.site_of(s.req, site.first_row(a.next())?, .None, true)
+            let owner = site.owner_in(c, a.next())
+            let on = plugins.names_on(a.next())
+            s.goes_on(Visit { req: s.req.clone(), c, owner, on, waiting: a.next()[0].int("n") }, a)?
+        }
+        .Screen { visit } => s.goes_on(visit, core.Answers.from(outcome)?)?,
+        .Missing { steps } => {
+            let part = steps.hear(outcome)?
+            s.at = .Missing { steps }
+            part
+        }
+    }
+}
+
+priv fn AdminSteps.goes_on(mut s: AdminSteps, move visit: Visit, move answers: core.Answers) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let (screen, part) = std.mem.replace(mut s.screen, .Nothing).hear(mut visit, mut answers)?
+    s.screen = screen
+    if part is .Done { value } && value.status == 404 && !wants_json(s.req) {
+        let (steps, first) = site.PageSteps.start(s.req, .Missing)
+        s.at = .Missing { steps }
+        return first
+    }
+    s.at = .Screen { visit }
+    part
+}

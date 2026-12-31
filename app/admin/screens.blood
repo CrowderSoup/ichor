@@ -1,0 +1,38 @@
+/// Which screen an address of the admin is.
+namespace admin
+
+pub enum Screen {
+    Posts { at: PostsScreen }
+    Nothing
+}
+
+/// None for what isn't written step by step yet.
+pub fn screen_at(req: cf.Request) -> Option<Screen> {
+    let posted = req.method == "POST"
+    let at: Vec<str> = []
+    for x in dtl.sub(req.path(), 7, req.path().len()).split("/") { if x.len() > 0 { at.push(x.clone()) } }
+    if at.len() == 0 { return .None }
+    match at[0] {
+        "posts" => if posts_screen(at, posted) is .Some(x) { .Some(.Posts { at: x }) } else { .None },
+        "trash" => .Some(.Posts { at: .Gone }),
+        _ => .None,
+    }
+}
+
+/// What it can ask by its address alone. It is only read, and only shown to the owner.
+pub fn Screen.asks(s: Screen, req: cf.Request) -> Vec<cf.Statement> {
+    match s {
+        .Posts { at } => at.asks(req),
+        .Nothing => [],
+    }
+}
+
+pub fn Screen.hear(move s: Screen, mut v: Visit, mut a: core.Answers) -> (Screen, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    match move s {
+        .Posts { at } => {
+            let (next, part) = at.hear(v, mut a)?
+            (.Posts { at: next }, part)
+        }
+        .Nothing => (.Nothing, NOT_THERE),
+    }
+}

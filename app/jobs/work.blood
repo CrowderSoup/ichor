@@ -141,12 +141,12 @@ pub fn remember(url: str, page: Reply) needs { core.Db } fails { cf.BindingError
     let _ = core.Db.run("INSERT INTO link_targets (url, data, fetched_at) VALUES (?, ?, ${core.NOW}) ON CONFLICT (url) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at, error = '', next_try_at = NULL", [core.text(url), data])?
 }
 
-/// Has pages asked about themselves, if they weren't yet.
-pub fn wonder_about(urls: Vec<str>) -> bool needs { core.Db } fails { cf.BindingError } {
+/// Has pages asked about themselves, if they weren't yet. None when there are none.
+pub fn look_at(urls: Vec<str>) -> Option<cf.Statement> {
     let new: Vec<str> = []
-    for u in urls { if site_html.is_web(u) && !new.contains(core.quoted(u)) { new.push(core.quoted(u)) } }
-    if new.len() == 0 { return false }
-    core.Db.run("INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT value, ${core.NOW} FROM json_each(?)", [core.text(core.array(new))])?.changes > 0
+    for u in urls { if site_html.is_web(u) && !new.contains(u) { new.push(u.clone()) } }
+    if new.len() == 0 { return .None }
+    .Some(cf.Statement { sql: "INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT value, ${core.NOW} FROM json_each(?)", params: [core.text(core.text_array(new))] })
 }
 
 // --- Photos ---------------------------------------------------------------------------------

@@ -47,6 +47,14 @@ pub fn text(s: str) -> cf.Value { cf.Value.Text { value: s.clone() } }
 
 pub fn int(n: i64) -> cf.Value { cf.Value.Int { value: n } }
 
+/// Where page `page` of a list begins, in SQL, when a page has `per` rows of `rest` ("FROM .. WHERE .."). It depends on how many there
+/// are, so the database works it out, and counting and reading stay one trip. A page that isn't there is the last one, as in
+/// `site.page_number`.
+pub fn offset_of(page: str, per: i64, rest: str) -> str {
+    let number = std.num.parse_i64(page) ?? 1
+    "(SELECT $per * (iif($number BETWEEN 1 AND last, $number, last) - 1) FROM (SELECT max((COUNT(*) + $per - 1) / $per, 1) AS last $rest))"
+}
+
 /// `?, ?, ?` for a list of values.
 pub fn marks(n: u64) -> str {
     let out: Vec<str> = []

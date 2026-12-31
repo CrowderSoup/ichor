@@ -31,7 +31,7 @@ pub fn Caller.has(who: Caller, name: str) -> bool { who.h.get(who.args, name).is
 /// A whole number, or `otherwise` when it wasn't given.
 pub fn Caller.number(who: Caller, name: str, otherwise: i64) -> i64 { if who.h.get(who.args, name) is .Some(.Int(n)) { n } else { otherwise } }
 
-pub fn Caller.actor(who: Caller) -> site.Actor { site.Actor { source: "mcp", token_id: who.token_id, client_id: who.client_id.clone() } }
+pub fn Caller.actor(who: Caller) -> posts.Actor { posts.Actor { source: "mcp", token_id: who.token_id, client_id: who.client_id.clone() } }
 
 /// Refuses what no scope of this token allows.
 pub fn Caller.require(who: Caller, any: Vec<str>, action: str) fails { themes.Refused } {
@@ -89,8 +89,8 @@ priv fn asked_post(who: Caller) -> cf.Row needs { core.Db } fails { cf.BindingEr
     which_post(who.number("id", 0), who.arg("url"))?
 }
 
-priv fn draft_of(row: cf.Row) -> site.Draft needs { core.Db } fails { cf.BindingError, themes.Refused } {
-    let .Some(d) = site.post_to_change(row.text("slug"))? else { fail themes.Refused { message: "That post is gone." } }
+priv fn draft_of(row: cf.Row) -> posts.Draft needs { core.Db } fails { cf.BindingError, themes.Refused } {
+    let .Some(d) = posts.post_to_change(row.text("slug"))? else { fail themes.Refused { message: "That post is gone." } }
     d
 }
 
@@ -108,7 +108,7 @@ priv fn now_as(who: Caller, id: i64) -> (cf.Row, core.Obj) needs { core.Db } fai
 priv fn on_going_live(row: cf.Row) -> str needs { core.Db } fails { cf.BindingError } {
     let site = core.Db.query("SELECT site_url, sends_webmentions FROM site", [])?
     let out: Vec<str> = []
-    for x in posts.told(row, site[0].text("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
+    for x in posts.told(row.text("content"), posts.about_of(row), site[0].text("site_url")) { if !out.contains(x.1) { out.push(x.1.clone()) } }
     out.sort()
     "{\"webmention_targets\":${core.text_array(out)},\"sends_webmentions\":${if site[0].int("sends_webmentions") == 1 { "true" } else { "false" }}}"
 }
@@ -217,9 +217,9 @@ priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { core.D
 
     let code = networks.code_problem(who.scopes, "", who.arg("content"))
     if code.len() > 0 { fail themes.Refused { message: code } }
-    let d = site.new_post(kind)?
+    let d = posts.new_post(kind)?
     d.put("title", name)
-    d.put("content", if who.arg("content").len() > 0 { who.arg("content") } else { site.default_content(kind, about) })
+    d.put("content", if who.arg("content").len() > 0 { who.arg("content") } else { posts.default_content(kind, about) })
     for x in RESPONDS_TO { d.put(x.1, who.arg(x.1)) }
     if geo is .Some(g) {
         let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
@@ -229,8 +229,8 @@ priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { core.D
     let tags: Vec<str> = []
     for t in who.items("tags") { tags.push(who.h.str_of(t)) }
     d.set_tags(tags)
-    if public { d.publish_at(at)? }
-    d.want_slug(who.arg("slug"))?
+    if public { d.publish_at(at) }
+    d.want_slug(who.arg("slug"))
     apps.add_photos(mut d, who.h, who.h.get(who.args, "photos") ?? dtl.Value.None)?
     d.save(who.actor(), "create", "create $kind as ${if public { "published" } else { "draft" }}")?
 
@@ -315,7 +315,7 @@ priv fn tool_publish_post(req: cf.Request, who: Caller) -> str needs { core.Db, 
     let at: str = if who.arg("at").len() > 0 { who.when(site.open_site(req)?, "at")? } else { "" }
     let d = draft_of(row)?
     // One that is out already keeps its date.
-    if at.len() > 0 || before != "published" { d.publish_at(at)? }
+    if at.len() > 0 || before != "published" { d.publish_at(at) }
     d.save(who.actor(), "status", "set status to published${if at.len() > 0 { " at $at" } else { "" }}")?
     let now = now_as(who, d.id)?
     let o = now.1
@@ -388,7 +388,7 @@ priv fn tool_revert_post(mut who: Caller) -> str needs { core.Db } fails { cf.Bi
     }
     changed.sort()
     // Going back can also publish a post, or take it away, which takes more than changing it.
-    let then = site.Draft { id: d.id, h: dtl.Heap.new(), state: dtl.Value.None, now: d.now.clone(), at: d.at }
+    let then = posts.Draft { state: dtl.Value.None, h: dtl.Heap.new(), ..d.clone() }
     then.state = core.from_json(mut then.h, rows[0].text("snapshot"))
     if then.status() != d.status() {
         if d.status() == "deleted" { who.require(["undelete"], "restore this post, which that revision would")? }
@@ -400,8 +400,8 @@ priv fn tool_revert_post(mut who: Caller) -> str needs { core.Db } fails { cf.Bi
     let what: str = if changed.len() > 0 { "Reverting would change: ${std.text.join(changed, ", ")}." } else { "The post already matches that revision." }
     if asking_first(who, "revert_post", "${row.int("revision_id")}", "{\"action\":\"revert\",\"revision_id\":$revision,\"changes\":${core.text_array(changed)}}", what)? is .Some(w) { return w }
     let gone: u64 = 0
-    match d.go_back(who.actor(), revision)? {
-        .Ok(n) => { gone = n }
+    match d.revert(who.actor(), revision)? {
+        .Ok(n) => { gone = n.to_u64() }
         .Err(why) => fail themes.Refused { message: "It can't go back there: $why." },
     }
     let o = now_as(who, d.id)?.1

@@ -30,12 +30,8 @@ priv fn messages_sql() -> str {
     EVERY_MESSAGE.replace("{network}", "$names ELSE r.network END")
 }
 
-pub fn waiting_count() -> i64 needs { core.Db } fails { cf.BindingError } {
-    core.Db.query("""
-        SELECT (SELECT COUNT(*) FROM comments WHERE status = 'pending') + (SELECT COUNT(*) FROM social_responses WHERE status = 'pending' AND kind = 'reply')
-          + (SELECT COUNT(*) FROM webmentions WHERE incoming = 1 AND status = 'pending' AND next_try_at IS NULL) AS n
-        """, [])?[0].int("n")
-}
+/// The same as `ask_waiting`, where functions still wait.
+pub fn waiting_count() -> i64 needs { core.Db } fails { cf.BindingError } { core.ask_now(ask_waiting())?[0].int("n") }
 
 /// Messages as the screens show them, newest first.
 pub fn messages_for(c: site.Ctx, status: str, query: str, limit: i64, offset: i64) -> Vec<desk.Message> needs { core.Db } fails { cf.BindingError, dtl.Error } {
@@ -173,10 +169,10 @@ priv fn answer_message(req: cf.Request, kind: str, post: i64, source: str, reply
         return ""
     }
     if kind != "webmention" { return "answer it on the network it came from." }
-    let d = site.new_post("reply")?
+    let d = posts.new_post("reply")?
     d.put("content", reply)
     d.put("in_reply_to", source)
-    d.publish_at("")?
+    d.publish_at("")
     d.save(ADMIN, "create", "create reply as published")?
     ""
 }

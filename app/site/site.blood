@@ -117,7 +117,12 @@ pub fn ask_site(req: cf.Request) -> Vec<cf.Statement> {
     ]
 }
 
-/// The answers to that.
+/// The site's row by itself, and whose site it is.
+pub fn ask_site_row() -> cf.Statement { cf.Statement { sql: SITE } }
+
+pub fn ask_card() -> cf.Statement { cf.Statement { sql: HCARD } }
+
+/// The answers to `ask_site`.
 pub struct SiteRows {
     site: cf.Row
     card: Vec<cf.Row>
@@ -134,7 +139,7 @@ pub fn site_in(req: cf.Request, mut a: core.Answers) -> SiteRows fails { cf.Bind
     SiteRows { site, card, is_owner, redirect, from_plugins: a.next() }
 }
 
-priv fn first_row(rows: Vec<cf.Row>) -> cf.Row fails { cf.BindingError } {
+pub fn first_row(rows: Vec<cf.Row>) -> cf.Row fails { cf.BindingError } {
     if rows.len() == 0 { fail cf.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
     rows[0].clone()
 }

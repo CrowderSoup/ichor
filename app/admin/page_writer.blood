@@ -82,7 +82,7 @@ priv fn free_page_slug(title: str, id: i64) -> str needs { core.Db } fails { cf.
     if base.len() == 0 || base == "new" { base = "page" }
     let taken: Vec<str> = []
     for row in core.Db.query("SELECT slug FROM pages WHERE id <> ?", [core.int(id)])? { taken.push(row.text("slug")) }
-    site.untaken(base, taken)
+    posts.untaken(base, taken)
 }
 
 priv fn show_page_writer(req: cf.Request, c: site.Ctx, id: i64, f: Filled) -> cf.Response needs { core.Db } fails { cf.BindingError } {

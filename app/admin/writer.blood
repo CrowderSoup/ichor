@@ -128,7 +128,7 @@ priv fn activity_type(h: dtl.Heap, mf2: dtl.Value) -> str {
 }
 
 /// The form for a post as it is.
-priv fn filled_from(c: site.Ctx, d: site.Draft) -> Filled {
+priv fn filled_from(c: site.Ctx, d: posts.Draft) -> Filled {
     let v: Vec<(str, str)> = []
     for name in ["slug", "kind", "content", "like_of", "repost_of", "in_reply_to", "bookmark_of"] { v.push((name.clone(), d.text(name))) }
     let title = d.text("title")
@@ -198,7 +198,7 @@ priv fn check_complete(mut f: Filled, has_track: bool, has_photos: bool) {
 /// Something to read when a post is only a link, a place or an answer.
 priv fn stand_in(f: Filled) -> str {
     let kind = f.of("kind")
-    for x in LINKS { if x.0 == kind { return site.default_content(kind, f.of(x.1).trim()) } }
+    for x in LINKS { if x.0 == kind { return posts.default_content(kind, f.of(x.1).trim()) } }
     match kind {
         "rsvp" => "RSVP ${f.of("rsvp_value")} to ${f.of("in_reply_to").trim()}",
         "checkin" => if f.of("checkin_name").trim().len() > 0 { "Checked in at ${f.of("checkin_name").trim()}" } else { "Checked in" },
@@ -208,7 +208,7 @@ priv fn stand_in(f: Filled) -> str {
 }
 
 /// Keeps what a kind of post has of its own: an event's times, a place, an activity.
-priv fn set_details(c: site.Ctx, mut d: site.Draft, f: Filled, track: str) {
+priv fn set_details(c: site.Ctx, mut d: posts.Draft, f: Filled, track: str) {
     let kind = f.of("kind")
     let before = d.h.get(d.state, "mf2") ?? dtl.Value.None
     let mf2 = without(mut d.h, before, if kind == "activity" { ["event", "rsvp", "checkin"] } else { ["event", "rsvp", "checkin", "activity"] })
@@ -265,7 +265,7 @@ priv fn set_details(c: site.Ctx, mut d: site.Draft, f: Filled, track: str) {
 }
 
 /// What a save did, in words.
-priv fn said(c: site.Ctx, d: site.Draft, before: str) -> str {
+priv fn said(c: site.Ctx, d: posts.Draft, before: str) -> str {
     let now = d.status()
     if now == before && now != "scheduled" { return "Saved." }
     if now == "scheduled" {
@@ -279,7 +279,7 @@ priv fn said(c: site.Ctx, d: site.Draft, before: str) -> str {
 }
 
 /// A link that shows a post before it is out, for 7 days. "" for one that is out, or in the trash.
-priv fn preview_link(c: site.Ctx, d: site.Draft) -> str {
+priv fn preview_link(c: site.Ctx, d: posts.Draft) -> str {
     let s = d.status()
     if d.id == 0 || (s != "draft" && s != "scheduled") { return "" }
     "${c.origin}/blog/post/${d.text("slug")}/?preview=${core.seal(c.secret, "post:${d.id}", c.r.now.seconds() + 7 * 86400)}"
@@ -289,7 +289,7 @@ priv fn preview_link(c: site.Ctx, d: site.Draft) -> str {
 pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let c = open_admin(req)?
     let is_new = slug.len() == 0
-    let found: Option<site.Draft> = if is_new { .Some(site.new_post("note")?) } else { site.post_to_change(slug)? }
+    let found: Option<posts.Draft> = if is_new { .Some(posts.new_post("note")?) } else { posts.post_to_change(slug)? }
     let .Some(d) = found else { return .None }
     if req.method != "POST" {
         let f = filled_from(c, d)
@@ -313,9 +313,9 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db
 
     // While the address follows the title it never clashes, and an empty one leaves a post's address alone.
     let wanted: str = f.of("slug").trim()
-    if wanted.len() > 0 && f.of("slug_follows") == "1" { d.want_slug(wanted)? } else if wanted.len() > 0 && wanted != d.text("slug") {
+    if wanted.len() > 0 && f.of("slug_follows") == "1" { d.want_slug(wanted) } else if wanted.len() > 0 && wanted != d.text("slug") {
         let why = slug_problem(wanted)
-        if site.POST_SCREENS.to_vec().contains(wanted) { why = "That address is taken by the admin. Choose another." }
+        if posts.POST_SCREENS.to_vec().contains(wanted) { why = "That address is taken by the admin. Choose another." }
         if why.len() == 0 && core.Db.query("SELECT 1 AS n FROM posts WHERE slug = ? AND id <> ?", [core.text(wanted), core.int(d.id)])?.len() > 0 { why = "Another post has that address." }
         if why.len() > 0 { f.bad("slug", why) } else { d.put("slug", wanted) }
     }
@@ -367,7 +367,7 @@ pub fn writer(req: cf.Request, slug: str) -> Option<cf.Response> needs { core.Db
     d.set_tags(tags)
 
     if action == "draft" || due.len() == 0 { d.unpublish() } else { d.put("published_on", due) }
-    if action == "publish" { d.publish_at("")? }
+    if action == "publish" { d.publish_at("") }
     let content: str = if auto { f.of("content") } else { f.of("content").trim() }
     let is_out = d.text("published_on").len() > 0
     d.put("content", if content.len() == 0 && is_out { stand_in(f) } else { content })
@@ -439,7 +439,7 @@ priv fn week_asked(c: site.Ctx) -> Option<i64> {
 }
 
 /// Whether the address should keep following the title: nobody has the link yet, and nobody chose it.
-priv fn slug_follows(d: site.Draft, went_live: bool) -> bool {
+priv fn slug_follows(d: posts.Draft, went_live: bool) -> bool {
     if d.id == 0 { return true }
     if went_live || d.status() == "published" { return false }
     let slug = d.text("slug")
@@ -477,7 +477,7 @@ priv fn writer_frame(req: cf.Request, c: site.Ctx, title: str, tab: str) -> desk
     f
 }
 
-priv fn show_writer(req: cf.Request, c: site.Ctx, d: site.Draft, f: Filled) -> cf.Response needs { core.Db } fails { cf.BindingError, dtl.Error } {
+priv fn show_writer(req: cf.Request, c: site.Ctx, d: posts.Draft, f: Filled) -> cf.Response needs { core.Db } fails { cf.BindingError, dtl.Error } {
     let status: str = if d.id == 0 { "new" } else { d.status() }
     let subjects: Vec<(str, str)> = []
     let known = core.Obj.new()

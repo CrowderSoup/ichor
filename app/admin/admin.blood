@@ -15,7 +15,7 @@ pub struct Outcome {
     waiting: i64 = -1
 }
 
-pub const ADMIN: site.Actor = site.Actor { source: "admin" }
+pub const ADMIN: posts.Actor = posts.Actor { source: "admin" }
 
 pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
@@ -43,7 +43,6 @@ pub fn admin(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Fet
         "write" => if posted { .None } else if one == "commits" { write_commits(req)? } else if one == "link" { .Some(write_link(req)) } else { .None },
         "posts" => content_posts(req, one, two, n)?,
         "pages" => if n == 1 { .Some(page_list(req)?) } else if n == 2 { page_writer(req, if one == "new" { "" } else { one.clone() })? } else if posted && two == "delete" { .Some(page_delete(req, one)?) } else { .None },
-        "trash" => .Some(trash_list(req)?),
         "files" => content_files(req, one, two, n)?,
         "site" => site_section(req, at)?,
         "connections" => connections_section(req, at)?,
@@ -136,9 +135,8 @@ priv struct Section {
     offers: Vec<(str, str)>
 }
 
-priv fn sections() -> Vec<Section> needs { core.Db } fails { cf.BindingError } {
+priv fn sections(on: Vec<str>) -> Vec<Section> {
     let out: Vec<Section> = []
-    let on = plugins.plugins_on()?
     for p in plugins.own_plugins() {
         let offers: Vec<(str, str)> = []
         for x in plugins.list_in(p.about(), "offers") { offers.push((plugins.text_in(x, "label"), "${plugins.plugin_home(p.name)}${plugins.text_in(x, "to")}/")) }
@@ -198,7 +196,7 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files
     let c = open_admin(req)?
     if req.method == "POST" {
         let form = core.form_of(req)
-        for s in sections()? {
+        for s in sections(plugins.plugins_on()?) {
             if s.key != core.field(form, "section") { continue }
             let on = core.field(form, "on") == "1"
             plugins.turn_plugin(s.key, on)?
@@ -208,7 +206,7 @@ priv fn section_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files
         return site.not_found(mut c)?
     }
     let all: Vec<desk.Extra> = []
-    for x in sections()? { all.push(desk.Extra { key: x.key.clone(), label: x.label.clone(), pitch: x.pitch.clone(), icon: admin_icon(x.key), url: first_tab(x.key), is_on: x.is_on }) }
+    for x in sections(plugins.plugins_on()?) { all.push(desk.Extra { key: x.key.clone(), label: x.label.clone(), pitch: x.pitch.clone(), icon: admin_icon(x.key), url: first_tab(x.key), is_on: x.is_on }) }
     admin_page(req, desk.sections_page(frame(req, c, "Sections", "/admin/site/sections/")?, all))
 }
 

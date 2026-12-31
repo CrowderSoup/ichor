@@ -90,7 +90,7 @@ pub fn quick_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files } 
         photos.push((f.bytes.clone(), kind))
     }
     if content.len() == 0 && photos.len() == 0 { return cant(req, form, "/admin/", "Write something or add a photo first.") }
-    let d = site.new_post(if photos.len() > 0 { "photo" } else { "note" })?
+    let d = posts.new_post(if photos.len() > 0 { "photo" } else { "note" })?
     let project = core.field(form, "project")
     if project.len() > 0 {
         let id = posts.subject_id(project)?
@@ -101,7 +101,7 @@ pub fn quick_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files } 
     for i in 0..photos.len() { d.attach(jobs.store_image(photos[i].0, photos[i].1, if i < alts.len() { alts[i].trim() } else { "" })?, "photo") }
     d.put("content", content)
     let draft = core.field(form, "action") == "draft"
-    if !draft { d.publish_at("")? }
+    if !draft { d.publish_at("") }
     d.save(ADMIN, "create", "create ${d.text("kind")} as ${if draft { "draft" } else { "published" }}")?
     let slug = d.text("slug")
     if draft { return done(req, form, "/admin/", Outcome { text: "Saved as a draft.", link: [("/admin/posts/$slug/", "Open it")] }) }

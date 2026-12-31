@@ -292,7 +292,7 @@ priv fn hide_what_names(plugin: str, rows: Vec<i64>) needs { core.Db } fails { c
         let id = u.int("id")
         for row in core.Db.query("SELECT c.id, c.source, c.source_id, p.slug FROM collected_posts c JOIN posts p ON p.id = c.post_id WHERE p.subject_id IS NOT ?1 AND EXISTS (SELECT 1 FROM json_each(c.data, '$$.projects') WHERE value = ?1)", [core.int(id)])? {
             if !networks.withdraw_post(row.text("source"), row.text("source_id"))? {
-                if site.post_to_change(row.text("slug"))? is .Some(d) {
+                if posts.post_to_change(row.text("slug"))? is .Some(d) {
                     d.unpublish()
                     d.save(networks.COLLECTOR, "status", "to draft: it names something that is private now")?
                 }

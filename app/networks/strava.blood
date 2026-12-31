@@ -495,11 +495,11 @@ priv fn import_activity(a: Account, id: str, by_hand: bool, again: bool) -> jobs
         .Err(t) => return .Stuck { trouble: t },
         .Ok(s) => { track = s }
     }
-    let p = site.new_post("activity")?
+    let p = posts.new_post("activity")?
     p.put("title", dtl.truncate_with(core.text_at(h, d, "name"), 512, ""))
     let words = activity_text(h, d)?
     p.put("content", words)
-    p.publish_at(began)?
+    p.publish_at(began)
     let track_url: str = ""
     if track.len() > 0 {
         let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -531,7 +531,7 @@ priv fn update_activity(a: Account, id: str) -> jobs.Step needs { core.Db, cf.Fe
         }
         .Ok(v) => { d = v }
     }
-    let .Some(p) = site.post_to_change(row.text("slug"))? else { return .Done }
+    let .Some(p) = posts.post_to_change(row.text("slug"))? else { return .Done }
     if gone || core.true_at(h, d, "private") {
         if row.int("deleted") == 0 {
             // The numbers stay as they were, so only that it was taken away is noted.

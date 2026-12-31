@@ -15,153 +15,18 @@ pub fn count(sql: str, params: Vec<cf.Value>) -> i64 needs { core.Db } fails { c
 
 pub fn content_posts(req: cf.Request, one: str, two: str, n: u64) -> Option<cf.Response> needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
     let posted = req.method == "POST"
-    if n == 1 { return if posted { .None } else { .Some(post_list(req)?) } }
     if n == 2 {
         if one == "nearby-places" { return .Some(nearby_places(req)?) }
-        if posted && one == "bulk" { return .Some(bulk(req)?) }
         if posted && one == "upload-photo" { return .Some(photo_upload(req)?) }
         if posted && one == "delete-photo" { return .Some(photo_delete(req)?) }
         return writer(req, if one == "new" { "" } else { one.clone() })?
     }
     if two == "history" { return if n == 3 && !posted { history(req, one)? } else if n == 4 && posted { go_back(req, one)? } else { .None } }
-    if !posted { return .None }
-    match two {
-        "trash" => return .Some(post_trash(req, one)?),
-        "delete-permanent" => return .Some(post_destroy(req, one)?),
-        _ => {}
-    }
     .None
-}
-
-priv fn post_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let status = c.param("status")
-    if status == "deleted" { return site.moved(302, "/admin/trash/") }
-    let kind = c.param("kind")
-    let query: str = c.param("q").trim()
-    let where_: str = "FROM ${posts.POSTS} WHERE p.deleted = 0"
-    where_.push(match status {
-        "draft" => " AND p.published_on IS NULL",
-        "scheduled" => " AND p.published_on > ${core.NOW}",
-        "published" => " AND p.published_on <= ${core.NOW}",
-        "mine" => " AND p.source = 'manual'",
-        "collected" => " AND p.source <> 'manual'",
-        _ => "",
-    })
-    let params: Vec<cf.Value> = []
-    if kind.len() > 0 && posts.kind_label(kind) != kind {
-        where_.push(" AND p.kind = ?1")
-        params.push(core.text(kind))
-    }
-    if query.len() > 0 {
-        let mark: str = "?${params.len() + 1}"
-        where_.push(" AND (instr(lower(p.title), lower($mark)) OR instr(lower(p.slug), lower($mark)) OR instr(lower(p.content), lower($mark)))")
-        params.push(core.text(query))
-    }
-    let total = count(where_, params)?
-    let last = std.num.max(1i64, (total + 24) / 25)
-    let number = site.page_number(c, last)
-    // Drafts first: they're what's left to do.
-    let rest: str = "${dtl.sub(where_, (try where_.find("WHERE")).ok() ?? 0, where_.len())} ORDER BY p.published_on DESC NULLS FIRST, p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}"
-    let found = own_posts(rest, params)?
-    let ids: Vec<str> = []
-    for p in found { ids.push("${p.id}") }
-    let made = core.Db.query("""
-        SELECT r.post_id, r.source, COALESCE(NULLIF(k.name, ''), NULLIF(t.name, '')) AS app FROM post_revisions r LEFT JOIN auth_clients k ON k.client_id = r.client_id LEFT JOIN tokens t ON t.id = r.token_id
-        WHERE r.action = 'create' AND r.post_id IN (SELECT value FROM json_each(?))
-        """, [core.text(core.array(ids))])?
-    let lines: Vec<desk.PostLine> = []
-    for p in found {
-        let from: str = if p.source != "manual" { p.source_label.clone() } else { "You" }
-        for m in made {
-            if from != "You" || p.id != m.int("post_id") { continue }
-            if m.text("source") == "mcp" || m.text("source") == "micropub" { from = if !m.is_null("app") { m.text("app") } else if m.text("source") == "mcp" { "An agent" } else { "An app" } }
-        }
-        lines.push(desk.PostLine {
-            id: p.id, slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), state: p.state.clone(), when: c.when(p.published, if p.state == "scheduled" { "M j, g:i A" } else { "M j, Y" })?, from
-            about: p.about.clone(), about_is_public: p.about_is_public
-        })
-    }
-    let used: Vec<str> = []
-    for row in core.Db.query("SELECT DISTINCT kind FROM posts WHERE deleted = 0", [])? { used.push(row.text("kind")) }
-    let kinds: Vec<(str, str)> = []
-    for k in posts.KINDS { if used.contains(k.0) { kinds.push((k.0.clone(), k.1.lower())) } }
-    let turn = turn(number, last, shown_of(number, 25, found.len(), total), other_query(c))
-    let at = address_of(req)
-    admin_page(req, desk.posts_page(frame(req, c, "Posts", "/admin/posts/")?, desk.Posts { status, kind, query, next: dtl.quote(at, "/"), at, kinds, has_subjects: posts.has_subjects()?, posts: lines, turn }))
 }
 
 /// Which part of a list a page has: "26–50 of 112".
 priv fn shown_of(number: i64, size: i64, shown: u64, total: i64) -> str { "${(number - 1) * size + 1}–${(number - 1) * size + shown.to_i64()} of $total" }
-
-priv fn posts_count(n: u64) -> str { "$n post${if n == 1 { "" } else { "s" }}" }
-
-priv fn bulk(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let back = back_to(req, core.field(form, "next"), "/admin/posts/")
-    let ids: Vec<str> = []
-    for x in core.all_of(form, "post_ids") {
-        let id = std.num.parse_i64(x) ?? 0
-        if id > 0 { ids.push("$id") }
-    }
-    if ids.len() == 0 { return done(req, [], back, Outcome { text: "Select at least one post.", level: "warning" }) }
-    let action = core.field(form, "action")
-    if action != "draft" && action != "remove" && action != "restore" { return cant(req, [], back, "Choose what to do with them.") }
-    let which: str = match action { "draft" => "deleted = 0 AND published_on IS NOT NULL", "remove" => "deleted = 0", _ => "deleted = 1" }
-    let slugs = core.Db.query("SELECT slug FROM posts WHERE $which AND id IN (SELECT value FROM json_each(?))", [core.text(core.array(ids))])?
-    for row in slugs {
-        let .Some(d) = site.post_to_change(row.text("slug"))? else { continue }
-        if action == "draft" {
-            d.unpublish()
-            d.save(ADMIN, "status", "set status to draft")?
-        } else { d.set_deleted(ADMIN, action == "remove")? }
-    }
-    let n = posts_count(slugs.len())
-    done(req, [], back, Outcome { text: match action { "draft" => "$n now ${if slugs.len() == 1 { "a draft" } else { "drafts" }}.", "remove" => "Moved $n to the trash.", _ => "Put back $n." } })
-}
-
-/// Takes a post off the site, or with `restore` puts it back.
-priv fn post_trash(req: cf.Request, slug: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let .Some(d) = site.post_to_change(slug)? else { return cf.Response.not_found() }
-    let restore = core.field(form, "restore").len() > 0
-    d.set_deleted(ADMIN, !restore)?
-    if restore { return core.with_work(done(req, form, "/admin/posts/", Outcome { text: "Put back." })) }
-    done(req, form, "/admin/posts/", Outcome { text: "Moved to the trash.", undo: "/admin/posts/$slug/trash/", undo_fields: [("restore", "1")] })
-}
-
-/// For good. Only from the trash, so it always takes two decisions.
-priv fn post_destroy(req: cf.Request, slug: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let form = core.form_of(req)
-    let rows = core.Db.query("SELECT id, deleted FROM posts WHERE slug = ?", [core.text(slug)])?
-    if rows.len() == 0 { return cf.Response.not_found() }
-    if rows[0].int("deleted") == 0 { return cant(req, form, "/admin/posts/", "Move it to the trash first.") }
-    let _ = core.Db.run("DELETE FROM attachments WHERE owner_type = 'post' AND owner_id = ?", [core.int(rows[0].int("id"))])?
-    let _ = core.Db.run("DELETE FROM posts WHERE id = ?", [core.int(rows[0].int("id"))])?
-    done(req, form, "/admin/trash/", Outcome { text: "Deleted for good." })
-}
-
-pub fn trash_list(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = open_admin(req)?
-    let query: str = c.param("q").trim()
-    let rest: str = "WHERE p.deleted = 1 AND (?1 = '' OR instr(lower(p.title), lower(?1)) OR instr(lower(p.slug), lower(?1)) OR instr(lower(p.content), lower(?1)))"
-    let like = core.text(query)
-    let total = count("FROM posts p $rest", [like.clone()])?
-    let last = std.num.max(1i64, (total + 24) / 25)
-    let number = site.page_number(c, last)
-    let found = own_posts("$rest ORDER BY p.id DESC LIMIT 25 OFFSET ${(number - 1) * 25}", [like])?
-    let ids: Vec<str> = []
-    for p in found { ids.push("${p.id}") }
-    let removed = core.Db.query("SELECT post_id, MAX(created_at) AS at FROM post_revisions WHERE action = 'delete' AND post_id IN (SELECT value FROM json_each(?)) GROUP BY post_id", [core.text(core.array(ids))])?
-    let posts: Vec<desk.Gone> = []
-    for p in found {
-        let when: str = ""
-        for row in removed { if row.int("post_id") == p.id { when = c.when(row.text("at"), "M j, Y")? } }
-        posts.push(desk.Gone { slug: p.slug.clone(), kind: p.kind.clone(), title: p.title.clone(), from: if p.source == "manual" { "" } else { p.source_label.clone() }, when })
-    }
-    let turn = turn(number, last, shown_of(number, 25, found.len(), total), other_query(c))
-    admin_page(req, desk.trash_page(frame(req, c, "Trash", "/admin/trash/")?, desk.Trash { query, posts, turn }))
-}
 
 // --- Pages ----------------------------------------------------------------------------------
 

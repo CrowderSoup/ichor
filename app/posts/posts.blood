@@ -353,14 +353,12 @@ pub fn listing(kinds: Vec<str>, tags: Vec<str>) -> (str, Vec<cf.Value>) {
     (where_, params)
 }
 
-/// Asks how many posts there are where `rest` holds, and for one page of them, newest first. The page depends on how many there are,
-/// so the database works that out too, and it stays one trip. One that isn't there is the last page, as in `site.page_number`.
+/// Asks how many posts there are where `rest` holds, and for one page of them, newest first.
 pub fn ask_page(rest: str, params: Vec<cf.Value>, per: i64, page: str) -> Vec<cf.Statement> {
-    let number = std.num.parse_i64(page) ?? 1
     let twice: Vec<cf.Value> = params.clone()
     for p in params { twice.push(p.clone()) }
     [
         cf.Statement { sql: "SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params: params.clone() },
-        cf.Statement { sql: "$POST WHERE $rest ORDER BY p.published_on DESC, p.id DESC LIMIT $per OFFSET (SELECT $per * (iif($number BETWEEN 1 AND last, $number, last) - 1) FROM (SELECT max((COUNT(*) + $per - 1) / $per, 1) AS last FROM $POSTS WHERE $rest))", params: twice },
+        cf.Statement { sql: "$POST WHERE $rest ORDER BY p.published_on DESC, p.id DESC LIMIT $per OFFSET ${core.offset_of(page, per, "FROM $POSTS WHERE $rest")}", params: twice },
     ]
 }

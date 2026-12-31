@@ -25,22 +25,33 @@ Nothing goes live by itself. It is ready when every check passes, no old way is 
 
 ## How an area works
 
-| File | What is in it |
-|---|---|
-| `x.blood` | rules, without the database |
-| `x_data.blood` | queries, and rows as typed structs |
-| `x_steps.blood` | the machine: what to ask, and what to do with the answer |
-| `x_tests.blood` | tests that hand a step an answer, without a server |
+Nothing waits. A machine is a value that says how far it is. It says what it asks, and is called again with the answers.
 
-Public pages need less. They all go the same way, so one machine (`site/page_steps.blood`) takes every page there, and a page only says what it asks, which template it has and what that gets (`site/post_page.blood`). What a machine gives back is a `Part`: a question, or what came of it.
+| Piece | Where | What it is |
+|---|---|---|
+| `Part<T>` | `core/step.blood` | What a machine gives back: `.Ask { what }`, or `.Done { value }` |
+| `Answers` | `core/step.blood` | What came of a question: `next()` gives the rows of the next statement, and `object()`, `info()` and `site()` what storage or another site said |
+| `core.ask_all` | `core/step.blood` | Statements for the database, in one trip, all or nothing |
+| `cf.ask_put`, `cf.ask_object`, `cf.ask_delete` | `packages/cf` | The same for storage |
+| `jobs.ask_other`, `jobs.reply_of` | `jobs/work.blood` | A request to another site, and its answer. `core/elsewhere.blood` sees to its safety |
 
-A small area has one file. One that outgrows its file becomes a folder with a file per job, never a row of files with the same beginning.
+**Public pages** all go one way, `site/page_steps.blood`. `site/page.blood` says which page an address is. A page has `asks` (what it can ask by its address), `open` (is it there, or somewhere else?) and `hear`, which gets its answers in rounds until it says `.Shows`.
 
-- **Ask together.** What a page needs and can know at once is one batch, not one query after another.
+**Screens of the admin** all go one way too, `admin/visit.blood`: who it is, and what goes around every screen, comes in one trip with what the screen can ask by its address. `admin/screens.blood` says which screen an address is. `admin/posts_screen.blood` is the one to copy: an enum whose cases are its states, with
+
+- `asks(req)`: what it can ask by its address and its form alone. Only reading.
+- `hear(move s, v, mut a)`: gives back the state that it goes on from, and a `Part`. `v` is the `Visit`: the request, the site, who is on.
+
+**A change to a post** is `posts/draft.blood` (`ask_draft`, `draft_in`, `writes`) and `posts/save_steps.blood`. **Files** go in through `posts/keep_steps.blood`. A machine that uses another has it in one of its states, and hands it the answers, as `CommentSteps` does.
+
+- **Ask together.** What can be known at once is one batch. What depends on a row can often be a subquery instead of another trip (`core.offset_of` is one).
 - **Write together.** Between two steps everything can stop. Writes that belong together are one batch, so nothing is left half done.
+- **A function that waited is split in two**: `ask_x(..) -> cf.Statement`, and `x_in(rows)`, which only reads. As long as something else still needs the old one it stays, made of those two.
 - **Settings come with the request** (`envKeys`), not as steps.
 - **A plugin that waits is a state.** Its run is paused and goes on with the answer. It doesn't start again.
 - **Big jobs are many small steps** that say what comes next, so that they can stop and go on later.
+
+A small area has one file. One that outgrows its file becomes a folder with a file per job, never a row of files with the same beginning.
 
 ## The files at the end
 

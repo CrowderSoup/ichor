@@ -3,7 +3,7 @@ namespace apps
 
 priv struct Asking {
     scopes: Vec<str>
-    who: site.Actor
+    who: posts.Actor
     origin: str
 }
 
@@ -44,7 +44,7 @@ pub fn micropub(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fa
     // One for the MCP endpoint is for nothing else.
     if token.text("resource").len() > 0 { return failed(401, "unauthorized") }
     note_use(token)?
-    let a = Asking { scopes: dtl.words_of(token.text("scopes")), who: site.Actor { source: "micropub", token_id: token.int("id"), client_id: token.text("client_id") }, origin: site.origin_of(req.url) }
+    let a = Asking { scopes: dtl.words_of(token.text("scopes")), who: posts.Actor { source: "micropub", token_id: token.int("id"), client_id: token.text("client_id") }, origin: site.origin_of(req.url) }
 
     if media { return upload_media(a, form)? }
     if req.method != "POST" { return ask_micropub(req, a)? }
@@ -199,9 +199,9 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form
     let content = first(h, data, "content")
     let code = networks.code_problem(a.scopes, "", content)
     if code.len() > 0 { return bad(code) }
-    let d = site.new_post(kind)?
+    let d = posts.new_post(kind)?
     d.put("title", name)
-    d.put("content", if content.len() > 0 { content } else { site.default_content(kind, what) })
+    d.put("content", if content.len() > 0 { content } else { posts.default_content(kind, what) })
     for x in about { d.put(x.1, first(h, data, x.2)) }
     let mf2 = d.h.get(d.state, "mf2") ?? dtl.Value.None
     if data is .Dict(id) {
@@ -218,8 +218,8 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form
     }
     if kind == "checkin" { if geo is .Some(g) { set_checkin(mut d.h, mf2, g, name) } }
     d.set_tags(texts(h, data, "category"))
-    if status == "published" { d.publish_at(first(h, data, "published"))? }
-    d.want_slug(first(h, data, "mp-slug"))?
+    if status == "published" { d.publish_at(first(h, data, "published")) }
+    d.want_slug(first(h, data, "mp-slug"))
     for f in files { d.attach(jobs.store_image(f.0, f.1, "")?, "photo") }
     add_photos(mut d, h, photos)?
     d.save(a.who, "create", "create $kind as $status")?
@@ -228,19 +228,19 @@ priv fn create_post(a: Asking, mut h: dtl.Heap, data: dtl.Value, form: core.Form
     res
 }
 
-pub fn add_photos(mut d: site.Draft, h: dtl.Heap, photos: dtl.Value) needs { core.Db } fails { cf.BindingError } {
+pub fn add_photos(mut d: posts.Draft, h: dtl.Heap, photos: dtl.Value) needs { core.Db } fails { cf.BindingError } {
     for i in 0..h.list_len(photos) {
         let p = h.at(photos, i)
-        if p.is_text() { d.add_photo(h.str_of(p), "")? } else { d.add_photo(one(h, p, "url"), one(h, p, "alt"))? }
+        if p.is_text() { d.add_photo(h.str_of(p), "") } else { d.add_photo(one(h, p, "url"), one(h, p, "alt")) }
     }
 }
 
 // --- Changing -------------------------------------------------------------------------------
 
 /// The post an address is for, by the last part of its path.
-priv fn post_at(url: str) -> Option<site.Draft> needs { core.Db } fails { cf.BindingError } {
+priv fn post_at(url: str) -> Option<posts.Draft> needs { core.Db } fails { cf.BindingError } {
     let slug = slug_of(url)
-    if slug.len() == 0 { .None } else { site.post_to_change(slug)? }
+    if slug.len() == 0 { .None } else { posts.post_to_change(slug)? }
 }
 
 priv fn slug_of(url: str) -> str {
@@ -250,7 +250,7 @@ priv fn slug_of(url: str) -> str {
 }
 
 /// Whether a post may be changed. One that isn't out yet takes less.
-priv fn Asking.may(a: Asking, d: site.Draft, scope: str) -> bool { a.can([scope.clone()]) || (d.text("published_on").len() == 0 && a.can(["draft"])) }
+priv fn Asking.may(a: Asking, d: posts.Draft, scope: str) -> bool { a.can([scope.clone()]) || (d.text("published_on").len() == 0 && a.can(["draft"])) }
 
 /// What is wrong with an address, said only to those who may know which posts there are.
 priv fn no_post(a: Asking, url: str, scope: str, status: u16) -> cf.Response {
@@ -318,7 +318,7 @@ priv fn change_post(a: Asking, mut h: dtl.Heap, data: dtl.Value) -> cf.Response 
 }
 
 /// Changes a post as Micropub describes it. Returns why it can't be, or "".
-pub fn apply_changes(mut d: site.Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { core.Db } fails { cf.BindingError } {
+pub fn apply_changes(mut d: posts.Draft, mut h: dtl.Heap, replace: dtl.Value, add: dtl.Value, delete: dtl.Value) -> str needs { core.Db } fails { cf.BindingError } {
     let place = h.get(replace, "location")
     if place.is_some() && d.text("kind") != "checkin" { return "location is only editable on check-in posts" }
     let has_status = h.get(replace, "post-status").is_some() && h.list_len(h.get(replace, "post-status") ?? dtl.Value.None) > 0
@@ -351,17 +351,17 @@ pub fn apply_changes(mut d: site.Draft, mut h: dtl.Heap, replace: dtl.Value, add
 
     if h.get(delete, "photo") is .Some(_) {
         let urls = texts(h, delete, "photo")
-        d.remove_photos(urls)?
+        d.remove_photos(urls)
     }
     if h.get(replace, "photo") is .Some(photos) {
-        d.remove_photos([])?
+        d.remove_photos([])
         add_photos(mut d, h, photos)?
     }
     if h.get(add, "photo") is .Some(photos) { add_photos(mut d, h, photos)? }
 
     if status == "draft" { d.unpublish() }
     // One that is out already keeps its date.
-    if status == "published" && d.status() != "published" { d.publish_at("")? }
+    if status == "published" && d.status() != "published" { d.publish_at("") }
     ""
 }
 
@@ -406,7 +406,7 @@ priv fn source_of(req: cf.Request, a: Asking) -> cf.Response needs { core.Db } f
 }
 
 /// The properties of a post as Micropub has them, each a list as JSON.
-pub fn properties_of(d: site.Draft, origin: str) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } {
+pub fn properties_of(d: posts.Draft, origin: str) -> Vec<(str, str)> needs { core.Db } fails { cf.BindingError } {
     let all: Vec<(str, str)> = []
     let words: [(str, str); 6] = [("content", "content"), ("name", "title"), ("published", "published_on"), ("like-of", "like_of"), ("repost-of", "repost_of"), ("in-reply-to", "in_reply_to")]
     for i in 0..words.len() {
