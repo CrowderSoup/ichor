@@ -195,7 +195,7 @@ The first two went out by themselves, and the rest at once.
    database keep it the same as `projects`, with the same ids. On a copy of a real site, 1,383 pages were the same as before, also with a project turned
    private. `dev/check_private.py` goes over every public page to look for a private project. Whether a post names several subjects comes with step 3, because
    only digests do. Until then those are written again right after a project turns private, as before.
-2. **The site.** Done. The plugin's tables with a copy of the data, what `total` needed to learn, `show` with pages, and `$posts` (`plugins/projects/`, `app/plugins/shown.blood`).
+2. **The site.** Done. The plugin's tables with a copy of the data, what `total` needed to learn, `show` with pages, and `$posts` (`plugins/projects/`, `app/plugins/show/shown.blood`).
    On a copy of a real site, 187 pages were the same as Ichor's own, and a project's page took about half the time. `dev/check_projects.py` compares them with a theme that writes
    down all there is, and `dev/check_private.py` looks for private projects with the plugin too. It is a `"draft"`: it only runs where someone puts it in the database, as those
    checks do, so a site doesn't notice it.

@@ -1,4 +1,4 @@
-/// Posts that collectors write. `collect_steps.blood` does the asking.
+/// Posts that collectors write. `collect/steps.blood` does the asking.
 ///
 /// collected_posts remembers each of them for as long as the site exists, which gives these rules.
 /// Something is collected once: if its post was deleted here, it doesn't come back. And what the

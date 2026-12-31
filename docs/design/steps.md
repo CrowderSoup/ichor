@@ -35,9 +35,9 @@ Nothing waits. A machine is a value that says how far it is. It says what it ask
 | `cf.ask_put`, `cf.ask_object`, `cf.ask_delete` | `packages/cf` | The same for storage |
 | `jobs.ask_other`, `jobs.reply_of` | `jobs/work.blood` | A request to another site, and its answer. `core/elsewhere.blood` sees to its safety |
 
-**Public pages** all go one way, `site/page_steps.blood`. `site/page.blood` says which page an address is. A page has `asks` (what it can ask by its address), `open` (is it there, or somewhere else?) and `hear`, which gets its answers in rounds until it says `.Shows`.
+**Public pages** all go one way, `site/pages/steps.blood`. `site/pages/page.blood` says which page an address is. A page has `asks` (what it can ask by its address), `open` (is it there, or somewhere else?) and `hear`, which gets its answers in rounds until it says `.Shows`.
 
-**Screens of the admin** all go one way too, `admin/visit.blood`: who it is, and what goes around every screen, comes in one trip with what the screen can ask by its address. `admin/screens.blood` says which screen an address is. `admin/posts_screen.blood` is the one to copy: an enum whose cases are its states, with
+**Screens of the admin** all go one way too, `admin/visit.blood`: who it is, and what goes around every screen, comes in one trip with what the screen can ask by its address. `admin/screens.blood` says which screen an address is. `admin/posts.blood` is the one to copy: an enum whose cases are its states, with
 
 - `asks(req)`: what it can ask by its address and its form alone. Only reading.
 - `hear(move s, v, mut a)`: gives back the state that it goes on from, and a `Part`. `v` is the `Visit`: the request, the site, who is on.

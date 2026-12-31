@@ -1,4 +1,4 @@
-/// The public pages: which one an address is, and what each asks and shows. A page never waits. `page_steps.blood` has the way that
+/// The public pages: which one an address is, and what each asks and shows. A page never waits. `pages/steps.blood` has the way that
 /// all of them go.
 namespace site
 

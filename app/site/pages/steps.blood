@@ -1,4 +1,4 @@
-/// The way of every public page. What each asks and shows is in `page.blood`, and none of them waits.
+/// The way of every public page. What each asks and shows is in `pages/page.blood`, and none of them waits.
 ///
 /// 1. The site, its theme, and what the page can ask before those are known, in one trip.
 /// 2. The page's templates, which are in the Worker's memory nearly always. They say what else is needed.
