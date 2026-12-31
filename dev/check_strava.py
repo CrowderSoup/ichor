@@ -370,6 +370,14 @@ check("on the overview too", "Reconnect" in http_("/admin/connections/", headers
 strava.refresh = "refresh-2"
 work()
 
+# --- A long day
+strava.add(77, name="Six hours", distance=180000.0)
+n = 21600
+strava.streams["77"] = {"latlng": {"data": [[45 + i * 0.00001, -122 - i * 0.000012] for i in range(n)]}, "altitude": {"data": [100 + i % 50 / 10 for i in range(n)]}, "time": {"data": list(range(n))}}
+queue(77)
+long = post_of(77)
+check("a ride of six hours with a point every second", long and len(attached(long, "gpx")) == 1 and "trkpt" in http_(f"/media/{attached(long, 'gpx')[0]}")[1], problem())
+
 # --- The end of it
 same("the webhook can go", (act(SETTINGS + "unlisten/"), strava.hook), ("This site looks at Strava by itself now.", None))
 act(SETTINGS + "listen/")
