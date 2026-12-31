@@ -23,10 +23,10 @@ This page covers updating a live site, backing up and restoring its database and
    It reads `deploy.env`, applies any new migrations, builds the Worker and deploys it with `secrets.json` when that file exists. Migrations run before the new code, as they must. `npm run deploy -- --dry-run` shows the commands without running them.
 4. Check `https://<your-domain>/healthz` prints `ok`, then open the site, admin, a post and an upload. Watch for errors with `npx wrangler tail <ICHOR_NAME>` (default `ichor`); press Ctrl+C to stop.
 
-**From a version before this one,** three more things:
+**From a version before 0.5.0,** three more things:
 
-- Run the version before this one first, for at least a few minutes. It copies goals and projects to where they are now, and this one stops at its migration if that hasn't happened.
-- This version drops tables, such as those with visits. Going back means restoring the backup, not only the old Worker.
+- If you have goals or projects, run commit `fe0d3c7` first, for at least a few minutes: `git checkout fe0d3c7`, `npm install`, `npm run deploy`. It copies them to where they are now, and 0.5.0 stops at its migration if that hasn't happened.
+- 0.5.0 drops tables, such as those with visits. Going back means restoring the backup, not only the old Worker.
 - Delete the Worker that was in front: `npx wrangler delete --name <ICHOR_NAME>-front`. It has your domain's routes, so your site keeps getting old pages until it is gone.
 
 If the new code is wrong, put the previous Worker version back:

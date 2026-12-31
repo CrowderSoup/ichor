@@ -218,4 +218,4 @@ pub fn draft_plugins() -> Vec<str> { [] }
 pub fn plugin_pages() -> Vec<(str, str, str)> { [("projects", "/projects/", "projects/index.html"), ("projects", "/projects/{slug}/", "projects/detail.html")] }
 
 /// The version of Ichor, from package.json.
-pub fn version() -> str { "0.4.1" }
+pub fn version() -> str { "0.5.0" }
