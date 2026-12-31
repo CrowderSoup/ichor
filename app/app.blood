@@ -2,6 +2,40 @@
 /// function reads every path here instead of a pattern for each.
 namespace ichor
 
+/// What answers a request step by step. For what isn't written that way yet there is none, and it goes over the bridge.
+pub enum Machine {
+    Page { steps: PageSteps }
+    Comment { steps: CommentSteps }
+}
+
+pub fn machine_for(req: cf.Request) -> Option<(Machine, Part<cf.Response>)> {
+    let path = req.path()
+    if req.method == "GET" || req.method == "HEAD" {
+        let .Some(slug) = one_part(path, "/blog/post/", if path.ends_with("/") { "/" } else { "" }) else { return .None }
+        let (steps, part) = PageSteps.start(req, .Post { slug, form: CommentForm {} })
+        return .Some((.Page { steps }, part))
+    }
+    if req.method == "POST" && one_part(path, "/blog/post/", "/comment/") is .Some(slug) {
+        let (steps, part) = CommentSteps.start(req, slug)
+        return .Some((.Comment { steps }, part))
+    }
+    .None
+}
+
+pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error, NotSettled } {
+    match move m {
+        .Page { steps } => {
+            let part = steps.hear(outcome)?
+            (.Page { steps }, part)
+        }
+        .Comment { steps } => {
+            let part = steps.hear(outcome)?
+            (.Comment { steps }, part)
+        }
+    }
+}
+
+/// Answers what goes over the bridge.
 pub fn answer_request(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } {
     let path = req.path()
     match req.method {
@@ -76,7 +110,6 @@ priv fn route_account(req: cf.Request) -> cf.Response needs { Db, Files, cf.Fetc
         if parts.len() == 2 { return plugin_hook(req, parts[0].clone(), parts[1].clone())? }
     }
     if posted {
-        if one_part(req.path(), "/blog/post/", "/comment/") is .Some(slug) { return comment(req, slug)? }
         if one_part(req.path(), "/blog/post/", "/delete/") is .Some(slug) { return trash(req, slug)? }
     }
     if posted { cf.Response.text(405, "Method Not Allowed\n") } else { route(req)? }
@@ -89,7 +122,7 @@ pub fn with_work(move res: cf.Response) -> cf.Response {
 }
 
 /// The built-in theme's own error page: the active theme may be what broke.
-priv fn broken(reason: str) -> cf.Response {
+pub fn broken(reason: str) -> cf.Response {
     let res = html(500, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Something broke</title></head><body><h1>Something broke</h1><p>Try again in a moment.</p></body></html>")
     res.log = reason.clone()
     res
@@ -150,16 +183,11 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
 
     let c = open_site(req)?
     if c.setting("is_unsettled") == "1" {
-        // What was a part of Ichor until this version has to be on this page too, so the first who looks waits for it once.
         settle_plugins()?
         c = open_site(req)?
     }
     c.mirror = forge_mirror(c)
-    // Whoever makes one writes the letters, and a browser sends their bytes.
-    let moves = Db.query("SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", [text(path), text(cf.url_decode(path, false))])?
-    let theme_has = false
-    for name in THEME_PAGES { if path == "/$name/" && c.is_on(name) { theme_has = true } }
-    if moves.len() > 0 && !theme_has { return moved(if moves[0].int("permanent") == 1 { 301 } else { 307 }, moves[0].text("to_path")) }
+    if redirect_of(c, ask_now(ask_redirect(path))?) is .Some(res) { return res }
 
     if plugin_page(mut c)? is .Some(page) { return page }
     match path {
@@ -186,8 +214,6 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
         if one_part(path, "/projects/", "").is_some() { return moved(302, "$path/${c.query}") }
     }
     if one_part(path, "/page/", "/") is .Some(slug) { return page(mut c, slug)? }
-    if one_part(path, "/blog/post/", "/") is .Some(slug) { return a_post(req, mut c, slug)? }
-    if one_part(path, "/blog/post/", "") is .Some(slug) { return a_post(req, mut c, slug)? }
     if one_part(path, "/blog/tag/", "") is .Some(tag) {
         let rows = Db.query("SELECT 1 AS n FROM tags t WHERE t.tag = ? AND $TAG_IS_OUT LIMIT 1", [text(tag)])?
         if rows.len() > 0 { return moved(if c.is_on("stream") { 302 } else { 301 }, "${c.posts_index()}?tag=$tag") }
@@ -195,16 +221,6 @@ priv fn route(req: cf.Request) -> cf.Response needs { Db, Files, cf.Vars } fails
     // Django adds a missing last slash when that address exists.
     if path == "/blog" || one_part(path, "/page/", "").is_some() { return moved(301, "$path/") }
     not_found(mut c)?
-}
-
-priv fn a_post(req: cf.Request, mut c: Ctx, slug: str) -> cf.Response needs { Files, Db, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let said = say_thanks(req, mut c)
-    let res = post_page(mut c, slug, CommentForm {})?
-    if said {
-        set_cookie(req, mut res, "ichor_said", "", 0)
-        res.headers.set("cache-control", "private, no-store")
-    }
-    res
 }
 
 /// The owner's button on a post.

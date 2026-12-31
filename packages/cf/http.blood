@@ -27,6 +27,9 @@ pub fn Headers.set(mut h: Headers, name: str, value: str) {
     h.add(name, value)
 }
 
+/// Sets every one of `more`.
+pub fn Headers.set_all(mut h: Headers, more: Headers) { for x in more.items { h.set(x.name, x.value) } }
+
 /// A request: the one being answered, or one to send with `Fetch`.
 pub struct Request {
     pub method: str = "GET"

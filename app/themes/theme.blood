@@ -42,6 +42,10 @@ pub fn blob_key(sha: str) -> str { "themes/files/$sha" }
 /// or they don't match their checksum.
 pub fn read_bundle(sha: str) -> Option<Map<str, str>> needs { Files } {
     let object = Files.get(bundle_key(sha)) catch { _ => return .None }
+    bundle_in(object, sha)
+}
+
+priv fn bundle_in(object: Option<cf.Object>, sha: str) -> Option<Map<str, str>> {
     let .Some(o) = object else { return .None }
     if sha256_hex(o.body) != sha { return .None }
     (try std.json.decode<Map<str, str>>(o.text())).ok()
@@ -57,7 +61,19 @@ pub fn label_of(slug: str, metadata: str) -> str {
     dtl.title(slug.replace("-", " "))
 }
 
-/// The theme of a row with slug, revision_id, metadata and bundle.
+/// What `theme_in` needs, from `themes t` and `theme_revisions v`.
+pub const THEME_COLUMNS: str = "t.slug, v.id AS revision_id, v.metadata, v.bundle, (SELECT json_group_array(key) FROM json_each(v.files) WHERE key LIKE 'templates/%') AS templates"
+
+/// The theme of a row with those. None when the built-in one is active.
+pub fn theme_in(row: cf.Row) -> Option<Theme> {
+    if row.is_null("revision_id") { return .None }
+    let metadata = row.text("metadata")
+    let id = row.int("revision_id")
+    let paths = (try std.json.decode<Vec<str>>(row.text("templates"))).ok() ?? []
+    .Some(Theme { slug: row.text("slug"), label: label_of(row.text("slug"), metadata), metadata, revision: id, static_prefix: static_prefix(id), bundle: row.text("bundle"), paths })
+}
+
+/// The same, where functions can still wait. It also looks whether the templates are there.
 pub fn load_theme(row: cf.Row) -> Option<Theme> needs { Files } {
     if row.is_null("revision_id") { return .None }
     let bundle = row.text("bundle")
@@ -115,7 +131,7 @@ pub fn Loaded.new() -> Loaded { Loaded { first: "", program: .None } }
 pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } fails { dtl.Error } {
     if l.first.len() == 0 { l.first = name.clone() }
     let wanted: Vec<str> = [name.clone()]
-    let key: str = "${if t.is_builtin() { "built-in" } else { t.bundle.clone() }}/${l.first}"
+    let key = program_key(t, l.first)
     if l.program.is_none() { if compiled_before(key) is .Some(bytes) { l.program = dtl.Program.from_bytes(bytes) } }
     let queue: Vec<str> = wanted.clone()
     if l.program is .Some(p) {
@@ -132,6 +148,9 @@ pub fn Loaded.load(mut l: Loaded, t: Theme, name: str) -> bool needs { Files } f
     l.program = .Some(move made)
     found
 }
+
+/// What the program of a page is kept under, by the first template that it was asked for.
+priv fn program_key(t: Theme, first: str) -> str { "${if t.is_builtin() { "built-in" } else { t.bundle.clone() }}/$first" }
 
 priv fn has_all(p: dtl.Program, names: Vec<str>) -> bool {
     for n in names { if !p.has(n) { return false } }

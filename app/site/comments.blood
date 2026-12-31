@@ -11,17 +11,17 @@ pub struct CommentForm {
     problems: Vec<(str, str)> = []
 }
 
-priv struct Keys {
+pub struct Keys {
     turnstile_site: str
     turnstile: str
     akismet: str
 }
 
-priv fn keys() -> Keys needs { cf.Vars } {
+pub fn keys() -> Keys needs { cf.Vars } {
     Keys { turnstile_site: cf.Vars.get("TURNSTILE_SITE_KEY") ?? "", turnstile: cf.Vars.get("TURNSTILE_SECRET_KEY") ?? "", akismet: cf.Vars.get("AKISMET_API_KEY") ?? "" }
 }
 
-priv fn Keys.ready(k: Keys) -> bool { k.turnstile_site.len() > 0 && k.turnstile.len() > 0 && k.akismet.len() > 0 }
+pub fn Keys.ready(k: Keys) -> bool { k.turnstile_site.len() > 0 && k.turnstile.len() > 0 && k.akismet.len() > 0 }
 
 /// Gives a post's page its form, as Django would have made it.
 pub fn show_form(mut c: Ctx, form: CommentForm) needs { cf.Vars } {
@@ -99,53 +99,48 @@ pub fn read_comment(sent: Vec<(str, str)>) -> CommentForm {
     f
 }
 
-pub fn comment(req: cf.Request, slug: str) -> cf.Response needs { Db, Files, cf.Fetch, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    if !is_own_form(req) { return forbidden() }
-    let c = open_site(req)?
-    c.mirror = forge_mirror(c)
-    let live = Db.query("SELECT p.id FROM $POSTS WHERE p.slug = ? AND $LIVE", [text(slug)])?
-    if live.len() == 0 || !true_at(c.r.heap, c.settings, "comments_enabled") { return not_found(mut c)? }
-    let sent = form_of(req)
-    let f = read_comment(sent)
-    let k = keys()
-    let ip = req.header("cf-connecting-ip") ?? ""
-    if !k.ready() { f.problems.push(("", "Comments are enabled but missing spam protection keys.")) }
-    if f.problems.len() == 0 {
-        let answer = field(sent, "cf-turnstile-response")
-        if answer.len() == 0 { f.problems.push(("", "Please complete the Turnstile challenge.")) } else {
-            let r = post_form("https://challenges.cloudflare.com/turnstile/v0/siteverify", [("secret", k.turnstile.clone()), ("response", answer), ("remoteip", ip.clone())])
-            let h = dtl.Heap.new()
-            let ok = r.status == 200 && true_at(h, from_json(mut h, r.body), "success")
-            if !ok { f.problems.push(("", "Turnstile verification failed. Please try again.")) }
-        }
-    }
-    if f.problems.len() > 0 { return post_page(mut c, slug, f)? }
-    let agent = req.header("user-agent") ?? ""
+/// Asks Turnstile whether a person sent it.
+priv fn ask_turnstile(answer: str, ip: str) -> cf.Request needs { cf.Vars } {
+    form_to("https://challenges.cloudflare.com/turnstile/v0/siteverify", [("secret", keys().turnstile), ("response", answer.clone()), ("remoteip", ip.clone())])
+}
+
+/// Where a comment came from.
+priv struct Sender {
+    ip: str
+    agent: str
+    referrer: str
+}
+
+priv fn sender_of(req: cf.Request) -> Sender {
     let referrer = req.header("referer") ?? ""
     if !site_html.is_web(referrer) || referrer.len() > 2000 { referrer = "" }
-    let verdict = post_form("https://${k.akismet}.rest.akismet.com/1.1/comment-check", [
-        ("blog", "${c.origin}/"), ("user_ip", ip.clone()), ("user_agent", agent.clone()), ("referrer", referrer.clone()), ("permalink", "${c.origin}/blog/post/$slug/"), ("comment_type", "comment"),
-        ("comment_author", f.name.clone()), ("comment_author_email", f.email.clone()), ("comment_author_url", f.url.clone()), ("comment_content", f.content.clone()), ("comment_date_gmt", c.now.clone()),
+    Sender { ip: req.header("cf-connecting-ip") ?? "", agent: req.header("user-agent") ?? "", referrer }
+}
+
+/// Asks Akismet whether it is spam. `now` is this moment.
+priv fn ask_akismet(f: CommentForm, from: Sender, origin: str, slug: str, now: str) -> cf.Request needs { cf.Vars } {
+    form_to("https://${keys().akismet}.rest.akismet.com/1.1/comment-check", [
+        ("blog", "$origin/"), ("user_ip", from.ip.clone()), ("user_agent", from.agent.clone()), ("referrer", from.referrer.clone()), ("permalink", "$origin/blog/post/$slug/"), ("comment_type", "comment"),
+        ("comment_author", f.name.clone()), ("comment_author_email", f.email.clone()), ("comment_author_url", f.url.clone()), ("comment_content", f.content.clone()), ("comment_date_gmt", now.clone()),
     ])
-    if verdict.status != 200 {
-        f.problems.push(("", "Unable to verify comment content right now. Please try again later."))
-        return post_page(mut c, slug, f)?
-    }
+}
+
+/// Writes it down with what Akismet said. The owner sees it in the inbox, or among the spam.
+priv fn keep_comment(post: i64, f: CommentForm, from: Sender, verdict: Reply) -> cf.Statement {
     let said: str = verdict.body.trim().lower()
     let spam = said == "true"
     // A wrong key is said with a 200 as well.
     let class: str = if !spam && said != "false" { "error" } else if (verdict.headers.get("x-akismet-pro-tip") ?? "").lower() == "discard" { "discard" } else if spam { "spam" } else { "ham" }
-    let _ = Db.run("INSERT INTO comments (post_id, author_name, author_email, author_url, content, created_at, ip_address, user_agent, referrer, status, akismet_classification, akismet_submit_hash) VALUES (?, ?, ?, ?, ?, $NOW, ?, ?, ?, ?, ?, ?)",
-        [int(live[0].int("id")), text(f.name), text(f.email), text(f.url), text(f.content), text(ip), text(agent), text(referrer), text(if spam { "spam" } else { "pending" }), text(class), text(verdict.headers.get("x-akismet-guid") ?? "")])?
-    let res = moved(302, "/blog/post/$slug/#comments")
-    set_cookie(req, mut res, "ichor_said", "comment", 300)
-    res
+    cf.Statement {
+        sql: "INSERT INTO comments (post_id, author_name, author_email, author_url, content, created_at, ip_address, user_agent, referrer, status, akismet_classification, akismet_submit_hash) VALUES (?, ?, ?, ?, ?, $NOW, ?, ?, ?, ?, ?, ?)"
+        params: [int(post), text(f.name), text(f.email), text(f.url), text(f.content), text(from.ip), text(from.agent), text(from.referrer), text(if spam { "spam" } else { "pending" }), text(class), text(verdict.headers.get("x-akismet-guid") ?? "")]
+    }
 }
 
-/// Says what the last request did, once.
-pub fn say_thanks(req: cf.Request, mut c: Ctx) -> bool {
-    if get_cookie(req, "ichor_said") != "comment" { return false }
+/// Whether the last request was a comment, which the page says once.
+pub fn is_thanked(req: cf.Request) -> bool { get_cookie(req, "ichor_said") == "comment" }
+
+pub fn say_thanks(mut c: Ctx) {
     let m = c.r.heap.text("Thanks! Your comment is awaiting moderation.")
     set_list(mut c, "messages", [m])
-    true
 }

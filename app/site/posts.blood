@@ -19,8 +19,12 @@ pub const STORED: str = """
     """
 
 /// A post with its tags, attachments, author, project, version and activity numbers.
-pub const POST: str = """
-    SELECT p.id, p.id AS pk, p.title, p.title AS __str__, p.slug, p.kind, p.content, p.mf2 AS mf2__json, p.published_on AS published_on__at,
+pub const POST: str = "SELECT $POST_COLUMNS FROM $POST_TABLES"
+
+pub const POST_TABLES: str = "posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN subjects su ON su.id = p.subject_id"
+
+pub const POST_COLUMNS: str = """
+    p.id, p.id AS pk, p.title, p.title AS __str__, p.slug, p.kind, p.content, p.mf2 AS mf2__json, p.published_on AS published_on__at,
       p.like_of, p.repost_of, p.in_reply_to, p.bookmark_of, p.source, p.source_id, p.source_url, p.subject_id, ($NAMED) AS project_public__is,
       '/blog/post/' || p.slug || '/' AS get_absolute_url,
       (SELECT json_group_array(json_object('id', t.id, 'tag', t.tag, '__str__', t.tag) ORDER BY t.tag COLLATE NOCASE, t.tag DESC)
@@ -34,7 +38,6 @@ pub const POST: str = """
       su.details AS project__json,
       (SELECT x.data -> '$$.facts' FROM collected_posts x WHERE x.post_id = p.id AND x.source = p.source) AS forge_release__json,
       $STORED
-    FROM posts p LEFT JOIN users u ON u.id = p.author_id LEFT JOIN subjects su ON su.id = p.subject_id
     """
 
 /// What takes some work to know about a post or a project, and which of it is needed.
@@ -224,29 +227,51 @@ test "only a post's address has its slug" {
     for x in ["https://b.example/blog/post/hello/", "https://a.example/projects/hello/", "https://a.example/blog/post/hello/comment/", "https://a.example/blog/post/", ""] { assert local_slug(x, "https://a.example") == "" }
 }
 
-/// Sets `post.interaction` on likes, replies and such, with details of posts of this site.
-pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { cf.BindingError } {
+/// What post `p` responds to, in SQL.
+pub const TARGET_SQL: str = "CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of WHEN 'reply' THEN p.in_reply_to WHEN 'rsvp' THEN p.in_reply_to END"
+
+/// The same of a row, or "".
+pub fn responds_to(row: cf.Row) -> str { if interaction_kind(row.text("kind")) is .Some(k) { row.text(k.0) } else { "" } }
+
+/// Asks for those of some addresses that are posts of this site.
+pub fn ask_own_targets(urls: Vec<str>, origin: str) -> cf.Statement {
     let slugs: Vec<str> = []
+    for url in urls {
+        let slug = local_slug(url, origin)
+        if slug.len() > 0 && !slugs.contains(slug) { slugs.push(slug) }
+    }
+    cf.Statement { sql: "SELECT p.slug, p.title, p.content, p.kind FROM $POSTS WHERE $LIVE AND p.slug IN (SELECT value FROM json_each(?))", params: [text(text_array(slugs))] }
+}
+
+/// Asks what pages elsewhere say about themselves, as far as they have been asked.
+pub fn ask_other_targets(urls: Vec<str>) -> cf.Statement { cf.Statement { sql: "SELECT url, data FROM link_targets WHERE url IN (SELECT value FROM json_each(?)) AND data IS NOT NULL", params: [text(text_array(urls))] } }
+
+/// The same as `set_interactions`, where functions can still wait.
+pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { cf.BindingError } {
+    let urls: Vec<str> = []
     for p in posts {
         if interaction_kind(text_at(c.r.heap, p, "kind")) is .Some(k) {
-            let slug = local_slug(text_at(c.r.heap, p, k.0), c.origin)
-            if slug.len() > 0 && !slugs.contains(slug) { slugs.push(slug) }
+            let url = text_at(c.r.heap, p, k.0)
+            if local_slug(url, c.origin).len() > 0 { urls.push(url) }
         }
     }
+    let own: Vec<cf.Row> = []
+    if urls.len() > 0 { own = ask_now(ask_own_targets(urls, c.origin))? }
+    set_interactions(mut c, posts, own)
+}
+
+/// Sets `post.interaction` on likes, replies and such, with details of posts of this site.
+pub fn set_interactions(mut c: Ctx, posts: Vec<dtl.Value>, own: Vec<cf.Row>) {
     let found = c.r.heap.dict()
-    if slugs.len() > 0 {
-        let params: Vec<cf.Value> = []
-        for s in slugs { params.push(text(s)) }
-        for row in Db.query("SELECT p.slug, p.title, p.content, p.kind FROM $POSTS WHERE $LIVE AND p.slug IN (${marks(slugs.len())})", params)? {
-            let target = c.r.heap.dict()
-            let summary = dtl.truncate_with(plain(markdown(row.text("content"))), 500, "...")
-            set_text(mut c.r.heap, target, "title", row.text("title"))
-            set_text(mut c.r.heap, target, "summary_excerpt", dtl.truncate_with(summary, 240, "..."))
-            c.r.heap.set(target, "summary_truncated", dtl.Value.Bool(dtl.char_count(summary) > 240))
-            set_text(mut c.r.heap, target, "summary_text", summary)
-            c.r.heap.set(target, "summary_html", dtl.Value.None)
-            c.r.heap.set(found, row.text("slug"), target)
-        }
+    for row in own {
+        let target = c.r.heap.dict()
+        let summary = dtl.truncate_with(plain(markdown(row.text("content"))), 500, "...")
+        set_text(mut c.r.heap, target, "title", row.text("title"))
+        set_text(mut c.r.heap, target, "summary_excerpt", dtl.truncate_with(summary, 240, "..."))
+        c.r.heap.set(target, "summary_truncated", dtl.Value.Bool(dtl.char_count(summary) > 240))
+        set_text(mut c.r.heap, target, "summary_text", summary)
+        c.r.heap.set(target, "summary_html", dtl.Value.None)
+        c.r.heap.set(found, row.text("slug"), target)
     }
     for p in posts {
         let kind = text_at(c.r.heap, p, "kind")
@@ -272,19 +297,23 @@ pub fn attach_interactions(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails
     }
 }
 
-/// Adds what the pages elsewhere say about themselves, once they have been asked.
+/// The same as `set_other_targets`, where functions can still wait.
 pub fn ask_about(mut c: Ctx, posts: Vec<dtl.Value>) needs { Db } fails { cf.BindingError } {
-    let waiting: Vec<(str, dtl.Value)> = []
     let urls: Vec<str> = []
+    for p in posts { if interaction_kind(text_at(c.r.heap, p, "kind")) is .Some(k) { urls.push(text_at(c.r.heap, p, k.0)) } }
+    if urls.len() > 0 { set_other_targets(mut c, posts, ask_now(ask_other_targets(urls))?) }
+}
+
+/// Adds what the pages elsewhere say about themselves.
+pub fn set_other_targets(mut c: Ctx, posts: Vec<dtl.Value>, said: Vec<cf.Row>) {
+    let waiting: Vec<(str, dtl.Value)> = []
     for p in posts {
         let r = c.r.heap.get(p, "interaction") ?? dtl.Value.None
         let url = text_at(c.r.heap, r, "target_url")
         if url.len() == 0 || !((c.r.heap.get(r, "target") ?? dtl.Value.None) is .None) { continue }
-        urls.push(quoted(url))
         waiting.push((url, r))
     }
-    if urls.len() == 0 { return }
-    for row in Db.query("SELECT url, data FROM link_targets WHERE url IN (SELECT value FROM json_each(?)) AND data IS NOT NULL", [text(array(urls))])? {
+    for row in said {
         let target = from_json(mut c.r.heap, row.text("data"))
         for x in waiting { if x.0 == row.text("url") { c.r.heap.set(x.1, "target", target) } }
     }

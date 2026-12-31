@@ -46,17 +46,26 @@ pub struct Reply {
     refused: bool
 }
 
-pub fn ask(req: cf.Request) -> Reply needs { cf.Fetch } {
+pub fn ask(req: cf.Request) -> Reply needs { cf.Fetch } { reply_of(req.url, try cf.Fetch.send(as_ichor(req))) }
+
+/// The same as a step, whose answer `reply_of` reads.
+pub fn ask_other(req: cf.Request) -> web.worker.Call { cf.ask_site(as_ichor(req)) }
+
+priv fn as_ichor(req: cf.Request) -> cf.Request {
     let given = cf.Request { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body: req.body.clone() }
     given.headers.set("user-agent", AGENT)
-    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", headers: cf.Headers.new(), url: req.url.clone(), problem: "", refused: false }
-    try {
-        let res = cf.Fetch.send(given)?
-        let url = res.headers.get("x-ichor-url") ?? req.url.clone()
-        let kind = res.headers.get("content-type") ?? ""
-        Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", headers: res.headers.clone(), url, problem: "", refused: false }
-    } catch {
-        cf.BindingError { reason, .. } => {
+    given
+}
+
+pub fn reply_of(asked: str, given: Result<cf.Response, cf.BindingError>) -> Reply {
+    let none = Reply { status: 0, body: "", bytes: [], content_type: "", link: "", headers: cf.Headers.new(), url: asked.clone(), problem: "", refused: false }
+    match given {
+        .Ok(res) => {
+            let url = res.headers.get("x-ichor-url") ?? asked.clone()
+            let kind = res.headers.get("content-type") ?? ""
+            Reply { status: res.status.to_i64(), body: res.text_body(), bytes: res.body.view_of().to_vec(), content_type: kind.lower(), link: res.headers.get("link") ?? "", headers: res.headers.clone(), url, problem: "", refused: false }
+        }
+        .Err(cf.BindingError { reason, .. }) => {
             none.problem = reason.clone()
             none.refused = reason.contains("refused")
             none
@@ -71,7 +80,9 @@ pub fn get_page(url: str) -> Reply needs { cf.Fetch } {
 }
 
 /// A form, sent.
-pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { cf.Fetch } {
+pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { cf.Fetch } { ask(form_to(url, fields)) }
+
+pub fn form_to(url: str, fields: Vec<(str, str)>) -> cf.Request {
     let out: Vec<str> = []
     for f in fields { out.push("${dtl.quote(f.0, "")}=${dtl.quote(f.1, "")}") }
     let body: str = std.text.join(out, "&")
@@ -80,7 +91,7 @@ pub fn post_form(url: str, fields: Vec<(str, str)>) -> Reply needs { cf.Fetch } 
     let req = cf.Request { method: "POST", url: url.clone(), body: bytes.view_of().to_vec() }
     req.headers.set("content-type", "application/x-www-form-urlencoded")
     req.headers.set("accept", "application/json, */*;q=0.5")
-    ask(req)
+    req
 }
 
 // --- What pages elsewhere say --------------------------------------------------------------

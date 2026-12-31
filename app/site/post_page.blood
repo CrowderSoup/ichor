@@ -1,0 +1,124 @@
+/// The page of one post: what it asks, and what templates get.
+namespace ichor
+
+/// Asks for a post and what is around it. Everything goes by its slug, so that it is one trip.
+pub fn ask_post(slug: str, origin: str) -> Vec<cf.Statement> {
+    let this: str = "(SELECT published_on, id FROM posts WHERE slug = ?1)"
+    let alike: str = "$POST WHERE $LIVE AND p.kind = (SELECT kind FROM posts WHERE slug = ?1)"
+    let write_ups: str = "$LIVE AND p.kind = 'article' AND p.subject_id = (SELECT subject_id FROM posts WHERE slug = ?1)"
+    let by_slug: Vec<cf.Value> = [text(slug)]
+    let out: Vec<cf.Statement> = []
+    for sql in [
+        "SELECT $POST_COLUMNS, ($LIVE) AS is_live FROM $POST_TABLES WHERE p.slug = ?1 AND p.deleted = 0",
+        "$alike AND (p.published_on, p.id) < $this ORDER BY p.published_on DESC, p.id DESC LIMIT 1",
+        "$alike AND (p.published_on, p.id) > $this ORDER BY p.published_on, p.id LIMIT 1",
+        "$POST WHERE $write_ups AND p.slug <> ?1 ORDER BY p.published_on DESC, p.id DESC LIMIT 3",
+        "SELECT COUNT(*) AS n FROM $POSTS WHERE $write_ups",
+        "SELECT t.url, t.data FROM posts p JOIN link_targets t ON t.url = $TARGET_SQL WHERE p.slug = ?1 AND t.data IS NOT NULL",
+    ] { out.push(cf.Statement { sql: sql.clone(), params: by_slug.clone() }) }
+    for s in ask_responses(slug, "/blog/post/$slug/", origin) { out.push(s.clone()) }
+    out
+}
+
+pub struct PostRows {
+    row: cf.Row
+    id: i64
+    slug: str
+    kind: str
+    is_live: bool
+    /// The one of its kind before it, and the one after.
+    older: Vec<cf.Row>
+    newer: Vec<cf.Row>
+    /// Articles about the same project, and how many there are.
+    write_ups: Vec<cf.Row>
+    write_up_count: i64
+    /// What the page elsewhere that it responds to says about itself.
+    target: Vec<cf.Row>
+    responses: Responses
+}
+
+/// The answers to that. None when there is no such post.
+pub fn post_in(mut a: Answers) -> Option<PostRows> {
+    let found = a.next()
+    if found.len() == 0 { return .None }
+    let row = found[0].clone()
+    let older = a.next()
+    let newer = a.next()
+    let write_ups = a.next()
+    let write_up_count = count_in(a.next())
+    let target = a.next()
+    .Some(PostRows { id: row.int("id"), slug: row.text("slug"), kind: row.text("kind"), is_live: row.int("is_live") == 1, row, older, newer, write_ups, write_up_count, target, responses: responses_in(mut a) })
+}
+
+/// Whether whoever asks may see it. The owner sees what isn't public yet, and so does whoever has a preview link.
+pub fn PostRows.is_open(p: PostRows, c: Ctx) -> bool {
+    if p.is_live || c.staff { return true }
+    let at = dtl.DateTime.parse(c.now) ?? dtl.DateTime { year: 2100, month: 1, day: 1 }
+    opened(c.secret, at.seconds(), "post", c.param("preview")) == .Some("${p.id}")
+}
+
+/// Asks for the post of this site that it is a like of, or a reply to. Only its address says whether there is one.
+pub fn PostRows.asks_more(p: PostRows, c: Ctx) -> Vec<cf.Statement> { if p.is_to_own(c) { [ask_own_targets([responds_to(p.row)], c.origin)] } else { [] } }
+
+priv fn PostRows.is_to_own(p: PostRows, c: Ctx) -> bool { local_slug(responds_to(p.row), c.origin).len() > 0 }
+
+/// Sets the page's variables. `form` is a comment that couldn't be taken, to be put right.
+pub fn show_post(mut c: Ctx, p: PostRows, mut more: Answers, form: CommentForm) -> Rest needs { cf.Vars } {
+    let it = post_of(mut c, p.row, Parts { on_github: c.mirror.on_github() })
+    let kind = p.kind.clone()
+    set_interactions(mut c, [it], if p.is_to_own(c) { more.next() } else { [] })
+    set_other_targets(mut c, [it], p.target)
+    c.r.set("post", it)
+    for name in ["activity", "event_data", "rsvp_value", "checkin_data"] { c.r.set(name, c.r.heap.get(it, name) ?? dtl.Value.None) }
+    let none = c.r.heap.list([])
+    for name in ["activity_photos", "checkin_photos"] { c.r.set(name, c.r.heap.get(it, name) ?? none) }
+    let project = c.r.heap.get(it, "public_project") ?? dtl.Value.None
+    c.r.set("project", project)
+    c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me"])
+    if c.visitor.len() > 0 { c.set_text("indieauth_me", c.visitor.clone()) }
+    c.r.set("release", c.r.heap.get(it, "forge_release") ?? dtl.Value.None)
+    if kind == "activity" {
+        let numbers = stored_metrics(mut c, it)
+        c.r.set("activity_metrics", numbers)
+    }
+    if c.loaded.uses("responses") || c.loaded.uses("webmention_") || c.loaded.uses("approved_comments") { set_responses(mut c, p.responses) }
+
+    let visible = visible_kinds(c)
+    if visible.contains(kind) {
+        for pair in [("previous_post", p.older.clone()), ("next_post", p.newer.clone())] {
+            if !c.loaded.uses(pair.0) { continue }
+            for x in posts_in(mut c, pair.1) { c.r.set(pair.0, x) }
+        }
+    }
+    c.set_empty(["project_write_ups"])
+    c.r.set("project_write_up_count", dtl.Value.Int(0))
+    if !(project is .None) && visible.contains("article") && c.loaded.uses("project_write_up") {
+        let about = posts_in(mut c, p.write_ups)
+        set_list(mut c, "project_write_ups", move about)
+        c.r.set("project_write_up_count", dtl.Value.Int(p.write_up_count))
+    }
+
+    let url: str = "/blog/post/${p.slug}/"
+    c.set_text("indieauth_login_url", "/indieauth/login?next=${dtl.quote(url, "")}")
+    c.set_text("webmention_target", c.absolute(url))
+    c.set_text("webmention_next", url.clone())
+    show_form(mut c, form)
+    let image = first_image(c.r.heap, c.r.heap.get(it, if kind == "activity" || kind == "checkin" { "photos" } else { "attachments" }) ?? none)
+    if image.0.len() == 0 { image = first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? none) }
+    if image.0.len() == 0 { image = first_picture(c.r.heap.show(c.r.heap.get(it, "html") ?? none)) }
+    let summary = dtl.truncate_with(text_at(c.r.heap, it, "summary"), 200, "...")
+    let long = kind == "article" || kind == "release" || kind == "digest"
+    c.open_graph(text_at(c.r.heap, it, "title"), summary, image.0, image.1, url, if long { "article" } else { "website" })
+
+    let out = Rest {}
+    if p.is_live {
+        // Search engines should send people to where it appeared first.
+        let first = first_seen(c.r.heap, it)
+        if first.len() > 0 { out.headers.set("link", "<$first>; rel=\"canonical\"") }
+        return out
+    }
+    let hidden = !p.row.is_null("subject_id") && project is .None && (kind == "release" || kind == "digest")
+    c.r.heap.set(it, "is_about_private_project", dtl.Value.Bool(hidden))
+    out.banner = "blog/_preview_banner.html"
+    out
+}

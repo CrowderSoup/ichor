@@ -1,0 +1,158 @@
+/// The steps of a page and of a comment, with made-up answers and without a server.
+namespace ichor
+
+priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+
+priv fn rows_said(all: Vec<str>) -> web.worker.Outcome {
+    let out: Vec<web.worker.D1Result> = []
+    for x in all { out.push(rows_as(x)) }
+    .D1Batch(out)
+}
+
+priv const A_SITE: str = "[{\"title\":\"Test\",\"tagline\":\"A test\",\"now\":\"2026-01-02T03:04:05.000+00:00\",\"secret\":\"s\",\"clock_changes\":\"\",\"plugins\":\"[]\",\"mirrored\":null,\"is_unsettled\":\"\",\"username\":\"ann\",\"full_name\":\"Ann\",\"revision_id\":null,\"comments_enabled\":1}]"
+
+priv fn a_post(live: i64) -> str { "[{\"id\":7,\"title\":\"Hello\",\"slug\":\"hello\",\"kind\":\"article\",\"content\":\"Some *text*.\",\"published_on__at\":\"2026-01-01T00:00:00.000+00:00\",\"source\":\"manual\",\"is_live\":$live}]" }
+
+/// The site and a post, as the first trip brings them, and what the page that it responds to says. The rest of it is empty.
+priv fn first_with(site: str, post: str, target: str) -> web.worker.Outcome { rows_said([site.clone(), "[]", "[]", "[]", "[]", post.clone(), "[]", "[]", "[]", "[{\"n\":0}]", target.clone(), "[]", "[]", "[]", "[]"]) }
+
+priv fn first_trip(site: str, post: str) -> web.worker.Outcome { first_with(site, post, "[]") }
+
+/// What it asks, in a word.
+priv fn step_of(part: Part<cf.Response>) -> str {
+    match part {
+        .Ask { what: .D1Batch { stmts, .. } } => "asks ${stmts.len()}",
+        .Ask { what: .R2Get { key, .. } } => "gets $key",
+        .Ask { what: .R2Put { key, .. } } => "puts $key",
+        .Ask { what: .Fetch(f) } => "sends to ${f.url}",
+        .Ask { .. } => "asks something else",
+        .Done { value } => "answers ${value.status}",
+    }
+}
+
+const NOT_THERE: web.worker.Outcome = .R2Object(.Ok(.None))
+const WAS_PUT: web.worker.Outcome = .R2Meta(.Ok(.None))
+
+priv fn a_page(url: str) -> (PageSteps, Part<cf.Response>) { PageSteps.start(cf.Request { url: "https://a.test$url" }, .Post { slug: "hello", form: CommentForm {} }) }
+
+test "a post takes one trip to the database, and its templates" {
+    let (p, part) = a_page("/blog/post/hello/")
+    assert step_of(part) == "asks 15"
+    provide { cf.Vars.Given([]) } {
+        assert step_of(p.hear(first_trip(A_SITE, a_post(1)))?) == "gets compiled/built-in/blog/post.html"
+        assert step_of(p.hear(NOT_THERE)?) == "puts compiled/built-in/blog/post.html"
+        let .Done { value } = p.hear(WAS_PUT)? else { assert false; return }
+        assert value.status == 200 && value.text_body().contains("Some <em>text</em>.")
+        assert value.headers.get("cache-control").is_none()
+    }
+}
+
+test "a post that isn't there is a 404 in the site's own look" {
+    let (p, _) = a_page("/blog/post/hello/")
+    provide { cf.Vars.Given([]) } {
+        assert step_of(p.hear(first_trip(A_SITE, "[]"))?) == "gets compiled/built-in/404.html"
+        let _ = p.hear(NOT_THERE)?
+        assert step_of(p.hear(WAS_PUT)?) == "answers 404"
+    }
+}
+
+test "a draft is only for whoever has its link, and says that it is one" {
+    provide { cf.Vars.Given([]) } {
+        let (stranger, _) = a_page("/blog/post/hello/")
+        assert step_of(stranger.hear(first_trip(A_SITE, a_post(0)))?) == "gets compiled/built-in/404.html"
+
+        let link = seal("s", "post:7", 4_000_000_000)
+        let (p, _) = a_page("/blog/post/hello/?preview=$link")
+        assert step_of(p.hear(first_trip(A_SITE, a_post(0)))?) == "gets compiled/built-in/blog/post.html"
+        let _ = p.hear(NOT_THERE)?
+        assert step_of(p.hear(WAS_PUT)?) == "gets compiled/built-in/blog/_preview_banner.html"
+        let _ = p.hear(NOT_THERE)?
+        let .Done { value } = p.hear(WAS_PUT)? else { assert false; return }
+        assert value.status == 200 && value.headers.get("cache-control") == .Some("private, no-store")
+        assert (value.headers.get("content-security-policy") ?? "").starts_with("sandbox")
+    }
+}
+
+test "a redirect wins, and a plugin that isn't ready goes first" {
+    provide { cf.Vars.Given([]) } {
+        let (p, _) = a_page("/blog/post/hello/")
+        let moved_on = rows_said([A_SITE, "[]", "[]", "[{\"to_path\":\"/there/\",\"permanent\":1}]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]", "[]"])
+        let .Done { value } = p.hear(moved_on)? else { assert false; return }
+        assert value.status == 301 && value.headers.get("location") == .Some("/there/")
+        let (q, _) = a_page("/blog/post/hello/")
+        let unsettled = first_trip(A_SITE.replace("\"is_unsettled\":\"\"", "\"is_unsettled\":\"1\""), "[]")
+        let waits = false
+        let _ = q.hear(unsettled)? catch {
+            NotSettled {} => {
+                waits = true
+                .Done { value: cf.Response.text(200, "") }
+            }
+            _ => ?
+        }
+        assert waits
+    }
+}
+
+test "a theme that can't be read makes way for the built-in one" {
+    let site = A_SITE.replace("\"revision_id\":null", "\"revision_id\":3,\"slug\":\"mine\",\"metadata\":\"{}\",\"bundle\":\"abc\",\"templates\":\"[\\\"templates/base.html\\\"]\"")
+    let (p, _) = a_page("/blog/post/hello/")
+    provide { cf.Vars.Given([]) } {
+        assert step_of(p.hear(first_trip(site, a_post(1)))?) == "gets compiled/abc/blog/post.html"
+        assert step_of(p.hear(NOT_THERE)?) == "gets themes/bundles/abc.json"
+        assert step_of(p.hear(NOT_THERE)?) == "gets compiled/built-in/blog/post.html"
+        let _ = p.hear(NOT_THERE)?
+        let .Done { value } = p.hear(WAS_PUT)? else { assert false; return }
+        assert value.status == 200 && value.log.contains("mine")
+    }
+}
+
+priv fn a_reply(to: str) -> str { a_post(1).replace("\"kind\":\"article\"", "\"kind\":\"reply\",\"in_reply_to\":\"$to\"") }
+
+test "a reply shows what it is to: a page elsewhere, or after a second trip a post of this site" {
+    provide { cf.Vars.Given([]) } {
+        let (p, _) = a_page("/blog/post/hello/")
+        let _ = p.hear(first_with(A_SITE, a_reply("https://b.test/x"), "[{\"url\":\"https://b.test/x\",\"data\":\"{\\\"original_url\\\":\\\"https://b.test/x\\\",\\\"title\\\":\\\"Their page\\\"}\"}]"))?
+        let _ = p.hear(NOT_THERE)?
+        let .Done { value } = p.hear(WAS_PUT)? else { assert false; return }
+        assert value.text_body().contains("Their page")
+
+        let (q, _) = a_page("/blog/post/hello/")
+        let _ = q.hear(first_trip(A_SITE, a_reply("https://a.test/blog/post/mine/")))?
+        let _ = q.hear(NOT_THERE)?
+        assert step_of(q.hear(WAS_PUT)?) == "asks 1"
+        let .Done { value: own } = q.hear(rows_said(["[{\"slug\":\"mine\",\"title\":\"My own\",\"content\":\"Words\",\"kind\":\"note\"}]"]))? else { assert false; return }
+        assert own.text_body().contains("My own")
+    }
+}
+
+const KEYS: [(str, str); 3] = [("TURNSTILE_SITE_KEY", "a"), ("TURNSTILE_SECRET_KEY", "b"), ("AKISMET_API_KEY", "c")]
+
+priv fn a_comment(body: str) -> (CommentSteps, Part<cf.Response>) { CommentSteps.start(cf.Request { method: "POST", url: "https://a.test/blog/post/hello/comment/", body: std.bytes.of_str(body) }, "hello") }
+
+priv fn says(body: str) -> web.worker.Outcome { .Fetch(web.worker.FetchReply { status: 200, headers: [], body: std.bytes.of_str(body), error: "" }) }
+
+const A_LIVE_POST: str = "[{\"comments_enabled\":1,\"now\":\"2026-01-02T03:04:05.000+00:00\"}]"
+
+test "a comment is written down after a person and no spam were seen" {
+    let (s, part) = a_comment("author_name=Bo&content=Hi&cf-turnstile-response=yes")
+    assert step_of(part) == "asks 2"
+    provide { cf.Vars.Given(KEYS.to_vec()) } {
+        assert step_of(s.hear(rows_said([A_LIVE_POST, "[{\"id\":7}]"]))?) == "sends to https://challenges.cloudflare.com/turnstile/v0/siteverify"
+        assert step_of(s.hear(says("{\"success\":true}"))?) == "sends to https://c.rest.akismet.com/1.1/comment-check"
+        let .Ask { what: .D1Batch { stmts, .. } } = s.hear(says("false"))? else { assert false; return }
+        assert stmts.len() == 1 && stmts[0].params[0] == .Int(7) && stmts[0].params[8] == .Text("pending")
+        assert step_of(s.hear(rows_said(["[]"]))?) == "answers 302"
+    }
+}
+
+test "a comment that nobody vouches for isn't, and its page comes back with the form" {
+    let (s, _) = a_comment("author_name=Bo&content=Hi&cf-turnstile-response=no")
+    provide { cf.Vars.Given(KEYS.to_vec()) } {
+        let _ = s.hear(rows_said([A_LIVE_POST, "[{\"id\":7}]"]))?
+        assert step_of(s.hear(says("{\"success\":false}"))?) == "asks 15"
+        let _ = s.hear(first_trip(A_SITE, a_post(1)))?
+        let _ = s.hear(NOT_THERE)?
+        let .Done { value } = s.hear(WAS_PUT)? else { assert false; return }
+        assert value.status == 200 && value.text_body().contains("Turnstile verification failed")
+    }
+}

@@ -1,0 +1,31 @@
+/// What every state machine here is made of.
+///
+/// A machine never waits. It says what it wants to know, and is called again with the answer (`hear`). In between it is
+/// only a value that says how far it is.
+namespace ichor
+
+/// A part of the work got as far as a question, or it is done.
+pub enum Part<T> {
+    Ask { what: web.worker.Call }
+    Done { value: T }
+}
+
+/// Questions for the database that go together, in one trip.
+pub fn ask_all(all: Vec<cf.Statement>) -> web.worker.Call { cf.ask_batch("DB", all) }
+
+/// The answers to those, taken in the order of the questions.
+pub struct Answers {
+    priv all: Vec<Vec<cf.Row>>
+    priv at: u64 = 0
+}
+
+pub fn Answers.none() -> Answers { Answers { all: [] } }
+
+pub fn Answers.from(outcome: web.worker.Outcome) -> Answers fails { cf.BindingError } { Answers { all: cf.batch_of("DB", outcome)? } }
+
+/// The rows of the next question. None when it wasn't asked.
+pub fn Answers.next(mut a: Answers) -> Vec<cf.Row> {
+    if a.at == a.all.len() { return [] }
+    a.at += 1
+    a.all[a.at - 1].clone()
+}

@@ -14,6 +14,16 @@ pub layer Db.Live: Db needs { cf.D1 } {
     fn batch(all: Vec<cf.Statement>) fails { cf.BindingError } { cf.D1.batch("DB", all)? }
 }
 
+/// Asks one question, for what still runs over the bridge.
+pub fn ask_now(s: cf.Statement) -> Vec<cf.Row> needs { Db } fails { cf.BindingError } { Db.query(s.sql, s.params)? }
+
+/// Asks some questions one after the other, for what still runs over the bridge.
+pub fn ask_each(all: Vec<cf.Statement>) -> Answers needs { Db } fails { cf.BindingError } {
+    let out: Vec<Vec<cf.Row>> = []
+    for s in all { out.push(Db.query(s.sql, s.params)?) }
+    Answers { all: out }
+}
+
 /// Uploads are under media/. Theme files are under themes/, each named by its own sha256.
 pub service Files {
     fn get(key: str) -> Option<cf.Object> fails { cf.BindingError };

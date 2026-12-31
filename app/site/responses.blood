@@ -70,11 +70,50 @@ priv fn first_of(texts: Vec<str>) -> str {
     ""
 }
 
+/// What people said about one post, as the database has it.
+pub struct Responses {
+    /// The post itself on other networks.
+    copies: Vec<cf.Row>
+    reactions: Vec<cf.Row>
+    webmentions: Vec<cf.Row>
+    comments: Vec<cf.Row>
+}
+
+/// Asks for those. `url` is the post's address without the site, whose address is `origin`.
+pub fn ask_responses(slug: str, url: str, origin: str) -> Vec<cf.Statement> {
+    let post: str = "(SELECT id FROM posts WHERE slug = ?)"
+    [
+        cf.Statement { sql: "SELECT network, url, role, gone_at FROM social_posts WHERE post_id = $post ORDER BY published_on, id", params: [text(slug)] },
+        cf.Statement {
+            sql: """
+            SELECT r.id, r.kind, r.network, r.is_owner, r.content, r.url, COALESCE(r.published_on, r.created_at) AS at, r.parent_id, a.name, a.handle, a.url AS author_url, a.avatar_key
+            FROM social_responses r JOIN social_authors a ON a.id = r.author_id WHERE r.post_id = $post AND r.status = 'approved' ORDER BY at, r.id
+            """
+            params: [text(slug)]
+        },
+        cf.Statement {
+            sql: """
+            SELECT w.source, w.kind, w.created_at, t.data FROM webmentions w LEFT JOIN link_targets t ON t.url = w.source
+            WHERE w.incoming = 1 AND w.status = 'accepted' AND (w.post_id = $post OR w.target IN (?, ?)) ORDER BY w.created_at, w.id
+            """
+            params: [text(slug), text(url), text("$origin$url")]
+        },
+        cf.Statement { sql: "SELECT id, author_name, author_url, content, created_at, created_at AS created_at__at FROM comments WHERE post_id = $post AND status = 'approved' ORDER BY created_at, id", params: [text(slug)] },
+    ]
+}
+
+pub fn responses_in(mut a: Answers) -> Responses {
+    let copies = a.next()
+    let reactions = a.next()
+    let webmentions = a.next()
+    Responses { copies, reactions, webmentions, comments: a.next() }
+}
+
 /// Sets every variable of a post page that is about responses.
-pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.BindingError } {
+pub fn set_responses(mut c: Ctx, all: Responses) {
     let networks: Vec<str> = []
     let copies: Vec<dtl.Value> = []
-    for row in Db.query("SELECT network, url, role, gone_at FROM social_posts WHERE post_id = ? ORDER BY published_on, id", [int(id)])? {
+    for row in all.copies {
         let network = row.text("network")
         if !networks.contains(network) { networks.push(network.clone()) }
         if row.text("url").len() == 0 || !row.is_null("gone_at") || row.text("role") == "thread" { continue }
@@ -87,7 +126,7 @@ pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.Bind
         set_text(mut c.r.heap, d, "url", row.text("url"))
         copies.push(d)
     }
-    let social = social_of(mut c, id)?
+    let social = social_of(mut c, all.reactions)
     let shown = Shown { likes: social.likes.clone(), reposts: social.reposts.clone(), replies: social.replies.clone(), reply_count: social.reply_count }
     set_shown(mut c, "social_responses", social, copies)
 
@@ -95,11 +134,7 @@ pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.Bind
     let likes: Vec<dtl.Value> = []
     let reposts: Vec<dtl.Value> = []
     let replies: Vec<Said> = []
-    let rows = Db.query("""
-        SELECT w.source, w.kind, w.created_at, t.data FROM webmentions w LEFT JOIN link_targets t ON t.url = w.source
-        WHERE w.incoming = 1 AND w.status = 'accepted' AND (w.post_id = ? OR w.target IN (?, ?)) ORDER BY w.created_at, w.id
-        """, [int(id), text(url), text(c.absolute(url))])?
-    for row in rows {
+    for row in all.webmentions {
         let source = row.text("source")
         let at = row.text("created_at")
         let relayed = is_relayed(source, networks)
@@ -139,7 +174,7 @@ pub fn set_responses(mut c: Ctx, id: i64, url: str) needs { Db } fails { cf.Bind
     set_list(mut c, "webmention_replies", in_order(replies, true))
 
     let comments: Vec<dtl.Value> = []
-    for row in Db.query("SELECT id, author_name, author_url, content, created_at, created_at AS created_at__at FROM comments WHERE post_id = ? AND status = 'approved' ORDER BY created_at, id", [int(id)])? {
+    for row in all.comments {
         comments.push(from_row(mut c.r.heap, row))
         let name = row.text("author_name")
         let r = response(mut c.r.heap, "comment", if name.len() > 0 { name } else { "Anonymous" }, row.text("created_at"))
@@ -167,11 +202,7 @@ priv fn set_shown(mut c: Ctx, name: str, shown: Shown, copies: Vec<dtl.Value>) {
 
 /// Approved reactions from other networks. Replies are a tree, and one whose parent isn't shown is
 /// at its top.
-priv fn social_of(mut c: Ctx, id: i64) -> Shown needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("""
-        SELECT r.id, r.kind, r.network, r.is_owner, r.content, r.url, COALESCE(r.published_on, r.created_at) AS at, r.parent_id, a.name, a.handle, a.url AS author_url, a.avatar_key
-        FROM social_responses r JOIN social_authors a ON a.id = r.author_id WHERE r.post_id = ? AND r.status = 'approved' ORDER BY at, r.id
-        """, [int(id)])?
+priv fn social_of(mut c: Ctx, rows: Vec<cf.Row>) -> Shown {
     let out = Shown {}
     let made: Vec<dtl.Value> = []
     let ids: Vec<i64> = []

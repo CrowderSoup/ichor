@@ -1,0 +1,86 @@
+/// Gets the templates of a page ready.
+///
+/// What was compiled before is in the Worker's memory. Without that, the theme's files are read from storage and compiled,
+/// and when those can't be read, the page goes on with the built-in theme.
+namespace ichor
+
+priv enum TemplatesAt {
+    /// Asked for what was compiled before.
+    Compiled
+    /// Asked for the theme's files.
+    Bundle
+    /// Gave what it compiled to be kept.
+    Keeping
+}
+
+pub struct TemplateSteps {
+    theme: Theme
+    loaded: Loaded
+    /// The template that is needed now.
+    name: str
+    lost: bool = false
+    at: TemplatesAt = .Compiled
+}
+
+pub struct Templates {
+    /// The theme that the page was asked for, or the built-in one.
+    theme: Theme
+    loaded: Loaded
+    /// Whether there is a template of that name.
+    found: bool
+    /// The theme can't be read.
+    lost: bool
+}
+
+/// `loaded` is empty, or a page that turned out to need one more.
+pub fn TemplateSteps.start(theme: Theme, loaded: Loaded, name: str) -> (TemplateSteps, Part<Templates>) fails { dtl.Error } {
+    let t = TemplateSteps { theme: theme.clone(), loaded: loaded.clone(), name: name.clone() }
+    if t.loaded.first.len() == 0 { t.loaded.first = name.clone() }
+    let part: Part<Templates> = if t.loaded.program.is_some() { t.sources()? } else { t.compiled_before() }
+    (t, part)
+}
+
+pub fn TemplateSteps.hear(mut t: TemplateSteps, outcome: web.worker.Outcome) -> Part<Templates> fails { dtl.Error } {
+    match t.at {
+        .Compiled => {
+            if (try cf.object_of("FILES", outcome)).ok() is .Some(.Some(o)) { t.loaded.program = dtl.Program.from_bytes(o.body) }
+            if t.is_ready() { t.done() } else { t.sources()? }
+        }
+        .Bundle => {
+            let object = (try cf.object_of("FILES", outcome)).ok() ?? .None
+            if bundle_in(object, t.theme.bundle) is .Some(templates) { return t.compile(templates)? }
+            t.theme = builtin_theme()
+            t.lost = true
+            t.loaded.program = .None
+            t.compiled_before()
+        }
+        .Keeping => t.done(),
+    }
+}
+
+priv fn TemplateSteps.is_ready(t: TemplateSteps) -> bool { if t.loaded.program is .Some(p) { p.has(t.name) } else { false } }
+
+priv fn TemplateSteps.done(t: TemplateSteps) -> Part<Templates> { .Done { value: Templates { theme: t.theme.clone(), loaded: t.loaded.clone(), found: t.is_ready(), lost: t.lost } } }
+
+priv fn TemplateSteps.compiled_before(mut t: TemplateSteps) -> Part<Templates> {
+    t.at = .Compiled
+    .Ask { what: cf.ask_object("FILES", "$COMPILED${program_key(t.theme, t.loaded.first)}") }
+}
+
+priv fn TemplateSteps.sources(mut t: TemplateSteps) -> Part<Templates> fails { dtl.Error } {
+    if t.theme.is_builtin() { return t.compile(Map.new())? }
+    t.at = .Bundle
+    .Ask { what: cf.ask_object("FILES", bundle_key(t.theme.bundle)) }
+}
+
+priv fn TemplateSteps.compile(mut t: TemplateSteps, templates: Map<str, str>) -> Part<Templates> fails { dtl.Error } {
+    let names: Vec<str> = [t.name.clone()]
+    // Only the page's data gave this name, as in {% include name %}. From now on it is part of the page.
+    if t.loaded.program is .Some(p) { for x in p.templates() { names.push(x.clone()) } }
+    let made = compiled(t.theme, templates, move names)?
+    let bytes = made.to_bytes()
+    t.loaded.program = .Some(move made)
+    if !t.is_ready() { return t.done() }
+    t.at = .Keeping
+    .Ask { what: cf.ask_put("FILES", "$COMPILED${program_key(t.theme, t.loaded.first)}", bytes, "application/octet-stream") }
+}

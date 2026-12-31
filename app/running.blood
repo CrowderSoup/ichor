@@ -4,15 +4,20 @@ namespace ichor
 /// How far it is.
 priv enum At {
     /// Its body is still coming in.
-    Body { event: web.worker.FetchEvent },
+    Body { event: web.worker.FetchEvent }
+    Machine { machine: Machine }
     /// It is answered by what isn't a state machine yet.
-    Bridge { req: cf.Request, notes: cf.Notes },
-    Done,
+    Bridge { notes: cf.Notes }
+    /// Plugins are made ready, over the bridge too, and then it starts again. What was a part of Ichor until this version has
+    /// to be on this page as well, so the first who looks waits for it once.
+    Settling { notes: cf.Notes }
+    Done
 }
 
 pub struct Running {
     /// The Worker's variables and secrets.
     vars: Vec<(str, str)>
+    req: cf.Request
     at: At
 }
 
@@ -20,35 +25,84 @@ pub struct Running {
 const ANY_SIZE: u32 = 4_000_000_000u32
 
 pub fn start_request(move event: web.worker.FetchEvent) -> (Running, web.worker.Step) {
-    let r = Running { vars: event.env.clone(), at: .Done }
+    let r = Running { vars: event.env.clone(), req: cf.Request.from_event(event, []), at: .Done }
     if event.has_body {
         r.at = .Body { event }
         return (r, web.worker.Step.call(.ReadBody { max_bytes: ANY_SIZE }))
     }
-    let step = r.begin(cf.Request.from_event(event, []))
+    let step = r.begin()
     (r, step)
 }
 
 pub fn step_request(mut r: Running, move outcome: web.worker.Outcome) -> web.worker.Step {
     match std.mem.replace(mut r.at, .Done) {
         .Body { event } => match outcome {
-            .Body(.Ok(body)) => r.begin(cf.Request.from_event(event, body.clone())),
+            .Body(.Ok(body)) => {
+                r.req = cf.Request.from_event(event, body.clone())
+                r.begin()
+            }
             .Body(.Err(.TooLarge)) => cf.Response.text(413, "That is too large.\n").step(),
             _ => cf.Response.text(400, "Bad Request\n").step(),
         }
-        .Bridge { req, notes } => {
+        .Machine { machine } => r.hear(machine, outcome),
+        .Bridge { notes } => {
             notes.hear(outcome)
-            r.over_bridge(req, notes)
+            r.over_bridge(notes)
+        }
+        .Settling { notes } => {
+            notes.hear(outcome)
+            r.settle(notes)
         }
         .Done => cf.Response.text(500, "Internal Server Error\n").step().log(.Error, "An answer came for a request that is done."),
     }
 }
 
-priv fn Running.begin(mut r: Running, move req: cf.Request) -> web.worker.Step { r.over_bridge(req, cf.Notes.new()) }
+priv fn Running.begin(mut r: Running) -> web.worker.Step {
+    let .Some((machine, part)) = machine_for(r.req) else { return r.over_bridge(cf.Notes.new()) }
+    r.go_on(machine, part)
+}
 
-priv fn Running.over_bridge(mut r: Running, move req: cf.Request, move notes: cf.Notes) -> web.worker.Step {
+priv fn Running.go_on(mut r: Running, move machine: Machine, move part: Part<cf.Response>) -> web.worker.Step {
+    match part {
+        .Ask { what } => {
+            r.at = .Machine { machine }
+            web.worker.Step.call(what)
+        }
+        .Done { value } => value.step(),
+    }
+}
+
+/// What fails becomes a 500 with the reason in the Worker's log, never on the page.
+priv fn Running.hear(mut r: Running, move machine: Machine, outcome: web.worker.Outcome) -> web.worker.Step {
     let vars = r.vars.clone()
+    let (next, part) = provide { cf.Vars.Given(vars) } { machine.hear(outcome)? } catch {
+        NotSettled {} => return r.settle(cf.Notes.new()),
+        dtl.Error { kind, message, template, line } => return broken(dtl.Error { kind, message: message.clone(), template: template.clone(), line }.show()).step(),
+        cf.BindingError { binding, reason } => return broken("$binding: $reason").step(),
+    }
+    r.go_on(next, part)
+}
+
+priv fn Running.over_bridge(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
+    let (vars, req) = (r.vars.clone(), r.req.clone())
     let step = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.R2.Noted(shared), cf.Fetch.Noted(shared), cf.Vars.Given(vars), Db.Live, Files.Live } { answer_request(req) } }
-    if step.kind is .Call(_) { r.at = .Bridge { req, notes } }
+    if step.kind is .Call(_) { r.at = .Bridge { notes } }
     step
+}
+
+priv fn Running.settle(mut r: Running, move notes: cf.Notes) -> web.worker.Step {
+    let vars = r.vars.clone()
+    let step = notes.go_on { shared => provide { cf.D1.Noted(shared), cf.Vars.Given(vars), Db.Live } { settled() } }
+    if step.kind is .Call(_) {
+        r.at = .Settling { notes }
+        return step
+    }
+    if step.kind is .Reply(.Http { status: 200, .. }) { r.begin() } else { step }
+}
+
+priv fn settled() -> cf.Response needs { Db, cf.Vars } {
+    try {
+        settle_plugins()?
+        cf.Response.text(200, "")
+    } catch { cf.BindingError { binding, reason } => broken("$binding: $reason") }
 }

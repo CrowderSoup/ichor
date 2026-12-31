@@ -6,19 +6,17 @@ pub fn html(status: u16, body: str) -> cf.Response { cf.Response.html(status, bo
 /// Renders a page, and marks it when it is a theme preview.
 pub fn finish(mut c: Ctx, name: str, status: u16) -> cf.Response needs { Files, Db } fails { cf.BindingError, dtl.Error } {
     let body = c.mirror.shown(c.render(name)?)
-    if !c.previewing {
-        let plain = html(status, body)
-        plain.log = c.problem.clone()
-        return plain
-    }
-    // The banner is private to the site, so it is written here and not looked up in the theme.
-    let source = ichor.builtin.site_template("core/_theme_preview_banner.html") ?? ""
-    let banner = source.replace("{{ slug }}", dtl.escape(c.theme.slug))
-    as_preview(status, body, banner)
+    if c.previewing { return as_preview(status, body, theme_banner(c)) }
+    let res = html(status, body)
+    res.log = c.problem.clone()
+    res
 }
 
+/// The banner is private to the site, so it is written here and not looked up in the theme.
+pub fn theme_banner(c: Ctx) -> str { (ichor.builtin.site_template("core/_theme_preview_banner.html") ?? "").replace("{{ slug }}", dtl.escape(c.theme.slug)) }
+
 /// A page with a banner at its top, kept out of caches, search engines and referrers.
-priv fn as_preview(status: u16, body: str, banner: str) -> cf.Response {
+pub fn as_preview(status: u16, body: str, banner: str) -> cf.Response {
     // Only ASCII, so that places in it are places in the page.
     let small = std.text.ascii_lower_str(body)
     let at: u64 = 0
@@ -44,16 +42,23 @@ pub fn not_found(mut c: Ctx) -> cf.Response needs { Files, Db } fails { cf.Bindi
 
 /// Runs a query for posts and adds what templates need to each.
 priv fn posts_where(mut c: Ctx, rest: str, params: Vec<cf.Value>) -> Vec<dtl.Value> needs { Db } fails { cf.BindingError } {
+    posts_in(mut c, Db.query("$POST WHERE $rest", params)?)
+}
+
+/// Rows of POST as templates see them.
+pub fn posts_in(mut c: Ctx, rows: Vec<cf.Row>) -> Vec<dtl.Value> {
     let out: Vec<dtl.Value> = []
     let parts = c.parts()
-    for row in Db.query("$POST WHERE $rest", params)? { out.push(post_of(mut c, row, parts)) }
+    for row in rows { out.push(post_of(mut c, row, parts)) }
     out
 }
 
 priv fn count_where(rest: str, params: Vec<cf.Value>) -> i64 needs { Db } fails { cf.BindingError } {
-    let rows = Db.query("SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params)?
-    if rows.len() > 0 { rows[0].int("n") } else { 0 }
+    count_in(Db.query("SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params)?)
 }
+
+/// The number that a COUNT gave.
+pub fn count_in(rows: Vec<cf.Row>) -> i64 { if rows.len() > 0 { rows[0].int("n") } else { 0 } }
 
 pub fn set_list(mut c: Ctx, name: str, move items: Vec<dtl.Value>) {
     let v = c.r.heap.list(move items)
@@ -217,84 +222,6 @@ pub fn moved(status: u16, to: str) -> cf.Response {
     let res = cf.Response.redirect(to)
     res.status = status
     res
-}
-
-/// `form` is a comment that couldn't be taken, to be put right.
-pub fn post_page(mut c: Ctx, slug: str, form: CommentForm) -> cf.Response needs { Files, Db, cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let rows = Db.query("$POST WHERE p.slug = ? AND $LIVE", [text(slug)])?
-    let live = rows.len() > 0
-    if !live {
-        // The owner sees what isn't public yet, and so does whoever has a preview link.
-        rows = Db.query("$POST WHERE p.slug = ? AND p.deleted = 0", [text(slug)])?
-        if rows.len() == 0 { return not_found(mut c)? }
-        let given = opened(c.secret, (dtl.DateTime.parse(c.now) ?? dtl.DateTime { year: 2100, month: 1, day: 1 }).seconds(), "post", c.param("preview"))
-        if !c.staff && given != .Some("${rows[0].int("id")}") { return not_found(mut c)? }
-    }
-    c.prepare("blog/post.html")?
-    let it = post_of(mut c, rows[0], Parts { on_github: c.mirror.on_github() })
-    let kind = text_at(c.r.heap, it, "kind")
-    let is_one_of = kind == "like" || kind == "reply" || kind == "repost" || kind == "rsvp" || kind == "bookmark"
-    if is_one_of {
-        attach_interactions(mut c, [it])?
-        ask_about(mut c, [it])?
-    }
-    c.r.set("post", it)
-    for name in ["activity", "event_data", "rsvp_value", "checkin_data"] { c.r.set(name, c.r.heap.get(it, name) ?? dtl.Value.None) }
-    let none = c.r.heap.list([])
-    for name in ["activity_photos", "checkin_photos"] { c.r.set(name, c.r.heap.get(it, name) ?? none) }
-    let project = c.r.heap.get(it, "public_project") ?? dtl.Value.None
-    c.r.set("project", project)
-    c.set_none(["activity_metrics", "previous_post", "next_post", "indieauth_me"])
-    if c.visitor.len() > 0 { c.set_text("indieauth_me", c.visitor.clone()) }
-    c.r.set("release", c.r.heap.get(it, "forge_release") ?? dtl.Value.None)
-    if kind == "activity" {
-        let numbers = stored_metrics(mut c, it)
-        c.r.set("activity_metrics", numbers)
-    }
-    c.set_empty(["project_write_ups"])
-    c.r.set("project_write_up_count", dtl.Value.Int(0))
-    if c.loaded.uses("responses") || c.loaded.uses("webmention_") || c.loaded.uses("approved_comments") { set_responses(mut c, rows[0].int("id"), "/blog/post/${rows[0].text("slug")}/")? }
-
-    let id = rows[0].int("id")
-    let at = rows[0].text("published_on__at")
-    if visible_kinds(c).contains(kind) && (c.loaded.uses("previous_post") || c.loaded.uses("next_post")) {
-        let older = posts_where(mut c, "$LIVE AND p.kind = ? AND (p.published_on, p.id) < (?, ?) ORDER BY p.published_on DESC, p.id DESC LIMIT 1", [text(kind), text(at), int(id)])?
-        if older.len() > 0 { c.r.set("previous_post", older[0]) }
-        let newer = posts_where(mut c, "$LIVE AND p.kind = ? AND (p.published_on, p.id) > (?, ?) ORDER BY p.published_on, p.id LIMIT 1", [text(kind), text(at), int(id)])?
-        if newer.len() > 0 { c.r.set("next_post", newer[0]) }
-    }
-    if !(project is .None) && visible_kinds(c).contains("article") && c.loaded.uses("project_write_up") {
-        let about = rows[0].int("subject_id")
-        let more = posts_where(mut c, "$LIVE AND p.kind = 'article' AND p.subject_id = ? AND p.id <> ? ORDER BY p.published_on DESC, p.id DESC LIMIT 3", [int(about), int(id)])?
-        set_list(mut c, "project_write_ups", move more)
-        let n = count_where("$LIVE AND p.kind = 'article' AND p.subject_id = ?", [int(about)])?
-        c.r.set("project_write_up_count", dtl.Value.Int(n))
-    }
-
-    let url: str = "/blog/post/$slug/"
-    c.set_text("indieauth_login_url", "/indieauth/login?next=${dtl.quote(url, "")}")
-    c.set_text("webmention_target", c.absolute(url))
-    c.set_text("webmention_next", url.clone())
-    show_form(mut c, form)
-    let image = first_image(c.r.heap, c.r.heap.get(it, if kind == "activity" || kind == "checkin" { "photos" } else { "attachments" }) ?? none)
-    if image.0.len() == 0 { image = first_image(c.r.heap, c.r.heap.get(it, "attachments") ?? none) }
-    if image.0.len() == 0 { image = first_picture(c.r.heap.show(c.r.heap.get(it, "html") ?? none)) }
-    let summary = dtl.truncate_with(text_at(c.r.heap, it, "summary"), 200, "...")
-    let long = kind == "article" || kind == "release" || kind == "digest"
-    c.open_graph(text_at(c.r.heap, it, "title"), summary, image.0, image.1, url, if long { "article" } else { "website" })
-    let res = finish(mut c, "blog/post.html", 200)?
-    if live {
-        // Search engines should send people to where it appeared first.
-        let first = first_seen(c.r.heap, it)
-        if first.len() > 0 { res.headers.set("link", "<$first>; rel=\"canonical\"") }
-        return res
-    }
-    let hidden = !rows[0].is_null("subject_id") && project is .None && (kind == "release" || kind == "digest")
-    c.r.heap.set(it, "is_about_private_project", dtl.Value.Bool(hidden))
-    let body = res.text_body()
-    c.loaded = Loaded.new()
-    c.prepare("blog/_preview_banner.html")?
-    as_preview(200, body, c.render("blog/_preview_banner.html")?)
 }
 
 // --- Pages --------------------------------------------------------------------------------

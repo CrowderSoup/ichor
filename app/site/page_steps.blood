@@ -1,0 +1,247 @@
+/// How every public page is made. A page itself never waits: it only says what it asks (`Page.asks`), which template it
+/// has, and what that gets (`Page.show`).
+///
+/// 1. The site, its theme and what the page asks, in one trip.
+/// 2. The page's templates, which are in the Worker's memory nearly always.
+/// 3. What only the first answers told to ask, in one trip more. Most pages have nothing.
+/// 4. Then it is written. One that turns out to need another template gets that and is written again.
+namespace ichor
+
+pub enum Page {
+    Post { slug: str, form: CommentForm }
+    Missing
+}
+
+/// The first answers, as the page reads them.
+priv enum Answered {
+    Post { rows: PostRows, form: CommentForm }
+    Missing
+}
+
+/// What a page is besides its text.
+pub struct Rest {
+    status: u16 = 200
+    headers: cf.Headers = cf.Headers.new()
+    /// The template of a banner above it. A page with one is only for whoever has its address.
+    banner: str = ""
+}
+
+priv fn Page.asks(p: Page, origin: str) -> Vec<cf.Statement> {
+    match p {
+        .Post { slug, .. } => ask_post(slug, origin),
+        .Missing => [],
+    }
+}
+
+priv fn Page.reads(p: Page, c: Ctx, mut answers: Answers) -> Answered {
+    match p {
+        .Post { form, .. } => match post_in(mut answers) {
+            .Some(rows) => if rows.is_open(c) { .Post { rows, form: form.clone() } } else { .Missing },
+            .None => .Missing,
+        }
+        .Missing => .Missing,
+    }
+}
+
+priv fn Answered.template(f: Answered) -> str {
+    match f {
+        .Post { .. } => "blog/post.html",
+        .Missing => "404.html",
+    }
+}
+
+priv fn Answered.asks_more(f: Answered, c: Ctx) -> Vec<cf.Statement> {
+    match f {
+        .Post { rows, .. } => rows.asks_more(c),
+        .Missing => [],
+    }
+}
+
+priv fn Answered.show(f: Answered, mut c: Ctx, mut more: Answers) -> Rest needs { cf.Vars } {
+    match f {
+        .Post { rows, form } => show_post(mut c, rows, mut more, form),
+        .Missing => {
+            c.set_text("request_path", c.path.clone())
+            Rest { status: 404 }
+        }
+    }
+}
+
+// --- The steps ---------------------------------------------------------------------------------
+
+/// Plugins have to be made ready before this page can be shown. Then it can start again.
+pub struct NotSettled {}
+
+/// A page whose first answers are here.
+priv struct Work {
+    c: Ctx
+    site: SiteRows
+    answered: Answered
+    /// The template that is being written, and how often that was tried.
+    name: str
+    tries: u64 = 0
+    from_plugins: Vec<FromPlugin> = []
+    rest: Rest = Rest {}
+    /// The page, while its banner is being written.
+    body: Option<str> = .None
+}
+
+priv enum PageAt {
+    First
+    /// Asked for another theme than the active one.
+    Theme { site: SiteRows, answers: Answers }
+    Templates { work: Work, steps: TemplateSteps }
+    More { work: Work }
+    /// Asked for a template that only came up while writing.
+    Another { work: Work, steps: TemplateSteps }
+    Over
+}
+
+pub struct PageSteps {
+    req: cf.Request
+    page: Page
+    at: PageAt = .First
+}
+
+pub fn PageSteps.start(req: cf.Request, move page: Page) -> (PageSteps, Part<cf.Response>) {
+    let all = ask_site(req)
+    for s in page.asks(origin_of(req.url)) { all.push(s.clone()) }
+    (PageSteps { req: req.clone(), page }, .Ask { what: ask_all(all) })
+}
+
+pub fn PageSteps.hear(mut p: PageSteps, outcome: web.worker.Outcome) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, NotSettled } {
+    match std.mem.replace(mut p.at, .Over) {
+        .First => {
+            let answers = Answers.from(outcome)?
+            let site = site_in(p.req, mut answers)?
+            if site.is_unsettled() { fail NotSettled {} }
+            match previewed(p.req, site.site) {
+                .Some(0) => p.open(site, answers, .Some(builtin_theme()))?,
+                .Some(revision) => {
+                    p.at = .Theme { site, answers }
+                    .Ask { what: ask_all([ask_theme(revision)]) }
+                }
+                .None => p.open(site, answers, .None)?,
+            }
+        }
+        .Theme { site, answers } => {
+            let found = Answers.from(outcome)?
+            let rows = found.next()
+            p.open(site, answers, if rows.len() > 0 { theme_in(rows[0]) } else { .None })?
+        }
+        .Templates { work, steps } => {
+            let part = steps.hear(outcome)?
+            p.with_templates(work, steps, part)?
+        }
+        .More { work } => p.fill(work, Answers.from(outcome)?)?,
+        .Another { work, steps } => {
+            let part = steps.hear(outcome)?
+            p.with_another(work, steps, part)?
+        }
+        .Over => fail cf.BindingError { binding: "page", reason: "an answer came after the page was done" },
+    }
+}
+
+/// `preview` is the theme that `?theme_preview=` asks for.
+priv fn PageSteps.open(mut p: PageSteps, move site: SiteRows, move answers: Answers, preview: Option<Theme>) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let theme = if preview.is_some() { preview.clone() } else { theme_in(site.site) }
+    let c = site_of(p.req, site.site, theme, site.is_owner)
+    c.previewing = preview.is_some()
+    c.mirror = forge_mirror(c)
+    if redirect_of(c, site.redirect) is .Some(res) { return .Done { value: res } }
+    let answered = p.page.reads(c, mut answers)
+    let name = answered.template()
+    p.get_templates(Work { c, site, answered, name })?
+}
+
+/// Gets the templates for `work.name`, as a page of its own.
+priv fn PageSteps.get_templates(mut p: PageSteps, move work: Work) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    let (steps, part) = TemplateSteps.start(work.c.theme, Loaded.new(), work.name)?
+    p.with_templates(work, steps, part)?
+}
+
+priv fn Work.take(mut w: Work, t: Templates) {
+    w.c.theme = t.theme.clone()
+    w.c.loaded = t.loaded.clone()
+    if t.lost { w.c.problem = unreadable(w.site.site.text("slug")) }
+}
+
+priv fn PageSteps.with_templates(mut p: PageSteps, move work: Work, move steps: TemplateSteps, move part: Part<Templates>) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    match part {
+        .Ask { what } => {
+            p.at = .Templates { work, steps }
+            .Ask { what }
+        }
+        .Done { value } => {
+            work.take(value)
+            if work.body.is_some() { return p.write(work)? }
+            work.from_plugins = shown_in(work.c, work.site.from_plugins)
+            let more = work.answered.asks_more(work.c)
+            for s in ask_shown_posts(work.c, work.from_plugins) { more.push(s.clone()) }
+            if more.len() == 0 { return p.fill(work, Answers.none())? }
+            p.at = .More { work }
+            .Ask { what: ask_all(more) }
+        }
+    }
+}
+
+priv fn PageSteps.fill(mut p: PageSteps, move work: Work, move more: Answers) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    if is_thanked(p.req) { say_thanks(mut work.c) }
+    work.rest = work.answered.show(mut work.c, mut more)
+    every_page(mut work.c, owner_in(work.c, work.site.card))
+    set_shown_by(mut work.c, work.from_plugins, mut more)
+    p.write(work)?
+}
+
+priv fn PageSteps.write(mut p: PageSteps, move work: Work) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    work.tries += 1
+    let lacking: str = ""
+    let text: str = work.c.write(work.name) catch {
+        dtl.Error { kind, message, template, line } => {
+            let e = dtl.Error { kind, message: message.clone(), template: template.clone(), line }
+            if !lacks_template(e, work.tries) { fail e }
+            lacking = message.clone()
+            ""
+        }
+    }
+    if lacking.len() > 0 {
+        let (steps, part) = TemplateSteps.start(work.c.theme, work.c.loaded, lacking)?
+        return p.with_another(work, steps, part)?
+    }
+    if work.body is .Some(body) { return .Done { value: p.answer(work, body, text) } }
+    if work.rest.banner.len() == 0 { return .Done { value: p.answer(work, text, "") } }
+    work.name = work.rest.banner.clone()
+    work.tries = 0
+    work.body = .Some(text)
+    p.get_templates(work)?
+}
+
+priv fn PageSteps.with_another(mut p: PageSteps, move work: Work, move steps: TemplateSteps, move part: Part<Templates>) -> Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+    match part {
+        .Ask { what } => {
+            p.at = .Another { work, steps }
+            .Ask { what }
+        }
+        .Done { value } => {
+            if !value.found { fail dtl.Error { kind: .MissingTemplate, message: steps.name.clone(), template: work.name.clone(), line: 0 } }
+            work.take(value)
+            p.write(work)?
+        }
+    }
+}
+
+priv fn PageSteps.answer(p: PageSteps, work: Work, body: str, banner: str) -> cf.Response {
+    let c = work.c
+    let status = work.rest.status
+    let shown = c.mirror.shown(body)
+    let res = html(status, shown)
+    if c.previewing { res = as_preview(status, shown, theme_banner(c)) }
+    if banner.len() > 0 { res = as_preview(status, res.text_body(), banner) }
+    res.log = c.problem.clone()
+    res.headers.set_all(work.rest.headers)
+    if is_thanked(p.req) {
+        set_cookie(p.req, mut res, "ichor_said", "", 0)
+        res.headers.set("cache-control", "private, no-store")
+    }
+    res
+}

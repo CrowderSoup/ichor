@@ -41,7 +41,7 @@ priv const SITE: str = """
       (SELECT json_group_array(name) FROM plugins WHERE $IS_ON) AS plugins, (SELECT settings FROM plugins WHERE name = 'projects') AS mirrored,
       iif(EXISTS (SELECT 1 FROM plugins p WHERE p.is_on IS NULL AND NOT EXISTS (SELECT 1 FROM collector_states WHERE name = 'plugin-' || p.name AND last_error <> '')), '1', '') AS is_unsettled,
       u.username, trim(u.first_name || ' ' || u.last_name) AS full_name,
-      t.slug, v.id AS revision_id, v.metadata, v.bundle
+      $THEME_COLUMNS
     FROM site s LEFT JOIN users u ON u.id = s.site_author_id LEFT JOIN themes t ON t.slug = s.active_theme
       LEFT JOIN theme_revisions v ON v.id = t.published_revision_id
     WHERE s.id = 1
@@ -56,7 +56,7 @@ priv const HCARD: str = """
         FROM hcard_urls WHERE hcard_id = h.id) AS urls__json,
       (SELECT json_group_array(json_object('url', CASE WHEN f.id IS NULL THEN p.value ELSE '/media/' || f.key END, 'value', p.value) ORDER BY p.sort_order, p.id)
         FROM hcard_photos p LEFT JOIN files f ON f.id = p.file_id WHERE p.hcard_id = h.id) AS photos__json
-    FROM hcards h WHERE h.user_id = ? ORDER BY h.id LIMIT 1
+    FROM hcards h WHERE h.user_id = (SELECT site_author_id FROM site WHERE id = 1) ORDER BY h.id LIMIT 1
     """
 
 /// `a=1&b=2`, decoded.
@@ -106,46 +106,105 @@ pub fn origin_of(url: str) -> str {
     dtl.sub(url, 0, end)
 }
 
-/// Reads what a page needs before its own query. `?theme_preview=` picks another theme.
-pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
-    let rows = Db.query(SITE, [])?
+/// What every page asks before its own questions.
+pub fn ask_site(req: cf.Request) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: SITE },
+        cf.Statement { sql: HCARD },
+        ask_session(req),
+        ask_redirect(req.path()),
+        ask_shown(["live_commit"]),
+    ]
+}
+
+/// The answers to that.
+pub struct SiteRows {
+    site: cf.Row
+    card: Vec<cf.Row>
+    is_owner: bool
+    redirect: Vec<cf.Row>
+    from_plugins: Vec<cf.Row>
+}
+
+pub fn site_in(req: cf.Request, mut a: Answers) -> SiteRows fails { cf.BindingError } {
+    let site = first_row(a.next())?
+    let card = a.next()
+    let is_owner = has_session(req, a.next())
+    let redirect = a.next()
+    SiteRows { site, card, is_owner, redirect, from_plugins: a.next() }
+}
+
+priv fn first_row(rows: Vec<cf.Row>) -> cf.Row fails { cf.BindingError } {
     if rows.len() == 0 { fail cf.BindingError { binding: "DB", reason: "the site table is empty; run the migrations" } }
-    let row = rows[0].clone()
-    let params = parse_query(req.query_string())
+    rows[0].clone()
+}
+
+/// Whether plugins have to be made ready first: one is new, or of another version than last time.
+pub fn SiteRows.is_unsettled(s: SiteRows) -> bool { s.site.text("is_unsettled") == "1" }
+
+/// The revision that a good `?theme_preview=` is for. 0 is the built-in theme.
+pub fn previewed(req: cf.Request, site: cf.Row) -> Option<i64> {
+    let token = param_of(parse_query(req.query_string()), "theme_preview")
+    if token.len() == 0 { return .None }
+    let at = dtl.DateTime.parse(site.text("now")) ?? dtl.DateTime { year: 2100, month: 1, day: 1 }
+    let .Some(what) = unseal(site.text("secret"), token, at.seconds()) else { return .None }
+    if !what.starts_with("theme:") { return .None }
+    (try std.num.parse_i64(dtl.sub(what, 6, what.len()))).ok()
+}
+
+pub fn ask_theme(revision: i64) -> cf.Statement { cf.Statement { sql: "SELECT $THEME_COLUMNS FROM theme_revisions v JOIN themes t ON t.id = v.theme_id WHERE v.id = ?", params: [int(revision)] } }
+
+/// The site as a page sees it. Without a theme it is the built-in one.
+pub fn site_of(req: cf.Request, row: cf.Row, theme: Option<Theme>, is_owner: bool) -> Ctx {
     let query: str = if req.query_string().len() > 0 { "?${dtl.quote(req.query_string(), "/#%[]=:;$$&()+,!?*@'~")}" } else { "" }
     let now = row.text("now")
     let at = dtl.DateTime.parse(now) ?? dtl.DateTime { year: 2026, month: 1, day: 1 }
     let secret = row.text("secret")
-    let theme: Option<Theme> = .None
-    let previewing = false
-    for p in params {
-        if p.0 != "theme_preview" { continue }
-        if unseal(secret, p.1, at.seconds()) is .Some(what) {
-            if what == "theme:0" { theme = .Some(builtin_theme()) }
-            else if what.starts_with("theme:") {
-                let id = std.num.parse_i64(dtl.sub(what, 6, what.len())) ?? 0
-                let found = Db.query("SELECT t.slug, v.id AS revision_id, v.metadata, v.bundle FROM theme_revisions v JOIN themes t ON t.id = v.theme_id WHERE v.id = ?", [int(id)])?
-                if found.len() > 0 { theme = load_theme(found[0]) }
-            }
-            previewing = theme.is_some()
-        }
-    }
-    let problem: str = ""
-    if theme.is_none() {
-        theme = load_theme(row)
-        if theme.is_none() && !row.is_null("revision_id") { problem = "The theme ${row.text("slug")} can't be read from storage, so the built-in one is showing." }
-    }
     let r = dtl.Render.new(at)
     r.heap.clock = clock_of(row.text("clock_changes"))
     r.now = r.heap.local(at)
     let settings = from_row(mut r.heap, row)
-    r.heap.set(settings, "clock_changes", dtl.Value.None)
-    r.heap.set(settings, "secret", dtl.Value.None)
-    let c = Ctx {
-        r, loaded: Loaded.new(), theme: theme ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params, query, secret: secret.clone(), now, settings, plugins: row.text("plugins"), previewing, problem, staff: is_owner(req)?,
+    for name in ["clock_changes", "secret", "templates"] { r.heap.set(settings, name, dtl.Value.None) }
+    Ctx {
+        r, loaded: Loaded.new(), theme: theme.clone() ?? builtin_theme(), origin: origin_of(req.url), path: req.path(), params: parse_query(req.query_string()), query, secret: secret.clone(), now, settings, plugins: row.text("plugins"), staff: is_owner,
         visitor: opened(secret, at.seconds(), "visitor", get_cookie(req, "ichor_visitor")) ?? ""
     }
+}
+
+pub fn unreadable(slug: str) -> str { "The theme $slug can't be read from storage, so the built-in one is showing." }
+
+/// Reads what a page needs before its own query, where functions can still wait. `?theme_preview=` picks another theme.
+pub fn open_site(req: cf.Request) -> Ctx needs { Db, Files } fails { cf.BindingError } {
+    let row = first_row(Db.query(SITE, [])?)?
+    let theme: Option<Theme> = .None
+    if previewed(req, row) is .Some(revision) {
+        if revision == 0 { theme = .Some(builtin_theme()) } else {
+            let found = ask_now(ask_theme(revision))?
+            if found.len() > 0 { theme = load_theme(found[0]) }
+        }
+    }
+    let previewing = theme.is_some()
+    let problem: str = ""
+    if theme.is_none() {
+        theme = load_theme(row)
+        if theme.is_none() && !row.is_null("revision_id") { problem = unreadable(row.text("slug")) }
+    }
+    let c = site_of(req, row, theme, is_owner(req)?)
+    c.previewing = previewing
+    c.problem = problem
     c
+}
+
+/// Whoever makes a redirect writes the letters, and a browser sends their bytes.
+pub fn ask_redirect(path: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT to_path, permanent FROM redirects WHERE from_path IN (?1, ?2) ORDER BY from_path = ?1 DESC LIMIT 1", params: [text(path), text(cf.url_decode(path, false))] }
+}
+
+/// Where the site sends this address, unless the theme has a page of its own there.
+pub fn redirect_of(c: Ctx, rows: Vec<cf.Row>) -> Option<cf.Response> {
+    if rows.len() == 0 { return .None }
+    for name in THEME_PAGES { if c.path == "/$name/" && c.is_on(name) { return .None } }
+    .Some(moved(if rows[0].int("permanent") == 1 { 301 } else { 307 }, rows[0].text("to_path")))
 }
 
 /// The pages a theme switches on by having a template for them. A project's own page is one more,
@@ -224,26 +283,26 @@ pub struct Owner {
     card: Vec<cf.Row> = []
 }
 
-pub fn owner_of(c: Ctx) -> Owner needs { Db } fails { cf.BindingError } {
+/// The same, where functions can still wait.
+pub fn owner_of(c: Ctx) -> Owner needs { Db } fails { cf.BindingError } { owner_in(c, Db.query(HCARD, [])?) }
+
+pub fn owner_in(c: Ctx, card: Vec<cf.Row>) -> Owner {
     let out = Owner { name: text_at(c.r.heap, c.settings, "full_name") }
     if out.name.len() == 0 { out.name = text_at(c.r.heap, c.settings, "username") }
-    if c.r.heap.get(c.settings, "site_author_id") is .Some(.Int(id)) {
-        out.card = Db.query(HCARD, [int(id)])?
-        let h = dtl.Heap.new()
-        for row in out.card {
-            let card = from_row(mut h, row)
-            if text_at(h, card, "name").len() > 0 { out.name = text_at(h, card, "name") }
-            let photos = h.get(card, "photos") ?? dtl.Value.None
-            if h.list_len(photos) > 0 { out.photo = text_at(h, h.at(photos, 0), "url") }
-        }
+    out.card = card.clone()
+    let h = dtl.Heap.new()
+    for row in card {
+        let d = from_row(mut h, row)
+        if text_at(h, d, "name").len() > 0 { out.name = text_at(h, d, "name") }
+        let photos = h.get(d, "photos") ?? dtl.Value.None
+        if h.list_len(photos) > 0 { out.photo = text_at(h, h.at(photos, 0), "url") }
     }
     out
 }
 
 /// The variables of every page.
-priv fn every_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
+pub fn every_page(mut c: Ctx, owner: Owner) {
     let s = c.settings
-    let owner = owner_of(c)?
     let h = std.mem.replace(mut c.r.heap, dtl.Heap.new())
     let display = owner.name.clone()
     let photo = owner.photo.clone()
@@ -328,7 +387,6 @@ priv fn every_page(mut c: Ctx) needs { Db } fails { cf.BindingError } {
     c.r.set("user", user)
     c.r.set("request", request)
     c.set_none(["live_commit"])
-    plugins_shown(mut c, ["live_commit"])?
 }
 
 priv fn initials(name: str) -> str {
@@ -337,29 +395,31 @@ priv fn initials(name: str) -> str {
     if out.len() == 0 { "U" } else { out.upper() }
 }
 
-/// Renders a page that is prepared and has its variables.
+/// Renders a page that has its templates and its variables.
+pub fn Ctx.write(mut c: Ctx, name: str) -> str fails { dtl.Error } { provide { dtl.Site.Ichor } { c.loaded.render(mut c.r, name)? } }
+
+/// Whether it failed for a template whose name only the page's data gives, as in {% include name %}. Then it can be tried again with that.
+pub fn lacks_template(e: dtl.Error, tries: u64) -> bool { e.kind == dtl.ErrorKind.MissingTemplate && tries < 20 }
+
+/// Renders a page with the variables that all have, where functions can still wait.
 pub fn Ctx.render(mut c: Ctx, name: str) -> str needs { Db, Files } fails { cf.BindingError, dtl.Error } {
-    every_page(mut c)?
-    provide { dtl.Site.Ichor } {
-        let tries: u64 = 0
-        while true {
-            tries += 1
-            let failed: Option<dtl.Error> = .None
-            let html: str = c.loaded.render(mut c.r, name) catch {
-                dtl.Error { kind, message, template, line } => {
-                    failed = .Some(dtl.Error { kind, message: message.clone(), template: template.clone(), line })
-                    ""
-                }
-            }
-            let .Some(e) = failed else { return html }
-            // A template whose name only the page's data gives, as in {% include name %}.
-            let more = e.kind == dtl.ErrorKind.MissingTemplate && tries < 20
-            if !more || !c.loaded.load(c.theme, e.message)? {
-                fail dtl.Error { kind: e.kind, message: e.message.clone(), template: e.template.clone(), line: e.line }
+    let owner = owner_of(c)?
+    every_page(mut c, owner)
+    plugins_shown(mut c, ["live_commit"])?
+    let tries: u64 = 0
+    while true {
+        tries += 1
+        let failed: Option<dtl.Error> = .None
+        let html: str = c.write(name) catch {
+            dtl.Error { kind, message, template, line } => {
+                failed = .Some(dtl.Error { kind, message: message.clone(), template: template.clone(), line })
+                ""
             }
         }
-        ""
+        let .Some(e) = failed else { return html }
+        if !lacks_template(e, tries) || !c.loaded.load(c.theme, e.message)? { fail dtl.Error { kind: e.kind, message: e.message.clone(), template: e.template.clone(), line: e.line } }
     }
+    ""
 }
 
 // --- URLs ---------------------------------------------------------------------------------

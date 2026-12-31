@@ -27,10 +27,15 @@ pub fn set_cookie(req: cf.Request, mut res: cf.Response, name: str, value: str, 
 
 pub fn get_cookie(req: cf.Request, name: str) -> str { req.cookie(cookie_name(req, name)) ?? "" }
 
+/// Asks for the owner's session, and `has_session` says whether this request has one.
+pub fn ask_session(req: cf.Request) -> cf.Statement { cf.Statement { sql: "SELECT 1 AS n FROM sessions WHERE hash = ? AND expires_at > $NOW", params: [text(sha256_hex(get_cookie(req, "ichor_session")))] } }
+
+pub fn has_session(req: cf.Request, rows: Vec<cf.Row>) -> bool { get_cookie(req, "ichor_session").len() > 0 && rows.len() > 0 }
+
+/// The same, where functions can still wait.
 pub fn is_owner(req: cf.Request) -> bool needs { Db } fails { cf.BindingError } {
-    let cookie = get_cookie(req, "ichor_session")
-    if cookie.len() == 0 { return false }
-    Db.query("SELECT 1 AS n FROM sessions WHERE hash = ? AND expires_at > $NOW", [text(sha256_hex(cookie))])?.len() > 0
+    if get_cookie(req, "ichor_session").len() == 0 { return false }
+    has_session(req, ask_now(ask_session(req))?)
 }
 
 /// Keeps a page out of other sites' frames, where its buttons could be made to look like others.

@@ -5,14 +5,38 @@ namespace ichor
 /// The names that themes know what plugins show by, on pages that aren't the plugin's own.
 const FROM_PLUGINS: [str; 4] = ["goals", "project_cards", "project_totals", "live_commit"]
 
-/// Sets those of `names` that this theme uses, as plugins last said it.
+/// What a plugin gave for one name that themes know.
+pub struct FromPlugin {
+    plugin: str
+    name: str
+    value: std.json.Value
+}
+
+/// Asks what plugins last gave for some names.
+pub fn ask_shown(names: Vec<str>) -> cf.Statement {
+    cf.Statement { sql: "SELECT s.plugin, s.at, s.value FROM plugin_shown s JOIN plugins p ON p.name = s.plugin WHERE $IS_ON AND s.at IN (SELECT value FROM json_each(?)) ORDER BY s.id", params: [text(text_array(names))] }
+}
+
+/// Those of them that this theme uses.
+pub fn shown_in(c: Ctx, rows: Vec<cf.Row>) -> Vec<FromPlugin> {
+    let out: Vec<FromPlugin> = []
+    for row in rows {
+        let name = row.text("at")
+        if !FROM_PLUGINS.to_vec().contains(name) || !c.loaded.uses(name) { continue }
+        let value = std.json.Value.parse(row.text("value")) catch { _ => continue }
+        out.push(FromPlugin { plugin: row.text("plugin"), name, value })
+    }
+    out
+}
+
+/// Sets those of `names` that this theme uses, as plugins last said it. For where functions can still wait.
 pub fn plugins_shown(mut c: Ctx, names: Vec<str>) needs { Db } fails { cf.BindingError } {
     let wanted: Vec<str> = []
     for name in names { if FROM_PLUGINS.to_vec().contains(name) && c.loaded.uses(name) { wanted.push(name.clone()) } }
     if wanted.len() == 0 { return }
-    for row in Db.query("SELECT s.plugin, s.at, s.value FROM plugin_shown s JOIN plugins p ON p.name = s.plugin WHERE $IS_ON AND s.at IN (SELECT value FROM json_each(?)) ORDER BY s.id", [text(text_array(wanted))])? {
-        set_from_plugin(mut c, row.text("plugin"), [(row.text("at"), row.text("value"))])?
-    }
+    let all = shown_in(c, ask_now(ask_shown(wanted))?)
+    let answers = ask_each(ask_shown_posts(c, all))?
+    set_shown_by(mut c, all, mut answers)
 }
 
 /// The page that a plugin has at this address, if it is there and the theme has a template for it.
@@ -23,9 +47,10 @@ pub fn plugin_page(mut c: Ctx) -> Option<cf.Response> needs { Files, Db } fails 
         if rows.len() == 0 { return .None }
         let page = std.json.Value.parse(rows[0].text("value")) catch { _ => return .None }
         c.prepare(x.2)?
-        let all: Vec<(str, str)> = []
-        if member(page, "has") is .Some(.Object { keys, values }) { for i in 0..keys.len() { all.push((keys.get(i).clone(), "${values.get(i)}")) } }
-        set_from_plugin(mut c, x.0, all)?
+        let all: Vec<FromPlugin> = []
+        if member(page, "has") is .Some(.Object { keys, values }) { for i in 0..keys.len() { all.push(FromPlugin { plugin: x.0.clone(), name: keys.get(i).clone(), value: values.get(i).clone() }) } }
+        let answers = ask_each(ask_shown_posts(c, all))?
+        set_shown_by(mut c, all, mut answers)
         c.set_text("og_title", text_in(page, "title"))
         let about = text_in(page, "text")
         c.set_text("og_description", if about.len() > 0 { about } else { c.setting("tagline") })
@@ -43,31 +68,31 @@ pub fn fits_address(path: str, page: str) -> bool {
     true
 }
 
-/// Sets names to the JSON that a plugin gave for them.
-priv fn set_from_plugin(mut c: Ctx, plugin: str, all: Vec<(str, str)>) needs { Db } fails { cf.BindingError } {
+/// Asks for the posts that some values have places for: first those by id, then for each list its own.
+pub fn ask_shown_posts(c: Ctx, all: Vec<FromPlugin>) -> Vec<cf.Statement> {
+    let out: Vec<cf.Statement> = []
     let ids: Vec<str> = []
-    let with_posts: Vec<(str, std.json.Value)> = []
-    for x in all {
-        if !x.1.contains("\"$$post") {
-            let v = from_json(mut c.r.heap, x.1)
-            c.r.set(x.0, v)
-            continue
-        }
-        let v = std.json.Value.parse(x.1) catch { _ => continue }
-        post_ids(v, mut ids)
-        with_posts.push((x.0.clone(), v))
-    }
-    let found: Map<i64, dtl.Value> = Map.new()
+    for x in all { if member(x.value, "$$posts").is_none() { post_ids(x.value, mut ids) } }
     if ids.len() > 0 {
         let l = listing(visible_kinds(c), [])
         let params: Vec<cf.Value> = l.1.clone()
         params.push(text(array(ids)))
-        for p in posts_where(mut c, "${l.0} AND p.id IN (SELECT value FROM json_each(?))", params)? { if c.r.heap.get(p, "id") is .Some(.Int(n)) { found.insert(n, p) } }
+        out.push(cf.Statement { sql: "$POST WHERE ${l.0} AND p.id IN (SELECT value FROM json_each(?))", params })
     }
-    for x in with_posts {
-        if member(x.1, "$$posts") is .Some(which) { posts_shown(mut c, plugin, x.0, x.1, which)? } else {
-            let v = with_its_posts(mut c.r.heap, x.1, found)
-            c.r.set(x.0, v)
+    for x in all { if member(x.value, "$$posts") is .Some(which) { for s in list_for(c, which).asks(c, x.plugin, which) { out.push(s.clone()) } } }
+    out
+}
+
+/// Sets the names to those values, with the posts in their places.
+pub fn set_shown_by(mut c: Ctx, all: Vec<FromPlugin>, mut answers: Answers) {
+    let ids: Vec<str> = []
+    for x in all { if member(x.value, "$$posts").is_none() { post_ids(x.value, mut ids) } }
+    let found: Map<i64, dtl.Value> = Map.new()
+    if ids.len() > 0 { for p in posts_in(mut c, answers.next()) { if c.r.heap.get(p, "id") is .Some(.Int(n)) { found.insert(n, p) } } }
+    for x in all {
+        if member(x.value, "$$posts") is .Some(which) { set_post_list(mut c, x, which, mut answers) } else {
+            let v = with_its_posts(mut c.r.heap, x.value, found)
+            c.r.set(x.name, v)
         }
     }
 }
@@ -115,50 +140,76 @@ priv fn kinds_for(kinds: Vec<str>, given: std.json.Value) -> Vec<str> {
     out
 }
 
+/// Which posts are in a list that a plugin asked for.
+priv struct PostList {
+    kinds: Vec<str>
+    /// What the visitor picked with `?show=`, or "".
+    picked: str
+    /// How many are on a page. 0 is a list without pages.
+    per: i64
+    limit: i64
+}
+
+priv fn list_for(c: Ctx, which: std.json.Value) -> PostList {
+    let nothing = std.json.Value.Null
+    let out = PostList { kinds: kinds_for(visible_kinds(c), which), picked: "", per: std.num.min((member(which, "per") ?? nothing).as_i64() ?? 0, 100), limit: (member(which, "limit") ?? nothing).as_i64() ?? 20 }
+    if member(which, "show") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let value = text_in(items.get(i), "value")
+            if value.len() == 0 || value != c.param("show") { continue }
+            out.kinds = kinds_for(out.kinds, items.get(i))
+            out.picked = value
+        }
+    }
+    out
+}
+
+/// Asks for the posts of a list, or for how many there are and then one page of them.
+priv fn PostList.asks(l: PostList, c: Ctx, plugin: str, which: std.json.Value) -> Vec<cf.Statement> {
+    let these = listing(l.kinds, [])
+    let rest: str = "${these.0} AND (p.subject_id IN (SELECT id FROM subjects WHERE plugin = ? AND is_public = 1 AND row_id IN (SELECT value FROM json_each(?))) OR p.id IN (SELECT value FROM json_each(?)))"
+    let params: Vec<cf.Value> = these.1.clone()
+    params.push(text(plugin))
+    for x in ["about", "or"] { params.push(text(if member(which, x) is .Some(ids) { "$ids" } else { "[]" })) }
+    let newest: str = "$POST WHERE $rest ORDER BY p.published_on DESC, p.id DESC"
+    if l.per < 1 { return [cf.Statement { sql: "$newest LIMIT ${std.num.min(std.num.max(l.limit, 1), 100)}", params }] }
+    // The page depends on how many there are, so the database works that out too, and it stays one trip.
+    let number = std.num.parse_i64(c.param("page")) ?? 1
+    let twice: Vec<cf.Value> = params.clone()
+    for p in params { twice.push(p.clone()) }
+    [
+        cf.Statement { sql: "SELECT COUNT(*) AS n FROM $POSTS WHERE $rest", params },
+        cf.Statement { sql: "$newest LIMIT ${l.per} OFFSET (SELECT ${l.per} * (iif($number BETWEEN 1 AND last, $number, last) - 1) FROM (SELECT max((COUNT(*) + ${l.per} - 1) / ${l.per}, 1) AS last FROM $POSTS WHERE $rest))", params: twice },
+    ]
+}
+
 /// `{ $posts: { about, or, kinds, not, limit, per, show }, each, with }`: the public posts about some of the plugin's rows, and others by
 /// id, newest first.
 ///
 /// With `per` it is one page of them, by `?page=`. Each has a `type`, its `post` and `date`, what is in `each`, and what is in `with` by its id. `show`
 /// is what a visitor can pick with `?show=`: `{ value, label, kinds, not }`, which themes get as `<name>_filters` and `<name>_show`.
-priv fn posts_shown(mut c: Ctx, plugin: str, name: str, given: std.json.Value, which: std.json.Value) needs { Db } fails { cf.BindingError } {
+priv fn set_post_list(mut c: Ctx, x: FromPlugin, which: std.json.Value, mut answers: Answers) {
     let nothing = std.json.Value.Null
-    let kinds = kinds_for(visible_kinds(c), which)
-    let picked: str = ""
+    let (name, given) = (x.name.clone(), x.value.clone())
+    let l = list_for(c, which)
     if member(which, "show") is .Some(.List { items }) {
         let filters: Vec<dtl.Value> = []
         for i in 0..items.len() {
-            let value = text_in(items.get(i), "value")
-            if value.len() > 0 && value == c.param("show") {
-                picked = value.clone()
-                kinds = kinds_for(kinds, items.get(i))
-            }
-            let pair: Vec<dtl.Value> = [c.r.heap.text(move value), c.r.heap.text(text_in(items.get(i), "label"))]
+            let pair: Vec<dtl.Value> = [c.r.heap.text(text_in(items.get(i), "value")), c.r.heap.text(text_in(items.get(i), "label"))]
             filters.push(c.r.heap.list(pair))
         }
         set_list(mut c, "${name}_filters", move filters)
-        c.set_text("${name}_show", picked)
+        c.set_text("${name}_show", l.picked.clone())
     }
-    let l = listing(kinds, [])
-    let rest: str = "${l.0} AND (p.subject_id IN (SELECT id FROM subjects WHERE plugin = ? AND is_public = 1 AND row_id IN (SELECT value FROM json_each(?))) OR p.id IN (SELECT value FROM json_each(?)))"
-    let params: Vec<cf.Value> = l.1.clone()
-    params.push(text(plugin))
-    for x in ["about", "or"] { params.push(text(if member(which, x) is .Some(ids) { "$ids" } else { "[]" })) }
-    let newest: str = "$rest ORDER BY p.published_on DESC, p.id DESC"
-    let per = (member(which, "per") ?? nothing).as_i64() ?? 0
-    if per < 1 {
-        let limit = (member(which, "limit") ?? nothing).as_i64() ?? 20
-        params.push(int(std.num.min(std.num.max(limit, 1), 100)))
-        let found = posts_where(mut c, "$newest LIMIT ?", params)?
+    if l.per < 1 {
+        let found = posts_in(mut c, answers.next())
         set_list(mut c, name, move found)
         return
     }
-    per = std.num.min(per, 100)
-    let count = count_where(rest, params)?
-    let last = std.num.max((count + per - 1) / per, 1)
+    let count = count_in(answers.next())
+    let last = std.num.max((count + l.per - 1) / l.per, 1)
     let number = page_number(c, last)
-    params.push(int(per))
-    params.push(int((number - 1) * per))
-    let found = posts_where(mut c, "$newest LIMIT ? OFFSET ?", params)?
+    let found = posts_in(mut c, answers.next())
     let own = member(given, "with") ?? nothing
     let each = member(given, "each") ?? nothing
     let entries: Vec<dtl.Value> = []
@@ -178,7 +229,7 @@ priv fn posts_shown(mut c: Ctx, plugin: str, name: str, given: std.json.Value, w
         }
         entries.push(e)
     }
-    let page = page_of(mut c, move entries, number, last, count, per)
+    let page = page_of(mut c, move entries, number, last, count, l.per)
     c.r.set(name, page)
 }
 

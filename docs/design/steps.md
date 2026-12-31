@@ -23,6 +23,8 @@ So that layer is only the bridge: what isn't converted yet runs on it, and it go
 | `x_steps.blood` | the machine: what to ask, and what to do with the answer |
 | `x_tests.blood` | tests that hand a step an answer, without a server |
 
+Public pages need less. They all go the same way, so one machine (`site/page_steps.blood`) takes every page there, and a page only says what it asks, which template it has and what that gets (`site/post_page.blood`). What a machine gives back is a `Part`: a question, or what came of it.
+
 A small area has one file. One that outgrows its file becomes a folder with a file per job, never a row of files with the same beginning.
 
 - **Ask together.** What a page needs and can know at once is one batch, not one query after another.
@@ -56,8 +58,10 @@ app/
   layers/                  what plugins and Ichor add to a post
     layers.blood  activity.blood  track.blood  event.blood  checkin.blood  release.blood
   site/                    the public site
-    home_steps.blood  post_steps.blood  stream_steps.blood  page_steps.blood
-    site_data.blood  template_values.blood  visits.blood
+    page_steps.blood       the way of every public page
+    home_page.blood  post_page.blood  stream_page.blood  own_page.blood
+    site.blood             what every page asks and gets
+    visits.blood
   themes/
   admin/                   one file per screen
   reader/                  following, feeds, editions
@@ -91,7 +95,7 @@ At the end the bridge, `read_ahead.js`, `collect/strava.blood` and `plugins/move
 ## The order
 
 1. **The foundation**: Blood 0.0.28, blood-web's newest, the step code and the bridge. All requests share one instance now, so tests show that requests at the same time stay apart, and what one that crashes does to the others.
-2. **Public pages**, the post page first. Every page is compared with the live site.
+2. **Public pages**, the post page first. Every page is compared with what the live code makes of the same data. The post page is done: all 1,131 addresses gave the same, and a first visit takes 1 trip to the database where it took 7 to 11.
 3. **Plugins and jobs**, where the bridge is slowest. Nothing is deployed before this.
 4. **The admin, Micropub, sign-in and MCP**, one at a time.
 5. **The bridge goes.**
