@@ -1,0 +1,61 @@
+/// <file-upload>, which sends files straight to the site's storage: builtin/static/site_admin/js/file-upload.js says how.
+namespace desk
+
+/// What it says of a file: first only which it is, and later what became of it.
+@derive(Eq, Show, Default, std.Json)
+pub struct UploadNews {
+    pub key: i64 = 0
+    pub name: str = ""
+    /// Its id among the site's files, and its address.
+    pub file: i64 = 0
+    pub url: str = ""
+    /// Or the id of what waits for the save that reads it.
+    pub incoming: str = ""
+    pub error: str = ""
+}
+
+fn upload_news(value: str) -> Option<UploadNews> { (try std.json.decode<UploadNews>(value)).ok() }
+
+fn UploadNews.is_coming(n: UploadNews) -> bool { n.file == 0 && n.incoming.len() == 0 && n.error.len() == 0 }
+
+/// One in a form that no island draws.
+pub struct FormUpload {
+    /// What the files are for: docs/design/uploads.md has the list.
+    pub purpose: str
+    /// The name that the form sends their ids by.
+    pub field: str
+    /// What the browser offers to choose, and whether it can be several.
+    pub takes: str = ""
+    pub is_many: bool = false
+    /// The id of its input, when a label names it.
+    pub id: str = ""
+    /// The id of its form, when it is outside of that.
+    pub form: str = ""
+    /// The name of a field with a description of each.
+    pub words: str = ""
+    /// The form goes once they are there.
+    pub sends: bool = false
+    /// Files can be dropped anywhere on the page.
+    pub is_page: bool = false
+}
+
+/// `inside` is what its label says.
+pub fn FormUpload.draw(u: FormUpload, mut v: web.View<()>, class: str, inside: (mut web.View<()>) -> ()) {
+    v.el("file-upload") { v =>
+        v.attr("for", u.purpose)
+        v.attr("field", u.field)
+        attr_if(mut v, "form", u.form)
+        attr_if(mut v, "words", u.words)
+        mark(mut v, "sends", u.sends)
+        mark(mut v, "page", u.is_page)
+        v.label(class: class) { v =>
+            inside(mut v)
+            v.el("input", class: "wb-hidden-input") { v =>
+                v.attr("type", "file")
+                attr_if(mut v, "id", u.id)
+                attr_if(mut v, "accept", u.takes)
+                mark(mut v, "multiple", u.is_many)
+            }
+        }
+    }
+}

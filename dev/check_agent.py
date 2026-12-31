@@ -12,7 +12,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
-from checks import BASE, THERE, check, database, db, done, got, http_, one, plugins_ready, pages, png, until
+from checks import BASE, THERE, check, database, db, done, got, http_, one, plugins_ready, pages, png, put, until
 
 ALL = "read draft create update delete undelete media site moderate themes"
 calls = 0
@@ -171,6 +171,12 @@ refused("it's there", "undelete_post", "isn't deleted", id=new["id"])
 shot = call("upload_media", data_base64=base64.b64encode(png()).decode(), alt="A bowl", filename="bowl.png")
 check("uploaded", shot["mime_type"] == "image/png" and shot["alt"] == "A bowl" and page(shot["url"])[0] == 200, shot)
 pic = call("create_post", kind="photo", content="Lunch", photos=[shot["url"]])
+raw = png() + b" "
+to = call("create_upload", **{"for": "image", "name": "cup.png", "size": len(raw)})
+refused("not sent yet", "upload_media", "Nothing has been sent", upload_id=to["upload_id"], alt="A cup")
+check("an address takes the file", put({**to, "type": "application/x-www-form-urlencoded"}, raw) == 200)
+cup = call("upload_media", upload_id=to["upload_id"], alt="A cup")
+check("which becomes a picture", (cup["bytes"], cup["mime_type"], cup["alt"]) == (len(raw), "image/png", "A cup") and page(cup["url"])[0] == 200, cup)
 check("on a post without copying it", call("get_post", id=pic["id"])["attachments"] == [{"id": shot["id"], "role": "photo", "url": shot["url"], "alt": "A bowl"}])
 pages["/pot.png"] = png()
 check("from another site", call("upload_media", url=THERE + "/pot.png", alt="A pot")["bytes"] == len(png()))

@@ -344,6 +344,35 @@ await check("a page", await until("return location.pathname === '/admin/pages/wr
 await shot("writer-page");
 db.exec("DELETE FROM pages WHERE slug = 'written-page'; DELETE FROM posts WHERE title LIKE 'Written%'");
 
+// --- Files in forms that no island draws
+const choose = (where, ...files) => run(`const data = new DataTransfer(); for (const [name, body] of ${JSON.stringify(files)}) data.items.add(new File([Uint8Array.from(atob(body), (c) => c.charCodeAt(0))], name, { type: name.endsWith('png') ? 'image/png' : '' })); const input = document.querySelector('${where} input[type=file]'); input.files = data.files; input.dispatchEvent(new Event('change', { bubbles: true }))`);
+const plain = Buffer.from("Words").toString("base64");
+const countOf = () => db.prepare("SELECT COUNT(*) AS n FROM files").get().n;
+await to("files/");
+const before = countOf();
+await choose("file-upload", ["one.png", picture], ["two.txt", plain]);
+await check("files on the media page", (await said("Uploaded 2 files.")) && countOf() === before + 2 && !(await shows(".wb-files li")), countOf());
+await choose("file-upload", ["three.txt", plain], ["bad.exe", plain]);
+await check("one that can't be kept says so", (await until("return document.querySelector('.wb-files [data-failed]')?.innerText.includes(\"bad.exe isn't a kind of file\")")) && countOf() === before + 3, await run("return document.querySelector('.wb-files').innerText"));
+await shot("media-failed");
+await run("document.querySelector('.wb-files [data-failed] button').click()");
+await check("without it the others go on", await said("Uploaded 1 file."));
+const film = Buffer.concat([Buffer.from([0, 0, 0, 16]), Buffer.from("ftypisomisom"), Buffer.from([0, 0, 0, 9]), Buffer.from("mdatx")]).toString("base64");
+await choose("file-upload", ["walk.mp4", film]);
+await check("a film is being prepared", (await said("1 film is being prepared.")) && (await run("return document.querySelector('.wb-preparing').innerText.includes('walk.mp4')")));
+await to("");
+await choose(".wb-quick", ["soup.png", picture]);
+await run("const box = document.querySelector('.wb-quick textarea'); box.value = 'Quick soup'; document.querySelector('.wb-files input').value = 'A bowl'");
+await shot("today-photo");
+await run("document.querySelector('.wb-quick [value=draft]').click()");
+await check("a quick note waits for its photo", (await said("Saved as a draft.")) && db.prepare("SELECT f.alt_text AS alt FROM attachments a JOIN files f ON f.id = a.file_id JOIN posts p ON p.id = a.owner_id AND a.owner_type = 'post' WHERE p.content = 'Quick soup'").get()?.alt === "A bowl");
+await check("and is empty again", await until("return !document.querySelector('.wb-files li') && document.querySelector('.wb-quick textarea').value === ''"));
+await to("site/");
+await shot("site-upload");
+await to("site/themes/");
+await shot("themes-upload");
+db.exec("DELETE FROM posts WHERE content = 'Quick soup'");
+
 await check("no script broke", page.problems.length === 0);
 await page.stop();
 console.log(`${passed} checks passed`);

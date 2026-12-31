@@ -15,7 +15,9 @@ priv enum ThemesAt {
     Opening { open: themes.OpenRevision, name: str }
     /// What a button of the page asks for.
     Act
-    /// A zip becomes a draft.
+    /// A zip that was sent is being read.
+    Reading { steps: incoming.ReadSteps, stored: Vec<themes.Stored> }
+    /// It becomes a draft.
     Drafting { steps: themes.DraftSteps }
     Going { steps: themes.LiveSteps, what: Going }
     /// It is written, if the first question has a row. This is what the page says about it.
@@ -61,6 +63,10 @@ pub fn ThemesScreen.hear(move s: ThemesScreen, v: Visit, mut a: core.Answers) ->
             opens(v, open, name, part)
         }
         .Act => act(v, mut a),
+        .Reading { steps, stored } => {
+            let part = steps.hear(mut a)?
+            reads_zip(v, steps, stored, part)
+        }
         .Drafting { steps } => {
             let part = steps.hear(mut a)?
             drafts(v, steps, part)
@@ -149,7 +155,7 @@ priv fn themes_list(v: Visit, mut a: core.Answers, problem: str) -> Vec<u8> {
         lost: if shown { "" } else { active.clone() }, themes: all
         builtin: desk.Theme { slug: themes.BUILTIN, label: themes.label_of(themes.BUILTIN, themes.builtin_theme().metadata), active }
         builtin_preview: preview_of(v.c, 0)
-        archive: desk.Field { name: "archive", ask: "Zip file", look: .File, takes: ".zip", is_needed: true, errors: if problem.len() > 0 { [problem.clone()] } else { [] } }
+        problem: problem.clone()
     })
 }
 
@@ -206,13 +212,16 @@ priv fn in_words(issues: Vec<themes.Issue>) -> str {
 }
 
 priv fn act(v: Visit, mut a: core.Answers) -> (ThemesScreen, core.Part<cf.Response>) {
-    let sent = core.read_form(v.req)
-    let form = sent.fields
+    let form = v.form()
     let action = core.field(form, "action")
     let slug = core.field(form, "slug")
     let active = themes.active_in(a.next())
     let stored = themes.themes_in(a.next())
-    if action == "upload" { return upload_theme(v, sent, stored) }
+    if action == "upload" {
+        if core.field(form, "archive").len() == 0 { return lists_why("Choose a zip first.") }
+        let (steps, part) = incoming.ReadSteps.start(core.field(form, "archive"), "theme")
+        return reads_zip(v, steps, stored, part)
+    }
     if action != "discard" && core.field(form, "active") != active { return stays(v, "The active theme changed in the meantime. Check the page and try again.") }
     if action == "activate" && slug == themes.BUILTIN {
         return (screen(.Written { say: "The built-in theme is live now." }), .Ask { what: core.ask_all([cf.Statement { sql: "SELECT 1 AS n" }, themes.ask_builtin_on()]) })
@@ -277,7 +286,6 @@ priv fn of_a_theme(name: str) -> bool {
 
 /// A zip as (slug, theme.json, files), or why it isn't one.
 priv fn read_zip(archive: Vec<u8>) -> Result<(str, str, Vec<themes.Written>), str> {
-    if archive.len() == 0 { return .Err("Choose a zip first.") }
     let all: Vec<core.Packed> = []
     match core.unzip(archive, themes.MAX_FILES + 50, themes.MAX_FILE_BYTES, themes.MAX_TOTAL_BYTES, { name => of_a_theme(name) }) {
         .Ok(files) => { all = files.clone() }
@@ -305,10 +313,13 @@ priv fn read_zip(archive: Vec<u8>) -> Result<(str, str, Vec<themes.Written>), st
 }
 
 /// A zip of a theme that is here already becomes its draft, all of it.
-priv fn upload_theme(v: Visit, sent: core.Form, stored: Vec<themes.Stored>) -> (ThemesScreen, core.Part<cf.Response>) {
-    let archive: Vec<u8> = []
-    for u in sent.files { if u.field == "archive" { archive = u.bytes.clone() } }
-    match read_zip(archive) {
+priv fn reads_zip(v: Visit, move steps: incoming.ReadSteps, move stored: Vec<themes.Stored>, move part: core.Part<Option<incoming.Sent>>) -> (ThemesScreen, core.Part<cf.Response>) {
+    let sent = match move part {
+        .Ask { what } => return (screen(.Reading { steps, stored }), .Ask { what }),
+        .Done { value } => value,
+    }
+    let .Some(zip) = sent else { return lists_why("The zip isn't here anymore. Choose it again.") }
+    match read_zip(zip.bytes) {
         .Err(why) => lists_why(why),
         .Ok((slug, metadata, written)) => {
             let change: themes.Change = .New { label: themes.label_of(slug, metadata), from: "" }

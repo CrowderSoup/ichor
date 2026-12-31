@@ -271,6 +271,8 @@ pub struct Media {
     pub has_kinds: bool
     pub files: Vec<Upload>
     pub turn: Turn
+    /// What is said about films that aren't among them yet.
+    pub preparing: Vec<str> = []
 }
 
 pub fn media_page(f: Frame, p: Media) -> Vec<u8> { f.page { v => p.draw(mut v) } }
@@ -278,17 +280,14 @@ pub fn media_page(f: Frame, p: Media) -> Vec<u8> { f.page { v => p.draw(mut v) }
 priv fn Media.draw(p: Media, mut v: web.View<()>) {
     head_row(mut v, "Media", "Every picture and file you've put on the site.", "", { v => head_search(mut v, [("show", p.show.clone()), ("kind", p.kind.clone())], p.query, "Search files") })
     form(mut v, "/admin/files/upload/", "") { v =>
-        v.attr("enctype", "multipart/form-data")
-        mark(mut v, "data-upload")
-        v.label(class: "wb-drop wb-drop-slim") { v =>
+        FormUpload { purpose: "file", field: "files", is_many: true, sends: true, is_page: true }.draw(mut v, "wb-drop wb-drop-slim") { v =>
             v.span { v =>
                 v.text("Drop files anywhere on this page, or ")
                 put(mut v, "u", "", "choose them")
             }
-            v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "files"), ("multiple", "")] { v.attr(x.0, x.1) } }
         }
-        v.el("noscript") { v => send(mut v, "wb-btn wb-sm", "Upload") }
     }
+    if p.preparing.len() > 0 { v.ul(class: "wb-preparing") { v => for x in p.preparing { put(mut v, "li", "wb-mono", x) } } }
     v.nav(class: "wb-chips wb-filter wb-swipe", label: "Which files") { v =>
         chip(mut v, "?", p.show.len() == 0 && p.kind.len() == 0, "all · ${p.all}")
         chip(mut v, "?show=undescribed", p.show == "undescribed", "no description · ${p.undescribed}")

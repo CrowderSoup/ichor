@@ -23,6 +23,8 @@ This page covers updating a live site, backing up and restoring its database and
    It reads `deploy.env`, applies any new migrations, builds the Worker and deploys it with `secrets.json` when that file exists. Migrations run before the new code, as they must. `npm run deploy -- --dry-run` shows the commands without running them.
 4. Check `https://<your-domain>/healthz` prints `ok`, then open the site, admin, a post and an upload. Watch for errors with `npx wrangler tail <ICHOR_NAME>` (default `ichor`); press Ctrl+C to stop.
 
+**From a version before 0.6.0,** make a key for your files: [step 4 of the setup](deploy.md#4-make-a-key-for-your-files). Add `STORAGE_KEY_ID STORAGE_SECRET` to `ICHOR_SECRETS` in `deploy.env`. Without it files can't be uploaded.
+
 **From a version before 0.5.0,** three more things:
 
 - If you have goals or projects, run commit `fe0d3c7` first, for at least a few minutes: `git checkout fe0d3c7`, `npm install`, `npm run deploy`. It copies them to where they are now, and 0.5.0 stops at its migration if that hasn't happened.

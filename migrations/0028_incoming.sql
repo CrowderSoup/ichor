@@ -2,7 +2,7 @@
 -- something that a theme, a post or a list of feeds is made from. docs/design/uploads.md has the whole of it.
 CREATE TABLE incoming (
   id TEXT PRIMARY KEY,
-  -- What it is for: file, picture, track, theme, feeds.
+  -- What it is for: file, photo, picture, track, theme, theme-file, feeds.
   purpose TEXT NOT NULL,
   name TEXT NOT NULL, kind TEXT NOT NULL, extension TEXT NOT NULL, size INTEGER NOT NULL CHECK (size > 0),
   -- The agent that sends it. NULL for the owner.
@@ -14,3 +14,6 @@ CREATE TABLE incoming (
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL
 );
 CREATE INDEX incoming_old ON incoming (expires_at);
+
+-- What agents sent for themes, which goes the same way now.
+DROP TABLE uploads;

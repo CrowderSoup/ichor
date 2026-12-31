@@ -2,7 +2,7 @@
 //
 // It can be run again. What is there already is kept: an existing site's key, time zone and address aren't touched.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseEnv } from "node:util";
@@ -122,6 +122,35 @@ async function signIn() {
 	}
 }
 
+/** A key for the bucket, which browsers need to send files straight to it. Only the owner can make one. */
+async function storageKey(bucket) {
+	const file = join(root, "secrets.json");
+	const secrets = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+	if (secrets.STORAGE_KEY_ID && secrets.STORAGE_SECRET) return;
+	say(
+		"",
+		"Your pictures go straight from your browser to R2, which needs a key. Make one in your browser:",
+		"  1. Open  https://dash.cloudflare.com/?to=/:account/r2/api-tokens  and choose Create Account API token.",
+		`  2. Permissions: Object Read & Write. Specify bucket: only ${bucket}. Then create it.`,
+		"  3. It shows an Access Key ID and a Secret Access Key, once.",
+		"",
+	);
+	const part = async (question, like) => {
+		for (;;) {
+			const text = await ask(question);
+			if (!text || like.test(text)) return text;
+			say("That doesn't look like one. Copy it again, or press Enter to do this later.");
+		}
+	};
+	const id = await part("Access Key ID, or Enter to do this later:", /^[0-9a-f]{32}$/);
+	const secret = id && (await part("Secret Access Key:", /^[0-9a-f]{64}$/));
+	if (!secret) return say("Files can't be uploaded until then. Run `npm run setup` again when you have the key.");
+	writeFileSync(file, `${JSON.stringify({ ...secrets, STORAGE_KEY_ID: id, STORAGE_SECRET: secret }, null, 2)}\n`, { mode: 0o600 });
+	chmodSync(file, 0o600);
+	const names = (parseEnv(readFileSync(settings, "utf8")).ICHOR_SECRETS ?? "").split(/[\s,]+/).filter(Boolean);
+	set("ICHOR_SECRETS", `"${[...new Set([...names, "STORAGE_KEY_ID", "STORAGE_SECRET"])].join(" ")}"`);
+}
+
 /** A name that nothing on the account has, since a deploy replaces what has the same one. */
 async function freeName() {
 	const taken = new Set([...must("workers", "list", "--per-page", "100").map((w) => w.name), ...must("d1", "list").map((d) => d.name)]);
@@ -145,7 +174,7 @@ async function domain() {
 		if (!name) return "";
 		const zone = zones.filter((z) => name === z.name || name.endsWith(`.${z.name}`)).sort((a, b) => b.name.length - a.name.length)[0];
 		if (!zone) {
-			say("That domain isn't on your account. docs/deploy.md, step 7, says how to add it. Press Enter to go on without it.");
+			say("That domain isn't on your account. docs/deploy.md, step 8, says how to add it. Press Enter to go on without it.");
 			continue;
 		}
 		if (zone.status !== "active") {
@@ -215,6 +244,7 @@ async function online() {
 		const hint = Object.keys(places).find((p) => places[p][1] === site.ICHOR_PLACEMENT);
 		must("r2", "buckets", "create", "--name", bucket, ...(hint ? ["--location-hint", hint] : []));
 	}
+	await storageKey(bucket);
 	say("", "Building Ichor and putting it online. This takes a minute or two.", "");
 	show(process.execPath, ["tools/online.mjs", "deploy"]);
 
@@ -233,7 +263,7 @@ async function online() {
 		`Your site is at ${address}`,
 		`Sign in at       ${address}/admin/`,
 		"",
-		"A new address can take five minutes to work. Keep a copy of deploy.env somewhere safe.",
+		"A new address can take five minutes to work. Keep copies of deploy.env and secrets.json somewhere safe.",
 		"What to do next: https://ichorproject.com/page/first-hour/",
 	);
 }

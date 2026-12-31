@@ -55,6 +55,4 @@
   // The first time: how many are ticked
   const first = page.querySelector("[data-first-time]");
   first?.addEventListener("change", () => (first.querySelector("[data-ticked]").textContent = first.querySelectorAll("input:checked").length));
-  // A list from another reader is sent once it is chosen
-  page.querySelector("[data-import] input[type=file]")?.addEventListener("change", (event) => event.target.files.length && event.target.form.submit());
 })();

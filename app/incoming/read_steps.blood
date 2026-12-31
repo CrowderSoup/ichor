@@ -1,0 +1,43 @@
+/// Reads a file that was sent to be read, and not to be kept: a track, a theme, or a list of feeds.
+namespace incoming
+
+pub struct Sent {
+    pub name: str
+    pub bytes: Vec<u8>
+}
+
+priv enum ReadAt {
+    Row
+    Bytes { name: str }
+}
+
+pub struct ReadSteps {
+    id: str
+    at: ReadAt = .Row
+}
+
+/// Keeps what is read for another hour, so that whoever has to correct something else in a form can send it again. Then the sweep takes it.
+pub fn is_read(which: str, params: Vec<cf.Value>) -> cf.Statement {
+    cf.Statement { sql: "UPDATE incoming SET expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 hour') WHERE $which AND expires_at > ${core.NOW} RETURNING id, name", params: params.clone() }
+}
+
+/// Ends with None when there is no such file, or not anymore.
+pub fn ReadSteps.start(id: str, purpose: str) -> (ReadSteps, core.Part<Option<Sent>>) {
+    let ask = is_read("id = ? AND purpose = ? AND state = 'ready' AND token_id IS NULL", [core.text(id), core.text(purpose)])
+    (ReadSteps { id: id.clone() }, .Ask { what: core.ask_all([ask]) })
+}
+
+pub fn ReadSteps.hear(mut s: ReadSteps, mut a: core.Answers) -> core.Part<Option<Sent>> fails { cf.BindingError } {
+    match move std.mem.replace(mut s.at, .Row) {
+        .Row => {
+            let rows = a.next()
+            if rows.len() == 0 { return .Done { value: .None } }
+            s.at = .Bytes { name: rows[0].text("name") }
+            .Ask { what: cf.ask_object("FILES", place_of(s.id)) }
+        }
+        .Bytes { name } => {
+            let .Some(o) = a.object()? else { return .Done { value: .None } }
+            .Done { value: .Some(Sent { name, bytes: o.body }) }
+        }
+    }
+}

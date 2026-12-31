@@ -33,8 +33,8 @@ pub struct Themes {
     /// The one that is always there.
     pub builtin: Theme
     pub builtin_preview: str
-    /// Takes a zip.
-    pub archive: Field
+    /// What was wrong with a zip, or "".
+    pub problem: str
 }
 
 pub fn themes_page(f: Frame, p: Themes) -> Vec<u8> { f.page { v => p.draw(mut v) } }
@@ -63,13 +63,13 @@ priv fn Themes.draw(p: Themes, mut v: web.View<()>) {
             }
         }
         form(mut v, "", "wb-card wb-stack") { v =>
-            v.attr("enctype", "multipart/form-data")
             hidden(mut v, "action", "upload")
             v.div { v =>
                 put(mut v, "h2", "", "Upload a theme")
                 put(mut v, "p", "wb-muted wb-small", "A zip with theme.json, templates/ and static/. It becomes a draft, and replaces the draft of a theme with the same slug.")
             }
-            p.archive.draw(mut v)
+            FormUpload { purpose: "theme", field: "archive", takes: ".zip" }.draw(mut v, "wb-btn wb-ghost wb-sm") { v => v.text("Choose a zip") }
+            if p.problem.len() > 0 { errors(mut v, [p.problem.clone()]) }
             v.div { v => send(mut v, "wb-btn", "Upload as draft") }
         }
     }

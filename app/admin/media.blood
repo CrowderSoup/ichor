@@ -104,7 +104,6 @@ pub enum MediaScreen {
     /// The page of unused files.
     FilePage { show: str, kind: str, query: str, counts: Counts, unused: Vec<i64> }
     Upload
-    Keeping { steps: posts.KeepSteps, names: Vec<str> }
     One { id: i64 }
     OneUses { view: OneView, asks: Vec<plugins.UseAsk> }
     Save { id: i64, back: str, text: str }
@@ -115,7 +114,13 @@ pub enum MediaScreen {
     Gone { next: str }
 }
 
-struct Counts { all: i64, undescribed: i64, kinds: i64 }
+struct Counts {
+    all: i64
+    undescribed: i64
+    kinds: i64
+    /// What is said about films that aren't there yet.
+    preparing: Vec<str> = []
+}
 
 struct OneView {
     id: i64
@@ -172,10 +177,6 @@ pub fn MediaScreen.hear(move s: MediaScreen, v: Visit, mut a: core.Answers) -> (
             (.FilePage { show: show.clone(), kind: kind.clone(), query: query.clone(), counts: counts.clone(), unused: unused.clone() }, show_list(v, move show, move kind, move query, counts, move unused, files, total)?)
         }
         .Upload => store(v),
-        .Keeping { steps, names } => match steps.hear(mut a)? {
-            .Ask { what } => (.Keeping { steps, names }, .Ask { what }),
-            .Done { .. } => (.Upload, v.says(core.form_of(v.req), "/admin/files/", Outcome { text: if names.len() == 1 { "Uploaded ${names[0]}." } else { "Uploaded ${names.len()} files." } })),
-        }
         .One { id } => one_on(v, id, mut a)?,
         .OneUses { view, asks } => {
             let uses = file_uses(view.id, view.key, view.attached.clone(), view.shown.clone(), plugins.uses_in(asks, mut a))
@@ -216,7 +217,7 @@ priv fn asked_kind(req: cf.Request) -> str {
 }
 
 priv fn ask_files(req: cf.Request) -> Vec<cf.Statement> {
-    let all = [plugins.ask_table_names(), cf.Statement { sql: "SELECT COUNT(*) AS n, COALESCE(SUM(kind = 'image' AND alt_text = ''), 0) AS undescribed, COUNT(DISTINCT kind) AS kinds FROM files" }]
+    let all = [plugins.ask_table_names(), cf.Statement { sql: "SELECT COUNT(*) AS n, COALESCE(SUM(kind = 'image' AND alt_text = ''), 0) AS undescribed, COUNT(DISTINCT kind) AS kinds FROM files" }, incoming.ask_preparing()]
     if asked_show(req) != "unused" { for s in ask_page(req, asked_show(req), asked_kind(req), asked(req, "q").trim(), []) { all.push(s.clone()) } }
     all
 }
@@ -237,6 +238,7 @@ priv fn ask_page(req: cf.Request, show: str, kind: str, query: str, unused: Vec<
 priv fn list_on(v: Visit, mut a: core.Answers) -> (MediaScreen, core.Part<cf.Response>) {
     let asks = plugins.use_asks(plugins.table_names_in(a.next()))
     let counts = counts_in(a.next())
+    counts.preparing = incoming.preparing_in(a.next())
     let show = asked_show(v.req)
     let kind = asked_kind(v.req)
     let query = v.param("q").trim()
@@ -281,7 +283,7 @@ priv fn upload_of(row: cf.Row) -> desk.Upload {
 
 priv fn show_list(v: Visit, move show: str, move kind: str, move query: str, counts: Counts, move unused: Vec<i64>, files: Vec<desk.Upload>, total: i64) -> core.Part<cf.Response> fails { dtl.Error } {
     v.shows(desk.media_page(v.frame("Media", "/admin/files/"), desk.Media {
-        show, kind, query, next: dtl.quote(address_of(v.req), "/"), all: counts.all, undescribed: counts.undescribed, unused, has_kinds: counts.kinds > 1, files: files.clone(), turn: v.turn_of(total, PER, files.len())
+        show, kind, query, next: dtl.quote(address_of(v.req), "/"), all: counts.all, undescribed: counts.undescribed, unused, has_kinds: counts.kinds > 1, files: files.clone(), turn: v.turn_of(total, PER, files.len()), preparing: counts.preparing.clone()
     }))
 }
 
@@ -355,22 +357,15 @@ priv fn delete_on(v: Visit, id: i64, mut a: core.Answers) -> (MediaScreen, core.
 
 // --- Uploading ---------------------------------------------------------------------------------
 
+/// The files are there already. This says so once all of them are.
 priv fn store(v: Visit) -> (MediaScreen, core.Part<cf.Response>) {
-    let sent = core.read_form(v.req)
-    let home: str = "/admin/files/"
-    let uploads: Vec<posts.Upload> = []
-    let names: Vec<str> = []
-    for i in 0..sent.files.len() {
-        let image = incoming.image_extension(sent.files[i].bytes)
-        let kind = if image.len() > 0 { ("image", image) } else { incoming.file_kind(sent.files[i].name) }
-        if kind.0.len() == 0 { return (.Upload, v.cant(sent.fields.clone(), home, "${sent.files[i].name} isn't a kind of file this site keeps.")) }
-        names.push(sent.files[i].name.clone())
-        uploads.push(posts.Upload { bytes: std.mem.take(mut sent.files[i].bytes), kind: kind.0.clone(), extension: kind.1.clone(), alt: "" })
-    }
-    if uploads.len() == 0 { return (.Upload, v.cant(sent.fields, home, "Choose a file first.")) }
-    let (steps, part) = posts.KeepSteps.start(move uploads)
-    match part {
-        .Ask { what } => (.Keeping { steps, names }, .Ask { what }),
-        .Done { .. } => (.Upload, v.cant([], home, "Choose a file first.")),
-    }
+    let kept: i64 = 0
+    let films: i64 = 0
+    // A film has no number before it is prepared.
+    for x in core.all_of(v.form(), "files") { if (try std.num.parse_i64(x)).ok().is_some() { kept += 1 } else { films += 1 } }
+    let said: Vec<str> = []
+    if kept > 0 { said.push("Uploaded $kept ${desk.many(kept, "file")}.") }
+    if films > 0 { said.push("$films ${desk.many(films, "film")} ${if films == 1 { "is" } else { "are" }} being prepared.") }
+    if said.len() == 0 { return (.Upload, v.cant([], "/admin/files/", "Choose a file first.")) }
+    (.Upload, v.says([], "/admin/files/", Outcome { text: std.text.join(said, " ") }))
 }

@@ -5,17 +5,14 @@ namespace ichor
 // --- What comes in -----------------------------------------------------------------------------
 
 const FORM_BYTES: u32 = 262_144u32
-/// A theme's file (MAX_FILE_BYTES in themes/bundle.blood), to an address that is only good for one.
-const UPLOAD_BYTES: u32 = 5_242_881u32
 /// A push with many commits, signed.
 const PUSH_BYTES: u32 = 5_242_881u32
-/// What someone may send who is known here: a photo as the camera made it.
+/// What someone may send who is known here: a photo as the camera made it, from an app or shared from a phone.
 pub const KNOWN_BYTES: u32 = 100_000_000u32
 
 /// The most that anyone may send to this address.
 pub fn most_from_anyone(req: cf.Request) -> u32 {
     let path = req.path()
-    if path.starts_with("/mcp/uploads/") { return UPLOAD_BYTES }
     let signed = req.header("x-hub-signature-256").is_some() || req.header("x-forgejo-signature").is_some() || req.header("x-gitea-signature").is_some()
     if path == "/collect/forge" && signed { PUSH_BYTES } else { FORM_BYTES }
 }

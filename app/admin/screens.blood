@@ -108,7 +108,6 @@ priv fn connections_screen(at: Vec<str>, posted: bool) -> Option<Screen> {
 
 priv fn posts_at(req: cf.Request, at: Vec<str>, posted: bool) -> Option<Screen> {
     if at.len() == 2 && at[1] == "nearby-places" { return .Some(.Nearby) }
-    if at.len() == 2 && posted && at[1] == "upload-photo" { return .Some(.Photos { at: .Upload }) }
     if at.len() == 2 && posted && at[1] == "delete-photo" { return .Some(.Photos { at: .Delete { id: std.num.parse_i64(core.field(core.form_of(req), "id")) ?? 0 } }) }
     if history_screen(at, posted) is .Some(x) { return .Some(.History { at: x }) }
     if posts_screen(at, posted) is .Some(x) { return .Some(.Posts { at: x }) }

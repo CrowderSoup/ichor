@@ -80,9 +80,9 @@ pub struct WriterState {
     pub located: u64 = 0
     /// The time in the dialog before someone opened it.
     pub time_before: Option<str> = .None
-    /// A track to send, and its name.
+    /// A track that waits for the save, and its name.
     pub track: Option<(str, str)> = .None
-    pub is_reading_track: bool = false
+    pub is_sending_track: bool = false
     pub sayings: Sayings<bool> = Sayings {}
 }
 
@@ -104,8 +104,8 @@ pub enum WriterMsg {
     Tags(TagsMsg)
     Photos(PhotosMsg)
     Pictures(str)
-    ChooseTrack
-    Track(Result<Vec<web.FileData>, web.FileError>)
+    /// What <file-upload> says of it.
+    Track(UploadNews)
     Take(Option<u64>)
     /// Latitude, longitude and maybe a name, from the map or a place nearby.
     Place(str, str, str)
@@ -198,10 +198,7 @@ fn WriterState.form(s: WriterState, goal: Goal) -> web.Form {
     s.photos.fill(mut form)
     if goal.is_quiet() { form.set("autosave", "1") } else {
         if s.start.is_post { form.set("publishing_action", goal.action()) }
-        if s.track is .Some(track) {
-            form.set("gpx_name", track.0)
-            form.set("gpx_text", track.1)
-        }
+        if s.track is .Some(track) { form.set("gpx", track.1) }
     }
     form
 }
@@ -268,18 +265,13 @@ fn WriterState.on(mut s: WriterState, move msg: WriterMsg, mut cmds: web.Cmds<Wr
             s.pictures = how
             s.go_on(mut cmds)
         }
-        .ChooseTrack => {
-            s.is_reading_track = true
-            cmds.read_files("track", .Select("#gpx-file"), web.ReadFilesOptions { max_bytes: 50_000_000, max_files: 1 })
-        }
-        .Track(result) => {
-            s.is_reading_track = false
-            s.track = .None
-            match move result {
-                .Ok(files) => for f in files { s.track = .Some((f.name.clone(), std.text.from_utf8_lossy(f.bytes))) }
-                .Err(_) => s.sayings.tell(true, "That file couldn't be read. Is it a GPX track, up to 50 MB?", "error"),
+        .Track(news) => {
+            s.is_sending_track = news.is_coming()
+            if s.is_sending_track { return }
+            if news.error.len() > 0 { s.sayings.tell(true, news.error, "error") } else {
+                s.track = .Some((news.name.clone(), news.incoming.clone()))
+                s.changed()
             }
-            s.changed()
             s.go_on(mut cmds)
         }
         .Take(one) => {
@@ -323,7 +315,7 @@ fn WriterState.save(mut s: WriterState, goal: Goal, mut cmds: web.Cmds<WriterMsg
         if goal is .Preview { s.sayings.tell(true, "Write something first.") }
         return
     }
-    let is_coming = s.photos.is_coming() || s.is_reading_track || s.pictures == "waiting"
+    let is_coming = s.photos.coming > 0 || s.is_sending_track || s.pictures == "waiting"
     if s.saving.now.is_some() || (is_coming && !(goal is .ByItself)) {
         // What someone asked for isn't replaced by what happens by itself.
         if s.saving.next.is_none() || !goal.is_quiet() { s.saving.next = .Some(goal) }
@@ -346,7 +338,7 @@ fn WriterState.save(mut s: WriterState, goal: Goal, mut cmds: web.Cmds<WriterMsg
 fn WriterState.did_photos(mut s: WriterState, did: PhotosDid, mut cmds: web.Cmds<WriterMsg>) {
     if did is .Failed(why) { s.sayings.tell(true, why, "error") }
     if did == .Changed { s.changed() }
-    if s.photos.is_coming() { s.saving.note = "Uploading…" } else {
+    if s.photos.coming > 0 { s.saving.note = "Uploading…" } else {
         if s.saving.note == "Uploading…" { s.saving.note = "" }
         s.go_on(mut cmds)
     }
@@ -371,10 +363,6 @@ fn WriterState.answered(mut s: WriterState, id: web.RequestId, move result: Resu
         s.saving.now = .None
         s.saved(save, move result, mut cmds)
         if !s.saving.is_leaving { s.go_on(mut cmds) }
-        return
-    }
-    if s.photos.hear(id, result, mut cmds) is .Some(did) {
-        s.did_photos(did, mut cmds)
         return
     }
     if s.about.hear(id, result) {
@@ -447,7 +435,5 @@ fn WriterState.listen(s: WriterState, mut subs: web.Subs<WriterMsg>) {
     subs.shortcut("s", .SaveKey, ctrl: true, ignore_inputs: false)
     subs.shortcut("s", .SaveKey, meta: true, ignore_inputs: false)
     s.saving.listen(mut subs, s.is_empty(), .Save(.ByItself))
-    s.photos.listen(mut subs) { move msg => .Photos(msg) }
-    subs.files("track") { move result => .Track(result) }
     if s.start.is_post { s.tags.listen(mut subs, .Tags(.Look)) }
 }

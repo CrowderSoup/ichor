@@ -37,7 +37,7 @@ def rpc(method, params=None, token=TOKEN, **headers):
     return status, json.loads(raw)
 
 
-def call(name, **arguments):
+def call(name, /, **arguments):
     status, reply = rpc("tools/call", {"name": name, "arguments": arguments})
     assert status == 200 and "result" in reply, (name, status, reply)
     result = reply["result"]
@@ -125,16 +125,20 @@ check("get_theme", [r["revision"] for r in info["revisions"]] == [3, 2, 1] and i
 
 # uploads
 png = bytes.fromhex("89504e470d0a1a0a") + bytes(range(256)) * 40
-up = call("create_theme_upload")
-status, raw, _ = http(up["url"], "PUT", png)
-check("an upload arrives", status == 200 and json.loads(raw)["bytes"] == len(png), raw)
+def send(name, body):
+    up = call("create_upload", **{"for": "theme", "name": name, "size": len(body)})
+    return up, http(up["url"], "PUT", body)[0]
+
+
+up, status = send("x.png", png)
+check("an upload arrives", status == 200, up)
 save = call("save_theme_draft", slug=slug, files=[{"path": "static/img/x.png", "upload_id": up["upload_id"]}])
 check("an upload is saved", save["files"][0]["bytes"] == len(png), save)
 status, raw, headers = http(call("get_theme", slug=slug)["static_url"] + "img/x.png")
 check("and served as it was", raw == png and headers["Content-Type"] == "image/png", (status, headers))
-text = call("save_theme_draft", slug=slug, files=[{"path": "static/img/y.png", "upload_id": up["upload_id"]}])
-check("an upload is for one use", "already used" in text, text)
-check("a wrong upload URL is refused", http(up["url"] + "x", "PUT", b"x")[0] == 403)
+check("an upload takes nothing larger", http(up["url"], "PUT", png + b"x")[0] == 403)
+text = call("save_theme_draft", slug=slug, files=[{"path": "static/img/y.png", "upload_id": "nope"}])
+check("nor is another known", "unknown or expired" in text, text)
 check("discard_theme_draft", call("discard_theme_draft", slug=slug)["discarded"])
 
 for i, folder in enumerate(sys.argv[2:]):
@@ -144,8 +148,7 @@ for i, folder in enumerate(sys.argv[2:]):
         path = f.relative_to(root).as_posix()
         if path != "theme.json" and not path.startswith(("templates/", "static/")):
             continue
-        up = call("create_theme_upload")
-        http(up["url"], "PUT", f.read_bytes())
+        up, _ = send(f.name, f.read_bytes())
         files.append({"path": path, "upload_id": up["upload_id"]})
     own = json.loads((root / "theme.json").read_text())["slug"]
     if own not in [t["slug"] for t in call("list_themes")["themes"]]:

@@ -104,16 +104,11 @@ priv fn Today.draw(p: Today, mut v: web.View<()>) {
 /// A note, straight from here.
 priv fn Today.quick(p: Today, mut v: web.View<()>) {
     form(mut v, "/admin/quick-post/", "wb-card wb-quick") { v =>
-        v.attr("enctype", "multipart/form-data")
         mark(mut v, "data-quick")
         mark(mut v, "data-quick-reset")
         v.el("textarea", label: "Quick note") { v => for x in [("name", "content"), ("rows", "2"), ("placeholder", "What are you working on?")] { v.attr(x.0, x.1) } }
-        v.div(class: "wb-quick-photos", hidden: true) { v => mark(mut v, "data-photo-list") }
         v.div(class: "wb-bar") { v =>
-            v.label(class: "wb-btn wb-ghost wb-sm") { v =>
-                v.text("＋ Photo")
-                v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", ""), ("data-photo-input", "")] { v.attr(x.0, x.1) } }
-            }
+            FormUpload { purpose: "photo", field: "photos", takes: "image/*", is_many: true, words: "alts" }.draw(mut v, "wb-btn wb-ghost wb-sm") { v => v.text("＋ Photo") }
             if p.subjects.len() > 0 {
                 v.el("select", label: "Project") { v =>
                     v.attr("name", "project")

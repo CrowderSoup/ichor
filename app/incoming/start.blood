@@ -12,8 +12,9 @@ pub struct Wanted {
 pub struct Sending {
     pub id: str
     pub url: str
-    /// Has to go along exactly like this.
+    /// Has to go along exactly like this. An agent's address asks for none, so that `curl -T` is enough.
     pub content_type: str
+    pub expires_at: str
 }
 
 pub struct StartSteps {
@@ -30,6 +31,7 @@ priv fn most(purpose: str, kind: str) -> i64 {
         "picture" => MB,
         "feeds" => 5 * MB,
         "track" | "theme" => 25 * MB,
+        "theme-file" => themes.MAX_FILE_BYTES.to_i64(),
         _ => if kind == "image" { 40 * MB } else { 5000 * MB },
     }
 }
@@ -45,6 +47,8 @@ priv fn kind_for(purpose: str, name: str) -> Option<(str, str)> {
         "picture" => if end == "svg" || is_picture { .Some(("image", end)) } else { .None },
         "track" => if end == "gpx" { .Some(("doc", end)) } else { .None },
         "theme" => if end == "zip" { .Some(("doc", end)) } else { .None },
+        // Whether a theme may have it is found out when it is saved.
+        "theme-file" => .Some(("doc", "")),
         "feeds" => if end == "opml" || end == "xml" { .Some(("doc", end)) } else { .None },
         _ => .None,
     }
@@ -59,7 +63,7 @@ pub fn StartSteps.start(wanted: Wanted, storage: Option<cf.Bucket>) -> Result<(S
     if wanted.size > limit { return .Err("${wanted.name} is too large. The most is ${limit / MB} MB.") }
     let token = if wanted.token_id > 0 { core.int(wanted.token_id) } else { cf.Value.Null }
     let ask = core.ask_all([cf.Statement {
-        sql: "INSERT INTO incoming (id, purpose, name, kind, extension, size, token_id, created_at, expires_at) VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ${core.NOW}, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day')) RETURNING id, strftime('%Y%m%dT%H%M%SZ', 'now') AS at"
+        sql: "INSERT INTO incoming (id, purpose, name, kind, extension, size, token_id, created_at, expires_at) VALUES (lower(hex(randomblob(16))), ?, ?, ?, ?, ?, ?, ${core.NOW}, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day')) RETURNING id, strftime('%Y%m%dT%H%M%SZ', 'now') AS at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+$PATIENCE seconds') AS until"
         params: [core.text(wanted.purpose), core.text(dtl.truncate_with(wanted.name, 255, "")), core.text(kind.0), core.text(kind.1), core.int(wanted.size), token]
     }])
     .Ok((StartSteps { wanted: wanted.clone(), storage: bucket.clone(), kind }, .Ask { what: ask }))
@@ -67,9 +71,11 @@ pub fn StartSteps.start(wanted: Wanted, storage: Option<cf.Bucket>) -> Result<(S
 
 pub fn StartSteps.hear(s: StartSteps, mut a: core.Answers) -> core.Part<Sending> {
     let row = a.next()[0]
-    let content_type = site.content_type(".${s.kind.1}")
-    let url = s.storage.sign("PUT", place_of(row.text("id")), [], [("content-type", content_type.clone()), ("content-length", "${s.wanted.size}")], row.text("at"), PATIENCE)
-    .Done { value: Sending { id: row.text("id"), url, content_type } }
+    let content_type = if s.wanted.token_id > 0 { "" } else { site.content_type(".${s.kind.1}") }
+    let headers = [("content-length", "${s.wanted.size}")].to_vec()
+    if content_type.len() > 0 { headers.push(("content-type", content_type.clone())) }
+    let url = s.storage.sign("PUT", place_of(row.text("id")), [], headers, row.text("at"), PATIENCE)
+    .Done { value: Sending { id: row.text("id"), url, content_type, expires_at: row.text("until") } }
 }
 
 test "what may be sent depends on what it is for" {

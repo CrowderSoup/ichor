@@ -17,7 +17,7 @@ You land on `Today` at `/admin/`. The sidebar shows `Today`, `Inbox`, `Reader`, 
 
 ## Set your time zone
 
-A new site is on UTC. Set its clock once with your zone, using `America/Denver` as the example. The full list is in [deploy.md](deploy.md#6-set-the-time-zone).
+A new site is on UTC. Set its clock once with your zone, using `America/Denver` as the example. The full list is in [deploy.md](deploy.md#7-set-the-time-zone).
 
 - Online:
 
@@ -74,7 +74,7 @@ You should see `Posts is in the menu.`, and the link appears in the public heade
 On a new database the only installed theme is the built-in `Ichor Default`, and it is live. The admin has no gallery of ready-made themes.
 
 1. Select `All themes, or upload one →` in the `Theme` section of `Site`, or open `/admin/site/themes/`.
-2. To change it, upload a zip holding `theme.json`, `templates/` and `static/`: choose it in `Zip file` and select `Upload as draft`. You can also `Download` the built-in theme, edit it and upload it back; [themes.md](themes.md) has the details.
+2. To change it, upload a zip holding `theme.json`, `templates/` and `static/`: select `Choose a zip`, then `Upload as draft`. You can also `Download` the built-in theme, edit it and upload it back; [themes.md](themes.md) has the details.
 3. On the draft card select `Preview the draft`. The site opens with `Theme preview: <slug> isn't the live theme.`
 4. When it looks right, select `Publish and switch to it` and confirm.
 
@@ -129,7 +129,7 @@ An `Ichor` icon opens `/admin/` in its own window. On Android it is also in the 
 | `That isn't the key.` | It was mistyped, or a newer key replaced it. | Paste the exact key. If it is lost, make a new one with the same command; every browser is signed out. |
 | Save on `Site` shows `Nothing was saved yet.` | A marked field failed its check. | Fix it. `Address` needs `https://` (or `http://` on your computer) at the start; a link needs a URL unless its kind is `Email`. |
 | `Site icon` only offers `None`. | Nothing is in Media yet. | Upload an image under `Content` > `Media`, then reload `Site`. |
-| An upload says `isn't a kind of file this site keeps` or `isn't an image this site can show`. | That file type is not accepted; SVG is not accepted in Media. | Use PNG, JPG, GIF, WebP, AVIF or HEIC. |
+| An upload says `isn't a kind of file that can go here` or `isn't an image this site can show`. | That file type is not accepted; SVG is not accepted in Media. | Use PNG, JPG, GIF, WebP, AVIF or HEIC. |
 | Adding a menu link says `Start it with / for a page here, or https:// for another site.` or `That address is already in this menu.` | The address is not a site path or URL, or it is already in that menu. | Use `/blog/`, `/page/about/` (with the real slug) or a full `https://` address. |
 | A new page says `Give the page a title.` or `Write something first.` | Pages need a title and content. | Fill both; pages publish at once. |
 | A new post says `Write something first.` | A note or article has no content. | Write something, or choose `Photo` and add a photo. |

@@ -102,8 +102,6 @@ priv fn choices_in(rows: Vec<cf.Row>, none: str) -> Vec<(str, str)> {
 
 pub enum SiteScreen {
     Page
-    /// Photos for the card are being stored.
-    Keeping { steps: posts.KeepSteps, f: Filled, card: i64 }
     Written
 }
 
@@ -114,33 +112,16 @@ fn SiteScreen.hear(move s: SiteScreen, v: Visit, mut a: core.Answers) -> (SiteSc
         .Page => {
             let rows = site_rows_in(v.c, mut a)
             if !v.is_post() { return (.Page, v.shows(site_shown(v, stored_site(v.c, rows), rows))) }
-            let sent = core.read_form(v.req)
             let f = Filled { values: [] }
-            for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "robots_txt" { dtl.normalize_newlines(x.1) } else if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
+            for x in v.form() { f.values.push((x.0.clone(), if x.0 == "robots_txt" { dtl.normalize_newlines(x.1) } else if x.0 == "note" { dtl.normalize_newlines(x.1).trim() } else { x.1.trim() })) }
             check_site(mut f, rows)
-            let photos: Vec<posts.Upload> = []
-            for p in sent_photos(sent, mut f) { photos.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone() }) }
             if f.problems.len() > 0 { return (.Page, v.shows(site_shown(v, f, rows))) }
             let card: i64 = if rows.card.len() > 0 { rows.card[0].int("id") } else { 0 }
-            let (steps, part) = posts.KeepSteps.start(photos)
-            keeping(v, steps, f, card, part)
-        }
-        .Keeping { steps, f, card } => {
-            let part = steps.hear(mut a)?
-            keeping(v, steps, f, card, part)
-        }
-        .Written => (.Written, v.says([], SITE_PAGE, Outcome { text: "Saved." })),
-    }
-}
-
-priv fn keeping(v: Visit, move steps: posts.KeepSteps, move f: Filled, card: i64, move part: core.Part<Vec<i64>>) -> (SiteScreen, core.Part<cf.Response>) {
-    match move part {
-        .Ask { what } => (.Keeping { steps, f, card }, .Ask { what }),
-        .Done { value } => {
             let all = [write_site(v.c, f)].to_vec()
-            for x in card_writes(f, card, "${v.c.origin}/", value) { all.push(x.clone()) }
+            for x in card_writes(f, card, "${v.c.origin}/", photo_ids(v.form())) { all.push(x.clone()) }
             (.Written, .Ask { what: core.ask_all(all) })
         }
+        .Written => (.Written, v.says([], SITE_PAGE, Outcome { text: "Saved." })),
     }
 }
 

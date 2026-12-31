@@ -38,6 +38,16 @@ function run(command, given, quiet = false, cwd = root) {
 	}
 }
 
+/** What cf knows, as data. */
+function look(...given) {
+	const r = spawnSync(join(root, "node_modules/.bin/cf"), given, { cwd: root, env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf8" });
+	try {
+		return JSON.parse(r.stdout);
+	} catch {
+		stop(`Cloudflare didn't answer this: cf ${given.join(" ")}. Sign in with: npx cf auth login`);
+	}
+}
+
 /** The SQL that a tool writes, and what it tells the owner. */
 function sql(tool, given = []) {
 	const r = spawnSync(process.execPath, [join(root, "tools", tool), ...given, "--sql"], { encoding: "utf8" });
@@ -58,6 +68,13 @@ if (what === "deploy") {
 	if (unnamed.length) stop(`secrets.json has ${unnamed.join(", ")}, which ICHOR_SECRETS in deploy.env doesn't name. Add the name there, or take it out of secrets.json.`);
 	const missing = names.filter((n) => !secrets[n]);
 	if (missing.length) console.error(`Note: secrets.json has no value for ${missing.join(", ")}. That only works if this site already has one from an earlier deploy.`);
+	if (!names.includes("STORAGE_KEY_ID") || !names.includes("STORAGE_SECRET")) console.error("Note: files can't be uploaded without a key for the storage. docs/deploy.md, step 4, says how to make one.");
+	// The storage has an address of the account's own.
+	if (!env.CLOUDFLARE_ACCOUNT_ID) {
+		const { accounts = [] } = look("auth", "whoami");
+		if (accounts.length !== 1) stop("You can use more than one Cloudflare account, so deploy.env has to say which: CLOUDFLARE_ACCOUNT_ID=<its id>. `npx cf auth whoami` shows them.");
+		env.CLOUDFLARE_ACCOUNT_ID = accounts[0].id;
+	}
 	if (!dry && spawnSync(process.execPath, [join(root, "tools/packages.mjs")], { stdio: "inherit" }).status !== 0) process.exit(1);
 	// Without a terminal to ask in, cf applies them right away.
 	run("cf", ["d1", "migrations", "apply", env.ICHOR_D1_ID], true);
@@ -76,6 +93,14 @@ if (what === "deploy") {
 	const routes = domains.map((pattern) => ({ pattern, custom_domain: true }));
 	if (!dry) writeFileSync(join(root, only), JSON.stringify({ name: env.ICHOR_NAME || "ichor", compatibility_date: "2026-12-01", workers_dev: !domains.length, preview_urls: false, ...(domains.length ? { routes } : {}), triggers: { crons: [] } }));
 	run("wrangler", ["triggers", "deploy", "--config", only]);
+	// Browsers send files from the site's address to that of the storage, which only takes them if it is told so.
+	const name = env.ICHOR_NAME || "ichor";
+	const rule = "build/cors.json";
+	if (!dry) {
+		const origins = domains.length ? domains.map((domain) => `https://${domain}`) : [look("workers", "get", name).subdomain.url];
+		writeFileSync(join(root, rule), JSON.stringify({ rules: [{ allowed: { origins, methods: ["PUT"], headers: ["content-type"] }, maxAgeSeconds: 3600 }] }));
+	}
+	run("wrangler", ["r2", "bucket", "cors", "set", `${name}-files`, "--file", rule, "--force"]);
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);

@@ -9,7 +9,7 @@ import html
 import json
 import re
 
-from checks import BASE, answers, check, db, done, got, http_, one, pages, plugins_ready, png
+from checks import BASE, answers, check, db, done, got, http_, one, pages, plugins_ready, png, upload
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 PROJECTS = "/admin/projects/"
@@ -23,11 +23,10 @@ def get(path, status=200, who=None):
     return html.unescape(body)
 
 
-def send(path, status, fields, files=(), accept="application/json"):
+def send(path, status, fields, accept="application/json"):
     edge = "----edge7"
     pairs = [(k, x) for k, v in fields.items() for x in (v if isinstance(v, list) else [v])]
     body = b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in pairs)
-    body += b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\n\r\n'.encode() + b + b"\r\n" for k, n, b in files)
     s, text, _ = http_(path, body + f"--{edge}--\r\n".encode(), {**owner, "Accept": accept, "Content-Type": f"multipart/form-data; boundary={edge}"})
     check(f"{path} {fields} answers {status}", s == status, (s, text[-1500:]))
     return json.loads(text) if text.startswith("{") else html.unescape(text)
@@ -50,8 +49,8 @@ def as_json(x, status=200, **headers):
     return (status, json.dumps(x).encode(), {"X-Kind": "json", **headers})
 
 
-def act(what, id="", fields=None, files=(), status=200, page="", accept="application/json"):
-    return send(PROJECTS + "do/", status, {"_act": what, "_id": id, "_page": page, **(fields or {})}, files, accept)
+def act(what, id="", fields=None, status=200, page="", accept="application/json"):
+    return send(PROJECTS + "do/", status, {"_act": what, "_id": id, "_page": page, **(fields or {})}, accept)
 
 
 plugins_ready()
@@ -82,8 +81,8 @@ check("another one is another", (row["name"], row["forge"], row["repo"], row["re
 keep["repo"] = row["repo_url"]
 
 for name, data in (("x.svg", b"<html><svg></svg></html>"), ("x.png", b"nope"), ("x.png", png() + b"x" * 1048577)):
-    check(f"{name} is refused as a logo", "Nothing was saved yet." in act("save", pk, keep, [("logo", name, data)], page=its, accept="text/html"))
-said = act("save", pk, keep, [("logo", "logo.svg", SVG)])
+    upload(owner, name, data, "picture", 400 if len(data) > 1_000_000 else 422)
+said = act("save", pk, {**keep, "_file.logo": upload(owner, "logo.svg", SVG, "picture")["file"]})
 logo = one("SELECT f.* FROM plugin_projects_projects p JOIN files f ON f.id = p.logo WHERE p.id = ?", pk)
 s, text, h = http_("/media/" + logo["key"])
 check("an SVG can be a logo", s == 200 and text == SVG.decode(), logo)

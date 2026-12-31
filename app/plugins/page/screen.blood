@@ -11,7 +11,7 @@ priv struct Doing {
     act: str
     sent: Vec<(str, str)>
     problems: Vec<(str, str)>
-    /// Pictures that came with it and are kept, by the name of their field.
+    /// Its pictures, which were sent before it, by the name of their field.
     files: Vec<(str, i64)> = []
     /// What the plugin is asked.
     ask: str = ""
@@ -21,7 +21,6 @@ priv struct Doing {
 
 priv enum PageAt {
     First
-    Pictures { steps: posts.KeepSteps, fields: str, names: Vec<str> }
     Acting { run: RunSteps }
     Writing { steps: WriteSteps }
     Undoing { steps: WriteSteps }
@@ -46,7 +45,7 @@ pub fn plugin_screen(name: str, rest: Vec<str>, posted: bool) -> Option<PluginSc
 }
 
 pub fn PluginScreen.asks(s: PluginScreen, req: cf.Request) -> Vec<cf.Statement> {
-    if req.method == "POST" && s.path == "do" { [ask_ready(s.name), ask_sent_posts(sent_by(core.read_form(req).fields))] } else { [ask_ready(s.name)] }
+    if req.method == "POST" && s.path == "do" { [ask_ready(s.name), ask_sent_posts(sent_by(core.form_of(req)))] } else { [ask_ready(s.name)] }
 }
 
 /// Whether a refusal by the database is an answer now, and no fault.
@@ -71,15 +70,6 @@ priv fn PluginScreen.goes(mut s: PluginScreen, v: admin.Visit, mut a: core.Answe
                 return s.after_undo(v, steps, part)
             }
             s.begins(v, r, a.next())?
-        }
-        .Pictures { steps, fields, names } => {
-            match steps.hear(mut a)? {
-                .Ask { what } => {
-                    s.at = .Pictures { steps, fields, names }
-                    .Ask { what }
-                }
-                .Done { value: ids } => s.asks_act(v, fields, names, ids)?,
-            }
         }
         .Acting { run } => {
             let part = run.hear(mut a)?
@@ -117,45 +107,29 @@ priv fn PluginScreen.after_undo(mut s: PluginScreen, v: admin.Visit, move steps:
 // --- What someone did ------------------------------------------------------------------------------
 
 priv fn PluginScreen.begins(mut s: PluginScreen, v: admin.Visit, r: Ready, there: Vec<cf.Row>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
-    let got = core.read_form(v.req)
-    let d = Doing { page: core.field(got.fields, "_page"), act: core.field(got.fields, "_act"), sent: sent_by(got.fields), problems: [] }
+    let got = v.form()
+    let d = Doing { page: core.field(got, "_page"), act: core.field(got, "_act"), sent: sent_by(got), problems: [] }
     let fields = fields_json(d.sent, there, mut d.problems)
-    let uploads: Vec<posts.Upload> = []
-    let names: Vec<str> = []
-    for u in got.files {
-        if u.bytes.len() == 0 { continue }
-        let kind = incoming.picture_extension(u.bytes)
-        if u.bytes.len() > MAX_LOGO { d.problems.push((u.field.clone(), "This file is larger than 1 MB.")) } else if kind.len() == 0 { d.problems.push((u.field.clone(), "Use an SVG, PNG, WebP or JPEG.")) }
-        else {
-            uploads.push(posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind })
-            names.push(u.field.clone())
-        }
-    }
+    for x in got { if x.0.starts_with("_file.") { if (try std.num.parse_i64(x.1)).ok() is .Some(id) { d.files.push((dtl.sub(x.0, 6, x.0.len()), id)) } } }
     s.doing = .Some(d)
-    let (steps, part) = posts.KeepSteps.start(uploads)
-    match move part {
-        .Ask { what } => {
-            s.at = .Pictures { steps, fields, names }
-            .Ask { what }
-        }
-        .Done { value: ids } => s.asks_act(v, fields, names, ids)?,
-    }
+    s.asks_act(v, fields)?
 }
 
 /// Asks the plugin what the action does. Of pictures it only knows that there is one, by a name for it.
-priv fn PluginScreen.asks_act(mut s: PluginScreen, v: admin.Visit, fields: str, names: Vec<str>, ids: Vec<i64>) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
+priv fn PluginScreen.asks_act(mut s: PluginScreen, v: admin.Visit, fields: str) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error } {
     let (.Some(r), .Some(d)) = (s.r.clone(), s.doing.clone()) else { return admin.NOT_THERE }
     let all = core.Obj.new()
-    for i in 0..ids.len() {
-        d.files.push((names[i].clone(), ids[i]))
-        all.text(names[i], names[i])
+    let names: Vec<str> = []
+    for x in d.files {
+        names.push(x.0.clone())
+        all.text(x.0, x.0)
     }
     let typed = std.json.Value.parse(fields) catch { _ => NOTHING }
     if typed is .Object { keys, values } { for i in 0..keys.len() { if !names.contains(keys.get(i)) { all.raw(keys.get(i), "${values.get(i)}") } } }
     let given = core.Obj.new()
     given.raw("site", r.site(v.c.origin))
     given.text("name", d.act)
-    given.raw("id", if (try std.num.parse_i64(core.field(core.read_form(v.req).fields, "_id"))).ok() is .Some(n) { "$n" } else { "null" })
+    given.raw("id", if (try std.num.parse_i64(core.field(v.form(), "_id"))).ok() is .Some(n) { "$n" } else { "null" })
     given.raw("fields", all.done())
     d.ask = given.done()
     s.doing = .Some(d)

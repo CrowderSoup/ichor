@@ -8,7 +8,7 @@ import html
 import json
 import re
 
-from checks import BASE, THERE, check, db, done, http_, one, pages, plugins_ready, png, taken_somewhere
+from checks import BASE, THERE, check, db, done, http_, one, pages, plugins_ready, png, taken_somewhere, upload
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 NEW = "/admin/posts/new/"
@@ -87,25 +87,25 @@ save(note["edit_url"], kind="note", content="Mine", version=lost["version"], pub
 check("until you say so, and then it is kept", post(note["slug"])["content"] == "Mine" and json.loads(entries(note["slug"])[0]["snapshot"])["content"] == "Theirs")
 
 # --- Photos
-photo = send("/admin/posts/upload-photo/", 200, {}, [("photo", "a.png", png())])
+photo = upload(owner, "a.png", png())
 check("a photo arrives", http_(photo["url"])[0] == 200)
-phone = http_(send("/admin/posts/upload-photo/", 200, {}, [("photo", "phone.jpg", taken_somewhere())])["url"])[1]
+phone = http_(upload(owner, "phone.jpg", taken_somewhere())["url"])[1]
 check("where it was taken isn't in it anymore, and which way is up is", len(phone) > 80 and "\x12\x01\x03\0\x01\0\0\0\x06" in phone and "\x28\0\0\0\x01" not in phone, phone)
-send("/admin/posts/upload-photo/", 400, {}, [("photo", "a.svg", b"<svg onload='alert(1)'/>")])
-sent = {"uploaded_ids": photo["id"], "uploaded_positions": 0, "uploaded_alts": "Soup", "uploaded_captions": "Hot"}
+upload(owner, "a.svg", b"<svg onload='alert(1)'/>", status=400)
+sent = {"uploaded_ids": photo["file"], "uploaded_positions": 0, "uploaded_alts": "Soup", "uploaded_captions": "Hot"}
 a = auto(kind="photo", **sent)
 b = auto(a["edit_url"], kind="photo", **sent)
 check("sent twice, attached once", [(p["kind"], p["alt"], p["caption"]) for p in b["photos"]] == [("existing", "Soup", "Hot")], b)
-other = send("/admin/posts/upload-photo/", 200, {}, [("photo", "b.png", png())])
-c = auto(a["edit_url"], kind="photo", existing_ids=photo["id"], existing_positions=1, existing_alts="Soup", existing_captions="", uploaded_ids=other["id"], uploaded_positions=0, uploaded_alts="", uploaded_captions="")
-check("in a new order", [p["id"] for p in c["photos"]] == [other["id"], photo["id"]], c)
-send("/admin/posts/delete-photo/", 409, {"id": photo["id"]})
-d = auto(a["edit_url"], kind="photo", existing_remove_ids=photo["id"])
-check("taken off, but kept", [p["id"] for p in d["photos"]] == [other["id"]] and http_(photo["url"])[0] == 200, d)
-send("/admin/posts/delete-photo/", 200, {"id": photo["id"]})
+other = upload(owner, "b.png", png())
+c = auto(a["edit_url"], kind="photo", existing_ids=photo["file"], existing_positions=1, existing_alts="Soup", existing_captions="", uploaded_ids=other["file"], uploaded_positions=0, uploaded_alts="", uploaded_captions="")
+check("in a new order", [p["id"] for p in c["photos"]] == [other["file"], photo["file"]], c)
+send("/admin/posts/delete-photo/", 409, {"id": photo["file"]})
+d = auto(a["edit_url"], kind="photo", existing_remove_ids=photo["file"])
+check("taken off, but kept", [p["id"] for p in d["photos"]] == [other["file"]] and http_(photo["url"])[0] == 200, d)
+send("/admin/posts/delete-photo/", 200, {"id": photo["file"]})
 check("dropped when unused", http_(photo["url"])[0] == 404)
-page, headers = send(NEW, 302, {"kind": "photo", "content": "No scripts", "publishing_action": "publish"}, [("photos", "a.png", png())], "text/html")
-row = one("SELECT p.* FROM posts p JOIN attachments a ON a.owner_type = 'post' AND a.owner_id = p.id WHERE p.content = 'No scripts'")
+page, headers = send(NEW, 302, {"kind": "note", "content": "No scripts", "publishing_action": "publish"}, [], "text/html")
+row = one("SELECT * FROM posts WHERE content = 'No scripts'")
 check("the kind and the tags have fields without scripts", re.search(r'<noscript>.*<select [^>]*name="kind"[^>]*form="writer".*name="tags_text".*</noscript>.*<form', get(NEW), re.S))
 check("without scripts", row and row["published_on"] and headers["Location"] == f"/admin/posts/{row['slug']}/", row)
 
@@ -157,9 +157,10 @@ points = "".join(f'<trkpt lat="45.5" lon="-122.{600 + n}"><time>2026-01-01T00:00
 track = f'<?xml version="1.0"?><gpx version="1.1"><trk><trkseg>{points}</trkseg></trk></gpx>'.encode()
 hike = {"kind": "activity", "content": "Up", "activity_type": "Hike", "publishing_action": "publish"}
 check("an activity needs a track", "__all__" in save(NEW, 400, **hike)["errors"])
-for name, body in (("a.txt", track), ("a.gpx", b"<gpx>")):
-    check("a bad track", "__all__" in save(NEW, 400, files=[("gpx_file", name, body)], **hike)["errors"])
-walk = save(NEW, files=[("gpx_file", "home.gpx", track)], gpx_trim="1", gpx_trim_distance="100", gpx_remove_timestamps="1", **hike)
+upload(owner, "a.txt", track, "track", 400)
+for id in ("nope", upload(owner, "a.gpx", b"<gpx>", "track")["incoming"]):
+    check("a bad track", "__all__" in save(NEW, 400, gpx=id, **hike)["errors"])
+walk = save(NEW, gpx=upload(owner, "home.gpx", track, "track")["incoming"], gpx_trim="1", gpx_trim_distance="100", gpx_remove_timestamps="1", **hike)
 file = one("SELECT f.* FROM attachments a JOIN files f ON f.id = a.file_id WHERE a.owner_type = 'post' AND a.owner_id = ? AND a.role = 'gpx'", post(walk["slug"])["id"])
 kept = http_("/media/" + file["key"])[1]
 check("the track without its ends", "-122.600" not in kept and "-122.609" not in kept and "-122.604" in kept and "<time>" not in kept and "home" not in file["key"], kept)
@@ -212,14 +213,14 @@ check("only to the owner", http_("/blog/tags/suggest-for-content/", b"{}", SAME)
 
 # --- Pages
 get("/admin/pages/new/")
-made = send("/admin/pages/new/", 200, {"title": "Uses  this", "content": "Stuff", "published_on": "2026-12-01T08:00", "is_gallery": "on", "uploaded_ids": other["id"], "uploaded_positions": 0, "uploaded_alts": "Pot", "uploaded_captions": ""})
+made = send("/admin/pages/new/", 200, {"title": "Uses  this", "content": "Stuff", "published_on": "2026-12-01T08:00", "is_gallery": "on", "uploaded_ids": other["file"], "uploaded_positions": 0, "uploaded_alts": "Pot", "uploaded_captions": ""})
 check("a page", made["go"] == "/admin/pages/uses-this/" and [p["alt"] for p in made["photos"]] == ["Pot"] and "Stuff" in get("/page/uses-this/"), made)
 check("the same name twice", send("/admin/pages/new/", 200, {"title": "Uses this", "content": "x", "published_on": "2026-12-01T08:00"})["slug"] == "uses-this-2")
 version = made["version"]
 db.execute("UPDATE pages SET content = 'Theirs' WHERE slug = 'uses-this'")
 fields = {"title": "Uses", "slug": "uses-this", "content": "Mine", "published_on": "2026-12-01T08:00"}
 check("someone else's page stays", send(made["go"], 409, {**fields, "version": version})["changed"] and one("SELECT content FROM pages WHERE slug = 'uses-this'")["content"] == "Theirs")
-gone = send(made["go"], 200, {**fields, "existing_remove_ids": other["id"]})
+gone = send(made["go"], 200, {**fields, "existing_remove_ids": other["file"]})
 check("a page's photo goes", gone["photos"] == [] and gone["go"] == "" and one("SELECT is_gallery FROM pages WHERE slug = 'uses-this'")["is_gallery"] == 0, gone)
 check("what a page needs", set(send("/admin/pages/new/", 400, {})["errors"]) == {"title", "content", "published_on"} and "slug" in send(made["go"], 400, {**fields, "slug": "colophon"})["errors"])
 get("/admin/pages/nope/", 404)

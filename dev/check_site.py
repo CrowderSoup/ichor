@@ -11,7 +11,7 @@ import re
 import urllib.request
 import zipfile
 
-from checks import BASE, check, db, done, http_, one, png
+from checks import BASE, check, db, done, http_, one, png, upload
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 SITE, REDIRECTS, THEMES = "/admin/site/", "/admin/site/redirects/", "/admin/site/themes/"
@@ -25,11 +25,10 @@ def get(path, status=200, who=None):
     return html.unescape(body)
 
 
-def send(path, status, fields, files=(), accept="application/json"):
+def send(path, status, fields, accept="application/json"):
     edge = "----edge7"
     pairs = [(k, x) for k, v in fields.items() for x in (v if isinstance(v, list) else [v])]
     body = b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in pairs)
-    body += b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\n\r\n'.encode() + b + b"\r\n" for k, n, b in files)
     s, text, _ = http_(path, body + f"--{edge}--\r\n".encode(), {**owner, "Accept": accept, "Content-Type": f"multipart/form-data; boundary={edge}"})
     check(f"{path} {fields} answers {status}", s == status, (s, text[-1500:]))
     return json.loads(text) if text.startswith("{") else html.unescape(text)
@@ -98,8 +97,8 @@ check("and addresses", rows("SELECT value FROM hcard_emails") == [("me@example.c
 check("the title shows", "Soup" in get("/", who={}))
 
 form = fields_of(get(SITE))
-check("the site's image isn't HTML", "Nothing was saved yet." in send(SITE, 200, form, [("photos", "c.html", b"<script>")], accept="text/html"))
-send(SITE, 200, form, [("photos", "a.png", png()), ("photos", "b.png", png() + b" ")])
+upload(owner, "c.html", b"<script>", status=400)
+send(SITE, 200, {**form, "photos": [upload(owner, "a.png", png())["file"], upload(owner, "b.png", png() + b" ")["file"]]})
 a, b = [r[0] for r in rows("SELECT id FROM hcard_photos ORDER BY sort_order")]
 send(SITE, 200, {**form, "photo_main": b})
 check("a photo can be the main one", [r[0] for r in rows("SELECT id FROM hcard_photos ORDER BY sort_order")] == [b, a])
@@ -174,8 +173,9 @@ def download(path):
         return {n: z.read(n) for n in z.namelist()}
 
 
-def upload(archive, accept="application/json", status=200):
-    return send(THEMES, status, {"action": "upload"}, [("archive", "t.zip", archive)] if archive is not None else [], accept)
+def bring(archive, accept="application/json", status=200):
+    sent = {} if not archive else {"archive": upload(owner, "t.zip", archive, "theme")["incoming"]}
+    return send(THEMES, status, {"action": "upload", **sent}, accept)
 
 
 def theme(slug="broth"):
@@ -191,7 +191,7 @@ live = one("SELECT active_theme AS a FROM site")["a"]
 META = json.dumps({"slug": "broth", "label": "Broth", "version": "1"})
 HOME = "<!doctype html><title>x</title><p>Broth says {{ settings.title }}</p>"
 FILES = {"theme.json": META, "templates/base.html": HOME, "templates/core/index.html": HOME, "static/a.css": "p{}", "static/img/favicon.svg": "<svg>broth</svg>", "README.md": "no", "templates/.hidden": "no"}
-upload(pack(FILES, "broth-main/"))
+bring(pack(FILES, "broth-main/"))
 check("a zip becomes a draft", theme() and theme()["draft_id"] and not theme()["published_id"] and one("SELECT active_theme AS a FROM site")["a"] == live, theme())
 body = get(THEMES)
 preview = re.search(r'"(/\?theme_preview=[^"]*)"', body[body.index("Broth"):])[1]
@@ -207,20 +207,20 @@ check("activating is", "Broth says Soup" in http_("/")[1])
 first = theme()["published_id"]
 got = download(f"{THEMES}broth/{first}.zip")
 check("a download has the theme's files and no others", got == {"broth/" + n: t.encode() for n, t in FILES.items() if n.startswith(("theme.json", "templates/core", "templates/base", "static"))}, sorted(got))
-upload(pack({n: t.decode().replace("says", "sings") for n, t in got.items()}))
+bring(pack({n: t.decode().replace("says", "sings") for n, t in got.items()}))
 check("which can be uploaded again", theme()["draft_id"] and "changed" in get(THEMES).lower())
 act(200, "publish", revision=theme()["draft_id"])
 check("a new version of the live theme is live", "Broth sings Soup" in http_("/")[1])
 act(400, "revert", published=first, number=1)
 act(200, "revert", published=theme()["published_id"], number=1)
 check("and the old one can come back", "Broth says Soup" in http_("/")[1])
-upload(pack({**FILES, "static/a.css": "p{color:red}"}))
+bring(pack({**FILES, "static/a.css": "p{color:red}"}))
 act(200, "discard", revision=theme()["draft_id"])
 check("a draft can go", not theme()["draft_id"])
 state = rows("SELECT * FROM themes")
 big = {**FILES, "static/big.css": "a" * 20_000_000}
 for bad in (b"nonsense", b"", None, pack({"templates/base.html": HOME}), pack({**FILES, "templates/base.html": "{% if %}"}), pack(big), pack({**FILES, "theme.json": "{"}), pack({**FILES, "templates/../../x.html": "x"}), pack(FILES)[:-40]):
-    body = upload(bad, "text/html")
+    body = bring(bad, "text/html")
     check("a bad zip is explained", 'class="errorlist' in body or "wb-problem" in body or "wb-error" in body, (bad and bad[:80], body[-3000:]))
 check("and changes nothing", state == rows("SELECT * FROM themes"))
 get(f"{THEMES}broth/99999.zip", 404)

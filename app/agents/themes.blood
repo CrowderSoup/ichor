@@ -28,15 +28,11 @@ pub enum ThemeTool {
     /// The file, or the templates that it is one of, are on their way.
     Reading { revision: themes.Revision, source: str }
     Contract
-    Upload
-    Uploading
     Create
     Save
     /// The files that come with it are on their way.
     Taking { take: TakeFiles, change: themes.Change }
-    Drafting { steps: themes.DraftSteps, change: themes.Change, used: Vec<str> }
-    /// The uploads that it is made of are for one use.
-    Unlisting { answer: str, used: Vec<str> }
+    Drafting { steps: themes.DraftSteps, change: themes.Change }
     Discard
     Discarded { theme: themes.Stored }
     Publish
@@ -76,9 +72,6 @@ pub fn ThemeTool.hear(move s: ThemeTool, who: Caller, mut a: core.Answers) -> (T
         .Read => read_theme_file(who, a.next(), a.next())?,
         .Reading { revision, source } => (.Read, .Done { value: file_said(who, source, file_in(who.arg("path"), revision, a)?)? }),
         .Contract => (.Contract, .Done { value: "{\"message\":\"What a theme on this site may contain and rely on.\",${dtl.sub(ichor.builtin.contract(), 1, ichor.builtin.contract().len())}" }),
-        // A write can't be asked for before it is known who is calling, so this is the first question.
-        .Upload => (.Uploading, .Ask { what: ask_upload(who) }),
-        .Uploading => new_upload(who, a.next(), a.next())?,
         .Said { answer } => (.List, .Done { value: answer }),
         .Create => create_theme(who)?,
         .Save => save_theme_draft(who)?,
@@ -86,11 +79,10 @@ pub fn ThemeTool.hear(move s: ThemeTool, who: Caller, mut a: core.Answers) -> (T
             let part = take.hear(mut a)?
             takes(who, take, change, part)?
         }
-        .Drafting { steps, change, used } => {
+        .Drafting { steps, change } => {
             let part = steps.hear(mut a)?
-            drafts(who, steps, change, used, part)?
+            drafts(who, steps, change, part)?
         }
-        .Unlisting { answer, used } => (.Said { answer }, .Ask { what: ask_delete_uploads(used) }),
         .Discard => discard_theme_draft(who, a.next())?,
         .Discarded { theme } => {
             if a.next().len() == 0 { fail Refused { message: "The draft of ${theme.slug} was changed at the same time. get_theme shows where it is now." } }
@@ -350,30 +342,6 @@ priv fn file_said(who: Caller, source: str, content: Vec<u8>) -> str fails { Ref
 
 // --- Writing drafts -----------------------------------------------------------------------
 
-/// Makes room for one, and forgets those that are too old.
-priv fn ask_upload(who: Caller) -> web.worker.Call {
-    core.ask_all([
-        cf.Statement { sql: "DELETE FROM uploads WHERE id IN (SELECT id FROM uploads WHERE expires_at <= ${core.NOW} LIMIT 20) RETURNING id" },
-        cf.Statement { sql: "INSERT INTO uploads (id, token_id, expires_at) SELECT lower(hex(randomblob(16))), ?, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+10 minutes') WHERE (SELECT COUNT(*) FROM uploads) < ${themes.MAX_FILES} RETURNING id, expires_at", params: [core.int(who.token_id)] },
-    ])
-}
-
-priv fn new_upload(who: Caller, old: Vec<cf.Row>, made: Vec<cf.Row>) -> (ThemeTool, core.Part<str>) fails { Refused } {
-    if made.len() == 0 { fail Refused { message: "${themes.MAX_FILES} uploads are already waiting. Save them into a draft, or let them expire." } }
-    let id = made[0].text("id")
-    let o = core.Obj.new()
-    o.text("message", "PUT one file to url, then use upload_id.")
-    o.text("upload_id", id)
-    o.text("url", "${who.origin}/mcp/uploads/${core.seal(who.secret, "upload:$id", who.now + 600)}")
-    o.text("method", "PUT")
-    o.text("expires_at", made[0].text("expires_at"))
-    o.int("max_bytes", themes.MAX_FILE_BYTES.to_i64())
-    if old.len() == 0 { return (.Upload, .Done { value: o.done() }) }
-    let ids: Vec<str> = []
-    for row in old { ids.push(row.text("id")) }
-    (.Said { answer: o.done() }, .Ask { what: ask_delete_uploads(ids) })
-}
-
 priv fn issue_text(issues: Vec<themes.Issue>) -> str {
     let out: Vec<str> = []
     for i in issues { out.push(if i.hint.len() > 0 { "${i.message} ${i.hint}" } else { i.message.clone() }) }
@@ -470,21 +438,17 @@ priv fn takes(who: Caller, move take: TakeFiles, move change: themes.Change, mov
         }
     }
     let (steps, first) = themes.DraftSteps.start(who.arg("slug"), change, written, who.arg("note"))
-    drafts(who, steps, change, take.ids(), first)?
+    drafts(who, steps, change, first)?
 }
 
-/// A mistake doesn't use the uploads up.
-priv fn drafts(who: Caller, move steps: themes.DraftSteps, move change: themes.Change, move used: Vec<str>, move part: core.Part<themes.Drafted>) -> (ThemeTool, core.Part<str>) fails { Refused } {
+priv fn drafts(who: Caller, move steps: themes.DraftSteps, move change: themes.Change, move part: core.Part<themes.Drafted>) -> (ThemeTool, core.Part<str>) fails { Refused } {
     match move part {
-        .Ask { what } => (.Drafting { steps, change, used }, .Ask { what }),
+        .Ask { what } => (.Drafting { steps, change }, .Ask { what }),
         .Done { value: .Refused { why } } => fail Refused { message: why },
         .Done { value: .Invalid { issues } } => (.List, .Done { value: invalid(who.arg("slug"), issues) }),
         .Done { value: .Done { theme, base } } => {
             let did: str = if change is .New { label, from } { "Created ${theme.slug} ($label)${if from.len() > 0 { " from $from" } else { "" }} as a draft." } else { "Saved the draft of ${theme.slug}." }
-            let answer = saved(who, theme, base, did)
-            if used.len() == 0 { return (.List, .Done { value: answer }) }
-            let what = core.ask_all([cf.Statement { sql: "DELETE FROM uploads WHERE id IN (SELECT value FROM json_each(?))", params: [core.text(core.text_array(used))] }])
-            (.Unlisting { answer, used }, .Ask { what })
+            (.List, .Done { value: saved(who, theme, base, did) })
         }
     }
 }

@@ -1,4 +1,4 @@
-/// The photos of a post or a page, as the writer sends and shows them, and the two addresses that upload or drop one.
+/// The photos of a post or a page, as the writer sends and shows them, and the address that drops one.
 namespace admin
 
 /// What the writer says about photos: which to take off, where the others go, and how each is described.
@@ -69,7 +69,14 @@ pub fn photos_in(rows: Vec<cf.Row>, are_new: bool) -> Vec<desk.WriterPhoto> {
     out
 }
 
-/// Pictures sent with the form itself, as happens without scripts: each with the kind it is.
+/// Photos that a form names, which were sent before it.
+fn photo_ids(form: Vec<(str, str)>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in core.all_of(form, "photos") { if (try std.num.parse_i64(x)).ok() is .Some(id) { out.push(id) } }
+    out
+}
+
+/// Pictures that another app shared, each with the kind it is.
 pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     let out: Vec<(Vec<u8>, str)> = []
     for u in sent.files {
@@ -80,14 +87,9 @@ pub fn sent_photos(sent: core.Form, mut f: Filled) -> Vec<(Vec<u8>, str)> {
     out
 }
 
-// --- Uploading and dropping one ----------------------------------------------------------------
+// --- Dropping one ------------------------------------------------------------------------------
 
 pub enum PhotosScreen {
-    Upload
-    /// The picture is being put with the uploads.
-    Keeping { steps: posts.KeepSteps }
-    /// Its row is there. Its key is still to come.
-    Named { id: i64 }
     Delete { id: i64 }
     /// Where it is used, once the plugin tables are known.
     Uses { id: i64, key: str, attached: Vec<desk.Use>, shown: Vec<desk.Use>, asks: Vec<plugins.UseAsk> }
@@ -110,19 +112,6 @@ pub fn PhotosScreen.asks(s: PhotosScreen, req: cf.Request) -> Vec<cf.Statement> 
 
 pub fn PhotosScreen.hear(move s: PhotosScreen, v: Visit, mut a: core.Answers) -> (PhotosScreen, core.Part<cf.Response>) fails { cf.BindingError } {
     match move s {
-        .Upload => upload(v),
-        .Keeping { steps } => match steps.hear(mut a)? {
-            .Ask { what } => (.Keeping { steps }, .Ask { what }),
-            .Done { value } => {
-                if value.len() == 0 { return (.Keeping { steps }, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") }) }
-                (.Named { id: value[0] }, .Ask { what: core.ask_all([cf.Statement { sql: "SELECT key FROM files WHERE id = ?", params: [core.int(value[0])] }]) })
-            }
-        }
-        .Named { id } => {
-            let rows = a.next()
-            let key: str = if rows.len() > 0 { rows[0].text("key") } else { "" }
-            (.Named { id }, .Done { value: private_json(200, "{\"id\":$id,\"url\":${core.quoted("/media/$key")}}") })
-        }
         .Delete { id } => {
             let rows = a.next()
             if rows.len() == 0 { return (.Delete { id }, .Done { value: private_json(404, "{\"error\":\"Not found.\"}") }) }
@@ -147,20 +136,6 @@ pub fn PhotosScreen.hear(move s: PhotosScreen, v: Visit, mut a: core.Answers) ->
 }
 
 priv fn deleted_json() -> core.Part<cf.Response> { .Done { value: private_json(200, "{\"status\":\"deleted\"}") } }
-
-priv fn upload(v: Visit) -> (PhotosScreen, core.Part<cf.Response>) {
-    for u in core.read_form(v.req).files {
-        if u.field != "photo" { continue }
-        let kind = incoming.image_extension(u.bytes)
-        if kind.len() == 0 { return (.Upload, .Done { value: private_json(400, "{\"error\":\"It isn't an image this site can show.\"}") }) }
-        let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: u.bytes.clone(), kind: "image", extension: kind, alt: "" }])
-        return match part {
-            .Ask { what } => (.Keeping { steps }, .Ask { what }),
-            .Done { .. } => (.Upload, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") }),
-        }
-    }
-    (.Upload, .Done { value: private_json(400, "{\"error\":\"No file provided.\"}") })
-}
 
 priv fn refuse_or_drop(id: i64, key: str, attached: Vec<desk.Use>, shown: Vec<desk.Use>, from_plugins: Vec<plugins.PluginUse>) -> (PhotosScreen, core.Part<cf.Response>) {
     if why_used(id, key, attached, shown, from_plugins) is .Some(why) { return (.Delete { id }, .Done { value: private_json(409, "{\"error\":${core.quoted("It's still used: $why")}}") }) }

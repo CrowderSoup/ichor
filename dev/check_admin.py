@@ -9,7 +9,7 @@ import json
 import re
 import urllib.parse
 
-from checks import BASE, THERE, answers, check, db, done, got, http_, one, pages, plugins_again, plugins_ready, png
+from checks import BASE, THERE, answers, check, db, done, got, http_, one, pages, plugins_again, plugins_ready, png, until, upload
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 AKISMET = "/akismet-key.rest.akismet.com/1.1/"
@@ -41,15 +41,6 @@ def press(path, /, **fields):
     page = http_(headers["Location"], headers={**owner, "Cookie": f"{owner['Cookie']}; {note}"})[1]
     said = re.search(r'id="site-admin-messages-data"[^>]*>(.*?)</script>', page, re.S)
     return headers["Location"], json.loads(said[1])[0] if said else {}
-
-
-def form(path, fields, files, status=200, accept="application/json"):
-    edge = "----edge7"
-    body = b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields)
-    body += b"".join(f'--{edge}\r\nContent-Disposition: form-data; name="{k}"; filename="{n}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode() + b + b"\r\n" for k, n, b in files)
-    s, text, headers = http_(path, body + f"--{edge}--\r\n".encode(), {**owner, "Accept": accept, "Content-Type": f"multipart/form-data; boundary={edge}"})
-    check(f"{path} answers {status}", s == status, (s, text[:800]))
-    return json.loads(text) if text.startswith("{") else headers
 
 
 # --- Who gets in
@@ -98,14 +89,13 @@ skipped = act("/admin/projects/do/", _act="skip", _id=1, week=week)
 check("skipping a week", "You haven't written about Ichor" not in get("/admin/"))
 undo(skipped)
 check("and not", "You haven't written about Ichor" in get("/admin/"))
-answer = form("/admin/quick-post/", [("content", "From *today*"), ("project", "ichor"), ("action", "publish"), ("alts", "Red")], [("photos", "a.png", png())])
+answer = act("/admin/quick-post/", content="From *today*", project="ichor", action="publish", alts="Red", photos=upload(owner, "a.png", png())["file"])
 row = one("SELECT p.*, f.alt_text FROM posts p JOIN attachments a ON a.owner_id = p.id AND a.owner_type = 'post' JOIN files f ON f.id = a.file_id ORDER BY p.id DESC")
 check("a quick photo", answer["text"] == "Posted." and row["kind"] == "photo" and row["alt_text"] == "Red" and row["subject_id"] == 1 and http_(answer["link"]["url"])[0] == 200, (answer, row))
 answer = act("/admin/quick-post/", content="Later", action="draft")
 draft = answer["link"]["url"].split("/")[-2]
 check("a quick draft", answer["text"] == "Saved as a draft." and one("SELECT published_on FROM posts WHERE slug = ?", draft)["published_on"] is None and "Later" in get("/admin/"))
 check("nothing isn't a note", act("/admin/quick-post/", 400, content=" ")["level"] == "error")
-form("/admin/quick-post/", [("content", "x")], [("photos", "a.png", b"<svg onload=alert(1)>")], 400)
 
 # --- The inbox
 db.execute("DELETE FROM comments")
@@ -177,20 +167,23 @@ check("pages and their links", "Colophon" in body and "In the menu" in body and 
 check("a page goes", press("/admin/pages/now/delete/")[1]["text"] == "Page deleted." and not one("SELECT 1 FROM pages WHERE slug = 'now'"))
 
 # --- Media
-answer = form("/admin/files/upload/", [], [("files", "one.png", png()), ("files", "Notes.PDF", b"%PDF-1.4 x")])
+sent = [upload(owner, "one.png", png(), "file"), upload(owner, "Notes.PDF", b"%PDF-1.4 x", "file")]
+answer = act("/admin/files/upload/", files=[x["file"] for x in sent])
 two = [dict(r) for r in db.execute("SELECT * FROM files ORDER BY id DESC LIMIT 2")]
 check("uploading", answer["text"] == "Uploaded 2 files." and [f["kind"] for f in two] == ["doc", "image"] and two[0]["key"].endswith(".pdf"), (answer, two))
 check("with their types", http_("/media/" + two[0]["key"])[2]["Content-Type"] == "application/pdf")
 for name, body in (("x.html", b"<script>"), ("x.svg", b"<svg>"), ("x.js", b"alert(1)")):
-    form("/admin/files/upload/", [], [("files", "ok.png", png()), ("files", name, body)], 400)
-check("all or none", one("SELECT MAX(id) AS n FROM files")["n"] == two[0]["id"])
+    upload(owner, name, body, "file", 400)
+check("without a row", one("SELECT MAX(id) AS n FROM files")["n"] == two[0]["id"])
+act("/admin/files/upload/", 400)
 image, doc = two[1]["id"], two[0]["id"]
 body = get("/admin/files/?show=unused")
 check("unused files", f"/admin/files/{image}/" in body and "/admin/files/1/" not in body, body[5000:])
 check("undescribed ones", f"/admin/files/{image}/" in get("/admin/files/?show=undescribed") and act(f"/admin/files/{image}/", alt_text="A dot")["text"] == "Described." and f"/admin/files/{image}/" not in get("/admin/files/?show=undescribed"))
 body = get(f"/admin/files/{image}/?next=/admin/files/%3Fshow=unused")
-form("/admin/files/upload/", [], [("files", "walk.mov", b"....ftypqt  xyz+40.5042-111.8889+1400.1/")])
-walk = one("SELECT id, key FROM files WHERE kind = 'video' ORDER BY id DESC LIMIT 1")
+film = upload(owner, "walk.mov", b"....ftypqt  xyz+40.5042-111.8889+1400.1/", "file")
+check("a film is prepared first", act("/admin/files/upload/", files=[film["cleaning"]])["text"] == "1 film is being prepared.")
+walk = one("SELECT f.id, f.key FROM files f JOIN incoming i ON i.file_id = f.id WHERE i.id = ?", until("and then it is there", "SELECT id, state FROM incoming WHERE id = ?", film["cleaning"], want={"state": "ready"})["id"])
 check("a film doesn't say where it was made", http_("/media/" + walk["key"])[1].endswith("xyz+00.0000-000.0000+0000.0/"))
 press(f"/admin/files/{walk['id']}/delete/")
 lost = http_("/media/" + walk["key"], headers={"Sec-Fetch-Dest": "image"})

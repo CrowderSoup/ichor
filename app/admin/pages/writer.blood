@@ -3,8 +3,6 @@ namespace admin
 
 pub enum PageWrite {
     Form { slug: str }
-    /// Pictures sent with the form are being stored. The page is written once they have rows.
-    Storing { steps: posts.KeepSteps, plan: Plan }
     /// The page is being written.
     Written { plan: Plan }
     /// Files taken off it: which tables plugins have, then whether anything else shows them.
@@ -51,13 +49,6 @@ pub fn PageWrite.asks(s: PageWrite, req: cf.Request) -> Vec<cf.Statement> {
 pub fn PageWrite.hear(move s: PageWrite, v: Visit, mut a: core.Answers) -> (PageWrite, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     match move s {
         .Form { slug } => form_on(v, slug, mut a)?,
-        .Storing { steps, plan } => match steps.hear(mut a)? {
-            .Ask { what } => (.Storing { steps, plan }, .Ask { what }),
-            .Done { value } => {
-                for id in value { plan.added.push((id, 1000)) }
-                (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) })
-            }
-        }
         .Written { plan } => written_on(v, plan, mut a),
         .Clearing { saved, removed, asks } => clear_on(v, move saved, removed, asks, mut a),
         .Dropping { saved } => dropping_on(v, move saved, mut a),
@@ -95,11 +86,11 @@ priv fn form_on(v: Visit, slug: str, mut a: core.Answers) -> (PageWrite, core.Pa
     let taken = slugs_in(a.next())
     let made = if core.all_of(v.form(), "existing_remove_ids").len() > 0 { plugins.table_names_in(a.next()) } else { [] }
     let was_due: str = if rows.len() > 0 { rows[0].text("published_on") } else { "" }
-    let sent = core.read_form(v.req)
-    if id > 0 && wants_json(v.req) && core.field(sent.fields, "version").len() > 0 && version != core.field(sent.fields, "version") {
+    let sent = v.form()
+    if id > 0 && wants_json(v.req) && core.field(sent, "version").len() > 0 && version != core.field(sent, "version") {
         return (.Form { slug: slug.clone() }, .Done { value: changed_elsewhere(version, "This changed somewhere else since you opened it. Save again to replace it, or reload to see it.") })
     }
-    let f = filled_of(sent.fields)
+    let f = filled_of(sent)
     let title = f.of("title")
     if title.len() == 0 { f.bad("title", "Give the page a title.") } else if dtl.char_count(title) > 512 { f.bad("title", "Use at most 512 characters in the title.") }
     let content: str = f.of("content").trim()
@@ -113,24 +104,13 @@ priv fn form_on(v: Visit, slug: str, mut a: core.Answers) -> (PageWrite, core.Pa
         if to == "new" { why = "That address is taken by the admin. Choose another." }
         if why.len() > 0 { f.bad("slug", why) }
     }
-    let more = sent_photos(sent, mut f)
     if f.problems.len() > 0 {
         let part: core.Part<cf.Response> = if wants_json(v.req) { .Done { value: problems_json(f.problems.clone()) } } else { show(v, id, f, version, photos, title_was, slug_was)? }
         return (.Form { slug: slug.clone() }, part)
     }
-    let changed = photo_changes(sent.fields)
-    let plan = Plan { id, is_new: id == 0, title, slug: to, content, due, gallery: if f.of("is_gallery").len() > 0 { 1 } else { 0 }, words: changed.words, removed: changed.removed.clone(), added: changed.added.clone(), places: changed.places.clone(), made, json: wants_json(v.req), form: sent.fields.clone() }
-    if more.len() == 0 { return (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) }) }
-    let uploads: Vec<posts.Upload> = []
-    for p in more { uploads.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone(), alt: "" }) }
-    let (steps, part) = posts.KeepSteps.start(move uploads)
-    match part {
-        .Ask { what } => (.Storing { steps, plan }, .Ask { what }),
-        .Done { value } => {
-            for id in value { plan.added.push((id, 1000)) }
-            (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) })
-        }
-    }
+    let changed = photo_changes(sent)
+    let plan = Plan { id, is_new: id == 0, title, slug: to, content, due, gallery: if f.of("is_gallery").len() > 0 { 1 } else { 0 }, words: changed.words, removed: changed.removed.clone(), added: changed.added.clone(), places: changed.places.clone(), made, json: wants_json(v.req), form: sent.clone() }
+    (.Written { plan: plan.clone() }, .Ask { what: core.ask_all(page_writes(plan)) })
 }
 
 priv fn page_writes(plan: Plan) -> Vec<cf.Statement> {

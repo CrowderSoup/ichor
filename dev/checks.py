@@ -166,6 +166,27 @@ def http_(path, form=None, headers=None, method=None):
         return e.code, e.read().decode(), e.headers
 
 
+def put(to, body, kind=None):
+    """Sends a file to the address that the site gave for it."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(to["url"], body, {"Content-Type": kind or to["type"]}, method="PUT")) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def upload(who, name, body, purpose="photo", status=200):
+    """A file on its whole way, as <file-upload> sends it. Returns what the site says of it, or why it doesn't want it."""
+    who = {**who, "Accept": "application/json"}
+    code, text, _ = http_("/admin/files/send/", {"for": purpose, "name": name, "size": len(body)}, who)
+    if code == 200:
+        to = json.loads(text)
+        check(f"{name} arrives", put(to, body) == 200)
+        code, text, _ = http_("/admin/files/complete/", {"id": to["id"]}, who)
+    check(f"{name} answers {status}", code == status, (code, text[:800]))
+    return json.loads(text)
+
+
 def check(what, ok, detail=""):
     global passed
     if not ok:

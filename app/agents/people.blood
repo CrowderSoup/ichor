@@ -15,10 +15,16 @@ pub enum PeopleTool {
     Listed
     Moderate
     Judging { m: posts.Judged, to: str, steps: posts.JudgeSteps }
+    /// Gives the address that takes one file.
+    Upload
+    Starting { steps: incoming.StartSteps }
     Media
+    /// A picture that was sent there becomes a file of the site, and then gets its description.
+    Completing { steps: incoming.CompleteSteps }
+    Describing { id: i64, key: str }
     /// A picture from another site is on its way.
     Fetching
-    Keeping { steps: posts.KeepSteps, extension: str, bytes: u64 }
+    Keeping { steps: posts.KeepSteps, bytes: u64 }
 }
 
 pub fn PeopleTool.asks(s: PeopleTool, h: dtl.Heap, args: dtl.Value) -> Vec<cf.Statement> {
@@ -61,11 +67,21 @@ pub fn PeopleTool.hear(move s: PeopleTool, who: Caller, c: site.Ctx, mut a: core
             let part = steps.hear(mut a)
             judges(m, to, steps, part)
         }
+        .Upload => start_upload(who)?,
+        .Starting { steps } => {
+            let part = steps.hear(mut a)
+            starts(steps, part)
+        }
         .Media => media(who)?,
-        .Fetching => fetched(who, jobs.reply_of("", a.site_or_not()))?,
-        .Keeping { steps, extension, bytes } => {
+        .Completing { steps } => {
             let part = steps.hear(mut a)?
-            keeps(who, steps, extension, bytes, part)
+            completes(who, steps, part)?
+        }
+        .Describing { id, key } => (.Media, .Done { value: kept(who, id, key, a.next()[0].int("size")) }),
+        .Fetching => fetched(who, jobs.reply_of("", a.site_or_not()))?,
+        .Keeping { steps, bytes } => {
+            let part = steps.hear(mut a)?
+            keeps(who, steps, bytes, part)
         }
     }
 }
@@ -151,11 +167,67 @@ priv fn judged(m: posts.Judged, to: str, spam: posts.SpamTold) -> str {
     o.done()
 }
 
+priv fn start_upload(who: Caller) -> (PeopleTool, core.Part<str>) needs { cf.Vars } fails { Refused } {
+    let is_theme = who.arg("for") == "theme"
+    if is_theme { who.require(["themes"], "upload files for a theme")? } else { who.require(["media", "create"], "upload images")? }
+    let wanted = incoming.Wanted { purpose: if is_theme { "theme-file" } else { "photo" }, name: who.arg("name"), size: who.number("size", 0), token_id: who.token_id }
+    match incoming.StartSteps.start(wanted, incoming.storage(who.origin)) {
+        .Err(why) => fail Refused { message: why },
+        .Ok((steps, part)) => starts(steps, part),
+    }
+}
+
+priv fn starts(move steps: incoming.StartSteps, move part: core.Part<incoming.Sending>) -> (PeopleTool, core.Part<str>) {
+    match move part {
+        .Ask { what } => (.Starting { steps }, .Ask { what }),
+        .Done { value } => {
+            let o = core.Obj.new()
+            o.text("message", "PUT the file to url, then use upload_id.")
+            o.text("upload_id", value.id)
+            o.text("url", value.url)
+            o.text("method", "PUT")
+            o.text("expires_at", value.expires_at)
+            (.Upload, .Done { value: o.done() })
+        }
+    }
+}
+
+priv fn completes(who: Caller, move steps: incoming.CompleteSteps, move part: core.Part<incoming.Completed>) -> (PeopleTool, core.Part<str>) fails { Refused } {
+    match move part {
+        .Ask { what } => (.Completing { steps }, .Ask { what }),
+        .Done { value: .File { id, key } } => {
+            let ask = cf.Statement { sql: "UPDATE files SET alt_text = ?1 WHERE id = ?2 RETURNING (SELECT size FROM incoming WHERE file_id = ?2) AS size", params: [core.text(who.arg("alt").trim()), core.int(id)] }
+            (.Describing { id, key }, .Ask { what: core.ask_all([ask]) })
+        }
+        .Done { value: .Refused { why } } => fail Refused { message: why },
+        .Done { value: .Missing } => fail Refused { message: nothing_sent(who.arg("upload_id")) },
+        .Done { value: .Waiting { .. } } | .Done { value: .Cleaning { .. } } => fail Refused { message: "That upload isn't an image." },
+    }
+}
+
+priv fn kept(who: Caller, id: i64, key: str, bytes: i64) -> str {
+    let o = core.Obj.new()
+    o.text("message", "Uploaded. Pass url in create_post or update_post photos.")
+    o.int("id", id)
+    o.text("url", "${who.origin}/media/$key")
+    o.text("alt", who.arg("alt").trim())
+    o.text("mime_type", site.content_type(key))
+    o.int("bytes", bytes)
+    o.done()
+}
+
 priv fn media(who: Caller) -> (PeopleTool, core.Part<str>) fails { Refused } {
     let url: str = who.arg("url").trim()
     let encoded = who.arg("data_base64")
-    if (url.len() > 0) == (encoded.len() > 0) { fail Refused { message: "Pass exactly one of url or data_base64." } }
+    let sent = who.arg("upload_id")
+    let ways: i64 = 0
+    for x in [url.clone(), encoded.clone(), sent.clone()] { if x.len() > 0 { ways += 1 } }
+    if ways != 1 { fail Refused { message: "Pass exactly one of url, upload_id or data_base64." } }
     if who.arg("alt").trim().len() == 0 { fail Refused { message: "alt must not be empty. Describe the image for someone who can't see it." } }
+    if sent.len() > 0 {
+        let (steps, part) = incoming.CompleteSteps.start(sent, who.token_id, who.origin)
+        return completes(who, steps, part)?
+    }
     if encoded.len() == 0 {
         if !site_html.is_web(url) { fail Refused { message: "url must be a public http(s) URL." } }
         return (.Fetching, .Ask { what: jobs.ask_other(cf.Request { method: "GET", url }) })
@@ -170,7 +242,7 @@ priv fn fetched(who: Caller, got: jobs.Reply) -> (PeopleTool, core.Part<str>) fa
     if got.status == 0 { fail Refused { message: "Couldn't fetch that URL: ${got.problem}." } }
     if got.status != 200 { fail Refused { message: "Fetching that URL returned HTTP ${got.status}." } }
     // What is read from another site stops there.
-    if got.bytes.len() >= 2000000 { fail Refused { message: "An image from a URL can be at most 2 MB. Send a larger one as data_base64." } }
+    if got.bytes.len() >= 2000000 { fail Refused { message: "An image from a URL can be at most 2 MB. Send a larger one with create_upload." } }
     keep(who, got.bytes)?
 }
 
@@ -180,21 +252,12 @@ priv fn keep(who: Caller, bytes: Vec<u8>) -> (PeopleTool, core.Part<str>) fails 
     let extension = incoming.image_extension(bytes)
     if !["jpg", "png", "gif", "webp"].to_vec().contains(extension) { fail Refused { message: "Only JPEG, PNG, GIF, and WebP images can be uploaded." } }
     let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: bytes.clone(), kind: "image", extension: extension.clone(), alt: who.arg("alt").trim() }])
-    keeps(who, steps, extension, bytes.len(), part)
+    keeps(who, steps, bytes.len(), part)
 }
 
-priv fn keeps(who: Caller, move steps: posts.KeepSteps, extension: str, bytes: u64, move part: core.Part<Vec<i64>>) -> (PeopleTool, core.Part<str>) {
+priv fn keeps(who: Caller, move steps: posts.KeepSteps, bytes: u64, move part: core.Part<Vec<i64>>) -> (PeopleTool, core.Part<str>) {
     match move part {
-        .Ask { what } => (.Keeping { steps, extension: extension.clone(), bytes }, .Ask { what }),
-        .Done { value } => {
-            let o = core.Obj.new()
-            o.text("message", "Uploaded. Pass url in create_post or update_post photos.")
-            o.int("id", value[0])
-            o.text("url", "${who.origin}/media/${steps.keys[0]}")
-            o.text("alt", steps.files[0].alt)
-            o.text("mime_type", "image/${if extension == "jpg" { "jpeg" } else { extension.clone() }}")
-            o.int("bytes", bytes.to_i64())
-            (.Media, .Done { value: o.done() })
-        }
+        .Ask { what } => (.Keeping { steps, bytes }, .Ask { what }),
+        .Done { value } => (.Media, .Done { value: kept(who, value[0], steps.keys[0], bytes.to_i64()) }),
     }
 }

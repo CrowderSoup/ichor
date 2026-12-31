@@ -1,0 +1,59 @@
+/// The files of a theme that a call has, or names after they were sent straight to storage. The bytes of those never pass through a model.
+namespace agents
+
+/// The files that a call has or names, with what is in them.
+pub struct TakeFiles {
+    files: Vec<themes.Written> = []
+    /// Which of them are uploads: (place in `files`, id).
+    uploads: Vec<(u64, str)> = []
+    /// How many of those were read. None before it is known that they are there.
+    count: Option<u64> = .None
+}
+
+pub fn TakeFiles.start(who: Caller) -> (TakeFiles, core.Part<()>) fails { Refused } {
+    let s = TakeFiles {}
+    let paths: Vec<str> = []
+    for f in who.items("files") {
+        let path = core.text_at(who.h, f, "path")
+        if paths.contains(path) { fail Refused { message: "$path is listed twice." } }
+        paths.push(path.clone())
+        let ways: Vec<str> = []
+        for key in ["text", "content_base64", "upload_id"] { if who.h.get(f, key).is_some() { ways.push(key.clone()) } }
+        if ways.len() != 1 { fail Refused { message: "$path needs exactly one of text, content_base64 or upload_id." } }
+        let given = core.text_at(who.h, f, ways[0])
+        let bytes: Vec<u8> = []
+        match ways[0] {
+            "text" => { bytes = std.bytes.of_str(given) }
+            "content_base64" => { bytes = std.enc.base64_decode_vec(given, .Standard) catch { _ => fail Refused { message: "$path: content_base64 isn't valid base64." } } }
+            _ => {
+                for x in s.uploads { if x.1 == given { fail Refused { message: "Each upload_id can be used for one file only." } } }
+                s.uploads.push((s.files.len(), given))
+            }
+        }
+        s.files.push(themes.Written { path, bytes })
+    }
+    if s.uploads.len() == 0 { return (s, .Done { value: () }) }
+    let ids: Vec<str> = []
+    for x in s.uploads { ids.push(x.1.clone()) }
+    // Another token's upload is reported as unknown.
+    let what = core.ask_all([incoming.is_read("id IN (SELECT value FROM json_each(?)) AND token_id = ? AND purpose = 'theme-file'", [core.text(core.text_array(ids)), core.int(who.token_id)])])
+    (s, .Ask { what })
+}
+
+pub fn TakeFiles.hear(mut s: TakeFiles, mut a: core.Answers) -> core.Part<()> fails { cf.BindingError, Refused } {
+    let at: u64 = 0
+    if s.count is .Some(n) {
+        let .Some(o) = a.object()? else { fail Refused { message: nothing_sent(s.uploads[n].1) } }
+        s.files[s.uploads[n].0].bytes = o.body
+        at = n + 1
+    } else {
+        let there: Vec<str> = []
+        for row in a.next() { there.push(row.text("id")) }
+        for x in s.uploads { if !there.contains(x.1) { fail Refused { message: "upload_id ${x.1} is unknown or expired, or isn't for a theme. Upload the file again." } } }
+    }
+    s.count = .Some(at)
+    if at == s.uploads.len() { return .Done { value: () } }
+    .Ask { what: cf.ask_object("FILES", incoming.place_of(s.uploads[at].1)) }
+}
+
+priv fn nothing_sent(id: str) -> str { "Nothing has been sent to upload_id $id yet. PUT the file to its url first." }

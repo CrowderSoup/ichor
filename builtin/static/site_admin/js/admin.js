@@ -320,31 +320,6 @@
     }),
   );
 
-  // Photos on a quick note each get a description
-  document.querySelectorAll("[data-photo-input]").forEach((photos) => {
-    const list = photos.form.querySelector("[data-photo-list]");
-    const draw = () => {
-      list.querySelectorAll("img").forEach((image) => URL.revokeObjectURL(image.src));
-      list.hidden = !photos.files.length;
-      list.replaceChildren(
-        ...[...photos.files].map((file) => {
-          const label = document.createElement("label");
-          const image = document.createElement("img");
-          image.src = URL.createObjectURL(file);
-          image.alt = "";
-          const description = document.createElement("input");
-          description.name = "alts";
-          description.placeholder = "Describe it for people who can't see it";
-          description.setAttribute("aria-label", `Description of ${file.name}`);
-          label.append(image, description);
-          return label;
-        }),
-      );
-    };
-    photos.addEventListener("change", draw);
-    photos.form.addEventListener("reset", () => setTimeout(draw));
-  });
-
   // Picking several rows of a list: what to do with them shows once there are some
   document.querySelectorAll("[data-bulk]").forEach((bulk) => {
     const boxes = () => [...bulk.elements].filter((element) => element.type === "checkbox" && !element.closest("tr")?.hidden);
@@ -367,42 +342,6 @@
     });
     document.addEventListener("change", (event) => event.target.form === bulk && count());
     count();
-  });
-
-  // Files dropped anywhere on the media page
-  document.querySelectorAll("form[data-upload]").forEach((form) => {
-    const files = form.querySelector("input[type=file]");
-    const label = form.querySelector("span");
-    const invitation = label.textContent;
-    const upload = async (list) => {
-      if (!list.length || form.dataset.busy) return;
-      form.dataset.busy = "1";
-      label.textContent = "Uploading…";
-      const data = new FormData();
-      [...list].forEach((file) => data.append("files", file));
-      try {
-        const answer = await send(form.getAttribute("action"), data);
-        if (answer.ok) return location.assign(location.pathname);
-        pushToast(answer);
-      } catch {
-        broken();
-      }
-      delete form.dataset.busy;
-      files.value = "";
-      label.textContent = invitation;
-    };
-    files.addEventListener("change", () => upload(files.files));
-    const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
-    document.addEventListener("dragover", (event) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      form.querySelector("label").classList.add("wb-over");
-    });
-    document.addEventListener("drop", (event) => {
-      if (!hasFiles(event)) return;
-      event.preventDefault();
-      upload(event.dataTransfer.files);
-    });
   });
 
   document.addEventListener("click", async (event) => {

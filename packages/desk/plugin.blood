@@ -557,9 +557,6 @@ priv fn Form.draw(f: Form, mut v: web.View<()>, h: Here, class: str) {
     h.acts(mut v, f.act, f.id, class) { v =>
         mark(mut v, "data-dirty")
         mark(mut v, "data-whens")
-        for s in f.sections { for x in s.fields { if x.look is .Picture || x.look is .File {
-            v.attr("enctype", "multipart/form-data")
-        } } }
         if h.has_problems { problems(mut v, "Nothing was saved yet.", if h.general.len() > 0 { h.general } else { "Fix what's marked below." }) }
         for s in f.sections { s.draw(mut v, h) }
         if f.has_bar {

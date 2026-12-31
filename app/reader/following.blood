@@ -11,6 +11,7 @@ pub enum FollowingScreen {
     Follow
     /// Follows everyone on a list. One that Ichor wrote brings its places back too.
     Import
+    Reading { steps: incoming.ReadSteps }
     Timetable
     /// Moves a site, names it, picks another of its feeds, or stops following it.
     Change { id: i64 }
@@ -54,7 +55,7 @@ fn FollowingScreen.asks(s: FollowingScreen) -> Vec<cf.Statement> {
     }
 }
 
-fn FollowingScreen.hear(move s: FollowingScreen, v: admin.Visit, mut a: core.Answers) -> (FollowingScreen, core.Part<cf.Response>) fails { dtl.Error } {
+fn FollowingScreen.hear(move s: FollowingScreen, v: admin.Visit, mut a: core.Answers) -> (FollowingScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     match move s {
         .List => (.List, following_page(v, admin.timetable_in(a.next()), warmth_in(a.next()), a.next())?),
         .Opml => (.Opml, .Done { value: opml_out(a.next()) }),
@@ -84,7 +85,16 @@ fn FollowingScreen.hear(move s: FollowingScreen, v: admin.Visit, mut a: core.Ans
             let more: str = if found.choices.len() > 1 { " The site has ${found.choices.len()} feeds. This is ${if found.choices[0].1.len() > 0 { found.choices[0].1.clone() } else { "the first" }}, and you can pick another below." } else if found.kind == "page" { " It has no feed, so its page is read instead." } else { "" }
             writes([keep_site(ids[0].int("id"), found)], admin.Outcome { text: "Following ${found.name}.$more" })
         }
-        .Import => bring_in(v),
+        .Import => {
+            let list = core.field(v.form(), "list")
+            if list.len() == 0 { return (.List, v.cant([], FOLLOWING, "Choose an OPML file. Other readers call it an export.")) }
+            let (steps, part) = incoming.ReadSteps.start(list, "feeds")
+            bring_in(v, steps, part)
+        }
+        .Reading { steps } => {
+            let part = steps.hear(mut a)?
+            bring_in(v, steps, part)
+        }
         .Added { from } => {
             let n = (a.next().len() + a.next().len()).to_i64()
             (.List, match from {
@@ -270,10 +280,13 @@ priv fn opml_out(rows: Vec<cf.Row>) -> cf.Response {
     res
 }
 
-priv fn bring_in(v: admin.Visit) -> (FollowingScreen, core.Part<cf.Response>) {
-    let form = core.read_form(v.req)
-    if form.files.len() == 0 { return (.List, v.cant(form.fields, FOLLOWING, "Choose an OPML file. Other readers call it an export.")) }
-    let d = site_html.parse_xml(core.lossy_text(form.files[0].bytes))
+priv fn bring_in(v: admin.Visit, move steps: incoming.ReadSteps, move part: core.Part<Option<incoming.Sent>>) -> (FollowingScreen, core.Part<cf.Response>) {
+    let sent = match move part {
+        .Ask { what } => return (.Reading { steps }, .Ask { what }),
+        .Done { value } => value,
+    }
+    let .Some(list) = sent else { return (.List, v.cant([], FOLLOWING, "The file isn't here anymore. Choose it again.")) }
+    let d = site_html.parse_xml(core.lossy_text(list.bytes))
     let all: Vec<str> = []
     for i in d.all("outline") {
         // The address is the feed's own, because one site can be on the list with several.
@@ -287,6 +300,6 @@ priv fn bring_in(v: admin.Visit) -> (FollowingScreen, core.Part<cf.Response>) {
         let name = d.attr(i, "text") ?? d.attr(i, "title") ?? ""
         all.push(new_feed(feed, "", if name.len() > 0 { name } else { short_host(if home.len() > 0 { home } else { feed.clone() }) }, level))
     }
-    if all.len() == 0 { return (.List, v.cant(form.fields, FOLLOWING, "There are no feeds in that file.")) }
+    if all.len() == 0 { return (.List, v.cant([], FOLLOWING, "There are no feeds in that file.")) }
     (.Added { from: .List }, .Ask { what: core.ask_all(ask_add(all)) })
 }

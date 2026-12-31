@@ -58,7 +58,9 @@ send webmentions to the pages they reply to, like, repost, or bookmark.
 3. delete_post and revert_post take two calls. The first returns a plan and a
    confirm_token and changes nothing; show the user, then call again with the
    same arguments plus confirm_token (valid 10 minutes).
-4. Photos: upload with upload_media (always with alt text), then pass the
+4. Photos: upload with upload_media (always with alt text). For a file on disk,
+   call create_upload (for=image) first, PUT the raw bytes to its url, and pass
+   the upload_id. Then pass the
    returned url in photos.
 5. Write in the owner's voice: read a few recent posts of the same kind with
    search_posts before drafting.
@@ -83,7 +85,7 @@ publish_theme.
    templates, call get_theme_contract: it says which variables each page gets,
    which template tags may be loaded, and the limits.
 2. save_theme_draft changes the draft. Use edits for a small change. For a file
-   on disk or a binary one, call create_theme_upload, PUT the raw bytes to the
+   on disk or a binary one, call create_upload (for=theme), PUT the raw bytes to its
    url (curl -sS -T ./logo.png "<url>"), and pass the upload_id. Don't paste
    it. If the result wouldn't be valid nothing is saved, and issues says
    which file and line to fix.

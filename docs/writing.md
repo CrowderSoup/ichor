@@ -100,9 +100,11 @@ One that doesn't arrive says so and offers **Try again**; a post isn't published
 
 ### What is accepted
 
-Pictures accepted by bytes: JPEG, PNG, GIF, WebP, AVIF, HEIC; others get "It isn't an image this site can show." **Content** → **Media** also takes MP4, WebM, MOV, M4V video and PDF, TXT, CSV, ZIP, GPX, EPUB, MP3, M4A, OGG, WAV documents; others get "<name> isn't a kind of file this site keeps." If one batch file is refused, none are stored. Logos: 1 MB; photos and Media have no app-level limit (Cloudflare's own apply).
+Pictures: JPEG, PNG, GIF, WebP, AVIF, HEIC, up to 40 MB each. **Content** → **Media** also takes MP4, WebM, MOV, M4V video and PDF, TXT, CSV, ZIP, GPX, EPUB, MP3, M4A, OGG, WAV documents; up to 5 GB each. Others get "<name> isn't a kind of file that can go here." If one of several is refused, the others are kept. Logos: 1 MB. Choosing files needs JavaScript.
 
-Before storing a photo or video, Ichor removes location: GPS and place fields in image metadata (including XMP and IPTC city, state, country) and, in videos, coordinate text, place boxes, and the measurement tracks and drone subtitles that cameras add to MP4 and MOV files. Other data stays. Files stored before this version keep what they had then. Files are public at `/media/<key>`. App-added web photos copy if under 2 MB; otherwise a Markdown image link stays. Alt text is kept. Removing a photo or track from a post leaves the file in Media for history.
+Files go straight from your device to storage, and each shows how far it is. A form that you send meanwhile waits for them. A film is then prepared in the background, which takes a minute or so: until then Media says "<name> is being prepared."
+
+Before a photo or video gets its address, Ichor removes location: GPS and place fields in image metadata (including XMP and IPTC city, state, country) and, in videos, coordinate text, place boxes, and the measurement tracks and drone subtitles that cameras add to MP4 and MOV files. Other data stays. Files stored before this version keep what they had then. Files are public at `/media/<key>`. App-added web photos copy if under 2 MB; otherwise a Markdown image link stays. Alt text is kept. Removing a photo or track from a post leaves the file in Media for history.
 
 On **Content** → **Media**, drop or choose files. Chips filter **all**, **no description**, **unused** and each kind. Click a file to edit **Describe it for people who can't see it** and **Caption**, **Copy address**, see **Used in**, or **Delete it for good** when unused. A used file says "It's still used (<kind>: <title>), so it wasn't deleted."
 
@@ -112,7 +114,7 @@ A GPX file is a GPS track log from a watch, phone or fitness app. Activity posts
 
 1. Pick **Activity** (More… → **Places & events** → **Activity**).
 2. In **What did you do?**, enter a type such as `Hike`, `Run` or `Bike ride`. It is required.
-3. Under **GPX track, for the map**, choose a `.gpx` file. Its name must end in `.gpx` and it must be readable GPX XML, or you get "GPX uploads must use a .gpx file." or "That isn't a GPX file this site can read."
+3. Under **GPX track, for the map**, choose a `.gpx` file. Its name must end in `.gpx`, and it must be readable GPX XML, or you get "That isn't a GPX file this site can read."
 4. Under **Before the track is saved**:
    - **Cut the first and last** is checked by default and cuts **500** meters each end; change the number to cut more or less. Shorter tracks lose a quarter each end; each track or route in the file loses its own ends, and marked places (waypoints) go. A track with no points far enough from its ends keeps none. It must be zero or more: "GPX trim distance must be a number of meters, zero or greater."
    - **Blur the route by 5 to 20 meters** moves each point by a random offset.

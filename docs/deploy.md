@@ -35,7 +35,7 @@ It never replaces something else on your account. If it stops halfway, run `npm 
 
 **Check:** open the address with `/admin/` after it, and paste the key. You come to a page called Today. Do [Your first hour](first-hour.md) next.
 
-The rest of this page does the same by hand. Use [step 7](#7-use-your-own-domain) to add a domain later.
+The rest of this page does the same by hand. Use [step 8](#8-use-your-own-domain) to add a domain later.
 
 ## By hand
 
@@ -86,9 +86,22 @@ Open `deploy.env` in a text editor and fill in:
   | `weur` | `gcp:europe-west1` |
   | somewhere else | see [Configuration](configuration.md#choosing-ichor_placement) |
 
-Leave the rest empty. A new site needs no secrets.
+Leave the rest as it is.
 
-### 4. Deploy
+### 4. Make a key for your files
+
+Files go straight from your browser to the bucket, so that their size doesn't matter. That takes a key.
+
+1. **You, not your agent:** open [R2's API tokens](https://dash.cloudflare.com/?to=/:account/r2/api-tokens) and choose **Create Account API token**. Give it **Object Read & Write**, for the bucket `ichor-files` only.
+2. It shows an **Access Key ID** and a **Secret Access Key**, once. Write both in a new file next to `deploy.env`, called `secrets.json`:
+
+   ```json
+   { "STORAGE_KEY_ID": "the Access Key ID", "STORAGE_SECRET": "the Secret Access Key" }
+   ```
+
+**Check:** `ICHOR_SECRETS` in `deploy.env` names `STORAGE_KEY_ID` and `STORAGE_SECRET`. Without the key all else works, but uploads say that it is missing.
+
+### 5. Deploy
 
 ```sh
 npm run deploy
@@ -100,7 +113,7 @@ It makes the tables and a queue, builds Ichor and puts it online as [two Workers
 
 To see what it would do without doing it, run `npm run deploy -- --dry-run`.
 
-### 5. Make your key
+### 6. Make your key
 
 **You, not your agent:** this shows the key that signs you in, once. Keep it in a password manager, and out of chats.
 
@@ -112,7 +125,7 @@ npm run online owner-key
 
 Then go to **Site**, write the site's whole address, `https://` included, in **Address**, and save. Feeds and other sites use it.
 
-### 6. Set the time zone
+### 7. Set the time zone
 
 ```sh
 npm run online time-zone America/Denver
@@ -120,7 +133,7 @@ npm run online time-zone America/Denver
 
 Use your own zone from [this list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), in the column "TZ identifier". Without this the site is on UTC.
 
-### 7. Use your own domain
+### 8. Use your own domain
 
 Skip this if the `workers.dev` address is enough.
 
@@ -138,7 +151,7 @@ Skip this if the `workers.dev` address is enough.
 ## After this
 
 - Do [Your first hour](first-hour.md) next.
-- Keep `deploy.env`, and `secrets.json` once you have one, somewhere safe. Git leaves them out on purpose.
+- Keep `deploy.env`, and `secrets.json`, somewhere safe. Git leaves them out on purpose.
 - To update later: `git pull`, `npm install`, `npm run deploy`. See [Maintenance](maintenance.md).
 
 ## If something goes wrong
@@ -148,9 +161,9 @@ Skip this if the `workers.dev` address is enough.
 | `ICHOR_D1_ID in deploy.env has to be your database's id` | Copy the `uuid` from `npx cf d1 list` into `deploy.env`. |
 | `secrets.json has ..., which ICHOR_SECRETS in deploy.env doesn't name` | Add that name to `ICHOR_SECRETS`, or take it out of `secrets.json`. |
 | Not allowed, or an authentication error | Your terminal may have a token for something else. Run `unset CLOUDFLARE_API_TOKEN`, then do step 1 again. |
-| The deploy says a DNS record already exists | See step 7, part 2. |
+| The deploy says a DNS record already exists | See step 8, part 2. |
 | The domain stays "pending" in Cloudflare | The nameservers where you bought it aren't the two that Cloudflare shows for this domain. |
 | 404 right after the first deploy | Wait five minutes. |
 | Your own domain can't be found, right after the deploy | If you opened it before the deploy, your computer remembers for up to half an hour that it wasn't there. Try it on your phone, without Wi-Fi. |
-| `This site has no owner key yet` | Do step 5. |
+| `This site has no owner key yet` | Do step 6. |
 | Anything else | `npx wrangler login`, then `npx wrangler tail ichor` shows errors as they happen. Use your `ICHOR_NAME` if it isn't `ichor`. |

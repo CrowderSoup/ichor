@@ -174,7 +174,16 @@ priv fn FilmSteps.goes_on(mut s: FilmSteps, move scan: photo.FilmScan) -> core.P
     .Ask { what: asker.copies(s.key, s.upload, s.tags.len() + 1, source, from, to) }
 }
 
-/// Says that a film isn't kept, and why. What was sent goes with the next sweep.
+/// The films of the owner that are being prepared, or couldn't be.
+pub fn ask_preparing() -> cf.Statement { cf.Statement { sql: "SELECT name, state, why FROM incoming WHERE kind = 'video' AND state IN ('cleaning', 'refused') AND token_id IS NULL ORDER BY created_at DESC LIMIT 20" } }
+
+pub fn preparing_in(rows: Vec<cf.Row>) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows { out.push(if row.text("state") == "refused" { row.text("why") } else { "${row.text("name")} is being prepared. It shows up here when it's ready." }) }
+    out
+}
+
+/// Says that a film isn't kept, and why. The media page shows that for a day.
 pub fn cant_keep_film(id: str, why: str) -> cf.Statement {
-    cf.Statement { sql: "UPDATE incoming SET state = 'refused', why = name || ' can''t be kept: ' || ?1 || '.', expires_at = $SOON WHERE id = ?2 AND state = 'cleaning'", params: [core.text(why), core.text(id)] }
+    cf.Statement { sql: "UPDATE incoming SET state = 'refused', why = name || ' can''t be kept: ' || ?1 || '.', expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+1 day') WHERE id = ?2 AND state = 'cleaning'", params: [core.text(why), core.text(id)] }
 }

@@ -197,7 +197,6 @@ priv fn Place.field_of(here: Place, v: std.json.Value, start: str, s: Sent) -> d
     if kind == "choices" { if s.any { f.on = sent.clone() } else { for x in list_in(v, "value") { f.on.push(plain_text(x)) } } }
     if kind == "picture" {
         f.value = ""
-        f.takes = ".svg,.png,.webp,.jpg,.jpeg"
         f.face = if part_in(v, "face") is .Some(x) { .Some(face_of(x)) } else { .None }
         f.finds = here.does_in(v, "find")
     }

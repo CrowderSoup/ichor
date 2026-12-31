@@ -367,7 +367,8 @@ The 37 tools below come from `builtin/tools.json`, and four more from the Goals 
 
 | Tool | What it does | Scope |
 | --- | --- | --- |
-| `upload_media` | Upload a JPEG, PNG, GIF or WebP from URL or base64; `alt` required | `media` or `create` |
+| `create_upload` | Signed URL to PUT one image or theme file directly to storage; needs its exact size | `media`, `create` or `themes` |
+| `upload_media` | Put a JPEG, PNG, GIF or WebP on the site, from a URL, an `upload_id` or base64; `alt` required | `media` or `create` |
 | `list_mentions` | Comments, webmentions and social responses; other people's text is in `untrusted` | `read` |
 | `moderate` | Approve, reject, spam or delete a mention, or accept/reject a webmention | `moderate` |
 | `strava_recent` | Imported Strava activities and their posts, while Strava is on | `read` |
@@ -380,7 +381,6 @@ The 37 tools below come from `builtin/tools.json`, and four more from the Goals 
 | `get_theme` | One theme's metadata, files, revisions and `preview_url` | `read` |
 | `read_theme_file` | Read one theme file from a draft or revision | `themes` |
 | `get_theme_contract` | Rules a theme must follow | `read` or `themes` |
-| `create_theme_upload` | Signed URL to PUT one theme file directly | `themes` |
 | `create_theme` | Create an unpublished theme draft, optionally copied from another | `themes` |
 | `save_theme_draft` | Write, edit or delete theme draft files; validates and returns `preview_url` | `themes` |
 | `discard_theme_draft` | Drop an unpublished draft; cannot be undone, applies on first call | `themes` |

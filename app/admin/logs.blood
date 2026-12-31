@@ -82,7 +82,7 @@ fn ask_agent_changes(most: i64) -> Vec<cf.Statement> {
     for i in 0..h.list_len(tools) {
         let t = h.at(tools, i)
         let name = core.text_at(h, t, "name")
-        if !core.true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_theme_upload" { changing.push(name) }
+        if !core.true_at(h, h.get(t, "annotations") ?? dtl.Value.None, "readOnlyHint") && !name.ends_with("_post") && name != "create_upload" { changing.push(name) }
     }
     [
         cf.Statement { sql: """

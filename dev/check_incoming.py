@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 
-from checks import BASE, check, db, done, http_, one
+from checks import BASE, check, db, done, http_, one, put
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 headers = http_("/admin/login/", {"key": "local-owner-key", "next": "/admin/"}, SAME)[2]
@@ -21,14 +21,6 @@ def ask(path, expect=200, who=owner, **fields):
 
 def start(name, size, purpose="file", expect=200):
     return ask("/admin/files/send/", expect, name=name, size=str(size), **{"for": purpose})
-
-
-def put(to, body, kind=None):
-    try:
-        with urllib.request.urlopen(urllib.request.Request(to["url"], body, {"Content-Type": kind or to["type"]}, method="PUT")) as r:
-            return r.status
-    except urllib.error.HTTPError as e:
-        return e.code
 
 
 def fetch(path):

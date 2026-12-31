@@ -1,6 +1,6 @@
 # Uploads
 
-Agreed on 2026-12-31: every file someone uploads goes straight from their device to storage, as in vUpload. Not built yet.
+Agreed on 2026-12-31: every file someone uploads goes straight from their device to storage, as in vUpload.
 
 ## The way of a file
 
@@ -27,9 +27,9 @@ A form then only has the ids of its files. An upload that is never completed is 
 |---|---|---|
 | Media, photos, notes, the card | What the site keeps today | A file of the site |
 | A plugin's picture | SVG, PNG, WebP or JPEG up to 1 MB | A file of the site |
-| A track | GPX | Read by the save that names it, then deleted |
-| A theme, or a file for one | As today | Read by the import, then deleted |
-| A list of feeds | OPML | Read by the import, then deleted |
+| A track | GPX | Read by the save that names it, and deleted an hour later |
+| A theme, or a file for one | As today | Read by the import, and deleted an hour later |
+| A list of feeds | OPML | Read by the import, and deleted an hour later |
 
 ## Who doesn't send files this way
 
@@ -44,7 +44,7 @@ Agents ask for an address, like the browser does.
 ## In the code
 
 - The signing is in Blood, and so are reading a part of a file and putting one together from pieces: they are signed requests to R2.
-- One element in JavaScript, `<file-upload>`, sends files, since Blood would have to hold each one in memory. It says what became of each, and islands and plain forms both use it. The three ways that files are sent today go.
+- One element in JavaScript, `<file-upload>`, sends files, since Blood would have to hold each one in memory. It says what became of each, and islands and plain forms both use it.
 
 ## What it takes
 

@@ -14,8 +14,7 @@
   table { border-collapse: collapse; }
   img, svg, video { display: block; vertical-align: middle; }
   img, video { max-width: 100%; height: auto; }
-  button, input, select, textarea, ::file-selector-button { border-radius: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; }
-  textarea { resize: vertical; }
+  button, input, select, textarea,   textarea { resize: vertical; }
   textarea, select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]) { appearance: none; border-width: 1px; padding: 0.5rem 0.75rem; font-size: 1rem; line-height: 1.5rem; }
   select { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='%23857b6d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 8 4 4 4-4'/%3E%3C/svg%3E") right 0.5rem center / 1.5em no-repeat; padding-right: 2.5rem; }
   input:is([type="checkbox"], [type="radio"]) { appearance: none; display: inline-block; flex-shrink: 0; width: 1rem; height: 1rem; border-width: 1px; vertical-align: middle; }
@@ -230,10 +229,18 @@ input:is([type="checkbox"], [type="radio"]):not(:checked, :indeterminate) { bord
 .wb-quick .wb-quiet { margin-right: 6px; }
 .wb-hidden-input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .wb-btn:focus-within { outline: 3px solid var(--wb-ember); outline-offset: 2px; }
-.wb-quick-photos { display: grid; gap: 8px; margin-top: 10px; }
-.wb-quick-photos label { display: flex; align-items: center; gap: 10px; }
-.wb-quick-photos img { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; }
-.wb-quick-photos input { flex: 1; min-width: 0; border-radius: 10px; font-size: 14px; }
+file-upload { display: block; }
+.wb-files { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.wb-files:empty { display: none; }
+.wb-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 14px; }
+.wb-files b { flex: 1; min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.wb-files img { width: 44px; height: 44px; border-radius: 8px; object-fit: cover; }
+.wb-files input { flex: 1; min-width: 0; border-radius: 10px; font-size: 14px; }
+.wb-files [data-failed] .wb-mono { flex-basis: 100%; order: 1; color: var(--admin-accent); }
+.wb-drop-slim ~ .wb-files { margin: 0 0 16px; }
+.wb-quick file-upload { display: contents; }
+.wb-quick .wb-files { flex: 0 0 100%; order: -1; margin: 0; }
+.wb-preparing { display: grid; gap: 6px; margin: 0 0 16px; padding: 0; list-style: none; font-size: 14px; }
 .wb-face { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%; background: var(--wb-idle-soft); object-fit: cover; font: 600 14px var(--wb-display); }
 .wb-below { margin-bottom: 14px; }
 .wb-nothing { padding: 60px 20px; text-align: center; }
@@ -444,9 +451,6 @@ body .wb-float .cm-completionDetail { margin-left: auto; color: var(--admin-mute
 .wb-label, .wb-field > span { color: var(--admin-muted); font: 12px/1.5 var(--wb-mono); }
 .wb-field { display: grid; gap: 6px; align-content: start; min-width: 0; }
 .wb-field :is(input:not([type="file"]), select) { width: 100%; border-radius: 10px; padding: 9px 12px; font-size: 14.5px; }
-.wb-field input[type="file"] { width: 100%; min-width: 0; font-size: 13px; padding: 4px 0; background: none; }
-::file-selector-button { margin-right: 10px; border: 1px solid var(--admin-border); border-radius: 99px; padding: 5px 12px; font: 500 13px var(--wb-display); cursor: pointer; }
-::file-selector-button:hover { border-color: var(--admin-ink); }
 .wb-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 12px; }
 .wb-wide { grid-column: 1 / -1; }
 .wb-tight { margin: 0; }
@@ -465,7 +469,6 @@ body .wb-float .cm-completionDetail { margin-left: auto; color: var(--admin-mute
 .wb-more .wb-stack { margin-top: 12px; justify-items: start; }
 .wb-more :is(.wb-link, .wb-field) { width: 100%; text-align: left; white-space: normal; }
 .wb-drop { position: relative; display: grid; justify-items: center; gap: 4px; border: 1.5px dashed var(--admin-border); border-radius: 16px; padding: 34px 20px; color: var(--admin-muted); text-align: center; cursor: pointer; }
-.wb-drop-input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .wb-drop b { color: var(--admin-ink); font: 600 16px var(--wb-display); }
 .wb-drop:is(:hover, .wb-over, :focus-within) { border-color: var(--wb-ember); }
 .wb-photos { display: grid; gap: 14px; margin: 14px 0 0; padding: 0; list-style: none; }

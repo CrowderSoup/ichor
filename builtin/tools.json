@@ -823,13 +823,17 @@
  {
   "name": "upload_media",
   "title": "Upload an image",
-  "description": "Upload an image (JPEG, PNG, GIF, or WebP) from a public URL or base64 data. Returns a url to pass in create_post/update_post photos, and an id to use as a project's logo. Always give alt text that describes the image for someone who can't see it.",
+  "description": "Put an image (JPEG, PNG, GIF, or WebP) on the site: from a public URL, from an upload_id that create_upload gave (for every file on disk), or, for a small one, from base64 data. Returns a url to pass in create_post/update_post photos, and an id to use as a project's logo. Always give alt text that describes the image for someone who can't see it.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "url": {
      "type": "string",
      "description": "A public image URL to fetch."
+    },
+    "upload_id": {
+     "type": "string",
+     "description": "From create_upload, once the file was sent."
     },
     "data_base64": {
      "type": "string",
@@ -1068,20 +1072,46 @@
   ]
  },
  {
-  "name": "create_theme_upload",
-  "title": "Upload a theme file",
-  "description": "Get a signed URL to send one file to, so that its contents never pass through this conversation. Send the raw bytes with: curl -sS -T ./logo.png \"<url>\". Then pass upload_id in the files of save_theme_draft or create_theme. Use it for every file that is already on disk or is binary. The url works for 10 minutes; a file that arrived is kept for 60 minutes and can be saved once.",
+  "name": "create_upload",
+  "title": "Upload a file",
+  "description": "Get a signed URL to send one file to, so that its contents never pass through this conversation. Say what it is for: image for a picture on the site, or theme for a file of a theme. size is its exact size in bytes (wc -c < logo.png), because the URL takes nothing else. Send the raw bytes with: curl -sS -T ./logo.png \"<url>\". Then pass upload_id to upload_media for an image, or in the files of save_theme_draft or create_theme. Use it for every file that is already on disk or is binary. The url works for 15 minutes, and a file that arrived waits for a day.",
   "inputSchema": {
    "type": "object",
+   "properties": {
+    "for": {
+     "type": "string",
+     "enum": [
+      "image",
+      "theme"
+     ]
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Its file name, such as logo.png."
+    },
+    "size": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Its exact size in bytes."
+    }
+   },
+   "required": [
+    "for",
+    "name",
+    "size"
+   ],
    "additionalProperties": false
   },
   "annotations": {
-   "title": "Upload a theme file",
+   "title": "Upload a file",
    "readOnlyHint": false,
    "destructiveHint": false,
    "openWorldHint": false
   },
   "scopes": [
+   "media",
+   "create",
    "themes"
   ]
  },
@@ -1108,7 +1138,7 @@
     },
     "files": {
      "type": "array",
-     "description": "Files to write. Each has a path and exactly one of text, content_base64 or upload_id (from create_theme_upload).",
+     "description": "Files to write. Each has a path and exactly one of text, content_base64 or upload_id (from create_upload).",
      "items": {
       "type": "object",
       "properties": {
@@ -1166,7 +1196,7 @@
     },
     "files": {
      "type": "array",
-     "description": "Files to write. Each has a path and exactly one of text, content_base64 or upload_id (from create_theme_upload).",
+     "description": "Files to write. Each has a path and exactly one of text, content_base64 or upload_id (from create_upload).",
      "items": {
       "type": "object",
       "properties": {

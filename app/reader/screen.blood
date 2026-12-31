@@ -16,7 +16,7 @@ pub fn reader_screen(at: Vec<str>, posted: bool) -> Option<ReaderScreen> {
 
 pub fn ReaderScreen.asks(s: ReaderScreen, req: cf.Request) -> Vec<cf.Statement> { match s { .Reading { at } => at.asks(), .Following { at } => at.asks(), .Answer { at } => at.asks(req) } }
 
-pub fn ReaderScreen.hear(move s: ReaderScreen, v: admin.Visit, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) fails { dtl.Error } {
+pub fn ReaderScreen.hear(move s: ReaderScreen, v: admin.Visit, mut a: core.Answers) -> (ReaderScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     match move s {
         .Reading { at } => { let x = at.hear(v, mut a)?; (.Reading { at: x.0 }, x.1) }
         .Following { at } => { let x = at.hear(v, mut a)?; (.Following { at: x.0 }, x.1) }

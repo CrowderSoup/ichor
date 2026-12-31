@@ -13,7 +13,6 @@ pub enum Machine {
     PluginSignIn { steps: plugins.SignInSteps }
     Door { steps: apps.Steps }
     Agent { steps: agents.McpSteps }
-    Upload { steps: agents.UploadSteps }
     /// Answered already.
     Nothing
 }
@@ -29,12 +28,7 @@ priv fn not_allowed(but: str) -> cf.Response {
 pub fn machine_for(req: cf.Request) -> (Machine, core.Part<cf.Response>) {
     let path = req.path()
     if req.method != "GET" && req.method != "HEAD" && req.method != "POST" {
-        let signed = site.between(path, "/mcp/uploads/", "")
-        if req.method == "PUT" && signed is .Some(s) {
-            let (steps, part) = agents.UploadSteps.start(req, cf.url_decode(s, false))
-            return (.Upload { steps }, part)
-        }
-        return done(not_allowed(if signed.is_some() { "GET, HEAD, POST, PUT" } else { "GET, HEAD, POST" }))
+        return done(not_allowed("GET, HEAD, POST"))
     }
     if path == "/mcp" {
         let (steps, part) = agents.McpSteps.start(req)
@@ -122,10 +116,6 @@ pub fn Machine.hear(move m: Machine, outcome: web.worker.Outcome) -> (Machine, c
         .Agent { steps } => {
             let part = steps.hear(outcome)
             (.Agent { steps }, part)
-        }
-        .Upload { steps } => {
-            let part = steps.hear(outcome)
-            (.Upload { steps }, part)
         }
         .Nothing => (.Nothing, .Done { value: cf.Response.text(500, "Internal Server Error\n") }),
     }

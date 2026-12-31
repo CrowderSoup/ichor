@@ -14,19 +14,6 @@
   // number that is another one each time, and lines for the end of the text. It says "waiting" while pictures in the text are on their way,
   // "failed" when one didn't arrive, and "" when all is well.
 
-  // A request that can say how far it is
-  const sendPicture = (file, progress) =>
-    new Promise((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      const data = new FormData();
-      data.set("photo", file);
-      request.open("POST", "/admin/posts/upload-photo/");
-      request.responseType = "json";
-      request.upload.addEventListener("progress", (event) => event.lengthComputable && progress(event.loaded / event.total));
-      request.addEventListener("load", () => (request.status === 200 && request.response?.url ? resolve(request.response) : reject(new Error(request.response?.error || "The upload didn't work."))));
-      request.addEventListener("error", () => reject(new Error("Your site can't be reached.")));
-      request.send(data);
-    });
   // What the palette finds, by the address that visitors see
   const PUBLIC = [["/admin/posts/", "/blog/post/"], ["/admin/pages/", "/page/"], ["/admin/projects/", "/projects/"]];
   const findOwn = async (words) => {
@@ -54,10 +41,10 @@
         if (this.text || !this.isConnected || !window.ichorText) return;
         this.text = window.ichorText.mount(this.querySelector("textarea"), {
           tools: document.querySelector("[data-tools]"),
-          upload: sendPicture,
+          upload: (file, progress) => customElements.get("file-upload").send(file, "photo", progress),
           find: findOwn,
           toast,
-          takesFiles: (files) => this.hasAttribute("files-apart") && (choosePhotos(files), true),
+          takesFiles: (files) => this.hasAttribute("files-apart") && (document.querySelector("file-upload[for=photo]").add(files), true),
           pictures: (how) => this.tell(how),
         });
         this.text.hint(this.getAttribute("hint"));
@@ -78,20 +65,6 @@
     document.addEventListener("input", (event) => event.target.id === "id_title" && fit());
     addEventListener("load", fit);
   }
-
-  // --- Files ---
-  // The island reads what is in its file input. What is pasted or dropped somewhere else goes in there first.
-  const choosePhotos = (files) => {
-    const input = document.querySelector(".wb-drop-input:not([hidden])");
-    const all = new DataTransfer();
-    for (const file of files) all.items.add(file);
-    input.files = all.files;
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  // Blood doesn't hear of something that is held over the page.
-  const over = (on) => (event) => event.target.matches?.(".wb-drop-input") && event.target.parentElement.classList.toggle("wb-over", on);
-  document.addEventListener("dragenter", over(true));
-  for (const end of ["dragleave", "drop"]) document.addEventListener(end, over(false));
 
   // --- Where a check-in is ---
   // <place-map awake at="45.5 -122.6" locate="1"> says "latitude longitude" when someone clicks it. When `locate` is another number, it

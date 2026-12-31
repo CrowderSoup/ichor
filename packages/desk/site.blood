@@ -160,10 +160,7 @@ priv fn Site.draw_you(p: Site, mut v: web.View<()>) {
             put(mut v, "p", "wb-label wb-note", "Photos")
             v.div(class: "wb-bar") { v =>
                 for i in 0..p.photos.len() { p.portrait(mut v, i) }
-                v.label(class: "wb-field") { v =>
-                    put(mut v, "span", "", "Add photos")
-                    v.el("input") { v => for x in [("type", "file"), ("name", "photos"), ("accept", "image/*"), ("multiple", ""), ("form", p.form.clone())] { v.attr(x.0, x.1) } }
-                }
+                FormUpload { purpose: "photo", field: "photos", takes: "image/*", is_many: true, form: p.form.clone() }.draw(mut v, "wb-btn wb-ghost wb-sm") { v => v.text("Add photos") }
             }
             put(mut v, "p", "wb-label wb-note", "Links")
             v.div { v =>

@@ -7,7 +7,6 @@ priv enum TodayAt {
     /// The edition's posts, once its window is known.
     Edition { page: desk.Today, table: Timetable, warm: Map<str, reader.Warmth> }
     Quick
-    Photos { steps: posts.KeepSteps, fresh: Vec<cf.Row>, project: i64, content: str, as_draft: bool, alts: Vec<str> }
     Saving { steps: posts.SaveSteps, as_draft: bool }
 }
 
@@ -44,7 +43,6 @@ pub fn TodayScreen.hear(move s: TodayScreen, v: Visit, mut a: core.Answers) -> (
         .Page => open_page(v, mut a)?,
         .Edition { page, table, warm } => show_edition(v, page, table, warm, a.next()),
         .Quick => quick(v, mut a),
-        .Photos { steps, fresh, project, content, as_draft, alts } => photographed(v, move steps, fresh, project, content, as_draft, alts, mut a)?,
         .Saving { steps, as_draft } => saved(v, move steps, as_draft, mut a),
     }
 }
@@ -125,17 +123,9 @@ priv fn ask_quick(req: cf.Request) -> Vec<cf.Statement> {
 }
 
 priv fn quick(v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) {
-    let sent = core.read_form(v.req)
-    let form = sent.fields
+    let form = v.form()
     let content: str = core.field(form, "content").trim()
-    let photos: Vec<posts.Upload> = []
-    let alts = core.all_of(form, "alts")
-    for f in sent.files {
-        if f.field != "photos" { continue }
-        let kind = incoming.image_extension(f.bytes)
-        if kind.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "Only images can go in a note.")) }
-        photos.push(posts.Upload { bytes: f.bytes.clone(), kind: "image", extension: kind, alt: if photos.len() < alts.len() { alts[photos.len()].trim() } else { "" } })
-    }
+    let photos = photo_ids(form)
     if content.len() == 0 && photos.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "Write something or add a photo first.")) }
     let fresh = a.next()
     let project: i64 = 0
@@ -144,21 +134,7 @@ priv fn quick(v: Visit, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Respo
         if found.len() == 0 { return (TodayScreen { at: .Quick }, v.cant(form, "/admin/", "That project doesn't exist any more.")) }
         project = found[0].int("id")
     }
-    let as_draft = core.field(form, "action") == "draft"
-    if photos.len() == 0 { return begin_save(v, fresh, project, content, as_draft, []) }
-    let (steps, part) = posts.KeepSteps.start(photos)
-    match part {
-        .Ask { what } => (TodayScreen { at: .Photos { steps, fresh, project, content, as_draft, alts } }, .Ask { what }),
-        .Done { value } => begin_save(v, fresh, project, content, as_draft, value),
-    }
-}
-
-priv fn photographed(v: Visit, move steps: posts.KeepSteps, move fresh: Vec<cf.Row>, project: i64, move content: str, as_draft: bool, move alts: Vec<str>, mut a: core.Answers) -> (TodayScreen, core.Part<cf.Response>) fails { cf.BindingError } {
-    let part = steps.hear(mut a)?
-    match part {
-        .Ask { what } => (TodayScreen { at: .Photos { steps, fresh, project, content, as_draft, alts } }, .Ask { what }),
-        .Done { value } => begin_save(v, fresh, project, content, as_draft, value),
-    }
+    begin_save(v, fresh, project, content, core.field(form, "action") == "draft", photos)
 }
 
 priv fn begin_save(v: Visit, fresh: Vec<cf.Row>, project: i64, content: str, as_draft: bool, files: Vec<i64>) -> (TodayScreen, core.Part<cf.Response>) {
@@ -167,7 +143,16 @@ priv fn begin_save(v: Visit, fresh: Vec<cf.Row>, project: i64, content: str, as_
     for id in files { d.attach(id, "photo") }
     d.put("content", content)
     if !as_draft { d.publish_at("") }
-    let (steps, part) = posts.SaveSteps.start(d, ADMIN, "create", "create ${if files.len() > 0 { "photo" } else { "note" }} as ${if as_draft { "draft" } else { "published" }}", [])
+    let alts = core.all_of(v.form(), "alts")
+    let words: Vec<str> = []
+    for i in 0..std.num.min(files.len(), alts.len()) {
+        let o = core.Obj.new()
+        o.int("id", files[i])
+        o.text("alt", dtl.truncate_with(alts[i].trim(), 255, ""))
+        o.text("caption", "")
+        words.push(o.done())
+    }
+    let (steps, part) = posts.SaveSteps.start(d, ADMIN, "create", "create ${if files.len() > 0 { "photo" } else { "note" }} as ${if as_draft { "draft" } else { "published" }}", [ask_words(core.array(words))])
     match part {
         .Ask { what } => (TodayScreen { at: .Saving { steps, as_draft } }, .Ask { what }),
         .Done { value } => (TodayScreen { at: .Quick }, note_of(v.req, value, as_draft)),

@@ -4,7 +4,9 @@ namespace admin
 pub enum WriterScreen {
     /// The form, or a save that is still being checked. "" is a new post.
     Form { slug: str }
-    /// Pictures or a track, being stored.
+    /// A track that was sent with it is being read.
+    Track { draft: posts.Draft, found: First, steps: incoming.ReadSteps }
+    /// The track, without what it shouldn't say, being stored.
     Files { pending: Pending, steps: posts.KeepSteps }
     /// The post, being written.
     Saving { work: Work, steps: posts.SaveSteps }
@@ -15,7 +17,7 @@ pub enum WriterScreen {
 /// Which of them /admin/posts/<slug>/ is. The list, the trash and the photo buttons are other screens.
 pub fn writer_screen(at: Vec<str>) -> Option<WriterScreen> {
     if at.len() != 2 { return .None }
-    for name in ["nearby-places", "upload-photo", "delete-photo", "bulk"] { if at[1] == name { return .None } }
+    for name in ["nearby-places", "delete-photo", "bulk"] { if at[1] == name { return .None } }
     .Some(.Form { slug: if at[1] == "new" { "" } else { at[1].clone() } })
 }
 
@@ -29,6 +31,10 @@ pub fn WriterScreen.asks(s: WriterScreen, req: cf.Request) -> Vec<cf.Statement> 
 pub fn WriterScreen.hear(move s: WriterScreen, v: Visit, mut a: core.Answers) -> (WriterScreen, core.Part<cf.Response>) fails { cf.BindingError, dtl.Error } {
     match move s {
         .Form { slug } => open(v, move slug, mut a)?,
+        .Track { draft, found, steps } => {
+            let part = steps.hear(mut a)?
+            after_track(v, draft, found, steps, part)?
+        }
         .Files { pending, steps } => {
             let part = steps.hear(mut a)?
             match part {
@@ -59,14 +65,6 @@ priv enum Wish {
     Exactly { slug: str }
 }
 
-/// The track that was sent: a file, or from the writer's island its text.
-priv fn track_in(sent: core.Form) -> Option<core.Upload> {
-    for u in sent.files { if u.field == "gpx_file" { return .Some(core.Upload { field: "", name: u.name.clone(), bytes: u.bytes.clone() }) } }
-    let text = core.field(sent.fields, "gpx_text")
-    if text.len() == 0 { return .None }
-    .Some(core.Upload { field: "", name: core.field(sent.fields, "gpx_name"), bytes: std.bytes.of_str(text) })
-}
-
 struct Questions {
     all: Vec<cf.Statement>
     wish: Wish
@@ -84,14 +82,14 @@ priv fn slug_base(raw: str) -> str {
 
 priv fn questions(req: cf.Request, slug: str) -> Questions {
     let posted = req.method == "POST"
-    let sent = if posted { core.read_form(req) } else { core.Form { fields: [], files: [] } }
-    let project = if posted { core.field(sent.fields, "project") } else { "" }
-    let wanted = if posted { core.field(sent.fields, "slug").trim() } else { "" }
-    let follows = core.field(sent.fields, "slug_follows") == "1"
+    let sent = if posted { core.form_of(req) } else { [] }
+    let project = if posted { core.field(sent, "project") } else { "" }
+    let wanted = if posted { core.field(sent, "slug").trim() } else { "" }
+    let follows = core.field(sent, "slug_follows") == "1"
     let base = slug_base(wanted)
     let wish: Wish = if posted && follows && base.len() > 0 { .Like { base } } else if posted && !follows && wanted.len() > 0 && wanted != slug { .Exactly { slug: wanted } } else { .None }
-    let q = Questions { all: [], wish, has_project: posted && project.len() > 0, has_recent: posted && core.field(sent.fields, "autosave") == "1" && slug.len() > 0, has_seed: false }
-    q.has_seed = track_in(sent).is_some()
+    let q = Questions { all: [], wish, has_project: posted && project.len() > 0, has_recent: posted && core.field(sent, "autosave") == "1" && slug.len() > 0, has_seed: false }
+    q.has_seed = core.field(sent, "gpx").len() > 0
     let here = core.text(slug)
     q.all.push(if slug.len() == 0 { posts.ask_new() } else { posts.ask_draft(slug) })
     q.all.push(cf.Statement { sql: "SELECT json_remove(state, '$$.attachments') AS state FROM post_states WHERE slug = ?", params: [here.clone()] })
@@ -170,7 +168,18 @@ priv fn open(v: Visit, move slug: str, mut a: core.Answers) -> (WriterScreen, co
         if slug.len() == 0 { start_with(v.c, mut f, found.project) }
         return (.Form { slug }, .Done { value: show_post(v, d, f, found.open)? })
     }
-    save(v, move d, found)?
+    let form = v.form()
+    let track = core.field(form, "gpx")
+    if track.len() == 0 || core.field(form, "autosave") == "1" { return save(v, move d, found, .None)? }
+    let (steps, part) = incoming.ReadSteps.start(track, "track")
+    after_track(v, d, found, steps, part)?
+}
+
+priv fn after_track(v: Visit, move draft: posts.Draft, move found: First, move steps: incoming.ReadSteps, move part: core.Part<Option<incoming.Sent>>) -> (WriterScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    match move part {
+        .Ask { what } => (.Track { draft, found, steps }, .Ask { what }),
+        .Done { value } => save(v, move draft, found, value)?,
+    }
 }
 
 // --- Saving ------------------------------------------------------------------------------------
@@ -188,8 +197,6 @@ struct Work {
 struct Pending {
     draft: posts.Draft
     work: Work
-    /// How many of the stored files are photos. One more, if there is one, is a track.
-    photos: u64
 }
 
 struct SavedPost {
@@ -199,18 +206,18 @@ struct SavedPost {
     had_track: bool
 }
 
-priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.Part<cf.Response>) fails { dtl.Error } {
-    let sent = core.read_form(v.req)
-    let auto = core.field(sent.fields, "autosave") == "1"
+priv fn save(v: Visit, move d: posts.Draft, fnd: First, track: Option<incoming.Sent>) -> (WriterScreen, core.Part<cf.Response>) fails { dtl.Error } {
+    let sent = v.form()
+    let auto = core.field(sent, "autosave") == "1"
     let is_new = d.id == 0
     let before: str = if is_new { "" } else { d.status() }
     if auto && (before == "published" || before == "deleted") { return (.Form { slug: d.text("slug") }, .Done { value: private_json(409, "{\"text\":\"People can see this, so it saves when you say so.\",\"live\":true}") }) }
-    if !is_new && wants_json(v.req) && core.field(sent.fields, "version").len() > 0 && fnd.open.version != core.field(sent.fields, "version") {
+    if !is_new && wants_json(v.req) && core.field(sent, "version").len() > 0 && fnd.open.version != core.field(sent, "version") {
         return (.Form { slug: d.text("slug") }, .Done { value: changed_elsewhere(fnd.open.version, "This changed somewhere else since you opened it. Save again to keep yours, or reload to see it.") })
     }
-    let action: str = if auto { "" } else { core.field(sent.fields, "publishing_action") }
+    let action: str = if auto { "" } else { core.field(sent, "publishing_action") }
     let f = Filled { values: [] }
-    for x in sent.fields { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
+    for x in sent { f.values.push((x.0.clone(), if x.0 == "title" { std.text.join(dtl.words_of(x.1), " ") } else { dtl.normalize_newlines(x.1) })) }
     check_fields(v.c, mut f, fnd.has_project)
     // An empty one leaves the address alone. One that follows the title is found once the rest of the form is sound.
     if fnd.wish is .Exactly { slug: wanted } {
@@ -219,17 +226,16 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
         if why.len() == 0 && fnd.taken.len() > 0 { why = "Another post has that address." }
         if why.len() > 0 { f.bad("slug", why) } else { d.put("slug", wanted) }
     }
-    let photos = photo_changes(sent.fields)
-    let more = if auto { Vec<(Vec<u8>, str)>.new() } else { sent_photos(sent, mut f) }
+    let photos = photo_changes(sent)
     d.arrange(photos.removed, photos.places, photos.added)
     let never_had = (before == "published" || before == "scheduled") && d.text("kind") == "activity" && d.files("gpx").len() == 0
-    let track: Option<core.Upload> = if auto { .None } else { track_in(sent) }
+    if track.is_none() && !auto && core.field(sent, "gpx").len() > 0 { f.bad("__all__", "The track isn't here anymore. Choose it again.") }
     let drop_track = track.is_some() || (!auto && f.of("gpx_remove") == "1")
     if drop_track { d.arrange(d.files("gpx"), [], []) }
     let out_by_default = action.len() == 0 && !auto && before != "published" && before != "scheduled" && f.of("published_on").trim().len() == 0
-    if !auto && action != "draft" && !out_by_default { check_complete(mut f, never_had || track.is_some() || d.files("gpx").len() > 0, more.len() > 0 || d.files("photo").len() > 0) }
+    if !auto && action != "draft" && !out_by_default { check_complete(mut f, never_had || track.is_some() || d.files("gpx").len() > 0, d.files("photo").len() > 0) }
     let was_due = d.text("published_on")
-    let due: str = if auto || !has_field(sent.fields, "published_on") { was_due.clone() } else { v.c.to_store(f.of("published_on"), was_due) }
+    let due: str = if auto || !has_field(sent, "published_on") { was_due.clone() } else { v.c.to_store(f.of("published_on"), was_due) }
     if action == "schedule" {
         if due.len() == 0 { f.bad("published_on", "Choose a date and time to schedule this post.") } else if due <= d.now { f.bad("published_on", "Choose a future date and time.") }
     }
@@ -240,7 +246,7 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
             how.trim = (try std.num.parse_f64(f.of("gpx_trim_distance").trim())).ok() ?? -1.0
             if !(how.trim >= 0.0) { f.bad("__all__", "GPX trim distance must be a number of meters, zero or greater.") }
         }
-        if !u.name.lower().ends_with(".gpx") { f.bad("__all__", "GPX uploads must use a .gpx file.") } else if f.problems.len() == 0 {
+        if f.problems.len() == 0 {
             match core.hide_track(core.lossy_text(u.bytes), how, fnd.seed) {
                 .Ok(s) => { safe = s.clone() }
                 .Err(why) => f.bad("__all__", why),
@@ -261,7 +267,7 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
     d.put("kind", kind)
     d.put("title", if f.of("title").len() == 0 && is_made_up(old_title, kind) { old_title } else { f.of("title") })
     for x in LINKS { d.put(x.1, f.of(x.1).trim()) }
-    if has_field(sent.fields, "project") { d.h.set(d.state, "project", if (try std.num.parse_i64(f.of("project"))).ok() is .Some(id) { dtl.Value.Int(id) } else { dtl.Value.None }) }
+    if has_field(sent, "project") { d.h.set(d.state, "project", if (try std.num.parse_i64(f.of("project"))).ok() is .Some(id) { dtl.Value.Int(id) } else { dtl.Value.None }) }
     let tags: Vec<str> = []
     for t in f.of("tags_text").split(",") { tags.push(t.clone()) }
     d.set_tags(tags)
@@ -274,17 +280,9 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
     let also: Vec<cf.Statement> = []
     if photos.words != "[]" { also.push(ask_words(photos.words)) }
     let work = Work { filled: f.clone(), before: before.clone(), auto, had_track: track.is_some(), save_action: if is_new { "create" } else if fnd.recent { "" } else { "update" }, summary: if action.len() > 0 && action != "draft" { "$summary ($action)" } else { summary }, also }
-    let uploads: Vec<posts.Upload> = []
-    for p in more { uploads.push(posts.Upload { bytes: p.0.clone(), kind: "image", extension: p.1.clone(), alt: "" }) }
-    let photo_count = uploads.len()
-    if safe.len() > 0 {
-        let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
-        bytes.push_str(safe)
-        uploads.push(posts.Upload { bytes: bytes.view_of().to_vec(), kind: "doc", extension: "gpx", alt: "" })
-    }
-    if uploads.len() == 0 { return write_post(v, move d, move work) }
-    let (steps, part) = posts.KeepSteps.start(move uploads)
-    let pending = Pending { draft: d, work, photos: photo_count }
+    if safe.len() == 0 { return write_post(v, move d, move work) }
+    let (steps, part) = posts.KeepSteps.start([posts.Upload { bytes: std.bytes.of_str(safe), kind: "doc", extension: "gpx", alt: "" }])
+    let pending = Pending { draft: d, work }
     match part {
         .Ask { what } => (.Files { pending, steps }, .Ask { what }),
         .Done { value } => stored(v, move pending, value),
@@ -292,8 +290,7 @@ priv fn save(v: Visit, move d: posts.Draft, fnd: First) -> (WriterScreen, core.P
 }
 
 priv fn stored(v: Visit, move pending: Pending, ids: Vec<i64>) -> (WriterScreen, core.Part<cf.Response>) {
-    for i in 0..pending.photos { if i < ids.len() { pending.draft.attach(ids[i], "photo") } }
-    if ids.len() > pending.photos { pending.draft.attach(ids[pending.photos], "gpx") }
+    for id in ids { pending.draft.attach(id, "gpx") }
     write_post(v, move pending.draft, move pending.work)
 }
 

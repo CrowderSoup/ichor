@@ -63,14 +63,7 @@ priv fn add_sites(mut v: web.View<()>, has_list: bool) {
         send(mut v, "wb-btn", "Follow")
     }
     v.div(class: "wb-bar") { v =>
-        form(mut v, "/admin/reader/import/", "") { v =>
-            v.attr("enctype", "multipart/form-data")
-            mark(mut v, "data-import")
-            v.label(class: "wb-link") { v =>
-                v.text("Import a list from another reader")
-                v.el("input", class: "wb-hidden-input") { v => for x in [("type", "file"), ("name", "list"), ("accept", ".opml,.xml,text/xml,text/x-opml")] { v.attr(x.0, x.1) } }
-            }
-        }
+        form(mut v, "/admin/reader/import/", "") { v => FormUpload { purpose: "feeds", field: "list", takes: ".opml,.xml,text/xml,text/x-opml", sends: true }.draw(mut v, "wb-link") { v => v.text("Import a list from another reader") } }
         if has_list {
             v.link("/admin/reader/following.opml", class: "wb-link") { v =>
                 mark(mut v, "download")

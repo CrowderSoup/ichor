@@ -11,7 +11,7 @@ import struct
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
-from checks import check, cron, db, done, http_, one, pages, png, sites, until
+from checks import check, cron, db, done, http_, one, pages, png, sites, until, upload
 
 SAME = {"Sec-Fetch-Site": "same-origin"}
 READER = "/admin/reader/"
@@ -233,10 +233,8 @@ check("the list goes out as OPML", 'text="Paused"' in opml and 'xmlUrl="https://
 answer = act(f"sites/{ann}/", level="gone")
 check("what was kept stays", "Annie" not in text(get(FOLLOWING)) and "A long one" in text(get(READER + "kept/")))
 db.execute("DELETE FROM feeds WHERE id <> ?", (ann,))
-mark = "XX"
-body = f'--{mark}\r\nContent-Disposition: form-data; name="list"; filename="a.opml"\r\nContent-Type: text/xml\r\n\r\n{opml}\r\n--{mark}--\r\n'.encode()
-s, answer, _ = http_(READER + "import/", body, {**owner, "Accept": "application/json", "Content-Type": f"multipart/form-data; boundary={mark}"})
-check("and comes back in", s == 200 and "3 more sites" in answer, answer)
+answer = act("import/", list=upload(owner, "a.opml", opml.encode(), "feeds")["incoming"])["text"]
+check("and comes back in", "3 more sites" in answer, answer)
 check("with their places", {r["name"]: r["level"] for r in db.execute("SELECT name, level FROM feeds")} == {"Annie": "paused", "Quinn": "edition", "Rob": "edition"}, [dict(r) for r in db.execute("SELECT name, level FROM feeds")])
 until("and their posts", "SELECT COUNT(*) AS n FROM entries e JOIN feeds f ON f.id = e.feed_id WHERE f.name <> 'Annie'", want={"n": 3})
 

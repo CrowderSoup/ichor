@@ -41,7 +41,7 @@ fn WriterState.draw(s: WriterState, mut v: web.View<WriterMsg>) {
     v.form("form", to, { move form => .Submit(form) }) { v =>
         v.class("wb-writer")
         if s.start.is_post && s.kind() != "article" { v.class("wb-short") }
-        for x in [("id", "writer"), ("enctype", "multipart/form-data"), ("novalidate", "")] { v.attr(x.0, x.1) }
+        for x in [("id", "writer"), ("novalidate", "")] { v.attr(x.0, x.1) }
         v.div(class: "wb-wbar") { v =>
             v.link(s.start.back, class: "wb-btn wb-ghost wb-sm", label: "Back to the list") { v => v.text("←") }
             if s.start.is_post { s.post_bar(mut v) } else { s.page_bar(mut v) }
@@ -320,10 +320,16 @@ fn WriterState.activity(s: WriterState, mut v: web.View<WriterMsg>) {
                 s.hears(mut v, "activity_type")
             }
         }
-        ask(mut v, "GPX track, for the map", FIELD) { v =>
-            v.el("input", key: "gpx_file", id: "gpx-file") { v =>
-                for x in [("type", "file"), ("name", "gpx_file"), ("accept", ".gpx,application/gpx+xml")] { v.attr(x.0, x.1) }
-                v.on(web.CHANGE) { _ => .Some(.ChooseTrack) }
+        v.div(class: FIELD) { v =>
+            put(mut v, "span", "", "GPX track, for the map")
+            v.el("file-upload", key: "track") { v =>
+                v.attr("for", "track")
+                v.on(web.CHANGE) { e => if upload_news(e.value) is .Some(news) { .Some(.Track(news.clone())) } else { .None } }
+                v.label(class: "wb-btn wb-ghost wb-sm") { v =>
+                    v.text("Choose a file")
+                    v.el("input", class: "wb-hidden-input", id: "gpx-file") { v => for x in [("type", "file"), ("accept", ".gpx,application/gpx+xml")] { v.attr(x.0, x.1) } }
+                }
+                if s.is_sending_track { put(mut v, "span", "wb-mono", "Uploading…") } else if s.track is .Some(track) { put(mut v, "span", "wb-mono", track.0) }
             }
         }
     }
