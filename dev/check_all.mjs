@@ -106,7 +106,7 @@ async function check(name) {
 		const result = await run(name.endsWith(".py") ? "python3" : process.execPath, [join(import.meta.dirname, name), base], { cwd: site, env });
 		// What the app couldn't do is in the server's log, and says more than the check can.
 		const errors = log.split("\n").filter((line) => /error/i.test(line)).slice(-10).join("\n");
-		return result.ok ? result : { ok: false, said: `${result.said.trim()}\n${errors}` };
+		return result.ok ? result : { ok: false, said: `${result.said.trim()}\n${errors}`, locked: log.includes("SQLITE_BUSY") };
 	} finally {
 		end(server);
 		rmSync(site, { recursive: true, force: true, maxRetries: 5 });
@@ -124,7 +124,12 @@ await Promise.all(
 	Array.from({ length: Math.min(jobs, line.length) }, async () => {
 		while (line.length) {
 			const name = line.shift();
-			const { ok, said } = await check(name);
+			let { ok, said, locked } = await check(name);
+			// A check writes to the site's database from outside, which only happens here. Once in a while that is in the site's way.
+			if (locked) {
+				console.log(`  ${short(name)}: the database was locked, so it runs again`);
+				({ ok, said } = await check(name));
+			}
 			if (!ok) failed.push(short(name));
 			console.log(ok ? `✔ ${short(name)}: ${said.trim().split("\n").at(-1)}` : `✖ ${short(name)}\n${said.trim().replace(/^/gm, "    ")}`);
 		}

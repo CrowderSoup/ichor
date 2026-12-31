@@ -73,10 +73,12 @@ pub fn tidy_me(value: str) -> Option<str> {
     .Some("${u.scheme}://${u.netloc.lower()}${if u.path.len() > 0 { u.path } else { "/" }}")
 }
 
-/// Whether an address is this site, or one that the owner's h-card lists.
-priv fn is_me(req: cf.Request, me: str) -> bool needs { core.Db } fails { cf.BindingError } {
-    if tidy_me("${site.origin_of(req.url)}/") == .Some(me.clone()) { return true }
-    for row in core.Db.query("SELECT u.value FROM hcard_urls u WHERE u.hcard_id = (SELECT MIN(h.id) FROM hcards h JOIN site s ON s.site_author_id = h.user_id)", [])? {
+/// The owner's other addresses, besides this site.
+priv fn ask_mes() -> cf.Statement { cf.Statement { sql: "SELECT u.value FROM hcard_urls u WHERE u.hcard_id = (SELECT MIN(h.id) FROM hcards h JOIN site s ON s.site_author_id = h.user_id)" } }
+
+priv fn is_me_in(origin: str, me: str, rows: Vec<cf.Row>) -> bool {
+    if tidy_me("$origin/") == .Some(me.clone()) { return true }
+    for row in rows {
         if tidy_me(row.text("value")) == .Some(me.clone()) { return true }
     }
     false
@@ -141,13 +143,10 @@ pub fn auth_metadata(req: cf.Request) -> cf.Response {
     res
 }
 
-/// Tells an MCP client where to get a token (RFC 9728).
-pub fn resource_metadata(req: cf.Request, at_root: bool) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let at = site.origin_of(req.url)
-    let title = core.Db.query("SELECT title FROM site", [])?[0].text("title")
+priv fn resource_json(at: str, title: str, at_root: bool) -> cf.Response {
     let o = core.Obj.new()
     o.text("resource", if at_root { at.clone() } else { "$at/mcp" })
-    o.raw("authorization_servers", core.text_array([at]))
+    o.raw("authorization_servers", core.text_array([at.clone()]))
     o.raw("scopes_supported", "[\"create\",\"delete\",\"draft\",\"media\",\"moderate\",\"read\",\"site\",\"themes\",\"undelete\",\"update\"]")
     o.raw("bearer_methods_supported", "[\"header\"]")
     o.text("resource_name", if title.len() > 0 { title } else { "Ichor" })
@@ -157,7 +156,7 @@ pub fn resource_metadata(req: cf.Request, at_root: bool) -> cf.Response needs { 
     res
 }
 
-// --- Apps -----------------------------------------------------------------------------------
+// --- Apps ---------------------------------------------------------------------------------------
 
 priv struct Client {
     id: str
@@ -174,36 +173,25 @@ priv fn client_from(row: cf.Row) -> Client {
     Client { id: row.text("client_id"), name: row.text("name"), logo_url: row.text("logo_url"), redirect_uris: uris }
 }
 
-/// An app, from what its address says about it. That is asked again after twelve hours.
-priv fn client(id: str) -> Option<Client> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
+priv fn valid_id(id: str) -> bool {
     let u = site_html.split_url(id)
-    if !site_html.is_web(id) || u.fragment.is_some() || u.netloc.contains("@") || id.len() > 2000 { return .None }
-    let known = core.Db.query("SELECT *, fetched_at > ${jobs.in_minutes(-720)} AS fresh FROM auth_clients WHERE client_id = ?", [core.text(id)])?
-    if known.len() > 0 { if known[0].int("fresh") == 1 { return .Some(client_from(known[0])) } }
-    let c = Client { id: id.clone(), name: "", logo_url: "", redirect_uris: [] }
-    let why = ask_client(mut c)
-    if why.len() > 0 && known.len() > 0 {
-        let _ = core.Db.run("UPDATE auth_clients SET error = ?, fetched_at = ${core.NOW} WHERE client_id = ?", [core.text(why), core.text(id)])?
-        return .Some(client_from(known[0]))
-    }
-    let _ = core.Db.run("INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, error, fetched_at) VALUES (?, ?, ?, ?, ?, ${core.NOW}) ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, logo_url = excluded.logo_url, redirect_uris = excluded.redirect_uris, error = excluded.error, fetched_at = excluded.fetched_at",
-        [core.text(id), core.text(c.name), core.text(c.logo_url), core.text(core.text_array(c.redirect_uris)), core.text(why)])?
-    .Some(c)
+    site_html.is_web(id) && u.fragment.is_none() && !u.netloc.contains("@") && id.len() <= 2000
 }
 
-/// Fills in an app. Returns what went wrong, or "".
-priv fn ask_client(mut c: Client) -> str needs { cf.Any, cf.Fetch } {
-    let req = cf.Request { method: "GET", url: c.id.clone() }
-    req.headers.set("accept", "application/json, text/html;q=0.9, */*;q=0.5")
-    let page = jobs.ask(req)
-    if page.problem.len() > 0 { return page.problem }
-    if page.status != 200 { return "status ${page.status}" }
+/// An app that is known. What its address says about it is asked again after twelve hours.
+priv fn ask_client_row(id: str) -> cf.Statement { cf.Statement { sql: "SELECT *, fetched_at > ${jobs.in_minutes(-720)} AS fresh FROM auth_clients WHERE client_id = ?", params: [core.text(id)] } }
+
+/// What an app's page said about it. The text is what went wrong, or "".
+priv fn client_of(id: str, page: jobs.Reply) -> (Client, str) {
+    let c = Client { id: id.clone(), name: "", logo_url: "", redirect_uris: [] }
+    if page.problem.len() > 0 { return (c, page.problem.clone()) }
+    if page.status != 200 { return (c, "status ${page.status}") }
     let uris: Vec<str> = []
     if site_html.link_header(page.link, "redirect_uri") is .Some(u) { uris.push(u) }
     if page.content_type.contains("json") {
         let h = dtl.Heap.new()
         let d = core.from_json(mut h, page.body)
-        if h.get(d, "client_id") is .Some(v) { if h.str_of(v) != c.id { return "client_id in the metadata document doesn't match its URL" } }
+        if h.get(d, "client_id") is .Some(v) { if h.str_of(v) != c.id { return (c, "client_id in the metadata document doesn't match its URL") } }
         let list = h.get(d, "redirect_uris") ?? dtl.Value.None
         if list is .Str(_) { uris.push(core.text_at(h, d, "redirect_uris")) } else { for i in 0..h.list_len(list) { uris.push(h.str_of(h.at(list, i))) } }
         for key in ["client_name", "name"] { if c.name.len() == 0 { c.name = core.text_at(h, d, key).trim() } }
@@ -225,7 +213,24 @@ priv fn ask_client(mut c: Client) -> str needs { cf.Any, cf.Fetch } {
         let full = site_html.join_url(c.id, u)
         if site_html.is_web(full) && site_html.split_url(full).fragment.is_none() && !c.redirect_uris.contains(full) { c.redirect_uris.push(full) }
     }
-    ""
+    (c, "")
+}
+
+priv fn ask_save_client(c: Client, why: str) -> cf.Statement {
+    cf.Statement {
+        sql: "INSERT INTO auth_clients (client_id, name, logo_url, redirect_uris, error, fetched_at) VALUES (?, ?, ?, ?, ?, ${core.NOW}) ON CONFLICT (client_id) DO UPDATE SET name = excluded.name, logo_url = excluded.logo_url, redirect_uris = excluded.redirect_uris, error = excluded.error, fetched_at = excluded.fetched_at"
+        params: [core.text(c.id), core.text(c.name), core.text(c.logo_url), core.text(core.text_array(c.redirect_uris)), core.text(why)]
+    }
+}
+
+priv fn ask_client_error(id: str, why: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE auth_clients SET error = ?, fetched_at = ${core.NOW} WHERE client_id = ?", params: [core.text(why), core.text(id)] }
+}
+
+priv fn client_request(id: str) -> cf.Request {
+    let req = cf.Request { method: "GET", url: id.clone() }
+    req.headers.set("accept", "application/json, text/html;q=0.9, */*;q=0.5")
+    req
 }
 
 /// Whether an app may have the owner sent there: an address it lists or, if it lists none, one below its own.
@@ -261,158 +266,133 @@ priv struct Asked {
     challenge: str
 }
 
-priv fn refuse(req: cf.Request, why: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    let c = site.open_site(req)?
-    c.prepare("indieauth/error.html")?
-    c.set_text("message", why.clone())
-    let res = site.finish(mut c, "indieauth/error.html", 400)?
-    res.log = "indieauth: $why"
-    unframed(res)
-}
-
-/// Checks a request, from its address or from the consent form.
-priv fn read_asked(req: cf.Request, all: Vec<(str, str)>) -> Result<Asked, str> needs { core.Db, cf.Any, cf.Fetch } fails { cf.BindingError } {
+priv fn read_asked(req: cf.Request, all: Vec<(str, str)>, client: Client, mes: Vec<cf.Row>) -> Result<Asked, str> {
     let id = site.param_of(all, "client_id")
-    let .Some(c) = client(id)? else { return .Err("Invalid client_id") }
+    if client.id != id { return .Err("Invalid client_id") }
     let to = site.param_of(all, "redirect_uri")
-    if !may_redirect(id, c.redirect_uris, to) { return .Err("Invalid redirect_uri") }
+    if !may_redirect(id, client.redirect_uris, to) { return .Err("Invalid redirect_uri") }
     let me = site.param_of(all, "me")
+    let origin = site.origin_of(req.url)
     // OAuth clients don't send one: it is this site.
-    let tidy = tidy_me(if me.len() > 0 { me } else { "${site.origin_of(req.url)}/" })
-    let ok = if tidy is .Some(m) { is_me(req, m)? } else { false }
+    let tidy = tidy_me(if me.len() > 0 { me } else { "$origin/" })
+    let ok = if tidy is .Some(m) { is_me_in(origin, m, mes) } else { false }
     if !ok { return .Err("Invalid or unauthorized me URL") }
     let challenge = site.param_of(all, "code_challenge")
     if challenge.len() == 0 || challenge.len() > 255 || site.param_of(all, "code_challenge_method") != "S256" { return .Err("PKCE code challenge required") }
-    .Ok(Asked { client: c, redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(site.param_of(all, "scope")), " "), state: site.param_of(all, "state"), challenge })
+    .Ok(Asked { client: client.clone(), redirect_uri: to, me: tidy ?? "", scope: std.text.join(scopes_of(site.param_of(all, "scope")), " "), state: site.param_of(all, "state"), challenge })
 }
 
-pub fn authorize(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
-    if req.method == "POST" { return authorize_post(req)? }
-    let all = site.parse_query(req.query_string())
-    if site.param_of(all, "response_type") != "code" { return refuse(req, "Unsupported response_type")? }
-    // First of all, so that nobody else can have this site ask others for something or send anyone there.
-    if !is_owner(req)? { return to_sign_in(req) }
-    let a = match read_asked(req, all)? {
-        .Ok(a) => a,
-        .Err(why) => return refuse(req, why)?,
-    }
+priv fn resources_of(all: Vec<(str, str)>) -> Vec<str> {
     let wanted: Vec<str> = []
     for p in all { if p.0 == "resource" { wanted.push(p.1.clone()) } }
-    let resource: str = ""
-    if wanted.len() > 0 {
-        if wanted.len() > 1 || !is_mcp(req, wanted[0]) {
-            return site.moved(302, with_params(a.redirect_uri, [("error", "invalid_target"), ("error_description", "Unknown resource"), ("state", a.state), ("iss", site.origin_of(req.url))]))
-        }
-        resource = canonical(wanted[0])
-    }
-    // Any program on the owner's computer can listen there, and say it is this app. So that one is always asked about.
-    let here = is_loopback(site_html.split_url(a.redirect_uri).host())
-    if site.param_of(all, "prompt") != "consent" && !here {
-        let before = core.Db.query("UPDATE auth_consents SET last_used_at = ${core.NOW} WHERE client_id = ? AND scope = ? AND resource = ? RETURNING granted", [core.text(a.client.id), core.text(a.scope), core.text(resource)])?
-        if before.len() > 0 { return grant(req, a, before[0].text("granted"), resource)? }
-    }
-    let _ = core.Db.run("DELETE FROM auth_requests WHERE expires_at <= ${core.NOW}", [])?
-    let _ = core.Db.run("INSERT OR REPLACE INTO auth_requests VALUES (?, ?, ?, ${jobs.in_minutes(60)})", [core.text(a.challenge), core.text(a.client.id), core.text(resource)])?
-    let c = site.open_site(req)?
-    c.prepare("indieauth/authorize.html")?
-    let host = site_html.split_url(a.redirect_uri).host()
-    c.r.set("is_mcp", dtl.Value.Bool(resource.len() > 0))
-    c.r.set("redirect_is_loopback", dtl.Value.Bool(is_loopback(host)))
-    let about = c.r.heap.dict()
-    core.set_text(mut c.r.heap, about, "name", a.client.name.clone())
-    core.set_text(mut c.r.heap, about, "logo_url", a.client.logo_url.clone())
-    core.set_text(mut c.r.heap, about, "client_id", a.client.id.clone())
-    c.r.set("client", about)
-    for v in [("resource", resource.clone()), ("redirect_host", host), ("client_id", a.client.id.clone()), ("redirect_uri", a.redirect_uri.clone()), ("me", a.me.clone()), ("scope", a.scope.clone()), ("state", a.state.clone()), ("code_challenge", a.challenge.clone()), ("code_challenge_method", "S256")] { c.set_text(v.0, v.1.clone()) }
-    let scopes = dtl.words_of(a.scope)
-    site.set_texts(mut c, "scopes", scopes)
-    let options: Vec<dtl.Value> = []
-    if resource.len() > 0 {
-        for s in SCOPES {
-            let d = c.r.heap.dict()
-            core.set_text(mut c.r.heap, d, "name", s.0.clone())
-            core.set_text(mut c.r.heap, d, "description", s.1.clone())
-            c.r.heap.set(d, "checked", dtl.Value.Bool(scopes.contains(s.0)))
-            options.push(d)
-        }
-    }
-    site.set_list(mut c, "scope_options", move options)
-    unframed(site.finish(mut c, "indieauth/authorize.html", 200)?)
+    wanted
 }
 
-priv fn authorize_post(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.Any, cf.Fetch } fails { cf.BindingError, dtl.Error } {
-    let form = core.form_of(req)
-    // An app that only wants to know who this is trades its code here (IndieAuth, 5.3).
-    if core.field(form, "code").len() > 0 && core.field(form, "code_verifier").len() > 0 {
-        return match redeem(form)? {
-            .Ok(row) => {
-                let o = core.Obj.new()
-                o.text("me", row.text("me"))
-                json(200, o.done())
-            }
-            .Err(res) => res,
-        }
-    }
-    if !is_own_form(req) { return forbidden() }
-    if !is_owner(req)? { return to_sign_in(req) }
-    let a = match read_asked(req, form)? {
-        .Ok(a) => a,
-        .Err(why) => return refuse(req, why)?,
-    }
-    let pending = core.Db.query("DELETE FROM auth_requests WHERE challenge = ? AND client_id = ? AND expires_at > ${core.NOW} RETURNING resource", [core.text(a.challenge), core.text(a.client.id)])?
-    // Without it, what the app wanted isn't known, and it could get more than the owner was told.
-    if pending.len() == 0 { return refuse(req, "This request is too old. Start again from the app.")? }
-    let resource = pending[0].text("resource")
-    if core.field(form, "decision") != "approve" { return site.moved(302, with_params(a.redirect_uri, [("error", "access_denied"), ("state", a.state), ("iss", site.origin_of(req.url))])) }
-    let granted = a.scope.clone()
-    if resource.len() > 0 && core.field(form, "scope_choice_present").len() > 0 {
-        let chosen: Vec<str> = []
-        for s in SCOPES { for f in form { if f.0 == "scope_choice" && f.1 == s.0 && !chosen.contains(s.0) { chosen.push(s.0.clone()) } } }
-        granted = std.text.join(chosen, " ")
-    }
-    if core.field(form, "remember") == "1" && !is_loopback(site_html.split_url(a.redirect_uri).host()) {
-        let _ = core.Db.run("INSERT INTO auth_consents VALUES (?, ?, ?, ?, ${core.NOW}, ${core.NOW}) ON CONFLICT DO UPDATE SET granted = excluded.granted, last_used_at = excluded.last_used_at", [core.text(a.client.id), core.text(a.scope), core.text(resource), core.text(granted)])?
-    }
-    grant(req, a, granted, resource)?
+priv fn ask_consent(id: str, scope: str, resource: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE auth_consents SET last_used_at = ${core.NOW} WHERE client_id = ? AND scope = ? AND resource = ? RETURNING granted", params: [core.text(id), core.text(scope), core.text(resource)] }
 }
 
-/// Sends the owner back to the app with a code that it can trade for a token within ten minutes.
-priv fn grant(req: cf.Request, a: Asked, scope: str, resource: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let code = random_text()?
-    let _ = core.Db.run("DELETE FROM auth_codes WHERE expires_at <= ${jobs.in_minutes(-1440)}", [])?
-    let _ = core.Db.run("INSERT INTO auth_codes (hash, challenge, client_id, redirect_uri, me, scope, resource, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ${jobs.in_minutes(10)})",
-        [core.text(core.sha256_hex(code)), core.text(a.challenge), core.text(a.client.id), core.text(a.redirect_uri), core.text(a.me), core.text(scope), core.text(resource)])?
-    let res = site.moved(302, with_params(a.redirect_uri, [("code", code), ("state", a.state.clone()), ("iss", site.origin_of(req.url))]))
+priv fn ask_store(a: Asked, resource: str) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "DELETE FROM auth_requests WHERE expires_at <= ${core.NOW}" },
+        cf.Statement { sql: "INSERT OR REPLACE INTO auth_requests VALUES (?, ?, ?, ${jobs.in_minutes(60)})", params: [core.text(a.challenge), core.text(a.client.id), core.text(resource)] },
+    ]
+}
+
+priv fn ask_take_request(challenge: str, id: str) -> cf.Statement {
+    cf.Statement { sql: "DELETE FROM auth_requests WHERE challenge = ? AND client_id = ? AND expires_at > ${core.NOW} RETURNING resource", params: [core.text(challenge), core.text(id)] }
+}
+
+priv fn ask_remember(a: Asked, resource: str, granted: str) -> cf.Statement {
+    cf.Statement {
+        sql: "INSERT INTO auth_consents VALUES (?, ?, ?, ?, ${core.NOW}, ${core.NOW}) ON CONFLICT DO UPDATE SET granted = excluded.granted, last_used_at = excluded.last_used_at"
+        params: [core.text(a.client.id), core.text(a.scope), core.text(resource), core.text(granted)]
+    }
+}
+
+/// A code that works for ten minutes, and old ones go.
+priv fn ask_code(code: str, a: Asked, scope: str, resource: str) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "DELETE FROM auth_codes WHERE expires_at <= ${jobs.in_minutes(-1440)}" },
+        cf.Statement {
+            sql: "INSERT INTO auth_codes (hash, challenge, client_id, redirect_uri, me, scope, resource, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ${jobs.in_minutes(10)})"
+            params: [core.text(core.sha256_hex(code)), core.text(a.challenge), core.text(a.client.id), core.text(a.redirect_uri), core.text(a.me), core.text(scope), core.text(resource)]
+        },
+    ]
+}
+
+priv fn sent_back(req: cf.Request, to: str, params: Vec<(str, str)>) -> cf.Response {
+    let res = site.moved(302, with_params(to, params))
     res.headers.set("cache-control", "no-store")
     res
 }
 
-// --- Tokens ----------------------------------------------------------------------------------
+priv fn consent_json(a: Asked, resource: str) -> str {
+    let host = site_html.split_url(a.redirect_uri).host()
+    let scopes = dtl.words_of(a.scope)
+    let options: Vec<str> = []
+    if resource.len() > 0 {
+        for s in SCOPES {
+            let o = core.Obj.new()
+            o.text("name", s.0.clone())
+            o.text("description", s.1.clone())
+            o.bool("checked", scopes.contains(s.0))
+            options.push(o.done())
+        }
+    }
+    let about = core.Obj.new()
+    about.text("name", a.client.name.clone())
+    about.text("logo_url", a.client.logo_url.clone())
+    about.text("client_id", a.client.id.clone())
+    let o = core.Obj.new()
+    o.bool("is_mcp", resource.len() > 0)
+    o.bool("redirect_is_loopback", is_loopback(host))
+    o.raw("client", about.done())
+    o.text("resource", resource)
+    o.text("redirect_host", host)
+    o.text("client_id", a.client.id.clone())
+    o.text("redirect_uri", a.redirect_uri.clone())
+    o.text("me", a.me.clone())
+    o.text("scope", a.scope.clone())
+    o.text("state", a.state.clone())
+    o.text("code_challenge", a.challenge.clone())
+    o.text("code_challenge_method", "S256")
+    o.raw("scopes", core.text_array(scopes))
+    o.raw("scope_options", core.array(options))
+    o.done()
+}
 
-/// Uses up a code. It works once, for the app that asked and has the verifier.
-priv fn redeem(form: Vec<(str, str)>) -> Result<cf.Row, cf.Response> needs { core.Db } fails { cf.BindingError } {
-    let code = core.field(form, "code")
-    let verifier = core.field(form, "code_verifier")
-    let id = core.field(form, "client_id")
-    let to = core.field(form, "redirect_uri")
-    if code.len() == 0 || verifier.len() == 0 || id.len() == 0 || to.len() == 0 { return .Err(oauth_error(400, "invalid_request", "")) }
-    let known = core.Db.query("SELECT resource FROM auth_codes WHERE hash = ? AND client_id = ? AND redirect_uri = ? AND challenge = ? AND used_at IS NULL AND expires_at > ${core.NOW}", [core.text(core.sha256_hex(code)), core.text(id), core.text(to), core.text(challenge_of(verifier))])?
-    if known.len() == 0 { return .Err(oauth_error(400, "invalid_grant", "")) }
-    let wanted = core.field(form, "resource")
-    if wanted.len() > 0 && canonical(wanted) != known[0].text("resource") { return .Err(oauth_error(400, "invalid_target", "resource doesn't match the authorization request")) }
-    let rows = core.Db.query("UPDATE auth_codes SET used_at = ${core.NOW} WHERE hash = ? AND used_at IS NULL RETURNING *", [core.text(core.sha256_hex(code))])?
-    if rows.len() == 0 { return .Err(oauth_error(400, "invalid_grant", "")) }
-    .Ok(rows[0].clone())
+// --- Tokens -------------------------------------------------------------------------------------
+
+/// A code, if it still works for this app and this verifier. It is not used up here.
+priv fn ask_code_row(form: Vec<(str, str)>) -> cf.Statement {
+    cf.Statement {
+        sql: "SELECT me, scope, client_id, resource, lower(hex(randomblob(32))) AS access, lower(hex(randomblob(32))) AS refresh, lower(hex(randomblob(16))) AS mark FROM auth_codes WHERE hash = ? AND client_id = ? AND redirect_uri = ? AND challenge = ? AND used_at IS NULL AND expires_at > ${core.NOW}"
+        params: [core.text(core.sha256_hex(core.field(form, "code"))), core.text(core.field(form, "client_id")), core.text(core.field(form, "redirect_uri")), core.text(challenge_of(core.field(form, "code_verifier")))]
+    }
+}
+
+/// Uses a code and writes the token in one batch. The token appears only if this request's mark is the one on the code.
+priv fn ask_issue(code_hash: str, mark: str, access_hash: str, refresh_hash: str, minutes: i64) -> Vec<cf.Statement> {
+    [
+        cf.Statement { sql: "UPDATE auth_codes SET used_at = ? WHERE hash = ? AND used_at IS NULL RETURNING me", params: [core.text(mark), core.text(code_hash)] },
+        cf.Statement {
+            sql: "INSERT INTO tokens (hash, name, scopes, created_at, expires_at, client_id, me, resource) SELECT ?1, COALESCE((SELECT name FROM auth_clients WHERE client_id = c.client_id), ''), c.scope, ${core.NOW}, ${jobs.in_minutes(minutes)}, c.client_id, c.me, c.resource FROM auth_codes c WHERE c.hash = ?2 AND c.used_at = ?3"
+            params: [core.text(access_hash), core.text(code_hash), core.text(mark)]
+        },
+        cf.Statement {
+            sql: "INSERT INTO refresh_tokens (hash, token_id, created_at, expires_at) SELECT ?1, t.id, ${core.NOW}, ${jobs.in_minutes(129600)} FROM tokens t WHERE t.hash = ?2 AND EXISTS (SELECT 1 FROM auth_codes c WHERE c.hash = ?3 AND c.used_at = ?4 AND c.resource != '')"
+            params: [core.text(refresh_hash), core.text(access_hash), core.text(code_hash), core.text(mark)]
+        },
+    ]
+}
+
+priv fn ask_use_code(code_hash: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE auth_codes SET used_at = ${core.NOW} WHERE hash = ? AND used_at IS NULL RETURNING me", params: [core.text(code_hash)] }
 }
 
 /// An hour for MCP, which refreshes. Thirty days for everything else.
 priv fn minutes_of(resource: str) -> i64 { if resource.len() > 0 { 60 } else { 43200 } }
-
-priv fn add_refresh(token_id: i64) -> str needs { core.Db } fails { cf.BindingError } {
-    let raw = random_text()?
-    let _ = core.Db.run("INSERT INTO refresh_tokens (hash, token_id, created_at, expires_at) VALUES (?, ?, ${core.NOW}, ${jobs.in_minutes(129600)})", [core.text(core.sha256_hex(raw)), core.int(token_id)])?
-    raw
-}
 
 priv fn token_answer(token: str, me: str, scope: str, minutes: i64, refresh: str) -> cf.Response {
     let o = core.Obj.new()
@@ -425,87 +405,41 @@ priv fn token_answer(token: str, me: str, scope: str, minutes: i64, refresh: str
     json(200, o.done())
 }
 
-pub fn token(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if req.method != "POST" {
-        let asked = req.query("token") ?? ""
-        let raw = if asked.len() > 0 { asked } else { bearer(req) }
-        return if raw.len() > 0 { about_token(raw)? } else { cf.Response.text(400, "Invalid request") }
-    }
-    let form = core.form_of(req)
-    if core.field(form, "grant_type") == "refresh_token" { return refresh(form)? }
-    let raw = core.field(form, "token")
-    if raw.len() == 0 { raw = core.field(form, "access_token") }
-    if core.field(form, "action") == "verify" { return about_token(raw)? }
-    if raw.len() == 0 { raw = bearer(req) }
-    if core.field(form, "action") == "revoke" {
-        if raw.len() > 0 { let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE hash = ?", [core.text(core.sha256_hex(raw))])? }
-        return json(200, "{\"revoked\":${raw.len() > 0}}")
-    }
-    if raw.len() > 0 { return about_token(raw)? }
-    let kind = core.field(form, "grant_type")
-    if kind.len() > 0 && kind != "authorization_code" { return oauth_error(400, "unsupported_grant_type", "") }
-    let code = match redeem(form)? {
-        .Ok(row) => row,
-        .Err(res) => return res,
-    }
-    let made = random_text()?
-    let resource = code.text("resource")
-    let minutes = minutes_of(resource)
-    let id = core.Db.run("INSERT INTO tokens (hash, name, scopes, created_at, expires_at, client_id, me, resource) SELECT ?1, COALESCE((SELECT name FROM auth_clients WHERE client_id = ?2), ''), ?3, ${core.NOW}, ${jobs.in_minutes(minutes)}, ?2, ?4, ?5",
-        [core.text(core.sha256_hex(made)), core.text(code.text("client_id")), core.text(code.text("scope")), core.text(code.text("me")), core.text(resource)])?.last_row_id
-    token_answer(made, code.text("me"), code.text("scope"), minutes, if resource.len() > 0 { add_refresh(id)? } else { "" })
+priv fn ask_refresh(hash: str) -> cf.Statement {
+    cf.Statement { sql: "SELECT t.*, r.used_at, r.expires_at <= ${core.NOW} AS late, lower(hex(randomblob(32))) AS access, lower(hex(randomblob(32))) AS refresh, lower(hex(randomblob(16))) AS mark FROM refresh_tokens r JOIN tokens t ON t.id = r.token_id WHERE r.hash = ?", params: [core.text(hash)] }
 }
 
-/// Trades a refresh token for a new pair. Each works once. One that comes back has leaked, which
-/// ends the connection for both who have it.
-priv fn refresh(form: Vec<(str, str)>) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let raw = core.field(form, "refresh_token")
-    let id = core.field(form, "client_id")
-    if raw.len() == 0 || id.len() == 0 { return oauth_error(400, "invalid_request", "refresh_token and client_id are required") }
-    let hash = core.sha256_hex(raw)
-    let rows = core.Db.query("SELECT t.*, r.used_at, r.expires_at <= ${core.NOW} AS late FROM refresh_tokens r JOIN tokens t ON t.id = r.token_id WHERE r.hash = ?", [core.text(hash)])?
-    if rows.len() == 0 { return oauth_error(400, "invalid_grant", "unknown refresh token") }
-    let t = rows[0].clone()
-    let reused = !t.is_null("used_at")
-    if !reused {
-        if t.int("late") == 1 || t.int("revoked") == 1 { return oauth_error(400, "invalid_grant", "refresh token expired or revoked") }
-        if t.text("client_id") != id { return oauth_error(400, "invalid_grant", "refresh token was issued to another client") }
-        let wanted = core.field(form, "resource")
-        if wanted.len() > 0 && canonical(wanted) != t.text("resource") { return oauth_error(400, "invalid_target", "resource doesn't match the grant") }
-        let has = dtl.words_of(t.text("scopes"))
-        for s in scopes_of(core.field(form, "scope")) { if !has.contains(s) { return oauth_error(400, "invalid_scope", "can't widen scope on refresh") } }
-        // Of two requests at once, one gets nothing here.
-        reused = core.Db.run("UPDATE refresh_tokens SET used_at = ${core.NOW} WHERE hash = ? AND used_at IS NULL", [core.text(hash)])?.changes == 0
-    }
-    if reused {
-        let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE id = ?", [core.int(t.int("id"))])?
-        return oauth_error(400, "invalid_grant", "refresh token already used")
-    }
-    let made = random_text()?
-    let minutes = minutes_of(t.text("resource"))
-    let swapped = core.Db.run("UPDATE tokens SET hash = ?, expires_at = ${jobs.in_minutes(minutes)} WHERE id = ? AND revoked = 0", [core.text(core.sha256_hex(made)), core.int(t.int("id"))])?.changes
-    if swapped == 0 { return oauth_error(400, "invalid_grant", "refresh token expired or revoked") }
-    token_answer(made, t.text("me"), t.text("scopes"), minutes, add_refresh(t.int("id"))?)
+/// Trades a refresh token for a new pair, all in one. Each works once, and of two requests at once one gets nothing. One that comes
+/// back has leaked, which ends the connection for both who have it.
+priv fn ask_rotate(hash: str, mark: str, id: i64, client: str, access_hash: str, refresh_hash: str, minutes: i64) -> Vec<cf.Statement> {
+    let token = core.int(id)
+    [
+        cf.Statement {
+            sql: "UPDATE refresh_tokens SET used_at = ?1 WHERE hash = ?2 AND used_at IS NULL AND EXISTS (SELECT 1 FROM tokens t WHERE t.id = refresh_tokens.token_id AND t.revoked = 0 AND t.client_id = ?3) RETURNING token_id"
+            params: [core.text(mark), core.text(hash), core.text(client)]
+        },
+        cf.Statement {
+            sql: "UPDATE tokens SET revoked = 1 WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM refresh_tokens WHERE hash = ?2 AND used_at = ?3)"
+            params: [token.clone(), core.text(hash), core.text(mark)]
+        },
+        cf.Statement {
+            sql: "UPDATE tokens SET hash = ?1, expires_at = ${jobs.in_minutes(minutes)} WHERE id = ?2 AND revoked = 0 AND EXISTS (SELECT 1 FROM refresh_tokens WHERE hash = ?3 AND used_at = ?4) RETURNING id"
+            params: [core.text(access_hash), token.clone(), core.text(hash), core.text(mark)]
+        },
+        cf.Statement {
+            sql: "INSERT INTO refresh_tokens (hash, token_id, created_at, expires_at) SELECT ?1, t.id, ${core.NOW}, ${jobs.in_minutes(129600)} FROM tokens t WHERE t.id = ?2 AND t.hash = ?3"
+            params: [core.text(refresh_hash), token, core.text(access_hash)]
+        },
+    ]
 }
 
-/// Ends a connection, given either of its tokens (RFC 7009). One nobody knows is fine too.
-pub fn revoke(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if req.method != "POST" { return oauth_error(405, "invalid_request", "use POST") }
-    let raw = core.field(core.form_of(req), "token")
-    if raw.len() == 0 { return oauth_error(400, "invalid_request", "token is required") }
-    let _ = core.Db.run("UPDATE tokens SET revoked = 1 WHERE hash = ?1 OR id = (SELECT token_id FROM refresh_tokens WHERE hash = ?1)", [core.text(core.sha256_hex(raw))])?
-    cf.Response.text(200, "")
+priv fn ask_revoke_id(id: i64) -> cf.Statement { cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE id = ?", params: [core.int(id)] } }
+
+priv fn ask_revoke_raw(raw: str) -> cf.Statement {
+    cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE hash = ?1 OR id = (SELECT token_id FROM refresh_tokens WHERE hash = ?1)", params: [core.text(core.sha256_hex(raw))] }
 }
 
-pub fn introspect(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let raw = if req.method == "POST" { core.field(core.form_of(req), "token") } else { req.query("token") ?? "" }
-    about_token(if raw.len() > 0 { raw } else { bearer(req) })?
-}
-
-/// What a token is good for.
-priv fn about_token(raw: str) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if raw.len() == 0 { return json(400, "{\"active\":false}") }
-    let .Some(t) = token_row(raw)? else { return json(200, "{\"active\":false}") }
+priv fn about_json(t: cf.Row) -> cf.Response {
     let o = core.Obj.new()
     o.bool("active", true)
     o.text("scope", t.text("scopes"))
@@ -518,12 +452,402 @@ priv fn about_token(raw: str) -> cf.Response needs { core.Db } fails { cf.Bindin
     json(200, o.done())
 }
 
-pub fn userinfo(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    let .Some(t) = token_row(bearer(req))? else { return json(401, "{\"error\":\"unauthorized\"}") }
-    let who = core.Db.query("SELECT COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.username) AS name, u.email FROM users u JOIN site s ON s.site_author_id = u.id", [])?
+priv fn user_json(t: cf.Row, who: Vec<cf.Row>) -> cf.Response {
     let o = core.Obj.new()
     o.text("me", t.text("me"))
     o.text("name", if who.len() > 0 { who[0].text("name") } else { "" })
     if who.len() > 0 && dtl.words_of(t.text("scopes")).contains("email") { if who[0].text("email").len() > 0 { o.text("email", who[0].text("email")) } }
     json(200, o.done())
+}
+
+const ASK_USER: str = "SELECT COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.username) AS name, u.email FROM users u JOIN site s ON s.site_author_id = u.id"
+
+// --- The machine --------------------------------------------------------------------------------
+
+/// A code that was read and is about to be used, or a refresh token in the same position.
+priv struct Held {
+    access: str
+    refresh: str
+    me: str
+    scope: str
+    minutes: i64
+    /// Which answer says the write was ours. Empty means it was not.
+    at: u64
+    /// What to say if the write was not ours.
+    why: str
+}
+
+priv enum AuthAt {
+    /// The owner, the app's row, the owner's addresses, and a code to give out.
+    Read { posted: bool }
+    /// The app's page. The owner's addresses stay, so they aren't asked for again.
+    Client { posted: bool, known: Option<Client>, mes: Vec<cf.Row>, code: str }
+    /// What that page said, being kept.
+    Saving { posted: bool, made: Client, why: str, known: Option<Client>, mes: Vec<cf.Row>, code: str }
+    /// A remembered consent, if there is one.
+    Consent { asked: Asked, resource: str, code: str }
+    /// The request is stored, then the page is shown.
+    Store { asked: Asked, resource: str }
+    /// The consent form's request, used once.
+    Pending { asked: Asked, code: str }
+    /// The code is written.
+    Grant { to: str, state: str, code: str }
+    /// A code, checked before it is used. `for_token` asks for a token, not only who this is.
+    Code { form: Vec<(str, str)>, for_token: bool }
+    /// Who this is, from a code just used.
+    Me
+    /// A token was written, or a refresh token was rotated.
+    Issued { held: Held }
+    /// A refresh token, read before it is used.
+    Refresh { hash: str, id: str }
+    /// A token that was used again, so its family ends.
+    Family { id: i64 }
+    /// What a token is good for.
+    About
+    /// Whose it is.
+    User
+    /// The site's name, for what tells an MCP client where to get a token.
+    Resource { at_root: bool }
+    /// A token was ended.
+    Ended { res: cf.Response }
+    Over
+    /// A page of the theme.
+    Page { page: ThemePage }
+}
+
+pub struct Auth {
+    req: cf.Request
+    at: AuthAt = .Over
+}
+
+pub fn Auth.start(req: cf.Request) -> (Auth, core.Part<cf.Response>) {
+    let path = req.path()
+    let posted = req.method == "POST"
+    if path == "/indieauth/metadata" || path == "/.well-known/oauth-authorization-server" {
+        if posted { return (Auth { req: req.clone() }, .Done { value: not_allowed() }) }
+        return (Auth { req: req.clone() }, .Done { value: auth_metadata(req) })
+    }
+    if path == "/.well-known/oauth-protected-resource" || path == "/.well-known/oauth-protected-resource/mcp" {
+        if posted { return (Auth { req: req.clone() }, .Done { value: not_allowed() }) }
+        return (Auth { req: req.clone(), at: .Resource { at_root: !path.ends_with("/mcp") } }, .Ask { what: core.ask_all([ask_title()]) })
+    }
+    if path == "/indieauth/revoke" { return revoke_start(req) }
+    if path == "/indieauth/introspect" {
+        let raw = if posted { core.field(core.form_of(req), "token") } else { req.query("token") ?? "" }
+        return about_start(req, if raw.len() > 0 { raw } else { bearer(req) })
+    }
+    if path == "/indieauth/userinfo" {
+        let raw = bearer(req)
+        return (Auth { req: req.clone(), at: .User }, .Ask { what: core.ask_all([ask_token(raw), cf.Statement { sql: ASK_USER }]) })
+    }
+    if path == "/indieauth/token" { return token_start(req) }
+    authorize_start(req)
+}
+
+priv fn authorize_start(req: cf.Request) -> (Auth, core.Part<cf.Response>) {
+    if req.method == "POST" {
+        let form = core.form_of(req)
+        // An app that only wants to know who this is trades its code here (IndieAuth, 5.3).
+        if core.field(form, "code").len() > 0 && core.field(form, "code_verifier").len() > 0 { return code_start(req, form, false) }
+        if !is_own_form(req) { return (Auth { req: req.clone() }, .Done { value: forbidden() }) }
+        return owner_read(req, true)
+    }
+    let all = site.parse_query(req.query_string())
+    if site.param_of(all, "response_type") != "code" { return error_start(req, "Unsupported response_type") }
+    owner_read(req, false)
+}
+
+/// Who this is comes first of all, so that nobody else can have this site ask others for something or send anyone there.
+priv fn owner_read(req: cf.Request, posted: bool) -> (Auth, core.Part<cf.Response>) {
+    let all = if posted { core.form_of(req) } else { site.parse_query(req.query_string()) }
+    let id = site.param_of(all, "client_id")
+    let what = core.ask_all([ask_session(req), ask_client_row(id), ask_mes(), ask_random()])
+    (Auth { req: req.clone(), at: .Read { posted } }, .Ask { what })
+}
+
+priv fn token_start(req: cf.Request) -> (Auth, core.Part<cf.Response>) {
+    if req.method != "POST" {
+        let asked = req.query("token") ?? ""
+        let raw = if asked.len() > 0 { asked } else { bearer(req) }
+        if raw.len() == 0 { return (Auth { req: req.clone() }, .Done { value: cf.Response.text(400, "Invalid request") }) }
+        return about_start(req, raw)
+    }
+    let form = core.form_of(req)
+    if core.field(form, "grant_type") == "refresh_token" { return refresh_start(req, form) }
+    let raw = core.field(form, "token")
+    if raw.len() == 0 { raw = core.field(form, "access_token") }
+    if core.field(form, "action") == "verify" { return about_start(req, raw) }
+    if raw.len() == 0 { raw = bearer(req) }
+    if core.field(form, "action") == "revoke" {
+        if raw.len() == 0 { return (Auth { req: req.clone() }, .Done { value: json(200, "{\"revoked\":false}") }) }
+        return (Auth { req: req.clone(), at: .Ended { res: json(200, "{\"revoked\":true}") } }, .Ask { what: core.ask_all([cf.Statement { sql: "UPDATE tokens SET revoked = 1 WHERE hash = ?", params: [core.text(core.sha256_hex(raw))] }]) })
+    }
+    if raw.len() > 0 { return about_start(req, raw) }
+    let kind = core.field(form, "grant_type")
+    if kind.len() > 0 && kind != "authorization_code" { return (Auth { req: req.clone() }, .Done { value: oauth_error(400, "unsupported_grant_type", "") }) }
+    code_start(req, form, true)
+}
+
+priv fn about_start(req: cf.Request, raw: str) -> (Auth, core.Part<cf.Response>) {
+    if raw.len() == 0 { return (Auth { req: req.clone() }, .Done { value: json(400, "{\"active\":false}") }) }
+    (Auth { req: req.clone(), at: .About }, .Ask { what: core.ask_all([ask_token(raw)]) })
+}
+
+priv fn revoke_start(req: cf.Request) -> (Auth, core.Part<cf.Response>) {
+    if req.method != "POST" { return (Auth { req: req.clone() }, .Done { value: oauth_error(405, "invalid_request", "use POST") }) }
+    let raw = core.field(core.form_of(req), "token")
+    if raw.len() == 0 { return (Auth { req: req.clone() }, .Done { value: oauth_error(400, "invalid_request", "token is required") }) }
+    (Auth { req: req.clone(), at: .Ended { res: cf.Response.text(200, "") } }, .Ask { what: core.ask_all([ask_revoke_raw(raw)]) })
+}
+
+priv fn code_start(req: cf.Request, form: Vec<(str, str)>, for_token: bool) -> (Auth, core.Part<cf.Response>) {
+    let code = core.field(form, "code")
+    let verifier = core.field(form, "code_verifier")
+    let id = core.field(form, "client_id")
+    let to = core.field(form, "redirect_uri")
+    if code.len() == 0 || verifier.len() == 0 || id.len() == 0 || to.len() == 0 { return (Auth { req: req.clone() }, .Done { value: oauth_error(400, "invalid_request", "") }) }
+    (Auth { req: req.clone(), at: .Code { form: form.clone(), for_token } }, .Ask { what: core.ask_all([ask_code_row(form)]) })
+}
+
+priv fn refresh_start(req: cf.Request, form: Vec<(str, str)>) -> (Auth, core.Part<cf.Response>) {
+    let raw = core.field(form, "refresh_token")
+    let id = core.field(form, "client_id")
+    if raw.len() == 0 || id.len() == 0 { return (Auth { req: req.clone() }, .Done { value: oauth_error(400, "invalid_request", "refresh_token and client_id are required") }) }
+    let hash = core.sha256_hex(raw)
+    (Auth { req: req.clone(), at: .Refresh { hash: hash.clone(), id } }, .Ask { what: core.ask_all([ask_refresh(hash)]) })
+}
+
+priv fn error_start(req: cf.Request, why: str) -> (Auth, core.Part<cf.Response>) {
+    let (page, part) = error_page(req, why)
+    (Auth { req: req.clone(), at: .Page { page } }, part)
+}
+
+priv fn error_page(req: cf.Request, why: str) -> (ThemePage, core.Part<cf.Response>) {
+    let o = core.Obj.new()
+    o.text("message", why.clone())
+    ThemePage.start(req, "indieauth/error.html", 400, o.done(), frame_headers(), "indieauth: $why")
+}
+
+pub fn Auth.hear(mut a: Auth, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    match std.mem.replace(mut a.at, .Over) {
+        .Read { posted } => a.read(outcome, posted)?,
+        .Client { posted, known, mes, code } => a.fetched(outcome, posted, known, mes, code)?,
+        .Saving { posted, made, why, known, mes, code } => a.saved(outcome, posted, made, why, known, mes, code)?,
+        .Consent { asked, resource, code } => a.consent(outcome, asked, resource, code)?,
+        .Store { asked, resource } => a.stored(outcome, asked, resource)?,
+        .Pending { asked, code } => a.pending(outcome, asked, code)?,
+        .Grant { to, state, code } => a.granted(outcome, to, state, code)?,
+        .Code { form, for_token } => a.code(outcome, form, for_token)?,
+        .Me => {
+            let answers = core.Answers.from(outcome)?
+            let rows = answers.next()
+            if rows.len() == 0 { return .Done { value: oauth_error(400, "invalid_grant", "") } }
+            let o = core.Obj.new()
+            o.text("me", rows[0].text("me"))
+            .Done { value: json(200, o.done()) }
+        }
+        .Issued { held } => a.issued(outcome, held)?,
+        .Refresh { hash, id } => a.refresh(outcome, hash, id)?,
+        .Family { id } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: oauth_error(400, "invalid_grant", "refresh token already used") }
+        }
+        .About => {
+            let answers = core.Answers.from(outcome)?
+            .Done { value: match token_in(answers.next()) { .Some(t) => about_json(t), .None => json(200, "{\"active\":false}") } }
+        }
+        .User => {
+            let answers = core.Answers.from(outcome)?
+            .Done { value: match token_in(answers.next()) { .Some(t) => user_json(t, answers.next()), .None => json(401, "{\"error\":\"unauthorized\"}") } }
+        }
+        .Resource { at_root } => {
+            let answers = core.Answers.from(outcome)?
+            .Done { value: resource_json(site.origin_of(a.req.url), title_in(answers.next()), at_root) }
+        }
+        .Ended { res } => {
+            let _ = core.Answers.from(outcome)?
+            .Done { value: res }
+        }
+        .Over => fail cf.BindingError { binding: "indieauth", reason: "an answer came after the end" },
+        .Page { page } => {
+            let part = page.hear(outcome)?
+            a.at = .Page { page }
+            part
+        }
+    }
+}
+
+priv fn Auth.read(mut a: Auth, outcome: web.worker.Outcome, posted: bool) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let answers = core.Answers.from(outcome)?
+    if !has_session(a.req, answers.next()) { return .Done { value: to_sign_in(a.req) } }
+    let known = answers.next()
+    let mes = answers.next()
+    let code = random_in(answers.next())
+    let all = if posted { core.form_of(a.req) } else { site.parse_query(a.req.query_string()) }
+    let id = site.param_of(all, "client_id")
+    if !valid_id(id) { return a.error("Invalid client_id") }
+    let fresh = known.len() > 0 && known[0].int("fresh") == 1
+    if fresh { return a.decide(posted, client_from(known[0]), mes, move code)? }
+    let kept: Option<Client> = if known.len() > 0 { .Some(client_from(known[0])) } else { .None }
+    a.at = .Client { posted, known: kept, mes, code }
+    .Ask { what: jobs.ask_other(client_request(id)) }
+}
+
+priv fn Auth.fetched(mut a: Auth, outcome: web.worker.Outcome, posted: bool, move known: Option<Client>, move mes: Vec<cf.Row>, move code: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let id = site.param_of(if posted { core.form_of(a.req) } else { site.parse_query(a.req.query_string()) }, "client_id")
+    let page = jobs.reply_of(id, try cf.answer_of(outcome))
+    let (made, why) = client_of(id, page)
+    if why.len() > 0 && known.is_some() {
+        a.at = .Saving { posted, made, why: why.clone(), known: known.clone(), mes, code }
+        return .Ask { what: core.ask_all([ask_client_error(id, why)]) }
+    }
+    a.at = .Saving { posted, made: made.clone(), why: why.clone(), known: known.clone(), mes: mes.clone(), code: code.clone() }
+    .Ask { what: core.ask_all([ask_save_client(made, why)]) }
+}
+
+priv fn Auth.saved(mut a: Auth, outcome: web.worker.Outcome, posted: bool, made: Client, why: str, known: Option<Client>, mes: Vec<cf.Row>, move code: str) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let _ = core.Answers.from(outcome)?
+    let client = if why.len() > 0 && known.is_some() { known.clone() ?? made } else { made }
+    a.decide(posted, move client, mes, move code)?
+}
+
+priv fn Auth.decide(mut a: Auth, posted: bool, move client: Client, mes: Vec<cf.Row>, move code: str) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let all = if posted { core.form_of(a.req) } else { site.parse_query(a.req.query_string()) }
+    let asked = match read_asked(a.req, all, client, mes) {
+        .Ok(x) => x,
+        .Err(why) => return a.error(why),
+    }
+    let wanted = resources_of(all)
+    let resource: str = ""
+    if !posted && wanted.len() > 0 {
+        if wanted.len() > 1 || !is_mcp(a.req, wanted[0]) {
+            return .Done { value: sent_back(a.req, asked.redirect_uri, [("error", "invalid_target"), ("error_description", "Unknown resource"), ("state", asked.state.clone()), ("iss", site.origin_of(a.req.url))]) }
+        }
+        resource = canonical(wanted[0])
+    }
+    // Any program on the owner's computer can listen there, and say it is this app. So that one is always asked about.
+    let here = is_loopback(site_html.split_url(asked.redirect_uri).host())
+    if !posted && site.param_of(all, "prompt") != "consent" && !here {
+        let what = core.ask_all([ask_consent(asked.client.id, asked.scope, resource)])
+        a.at = .Consent { asked, resource, code }
+        return .Ask { what }
+    }
+    if !posted {
+        let what = core.ask_all(ask_store(asked, resource))
+        a.at = .Store { asked, resource }
+        return .Ask { what }
+    }
+    let what = core.ask_all([ask_take_request(asked.challenge, asked.client.id)])
+    a.at = .Pending { asked, code: code.clone() }
+    .Ask { what }
+}
+
+priv fn Auth.consent(mut a: Auth, outcome: web.worker.Outcome, move asked: Asked, move resource: str, move code: str) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let answers = core.Answers.from(outcome)?
+    let rows = answers.next()
+    if rows.len() > 0 { return a.grant(asked, rows[0].text("granted"), resource, code) }
+    let what = core.ask_all(ask_store(asked.clone(), resource.clone()))
+    a.at = .Store { asked, resource }
+    .Ask { what }
+}
+
+priv fn Auth.stored(mut a: Auth, outcome: web.worker.Outcome, asked: Asked, resource: str) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let _ = core.Answers.from(outcome)?
+    let (page, part) = ThemePage.start(a.req, "indieauth/authorize.html", 200, consent_json(asked, resource), frame_headers(), "")
+    a.at = .Page { page }
+    part
+}
+
+priv fn Auth.pending(mut a: Auth, outcome: web.worker.Outcome, asked: Asked, code: str) -> core.Part<cf.Response> fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let answers = core.Answers.from(outcome)?
+    let rows = answers.next()
+    // Without it, what the app wanted isn't known, and it could get more than the owner was told.
+    if rows.len() == 0 { return a.error("This request is too old. Start again from the app.") }
+    let resource = rows[0].text("resource")
+    let form = core.form_of(a.req)
+    if core.field(form, "decision") != "approve" {
+        return .Done { value: sent_back(a.req, asked.redirect_uri, [("error", "access_denied"), ("state", asked.state.clone()), ("iss", site.origin_of(a.req.url))]) }
+    }
+    let granted = asked.scope.clone()
+    if resource.len() > 0 && core.field(form, "scope_choice_present").len() > 0 {
+        let chosen: Vec<str> = []
+        for s in SCOPES { for f in form { if f.0 == "scope_choice" && f.1 == s.0 && !chosen.contains(s.0) { chosen.push(s.0.clone()) } } }
+        granted = std.text.join(chosen, " ")
+    }
+    let all: Vec<cf.Statement> = []
+    if core.field(form, "remember") == "1" && !is_loopback(site_html.split_url(asked.redirect_uri).host()) { all.push(ask_remember(asked, resource, granted)) }
+    for s in ask_code(code, asked, granted, resource) { all.push(s.clone()) }
+    a.grant_to(asked, code, all)
+}
+
+priv fn Auth.grant(mut a: Auth, asked: Asked, scope: str, resource: str, code: str) -> core.Part<cf.Response> {
+    let all = ask_code(code, asked, scope, resource)
+    a.grant_to(asked, code, all)
+}
+
+priv fn Auth.grant_to(mut a: Auth, asked: Asked, code: str, all: Vec<cf.Statement>) -> core.Part<cf.Response> {
+    a.at = .Grant { to: asked.redirect_uri.clone(), state: asked.state.clone(), code: code.clone() }
+    .Ask { what: core.ask_all(all) }
+}
+
+priv fn Auth.granted(a: Auth, outcome: web.worker.Outcome, to: str, state: str, code: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let _ = core.Answers.from(outcome)?
+    .Done { value: sent_back(a.req, to, [("code", code.clone()), ("state", state.clone()), ("iss", site.origin_of(a.req.url))]) }
+}
+
+priv fn Auth.code(mut a: Auth, outcome: web.worker.Outcome, form: Vec<(str, str)>, for_token: bool) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let rows = answers.next()
+    if rows.len() == 0 { return .Done { value: oauth_error(400, "invalid_grant", "") } }
+    let wanted = core.field(form, "resource")
+    if wanted.len() > 0 && canonical(wanted) != rows[0].text("resource") { return .Done { value: oauth_error(400, "invalid_target", "resource doesn't match the authorization request") } }
+    let hash = core.sha256_hex(core.field(form, "code"))
+    if !for_token {
+        a.at = .Me
+        return .Ask { what: core.ask_all([ask_use_code(hash)]) }
+    }
+    let resource = rows[0].text("resource")
+    let minutes = minutes_of(resource)
+    let access = rows[0].text("access")
+    let refresh = rows[0].text("refresh")
+    let mark = rows[0].text("mark")
+    a.at = .Issued { held: Held { access: access.clone(), refresh: if resource.len() > 0 { refresh.clone() } else { "" }, me: rows[0].text("me"), scope: rows[0].text("scope"), minutes, at: 0, why: "" } }
+    .Ask { what: core.ask_all(ask_issue(hash, mark, core.sha256_hex(access), core.sha256_hex(refresh), minutes)) }
+}
+
+priv fn Auth.issued(a: Auth, outcome: web.worker.Outcome, held: Held) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let rows: Vec<cf.Row> = []
+    for _ in 0..held.at + 1 { rows = answers.next() }
+    if rows.len() == 0 { return .Done { value: oauth_error(400, "invalid_grant", held.why) } }
+    .Done { value: token_answer(held.access, held.me, held.scope, held.minutes, held.refresh) }
+}
+
+priv fn Auth.refresh(mut a: Auth, outcome: web.worker.Outcome, hash: str, id: str) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let answers = core.Answers.from(outcome)?
+    let rows = answers.next()
+    let form = core.form_of(a.req)
+    if rows.len() == 0 { return .Done { value: oauth_error(400, "invalid_grant", "unknown refresh token") } }
+    let t = rows[0].clone()
+    if !t.is_null("used_at") {
+        a.at = .Family { id: t.int("id") }
+        return .Ask { what: core.ask_all([ask_revoke_id(t.int("id"))]) }
+    }
+    if t.int("late") == 1 || t.int("revoked") == 1 { return .Done { value: oauth_error(400, "invalid_grant", "refresh token expired or revoked") } }
+    if t.text("client_id") != id { return .Done { value: oauth_error(400, "invalid_grant", "refresh token was issued to another client") } }
+    let wanted = core.field(form, "resource")
+    if wanted.len() > 0 && canonical(wanted) != t.text("resource") { return .Done { value: oauth_error(400, "invalid_target", "resource doesn't match the grant") } }
+    let has = dtl.words_of(t.text("scopes"))
+    for s in scopes_of(core.field(form, "scope")) { if !has.contains(s) { return .Done { value: oauth_error(400, "invalid_scope", "can't widen scope on refresh") } } }
+    let minutes = minutes_of(t.text("resource"))
+    let access = t.text("access")
+    let refresh = t.text("refresh")
+    a.at = .Issued { held: Held { access: access.clone(), refresh: refresh.clone(), me: t.text("me"), scope: t.text("scopes"), minutes, at: 2, why: "refresh token already used" } }
+    .Ask { what: core.ask_all(ask_rotate(hash, t.text("mark"), t.int("id"), id, core.sha256_hex(access), core.sha256_hex(refresh), minutes)) }
+}
+
+priv fn Auth.error(mut a: Auth, why: str) -> core.Part<cf.Response> {
+    let (page, part) = error_page(a.req, why)
+    a.at = .Page { page }
+    part
 }

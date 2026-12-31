@@ -46,11 +46,11 @@ priv fn listed_pairs(mut h: dtl.Heap, pairs: Vec<(str, str)>) -> dtl.Value {
     out
 }
 
-/// Writes down a request to post or sign in that was turned away.
-pub fn note_refusal(req: cf.Request, res: cf.Response) needs { core.Db } fails { cf.BindingError } {
+/// The row for a request to post or sign in that was turned away, or none when this path isn't one of those.
+pub fn ask_refusal(req: cf.Request, res: cf.Response) -> Option<cf.Statement> {
     let path = req.path()
     let source: str = if path.starts_with("/micropub") { "micropub" } else if path.starts_with("/indieauth/") { "indieauth" } else { "" }
-    if source.len() == 0 { return }
+    if source.len() == 0 { return .None }
     let h = dtl.Heap.new()
     let kind: str = (req.header("content-type") ?? "").lower()
     let sent: str = ""
@@ -76,9 +76,18 @@ pub fn note_refusal(req: cf.Request, res: cf.Response) needs { core.Db } fails {
         let more = core.text_at(h, v, "error_description")
         if more.len() > 0 { why = "$why: $more" }
     } else if res.log.len() > 0 { why = res.log.clone() }
-    let _ = core.Db.run("INSERT INTO failed_requests (created_at, source, method, path, status_code, error, request_headers, request_query, request_body, response_body, remote_addr, user_agent) SELECT ${core.NOW}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE COALESCE((SELECT MAX(id) FROM failed_requests), 0) - COALESCE((SELECT id FROM failed_requests WHERE created_at < ${jobs.in_minutes(-60)} ORDER BY created_at DESC, id DESC LIMIT 1), (SELECT MIN(id) - 1 FROM failed_requests), 0) < $MOST_REFUSALS", [
-        core.text(source), core.text(req.method), core.text(dtl.truncate_with(path, 255, "")), core.int(res.status.to_i64()), core.text(dtl.truncate_with(why, 1000, "…")), core.text(dtl.json_text(h, headers)), core.text(dtl.json_text(h, query)), core.text(dtl.truncate_with(sent, 10000, "…")),
-        core.text(if answered.starts_with("<!") { "" } else { dtl.truncate_with(answered, 2000, "…") }), core.text(dtl.truncate_with(req.header("cf-connecting-ip") ?? "", 45, "")), core.text(dtl.truncate_with(req.header("user-agent") ?? "", 500, "…")),
-    ])?
+    .Some(cf.Statement {
+        sql: "INSERT INTO failed_requests (created_at, source, method, path, status_code, error, request_headers, request_query, request_body, response_body, remote_addr, user_agent) SELECT ${core.NOW}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE COALESCE((SELECT MAX(id) FROM failed_requests), 0) - COALESCE((SELECT id FROM failed_requests WHERE created_at < ${jobs.in_minutes(-60)} ORDER BY created_at DESC, id DESC LIMIT 1), (SELECT MIN(id) - 1 FROM failed_requests), 0) < $MOST_REFUSALS"
+        params: [
+            core.text(source), core.text(req.method), core.text(dtl.truncate_with(path, 255, "")), core.int(res.status.to_i64()), core.text(dtl.truncate_with(why, 1000, "…")), core.text(dtl.json_text(h, headers)), core.text(dtl.json_text(h, query)), core.text(dtl.truncate_with(sent, 10000, "…")),
+            core.text(if answered.starts_with("<!") { "" } else { dtl.truncate_with(answered, 2000, "…") }), core.text(dtl.truncate_with(req.header("cf-connecting-ip") ?? "", 45, "")), core.text(dtl.truncate_with(req.header("user-agent") ?? "", 500, "…")),
+        ]
+    })
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+/// Writes down a request to post or sign in that was turned away.
+pub fn note_refusal(req: cf.Request, res: cf.Response) needs { core.Db } fails { cf.BindingError } {
+    if ask_refusal(req, res) is .Some(s) { let _ = core.Db.run(s.sql, s.params)? }
 }

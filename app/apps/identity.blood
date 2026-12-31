@@ -4,7 +4,12 @@ namespace apps
 const SESSION_DAYS: i64 = 30
 
 /// Text nobody can guess, from the database, since a Worker written in Blood has no other source.
-pub fn random_text() -> str needs { core.Db } fails { cf.BindingError } { core.Db.query("SELECT lower(hex(randomblob(32))) AS r", [])?[0].text("r") }
+pub fn ask_random() -> cf.Statement { cf.Statement { sql: "SELECT lower(hex(randomblob(32))) AS r" } }
+
+/// Two of them, and a short mark that no other request has.
+pub fn ask_pair() -> cf.Statement { cf.Statement { sql: "SELECT lower(hex(randomblob(32))) AS a, lower(hex(randomblob(32))) AS b, lower(hex(randomblob(16))) AS mark" } }
+
+pub fn random_in(rows: Vec<cf.Row>) -> str { if rows.len() > 0 { rows[0].text("r") } else { "" } }
 
 /// Whether a form was sent from a page of this site. Browsers always say so. What says nothing is
 /// no browser, so it has no one's cookies to misuse either.
@@ -32,12 +37,6 @@ pub fn ask_session(req: cf.Request) -> cf.Statement { cf.Statement { sql: "SELEC
 
 pub fn has_session(req: cf.Request, rows: Vec<cf.Row>) -> bool { get_cookie(req, "ichor_session").len() > 0 && rows.len() > 0 }
 
-/// The same, where functions can still wait.
-pub fn is_owner(req: cf.Request) -> bool needs { core.Db } fails { cf.BindingError } {
-    if get_cookie(req, "ichor_session").len() == 0 { return false }
-    has_session(req, core.ask_now(ask_session(req))?)
-}
-
 /// Keeps a page out of other sites' frames, where its buttons could be made to look like others.
 pub fn unframed(move res: cf.Response) -> cf.Response {
     res.headers.set("x-frame-options", "DENY")
@@ -45,6 +44,9 @@ pub fn unframed(move res: cf.Response) -> cf.Response {
     res.headers.set("cache-control", "private, no-store")
     res
 }
+
+/// The headers `unframed` sets, for a page that comes back from somewhere else.
+pub fn frame_headers() -> Vec<(str, str)> { [("x-frame-options", "DENY"), ("content-security-policy", "frame-ancestors 'none'"), ("cache-control", "private, no-store")] }
 
 /// An address on this site to go on to, or "/".
 pub fn safe_next(req: cf.Request, next: str) -> str {
@@ -61,46 +63,100 @@ pub fn to_sign_in(req: cf.Request) -> cf.Response {
     site.moved(302, "/admin/login/?next=${dtl.quote(back, "/")}")
 }
 
-pub fn login(req: cf.Request) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
-    if req.method != "POST" {
-        let next = safe_next(req, req.query("next") ?? "/admin/")
-        if is_owner(req)? { return site.moved(302, next) }
-        return login_page(req, 200, next, "")?
-    }
-    if !is_own_form(req) { return forbidden() }
-    let form = core.form_of(req)
-    let next = safe_next(req, core.field(form, "next"))
-    let given: str = core.field(form, "key").trim()
-    let rows = core.Db.query("SELECT hash FROM owner_key", [])?
-    if rows.len() == 0 { return login_page(req, 403, next, "This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.")? }
-    if !std.crypto.ct_eq(core.sha256_hex(given), rows[0].text("hash")) { return login_page(req, 403, next, "That isn't the key.")? }
-    let cookie = random_text()?
-    let _ = core.Db.run("DELETE FROM sessions WHERE expires_at <= ${core.NOW}", [])?
-    let _ = core.Db.run("INSERT INTO sessions VALUES (?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)})", [core.text(core.sha256_hex(cookie))])?
-    let res = site.moved(302, next)
-    set_cookie(req, mut res, "ichor_session", cookie, SESSION_DAYS * 86400)
-    unframed(res)
+/// The site's name, for the sign-in page.
+pub fn ask_title() -> cf.Statement { cf.Statement { sql: "SELECT title FROM site" } }
+
+pub fn title_in(rows: Vec<cf.Row>) -> str { if rows.len() > 0 { rows[0].text("title") } else { "" } }
+
+// --- Signing in ---------------------------------------------------------------------------------
+
+priv enum SignAt {
+    /// Whether they are signed in already, and the site's name.
+    Look
+    /// The key, the site's name, and a cookie nobody can guess.
+    Key
+    /// The session is written.
+    Kept { next: str, cookie: str }
 }
 
-pub fn logout(req: cf.Request) -> cf.Response needs { core.Db } fails { cf.BindingError } {
-    if req.method != "POST" || !is_own_form(req) { return forbidden() }
-    let _ = core.Db.run("DELETE FROM sessions WHERE hash = ?", [core.text(core.sha256_hex(get_cookie(req, "ichor_session")))])?
-    let res = site.moved(302, "/")
-    set_cookie(req, mut res, "ichor_session", "", 0)
-    // What the app saved on this device to read without a connection.
-    res.headers.set("clear-site-data", "\"storage\"")
-    res
+pub struct SignIn {
+    req: cf.Request
+    at: SignAt = .Look
+}
+
+pub fn SignIn.start(req: cf.Request) -> (SignIn, core.Part<cf.Response>) {
+    if req.method != "POST" {
+        return (SignIn { req: req.clone(), at: .Look }, .Ask { what: core.ask_all([ask_session(req), ask_title()]) })
+    }
+    if !is_own_form(req) { return (SignIn { req: req.clone(), at: .Key }, .Done { value: forbidden() }) }
+    let what = core.ask_all([cf.Statement { sql: "SELECT hash FROM owner_key" }, ask_title(), ask_random()])
+    (SignIn { req: req.clone(), at: .Key }, .Ask { what })
+}
+
+pub fn SignIn.hear(mut s: SignIn, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+    match std.mem.replace(mut s.at, .Look) {
+        .Look => {
+            let a = core.Answers.from(outcome)?
+            let next = safe_next(s.req, s.req.query("next") ?? "/admin/")
+            if has_session(s.req, a.next()) { return .Done { value: site.moved(302, next) } }
+            .Done { value: login_page(s.req, 200, next, "", title_in(a.next())) }
+        }
+        .Key => {
+            let a = core.Answers.from(outcome)?
+            let form = core.form_of(s.req)
+            let next = safe_next(s.req, core.field(form, "next"))
+            let rows = a.next()
+            let title = title_in(a.next())
+            let cookie = random_in(a.next())
+            if rows.len() == 0 { return .Done { value: login_page(s.req, 403, next, "This site has no owner key yet. Make one with: npm run owner-key on your own computer, or npm run online owner-key for a site that is online.", title) } }
+            if !std.crypto.ct_eq(core.sha256_hex(core.field(form, "key").trim()), rows[0].text("hash")) { return .Done { value: login_page(s.req, 403, next, "That isn't the key.", title) } }
+            s.at = .Kept { next: next.clone(), cookie: cookie.clone() }
+            .Ask { what: core.ask_all([
+                cf.Statement { sql: "DELETE FROM sessions WHERE expires_at <= ${core.NOW}" },
+                cf.Statement { sql: "INSERT INTO sessions VALUES (?, ${core.NOW}, ${jobs.in_minutes(SESSION_DAYS * 1440)})", params: [core.text(core.sha256_hex(cookie))] },
+            ]) }
+        }
+        .Kept { next, cookie } => {
+            let _ = core.Answers.from(outcome)?
+            let res = site.moved(302, next)
+            set_cookie(s.req, mut res, "ichor_session", cookie, SESSION_DAYS * 86400)
+            .Done { value: unframed(res) }
+        }
+    }
 }
 
 /// Its templates aren't the theme's, so it works whatever the theme does.
-priv fn login_page(req: cf.Request, status: u16, next: str, problem: str) -> cf.Response needs { core.Db, core.Files } fails { cf.BindingError, dtl.Error } {
+priv fn login_page(req: cf.Request, status: u16, next: str, problem: str, title: str) -> cf.Response {
     let files = admin.admin_files()
     files.scripts = [ichor.builtin.asset("js/login.js")]
-    let f = desk.Frame { title: "Sign in", site: site.open_site(req)?.setting("title"), favicon: "", files, places: [], tabs: [], pen: "", more: "" }
+    let f = desk.Frame { title: "Sign in", site: title.clone(), favicon: "", files, places: [], tabs: [], pen: "", more: "" }
     unframed(site.html(status, desk.login_page(f, next, problem)))
 }
 
-// --- Apps -----------------------------------------------------------------------------------
+// --- Signing out --------------------------------------------------------------------------------
+
+pub struct SignOut {
+    req: cf.Request
+    wrote: bool = false
+}
+
+pub fn SignOut.start(req: cf.Request) -> (SignOut, core.Part<cf.Response>) {
+    let s = SignOut { req: req.clone() }
+    if req.method != "POST" || !is_own_form(req) { return (s, .Done { value: forbidden() }) }
+    let what = core.ask_all([cf.Statement { sql: "DELETE FROM sessions WHERE hash = ?", params: [core.text(core.sha256_hex(get_cookie(req, "ichor_session")))] }])
+    (SignOut { req: req.clone(), wrote: true }, .Ask { what })
+}
+
+pub fn SignOut.hear(s: SignOut, outcome: web.worker.Outcome) -> core.Part<cf.Response> fails { cf.BindingError } {
+    let _ = core.Answers.from(outcome)?
+    let res = site.moved(302, "/")
+    set_cookie(s.req, mut res, "ichor_session", "", 0)
+    // What the app saved on this device to read without a connection.
+    res.headers.set("clear-site-data", "\"storage\"")
+    .Done { value: res }
+}
+
+// --- Apps ---------------------------------------------------------------------------------------
 
 /// The token in `Authorization: Bearer ..`, or "".
 pub fn bearer(req: cf.Request) -> str {
@@ -109,14 +165,35 @@ pub fn bearer(req: cf.Request) -> str {
     dtl.sub(given, 7, given.len()).trim()
 }
 
-/// A token's row, if it still works. Notes that it was used, at most once a minute.
-pub fn token_row(raw: str) -> Option<cf.Row> needs { core.Db } fails { cf.BindingError } {
-    if raw.len() == 0 { return .None }
-    let rows = core.Db.query("SELECT *, client_id = 'urn:ichor:pat' AS personal, CAST(strftime('%s', created_at) AS INTEGER) AS iat, CAST(strftime('%s', expires_at) AS INTEGER) AS exp, last_used_at IS NULL OR last_used_at < ${jobs.in_minutes(-1)} AS stale FROM tokens WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > ${core.NOW})", [core.text(core.sha256_hex(raw))])?
-    if rows.len() == 0 { return .None }
-    .Some(rows[0].clone())
+/// Asks for a token's row, if it still works.
+pub fn ask_token(raw: str) -> cf.Statement {
+    cf.Statement {
+        sql: "SELECT *, client_id = 'urn:ichor:pat' AS personal, CAST(strftime('%s', created_at) AS INTEGER) AS iat, CAST(strftime('%s', expires_at) AS INTEGER) AS exp FROM tokens WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > ${core.NOW})"
+        params: [core.text(core.sha256_hex(raw))]
+    }
 }
 
-pub fn note_use(token: cf.Row) needs { core.Db } fails { cf.BindingError } {
-    if token.int("stale") == 1 { let _ = core.Db.run("UPDATE tokens SET last_used_at = ${core.NOW} WHERE id = ?", [core.int(token.int("id"))])? }
+pub fn token_in(rows: Vec<cf.Row>) -> Option<cf.Row> { if rows.len() == 0 { .None } else { .Some(rows[0].clone()) } }
+
+/// Notes that a token was used, at most once a minute. It can go along with `ask_token`.
+pub fn ask_touch(raw: str) -> cf.Statement {
+    cf.Statement {
+        sql: "UPDATE tokens SET last_used_at = ${core.NOW} WHERE hash = ? AND revoked = 0 AND (expires_at IS NULL OR expires_at > ${core.NOW}) AND (last_used_at IS NULL OR last_used_at < ${jobs.in_minutes(-1)})"
+        params: [core.text(core.sha256_hex(raw))]
+    }
+}
+
+// --- Where functions still wait -----------------------------------------------------------------
+
+pub fn random_text() -> str needs { core.Db } fails { cf.BindingError } { random_in(core.ask_now(ask_random())?) }
+
+pub fn is_owner(req: cf.Request) -> bool needs { core.Db } fails { cf.BindingError } {
+    if get_cookie(req, "ichor_session").len() == 0 { return false }
+    has_session(req, core.ask_now(ask_session(req))?)
+}
+
+/// A token's row, if it still works.
+pub fn token_row(raw: str) -> Option<cf.Row> needs { core.Db } fails { cf.BindingError } {
+    if raw.len() == 0 { return .None }
+    token_in(core.ask_now(ask_token(raw))?)
 }

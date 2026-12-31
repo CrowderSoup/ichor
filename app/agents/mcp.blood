@@ -69,7 +69,7 @@ priv fn handle(req: cf.Request) -> cf.Response needs { core.Db, core.Files, cf.A
     let any = false
     for s in apps.SCOPES { if scopes.contains(s.0) { any = true } }
     if !any { return challenge(req, 403, "Token has no MCP scopes", "insufficient_scope") }
-    apps.note_use(token)?
+    let _ = core.ask_now(apps.ask_touch(raw))?
     let site = core.Db.query("SELECT secret, CAST(strftime('%s', 'now') AS INTEGER) AS now, lower(hex(randomblob(16))) AS nonce FROM site", [])?
 
     let parsed = std.json.Value.parse(req.text()) catch { _ => return cf.Response.json(400, rpc_error("null", -32700, "Parse error")) }

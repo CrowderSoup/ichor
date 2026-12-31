@@ -1,0 +1,85 @@
+/// The steps of signing in, of a code, and of a mention, with made-up answers.
+namespace apps
+
+priv fn rows_as(json: str) -> web.worker.D1Result { web.worker.D1Result { ok: true, changes: 0, last_row_id: 0, rows_json: json.clone(), error: "" } }
+
+priv fn rows_said(all: Vec<str>) -> web.worker.Outcome {
+    let out: Vec<web.worker.D1Result> = []
+    for x in all { out.push(rows_as(x)) }
+    .D1Batch(out)
+}
+
+priv fn asked(part: core.Part<cf.Response>) -> str {
+    match part {
+        .Ask { what: .D1Batch { stmts, .. } } => stmts[0].sql.clone(),
+        .Ask { what: .Fetch(f) } => f.url.clone(),
+        .Done { value } => "answers ${value.status}",
+        .Ask { .. } => "asks",
+    }
+}
+
+test "a wrong key is refused, and the right one is written once" {
+    let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
+    req.headers.set("sec-fetch-site", "same-origin")
+    req.body = std.bytes.of_str("key=nope&next=/blog/")
+    let (s, part) = SignIn.start(req)
+    assert asked(part).contains("owner_key")
+    let wrong = rows_said(["[{\"hash\":\"abc\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
+    let .Done { value } = s.hear(wrong)? else { assert false; return }
+    assert value.status == 403
+    assert value.text_body().contains("That isn")
+
+    let req = cf.Request { method: "POST", url: "http://a.test/admin/login/" }
+    req.headers.set("sec-fetch-site", "same-origin")
+    req.body = std.bytes.of_str("key=local-owner-key&next=/blog/")
+    let (s, _) = SignIn.start(req)
+    let hash = core.sha256_hex("local-owner-key")
+    let right = rows_said(["[{\"hash\":\"$hash\"}]", "[{\"title\":\"Mine\"}]", "[{\"r\":\"cookie\"}]"])
+    let .Ask { what: .D1Batch { stmts, .. } } = s.hear(right)? else { assert false; return }
+    assert stmts[1].sql.contains("INSERT INTO sessions")
+    let .Done { value } = s.hear(rows_said(["[]", "[]"]))? else { assert false; return }
+    assert value.status == 302 && value.headers.get("location") == .Some("/blog/")
+    assert (value.headers.get("set-cookie") ?? "").contains("cookie")
+}
+
+test "a code is checked before it is used, and used in one write" {
+    let req = cf.Request { method: "POST", url: "https://a.test/indieauth/token" }
+    req.body = std.bytes.of_str("grant_type=authorization_code&code=c&client_id=https://app.example/&redirect_uri=https://app.example/back&code_verifier=v")
+    let (a, part) = Auth.start(req)
+    assert asked(part).contains("used_at IS NULL")
+    provide { cf.Vars.Given([]) } {
+        let .Done { value } = a.hear(rows_said(["[]"]))? else { assert false; return }
+        assert value.status == 400 && value.text_body().contains("invalid_grant")
+        let (a, _) = Auth.start(req)
+        let row = "[{\"me\":\"https://a.test/\",\"scope\":\"create\",\"client_id\":\"https://app.example/\",\"resource\":\"\",\"access\":\"tok\",\"refresh\":\"ref\",\"mark\":\"m\"}]"
+        let .Ask { what: .D1Batch { stmts, .. } } = a.hear(rows_said([row]))? else { assert false; return }
+        assert stmts[0].sql.contains("used_at IS NULL") && stmts[1].sql.contains("INSERT INTO tokens") && stmts[1].sql.contains("used_at = ?")
+    }
+}
+
+test "a refresh token that comes back ends its family" {
+    let req = cf.Request { method: "POST", url: "https://a.test/indieauth/token" }
+    req.body = std.bytes.of_str("grant_type=refresh_token&refresh_token=old&client_id=https://app.example/")
+    let (a, part) = Auth.start(req)
+    assert asked(part).contains("refresh_tokens")
+    provide { cf.Vars.Given([]) } {
+        let row = "[{\"id\":4,\"scopes\":\"read\",\"client_id\":\"https://app.example/\",\"resource\":\"https://a.test/mcp\",\"me\":\"https://a.test/\",\"revoked\":0,\"used_at\":\"2026-01-01\",\"late\":0,\"access\":\"a\",\"refresh\":\"b\",\"mark\":\"m\"}]"
+        let .Ask { what: .D1Batch { stmts, .. } } = a.hear(rows_said([row]))? else { assert false; return }
+        assert stmts[0].sql.contains("revoked = 1")
+    }
+}
+
+test "a mention without a source is refused before anything is asked" {
+    let req = cf.Request { method: "POST", url: "https://a.test/webmention" }
+    req.body = std.bytes.of_str("target=https://a.test/blog/post/hello/")
+    let (_, part) = Mention.start(req)
+    assert asked(part) == "answers 400"
+}
+
+test "a link from another site does not send a visitor to sign in" {
+    let req = cf.Request { method: "GET", url: "https://a.test/indieauth/login?me=https://them.example/" }
+    req.headers.set("sec-fetch-site", "cross-site")
+    let (_, part) = Visit.start(req, false)
+    let .Done { value } = part else { assert false; return }
+    assert value.status == 403
+}

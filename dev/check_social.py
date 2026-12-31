@@ -562,9 +562,9 @@ check("one that breaks it every time doesn't hold up the rest", contents() == ["
 fresh(started=False)
 BSKY = "/admin/connections/bluesky/"
 json_owner = {**owner, "Accept": "application/json"}
+skeets.add("1", "Old", minutes_ago=1)
 s, body, _ = http_(BSKY + "connect/", {"account": "alice.example"}, json_owner)
 same("it is connected by its handle", s, 200)
-skeets.add("1", "Old")
 run("bluesky")
 skeets.add("2", "Hello\nthere")
 run("bluesky")

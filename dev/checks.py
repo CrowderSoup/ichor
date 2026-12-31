@@ -102,10 +102,37 @@ class Other(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# When something last had the Worker for jobs look. It works on while a check goes on.
+woken = None
+
+
+class Database(sqlite3.Connection):
+    """The site's own database. A check only writes to it once nothing else does: two at once is an error in there, and a job
+    that is taken from under its worker runs twice."""
+
+    def execute(self, sql, *args):
+        if not sql.lstrip().upper().startswith(("SELECT", "WITH", "PRAGMA")):
+            self.quiet()
+        return super().execute(sql, *args)
+
+    def quiet(self):
+        global woken
+        if not woken:
+            return
+        time.sleep(max(0, woken + 0.4 - time.time()))
+        # Whoever takes something has it for five minutes.
+        busy = " UNION ALL ".join(f"SELECT 1 FROM {t} WHERE tries > 0 AND next_try_at BETWEEN strftime('%Y-%m-%dT%H:%M:%f', 'now', '+290 seconds') AND strftime('%Y-%m-%dT%H:%M:%f', 'now', '+301 seconds')" for t in ("jobs", "webmentions", "photo_downloads"))
+        for _ in range(60):
+            if not super().execute(busy).fetchone():
+                break
+            time.sleep(0.05)
+        woken = None
+
+
 def database():
     found = [p for p in Path(".cloudflare/state").rglob("*.sqlite") if "metadata" not in p.name]
     for p in found:
-        db = sqlite3.connect(p, timeout=20, isolation_level=None)
+        db = sqlite3.connect(p, timeout=20, isolation_level=None, factory=Database)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'webmentions'").fetchone():
             db.row_factory = sqlite3.Row
             return db
@@ -126,10 +153,15 @@ def http_(path, form=None, headers=None, method=None):
     """Sends a form (or bytes as they are) and doesn't follow redirects."""
     url = path if path.startswith("http") else BASE + path
     data = urllib.parse.urlencode(form).encode() if isinstance(form, (dict, list)) else form
+    global woken
     try:
         with opener.open(urllib.request.Request(url, data=data, headers=headers or {}, method=method), timeout=60) as r:
+            if data is not None or method:
+                woken = time.time()
             return r.status, r.read().decode(errors="replace"), r.headers
     except urllib.error.HTTPError as e:
+        if e.code < 400 and (data is not None or method):
+            woken = time.time()
         return e.code, e.read().decode(), e.headers
 
 

@@ -1,0 +1,151 @@
+/// Which machine answers a request to sign in, or from an app, and the note written when one is refused.
+namespace apps
+
+/// Which of them a request is.
+pub enum Door {
+    SignIn { at: SignIn }
+    SignOut { at: SignOut }
+    Auth { at: Auth }
+    Visit { at: Visit }
+    Write { at: Write }
+    Mention { at: Mention }
+}
+
+pub struct Steps {
+    req: cf.Request
+    door: Door
+    /// A refusal being written down, and the answer that follows it.
+    refused: Option<cf.Response> = .None
+}
+
+/// None when this address is answered somewhere else.
+pub fn Steps.open(req: cf.Request) -> Option<(Steps, core.Part<cf.Response>)> {
+    let .Some((door, part)) = begin(req) else { return .None }
+    let s = Steps { req: req.clone(), door }
+    let part = s.note(part)
+    .Some((s, part))
+}
+
+pub fn Steps.hear(mut s: Steps, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    if s.refused is .Some(res) {
+        let _ = core.Answers.from(outcome)?
+        return .Done { value: res.clone() }
+    }
+    let (door, part) = std.mem.replace(mut s.door, .SignOut { at: SignOut { req: s.req.clone() } }).hear(outcome)?
+    s.door = door
+    s.note(part)
+}
+
+/// A 4xx from an app or a sign-in is written down before it is sent.
+priv fn Steps.note(mut s: Steps, move part: core.Part<cf.Response>) -> core.Part<cf.Response> {
+    match part {
+        .Ask { what } => .Ask { what },
+        .Done { value } => {
+            if value.status < 400 || value.status >= 500 { return .Done { value } }
+            let .Some(stmt) = agents.ask_refusal(s.req, value) else { return .Done { value } }
+            s.refused = .Some(value)
+            .Ask { what: core.ask_all([stmt]) }
+        }
+    }
+}
+
+priv fn begin(req: cf.Request) -> Option<(Door, core.Part<cf.Response>)> {
+    let path = req.path()
+    let posted = req.method == "POST"
+    match path {
+        "/admin/login/" => {
+            let (at, part) = SignIn.start(req)
+            .Some((.SignIn { at }, part))
+        }
+        "/admin/logout/" => {
+            let (at, part) = SignOut.start(req)
+            .Some((.SignOut { at }, part))
+        }
+        "/indieauth/authorize" | "/indieauth/token" | "/indieauth/introspect" | "/indieauth/revoke" | "/indieauth/userinfo" | "/indieauth/metadata" | "/.well-known/oauth-authorization-server" | "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp" => {
+            let (at, part) = Auth.start(req)
+            .Some((.Auth { at }, part))
+        }
+        "/indieauth/login" => {
+            let (at, part) = Visit.start(req, false)
+            .Some((.Visit { at }, part))
+        }
+        "/indieauth/callback" => {
+            if posted { return .Some((.Visit { at: Visit.held(req) }, .Done { value: cf.Response.text(405, "Method Not Allowed\n") })) }
+            let (at, part) = Visit.start(req, true)
+            .Some((.Visit { at }, part))
+        }
+        "/micropub" | "/micropub/media" => {
+            let (at, part) = Write.start(req)
+            .Some((.Write { at }, part))
+        }
+        "/webmention" => {
+            if !posted { return .None }
+            let (at, part) = Mention.start(req)
+            .Some((.Mention { at }, part))
+        }
+        "/webmention/submit" => {
+            if !posted { return .None }
+            let (at, part) = Visit.submit(req)
+            .Some((.Visit { at }, part))
+        }
+        _ => .None,
+    }
+}
+
+pub fn Door.hear(move d: Door, outcome: web.worker.Outcome) -> (Door, core.Part<cf.Response>) needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    match move d {
+        .SignIn { at } => {
+            let part = at.hear(outcome)?
+            (.SignIn { at }, part)
+        }
+        .SignOut { at } => {
+            let part = at.hear(outcome)?
+            (.SignOut { at }, part)
+        }
+        .Auth { at } => {
+            let part = at.hear(outcome)?
+            (.Auth { at }, part)
+        }
+        .Visit { at } => {
+            let part = at.hear(outcome)?
+            (.Visit { at }, part)
+        }
+        .Write { at } => {
+            let part = at.hear(outcome)?
+            (.Write { at }, part)
+        }
+        .Mention { at } => {
+            let part = at.hear(outcome)?
+            (.Mention { at }, part)
+        }
+    }
+}
+
+/// A page of the theme, and the headers its answer gets from whoever asked for it.
+pub struct ThemePage {
+    steps: site.PageSteps
+    headers: Vec<(str, str)>
+    log: str
+}
+
+pub fn ThemePage.start(req: cf.Request, template: str, status: u16, vars: str, move headers: Vec<(str, str)>, move log: str) -> (ThemePage, core.Part<cf.Response>) {
+    let (steps, part) = site.PageSteps.start(req, .Given { template: template.clone(), status, vars: vars.clone() })
+    (ThemePage { steps, headers, log }, part)
+}
+
+pub fn ThemePage.hear(mut p: ThemePage, outcome: web.worker.Outcome) -> core.Part<cf.Response> needs { cf.Vars } fails { cf.BindingError, dtl.Error, site.NotSettled } {
+    let part = p.steps.hear(outcome)?
+    match part {
+        .Ask { what } => .Ask { what },
+        .Done { value } => .Done { value: headed(value, p.headers, p.log) },
+    }
+}
+
+priv fn headed(move res: cf.Response, headers: Vec<(str, str)>, log: str) -> cf.Response {
+    for h in headers { res.headers.set(h.0, h.1) }
+    if log.len() > 0 { res.log = log.clone() }
+    res
+}
+
+/// POST where only GET is answered.
+pub fn not_allowed() -> cf.Response { cf.Response.text(405, "Method Not Allowed\n") }

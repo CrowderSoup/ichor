@@ -231,7 +231,7 @@ priv fn tool_create_post(req: cf.Request, mut who: Caller) -> str needs { core.D
     d.set_tags(tags)
     if public { d.publish_at(at) }
     d.want_slug(who.arg("slug"))
-    apps.add_photos(mut d, who.h, who.h.get(who.args, "photos") ?? dtl.Value.None)?
+    apps.add_photos(mut d, who.h, who.h.get(who.args, "photos") ?? dtl.Value.None)
     d.save(who.actor(), "create", "create $kind as ${if public { "published" } else { "draft" }}")?
 
     let now = now_as(who, d.id)?
@@ -296,7 +296,7 @@ priv fn tool_update_post(mut who: Caller) -> str needs { core.Db } fails { cf.Bi
 
     let d = draft_of(row)?
     let was = d.text("content")
-    let why = apps.apply_changes(mut d, mut who.h, replace, add, delete)?
+    let why = apps.apply_changes(mut d, mut who.h, replace, add, delete)
     if why.len() == 0 { why = networks.code_problem(who.scopes, was, d.text("content")) }
     if why.len() > 0 { fail themes.Refused { message: why } }
     if who.has("project") { d.h.set(d.state, "project", project) }
