@@ -6,7 +6,7 @@
 //
 // `-- --dry-run` after any of them shows what would be run, and changes nothing.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 
@@ -70,6 +70,12 @@ if (what === "deploy") {
 		env.ICHOR_PART = part;
 		run("node", ["tools/build.mjs", "deploy", ...(existsSync(file) ? ["--secrets-file", "secrets.json"] : []), ...args]);
 	}
+	// Before there were two, the site had the clock. A schedule stays until someone says that there is none, which cloudflare.config.ts can't.
+	const domains = (env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
+	const only = "build/no-clock.json";
+	const routes = domains.map((pattern) => ({ pattern, custom_domain: true }));
+	if (!dry) writeFileSync(join(root, only), JSON.stringify({ name: env.ICHOR_NAME || "ichor", compatibility_date: "2026-12-01", workers_dev: !domains.length, preview_urls: false, ...(domains.length ? { routes } : {}), triggers: { crons: [] } }));
+	run("wrangler", ["triggers", "deploy", "--config", only]);
 } else if (what === "owner-key") {
 	const [text, told] = sql("owner_key.mjs");
 	run("cf", ["d1", "query", env.ICHOR_D1_ID, "--sql", text], true);
