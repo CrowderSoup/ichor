@@ -2,5 +2,5 @@
 /// here asks the database, so a page can be tested without a site, and a part can also run in the browser.
 Package {
     name: "desk"
-    deps: [Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "423c15a8ccf97de23b2a6db472fd9088d42d9a9e", path: "pkg/web" } }]
+    deps: [Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }]
 }

@@ -377,9 +377,9 @@ fn WriterState.post_tray(s: WriterState, mut v: web.View<WriterMsg>) {
     s.address(mut v)
     if s.start.from.len() > 0 {
         v.p(class: "wb-mono") { v =>
-            // One text: HTML can't tell two in a row apart, and then the browser draws the whole island anew.
-            v.text(if s.start.from_url.len() > 0 { "Collected from ${s.start.from}: " } else { "Collected from ${s.start.from}" })
+            v.text("Collected from ${s.start.from}")
             if s.start.from_url.len() > 0 {
+                v.text(": ")
                 link(mut v, s.start.from_url, "wb-link", "see it there")
             }
         }

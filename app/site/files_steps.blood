@@ -54,8 +54,11 @@ pub fn FileSteps.hear(mut s: FileSteps, outcome: web.worker.Outcome) -> core.Par
 
 priv fn upload_file(key: str) -> cf.Response {
     let res = cf.serve("FILES", key)
+    let kind = content_type(key)
+    // Files that came back from a backup may not say what they are, and then browsers don't show an SVG.
+    if kind != UNKNOWN { res.headers.set("content-type", kind) }
     // An SVG opened by itself is a page, and this one could have scripts in it. So could whatever isn't known.
-    if !is_inert(content_type(key)) { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
+    if !is_inert(kind) { res.headers.set("content-security-policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox") }
     res
 }
 
@@ -100,6 +103,8 @@ test "only files that can't be pages are shown without a sandbox" {
     for x in ["a.svg", "a.SVG", "a.html", "a.xml", "a.gpx", "a.js", "a", "a.svg/", "a.unknown"] { assert !is_inert(content_type(x)) }
 }
 
+const UNKNOWN: str = "application/octet-stream"
+
 pub fn content_type(path: str) -> str {
     let dot = (try path.rfind(".")).ok() ?? path.len()
     match dtl.sub(path, dot, path.len()).lower() {
@@ -132,6 +137,6 @@ pub fn content_type(path: str) -> str {
         ".csv" => "text/csv; charset=utf-8",
         ".gpx" => "application/gpx+xml",
         ".ico" => "image/x-icon",
-        _ => "application/octet-stream",
+        _ => UNKNOWN,
     }
 }

@@ -1,6 +1,6 @@
 /// The islands, for the browser. A package of its own, since the Worker's module must not have this export.
 Package {
     name: "ichor_browser"
-    deps: [Dep { name: "desk" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "423c15a8ccf97de23b2a6db472fd9088d42d9a9e", path: "pkg/web" } }]
+    deps: [Dep { name: "desk" }, Dep { name: "web", source: .Git { url: "https://github.com/anomalyco/blood-web.git", rev: "6c5bf35a295272aa863b7b6f11ff21ebdbd56eaa", path: "pkg/web" } }]
     ffi: Ffi { symbols: ["bw_call"] }
 }
