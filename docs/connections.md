@@ -21,7 +21,7 @@ A Worker is the program that runs your site on Cloudflare. A secret is a value t
 
 Put plain variables and secret names in `deploy.env`; put secret values in `secrets.json` as `{"NAME": "value"}`. `npm run deploy` reads both, applies migrations and deploys. `npm run deploy -- --dry-run` shows what it would do. See [deploy.md](deploy.md) and [configuration.md](configuration.md).
 
-`ICHOR_SECRETS` lists your secret names; a new site needs none. `npm run deploy` refuses names in `secrets.json` that it does not name. It warns about names in `ICHOR_SECRETS` missing from `secrets.json`; those work only if the Worker already has them, or a first deploy stops with `The following required secrets have not been set: NAME`.
+`ICHOR_SECRETS` lists your secret names; a new site needs none. `npm run deploy` refuses names in `secrets.json` that it does not name. A name in `ICHOR_SECRETS` may be missing from `secrets.json` if an earlier deploy set it. If it has no value there either, the deploy says so and goes on without it.
 
 `CONNECTION_KEY` is 32 characters or more and encrypts Mastodon and Strava tokens. Make one with `openssl rand -base64 32`. Changing it requires reconnecting those accounts; what was copied stays.
 
@@ -269,7 +269,7 @@ Open **Site → Comments**, untick **Let people comment** and click **Save**. Th
 
 ## If something goes wrong
 
-- **Deploy refuses a name in `secrets.json` or says "The following required secrets have not been set: NAME".** For the first, add the name to `ICHOR_SECRETS` or remove it from `secrets.json`. For the second, add its value to `secrets.json`. Then run `npm run deploy`.
+- **Deploy refuses a name in `secrets.json`, or says "there is no value for NAME".** For the first, add the name to `ICHOR_SECRETS` or remove it from `secrets.json`. For the second, add its value to `secrets.json`. Then run `npm run deploy`.
 - **A setting of Projects says "It can't be kept without CONNECTION_KEY on the Worker."** Add one from `openssl rand -base64 32` to `ICHOR_SECRETS` and `secrets.json` and deploy.
 - **"This site can't keep a token safe yet..." or "The token can't be read, because CONNECTION_KEY changed..."**. The first means `CONNECTION_KEY` is missing, under 32 characters, or not in `ICHOR_SECRETS`; add one from `openssl rand -base64 32`, name it and deploy. The second means reconnect Mastodon or Strava, or restore the old key and deploy.
 - **A GitHub or Forgejo delivery shows `403` "The signature doesn't match."** Make both sides have the same secret. One on the Worker wins from the one in the admin. The Projects plugin has to be on. `415` means set content type to `application/json`; `413` means body over 5 MiB; `400` means not a JSON object.

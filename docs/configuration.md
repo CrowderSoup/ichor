@@ -101,7 +101,7 @@ Rotating a secret has consequences listed in [maintenance.md](maintenance.md#rot
 ## If something goes wrong
 
 - **`ICHOR_D1_ID in deploy.env has to be your database's id`.** Copy the `uuid` from `npx cf d1 list` into `deploy.env`.
-- **`secrets.json has ..., which ICHOR_SECRETS ... doesn't name`.** Add the name to `ICHOR_SECRETS` or remove it from `secrets.json`. A missing-value note only works if an earlier deploy set that secret.
+- **`secrets.json has ..., which ICHOR_SECRETS ... doesn't name`.** Add the name to `ICHOR_SECRETS` or remove it from `secrets.json`. A name without a value, there or online, is left out, and the deploy says so.
 - **A feature says its key or setting is missing.** Add `CONNECTION_KEY` (32+ characters) or `FORGEJO_URL`; for comments add `TURNSTILE_SITE_KEY` to `deploy.env`, both secret keys to both files, and turn on **Let people comment**. Then deploy.
 - **`ICHOR_PRETEND is only for checks on this machine`.** Remove it from `deploy.env` and your shell before deploying.
 - **Cloudflare says not allowed or authentication fails.** Run `unset CLOUDFLARE_API_TOKEN`, then sign in again as [deploy.md](deploy.md) shows.

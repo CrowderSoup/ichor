@@ -50,6 +50,17 @@ function look(...given) {
 	}
 }
 
+/** The names of the secrets that a Worker has. None, when it isn't there yet. */
+function secretsOf(worker) {
+	const r = spawnSync(join(root, "node_modules/.bin/cf"), ["workers", "secrets", "list", "--worker", worker], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+	if (/Worker does not exist/.test(`${r.stdout}${r.stderr}`)) return [];
+	try {
+		return JSON.parse(r.stdout).map((secret) => secret.name);
+	} catch {
+		stop(`Cloudflare didn't say which secrets ${worker} has. Sign in with: npx cf auth login`);
+	}
+}
+
 /** The site's own addresses. */
 const domains = (env.ICHOR_DOMAINS ?? "").split(/[\s,]+/).filter(Boolean);
 const addresses = () => (domains.length ? domains.map((domain) => `https://${domain}`) : [look("workers", "get", env.ICHOR_NAME || "ichor").subdomain.url]);
@@ -101,9 +112,18 @@ if (what === "deploy") {
 	}
 	const unnamed = Object.keys(secrets).filter((n) => !names.includes(n));
 	if (unnamed.length) stop(`secrets.json has ${unnamed.join(", ")}, which ICHOR_SECRETS in deploy.env doesn't name. Add the name there, or take it out of secrets.json.`);
-	const missing = names.filter((n) => !secrets[n]);
-	if (missing.length) console.error(`Note: secrets.json has no value for ${missing.join(", ")}. That only works if this site already has one from an earlier deploy.`);
-	if (!names.includes("STORAGE_KEY_ID") || !names.includes("STORAGE_SECRET")) console.error("Note: files can't be uploaded without a key for the storage. docs/deploy.md, step 4, says how to make one.");
+	// What isn't in secrets.json may be online from an earlier deploy. Cloudflare refuses a name that has no value anywhere.
+	let without = names.filter((n) => !secrets[n]);
+	if (without.length && !dry) {
+		const name = env.ICHOR_NAME || "ichor";
+		const site = secretsOf(name);
+		const jobs = secretsOf(`${name}-jobs`);
+		without = without.filter((n) => !site.includes(n) || !jobs.includes(n));
+		env.ICHOR_SECRETS = names.filter((n) => !without.includes(n)).join(" ");
+	}
+	const others = without.filter((n) => !n.startsWith("STORAGE_"));
+	if (others.length) console.error(`Note: there is no value for ${others.join(", ")}, so what needs it stays off. Add it to secrets.json and deploy again.`);
+	if (["STORAGE_KEY_ID", "STORAGE_SECRET"].some((n) => !names.includes(n) || without.includes(n))) console.error("Note: files can't be uploaded without a key for the storage. docs/deploy.md, step 4, says how to make one.");
 	// The storage has an address of the account's own.
 	if (!env.CLOUDFLARE_ACCOUNT_ID) {
 		const { accounts = [] } = look("auth", "whoami");
