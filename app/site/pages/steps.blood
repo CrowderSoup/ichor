@@ -129,6 +129,7 @@ priv fn PageSteps.with_templates(mut p: PageSteps, move work: Work, move steps: 
             every_page(mut work.c, owner_in(work.c, work.site.card))
             let names = work.page.shows()
             names.push("live_commit")
+            names.push("live_song")
             work.from_plugins = plugins.shown_in(work.c, work.site.from_plugins, names)
             work.waits = work.from_plugins.len() > 0
             p.goes_on(work, core.Answers.none())?

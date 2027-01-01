@@ -206,7 +206,7 @@
     "only_with_this_template": "/stream/",
     "shown": "Every post in one list. Replaces /blog/, which then redirects here. By default the main feed, which is what the RSS feed has; ?all=1 for everything; ?kind=note,photo and ?tag= filter.",
     "context": {
-     "entries": "One page (a Django paginator page) of entries, newest first: kind, date, and post, or week for activities, which come as one entry per week. week has summary (start, end, count, distance (59.2) and unit (mi), moving_time (h:mm), elevation (312 ft), types (label, count, distance), longest (title, url, distance, date) or None, bars (start, end, distance, percent); a bar is a day), activities (post, type, date, distance, moving_time, pace, elevation) and photos (attachments). A post has what it has in blog/posts.html, and post.photos. interaction.target is only known for posts of this site.",
+     "entries": "One page (a Django paginator page) of entries, newest first: kind, date, and post, or week for activities, which come as one entry per week, or songs for songs that were liked, which do too if a template of the theme has the word songs in a name; otherwise each is a like. songs has start, end, count and tracks (title, artist, album, url, date, post), newest first. week has summary (start, end, count, distance (59.2) and unit (mi), moving_time (h:mm), elevation (312 ft), types (label, count, distance), longest (title, url, distance, date) or None, bars (start, end, distance, percent); a bar is a day), activities (post, type, date, distance, moving_time, pace, elevation) and photos (attachments). A post has what it has in blog/posts.html, and post.photos. interaction.target is only known for posts of this site.",
      "groups": "The same entries under a label: This week, Last week, or a month. Each has label and entries.",
      "feed": "main or all: which side of the switch is on. A tag alone is all.",
      "kind_filters": "Kinds the site has: value, label, count, selected, in_main_feed.",
@@ -335,6 +335,7 @@
    "request_url": "Absolute URL of this page.",
    "theme_pages": "Paths of the pages this theme switches on by having a template for them: projects, stream, writing, now, about. Empty for one it doesn't have, so {% if theme_pages.now %} works in a menu.",
    "live_commit": "The newest commit of a public project, or None: project, subject, url, authored_at.",
+   "live_song": "The song that was liked last, or None: title, artist, album, url (where it can be played), liked_at, get_absolute_url (its post, or else the same as url).",
    "active_theme": "The theme being rendered. theme_static needs it.",
    "theme": "slug, label, metadata (all of theme.json), settings (the defaults in theme.json)."
   },

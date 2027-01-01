@@ -16,6 +16,8 @@ pub struct Host {
     label: str
     base: str
     auth: str
+    /// The kind of JSON that it speaks.
+    accept: str = "application/json"
     /// Whether it is the token of the owner's account that lets it in.
     is_owners: bool = false
 }
@@ -143,7 +145,7 @@ priv fn Reach.asks(r: Reach, what: script.Asks) -> Where {
                 if hosts.len() == 0 { return no("This plugin can't read other sites now.") }
                 let .Some(h) = host_for(hosts, url) else { return no("The ${p.label} plugin asked for an address that it may not read, or that isn't set up yet.") }
                 let req = cf.Request { method: "GET", url: url.clone() }
-                req.headers.set("accept", "application/json")
+                req.headers.set("accept", h.accept)
                 req.headers.set("x-ichor-most", "8000000")
                 if h.auth.len() > 0 { req.headers.set("authorization", h.auth) }
                 .Site { req, as_owner: h.is_owners }
@@ -189,9 +191,11 @@ pub fn Ready.asks(r: Ready, function: str, given: str) -> (RunSteps, core.Part<s
 }
 
 /// The same for what may also read its hosts.
-pub fn Ready.asks_out(r: Ready, function: str, given: str) -> (RunSteps, core.Part<script.Said>) needs { cf.Vars } {
+pub fn Ready.asks_out(r: Ready, function: str, given: str) -> (RunSteps, core.Part<script.Said>) needs { cf.Vars } { r.asks_with(function, given, r.token()) }
+
+fn Ready.asks_with(r: Ready, function: str, given: str, token: Option<Token>) -> (RunSteps, core.Part<script.Said>) needs { cf.Vars } {
     let (run, went) = script.Run.start("The ${r.p.name} plugin", r.code, function, given)
-    let s = RunSteps { reach: .Plugin { p: r.p.clone(), clock: r.clock.clone(), hosts: r.hosts() }, run, left: [], token: r.token() }
+    let s = RunSteps { reach: .Plugin { p: r.p.clone(), clock: r.clock.clone(), hosts: r.hosts() }, run, left: [], token: token.clone() }
     let part = s.goes(went)
     (s, part)
 }
@@ -220,7 +224,8 @@ priv fn Ready.hosts(r: Ready) -> Vec<Host> needs { cf.Vars } {
         while base.ends_with("/") { base = dtl.sub(base, 0, base.len() - 1) }
         if !site_html.is_web(base) { continue }
         let token = r.setting_named(text_in(x, "token"))
-        out.push(Host { label: text_in(x, "label"), base, is_owners: yes_in(x, "account"), auth: if token.len() > 0 { "${text_in(x, "as")} $token" } else { "" } })
+        let accept: str = if text_in(x, "accept").len() > 0 { text_in(x, "accept") } else { "application/json" }
+        out.push(Host { label: text_in(x, "label"), base, accept, is_owners: yes_in(x, "account"), auth: if token.len() > 0 { "${text_in(x, "as")} $token" } else { "" } })
     }
     out
 }

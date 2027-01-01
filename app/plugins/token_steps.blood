@@ -33,8 +33,11 @@ fn owner_in(json: str) -> Option<Owner> {
 pub struct Door {
     authorize: str
     token: str
+    /// Where a token is given back, or "".
     revoke: str
     scopes: str
+    /// Whether it wants a proof that whoever brings the code back is who began.
+    pkce: bool
     /// The app that the owner made there.
     id: str
     secret: str
@@ -42,7 +45,7 @@ pub struct Door {
 
 pub fn Ready.door(r: Ready) -> Option<Door> needs { cf.Vars } {
     let .Some(v) = member(r.p.about(), "signs_in") else { return .None }
-    .Some(Door { authorize: text_in(v, "authorize"), token: text_in(v, "token"), revoke: text_in(v, "revoke"), scopes: text_in(v, "scopes"), id: r.setting_named(text_in(v, "id")), secret: r.setting_named(text_in(v, "secret")) })
+    .Some(Door { authorize: text_in(v, "authorize"), token: text_in(v, "token"), revoke: text_in(v, "revoke"), scopes: text_in(v, "scopes"), pkce: yes_in(v, "pkce"), id: r.setting_named(text_in(v, "id")), secret: r.setting_named(text_in(v, "secret")) })
 }
 
 /// All that it takes to let a plugin's questions in.
@@ -61,6 +64,12 @@ pub fn Ready.token(r: Ready) -> Option<Token> needs { cf.Vars } {
     let (.Some(o), .Some(door)) = (r.owner.clone(), r.door()) else { return .None }
     let is_due = if o.left is .Some(n) { n < SOON } else { false }
     .Some(Token { plugin: r.p.name.clone(), label: r.p.label.clone(), door, value: networks.reveal(o.token), renews: networks.reveal(o.renews), is_due, seal: networks.seal(), random: r.random.clone() })
+}
+
+/// The same for one that was just given, and isn't kept yet.
+fn Ready.token_of(r: Ready, new: Granted) -> Option<Token> needs { cf.Vars } {
+    let .Some(door) = r.door() else { return .None }
+    .Some(Token { plugin: r.p.name.clone(), label: r.p.label.clone(), door, value: new.value.clone(), renews: new.renews.clone(), is_due: false, seal: networks.seal(), random: r.random.clone() })
 }
 
 /// What a server said to a code or to `renews`.

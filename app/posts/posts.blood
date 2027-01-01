@@ -18,6 +18,9 @@ pub const STORED: str = """
         FROM json_each(p.layers) a WHERE a.key = 'activity') AS stored__json
     """
 
+/// When the song was liked that post `p` is about, or NULL.
+pub const LIKED: str = "p.layers ->> '$$.song.liked'"
+
 /// The layers of post `p` that are shown: not those of a plugin that is off.
 const SHOWN_LAYERS: str = "(SELECT json_group_object(l.key, json(l.value)) FROM json_each(p.layers) l WHERE l.key NOT IN (SELECT name FROM plugins WHERE is_on = 0)) AS layers__json"
 
@@ -276,6 +279,12 @@ pub fn set_interactions(mut c: site.Ctx, posts: Vec<dtl.Value>, own: Vec<cf.Row>
         let .Some(k) = interaction_kind(kind) else { continue }
         let url = core.text_at(c.r.heap, p, k.0)
         let target = c.r.heap.get(found, local_slug(url, c.origin)) ?? dtl.Value.None
+        // A song says itself what it is, so nobody has to ask there.
+        let song = layer_at(c.r.heap, p, "song")
+        if target is .None && song is .Dict(_) {
+            target = c.r.heap.dict()
+            core.set_text(mut c.r.heap, target, "title", core.text_at(c.r.heap, p, "title"))
+        }
         if !(target is .None) { core.set_text(mut c.r.heap, target, "original_url", url.clone()) }
         let content: str = core.text_at(c.r.heap, p, "content").trim()
         let stock: str = match kind {

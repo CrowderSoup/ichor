@@ -3,7 +3,7 @@
 namespace plugins
 
 /// The names that themes know what plugins show by, on pages that aren't the plugin's own.
-pub const FROM_PLUGINS: [str; 4] = ["goals", "project_cards", "project_totals", "live_commit"]
+pub const FROM_PLUGINS: [str; 5] = ["goals", "project_cards", "project_totals", "live_commit", "live_song"]
 
 /// What a plugin gave for one name that themes know.
 pub struct FromPlugin {

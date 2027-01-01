@@ -64,7 +64,7 @@ The app reads these ten secret names. Put values in `secrets.json` and their nam
 | Name | What it does and where it comes from | Required? | Example |
 | --- | --- | --- | --- |
 | `STORAGE_KEY_ID`, `STORAGE_SECRET` | A key for the bucket, with Object Read & Write: [step 4 of the setup](deploy.md#4-make-a-key-for-your-files). Files are uploaded straight to the bucket with it. | For uploads. | 32 and 64 letters and digits |
-| `CONNECTION_KEY` | 32 characters or more; encrypts Mastodon and Strava tokens. Make one with `openssl rand -base64 32`. Changing it only means reconnecting those accounts. | For Mastodon and Strava. | `k7Yw...` (long random text) |
+| `CONNECTION_KEY` | 32 characters or more; encrypts Mastodon, Strava and TIDAL tokens. Make one with `openssl rand -base64 32`. Changing it only means reconnecting those accounts. | For Mastodon and Strava. | `k7Yw...` (long random text) |
 | `TURNSTILE_SECRET_KEY` | Secret key of your Cloudflare Turnstile widget, used to verify comment answers. Needed with `TURNSTILE_SITE_KEY` and `AKISMET_API_KEY`. | For comments. | `0x4AAAAAAAexample-secret` |
 | `AKISMET_API_KEY` | Your Akismet key for checking comments and social replies for spam and receiving moderation decisions. | For comments. | `example1234567890` |
 | `STRAVA_CLIENT_SECRET` | Secret of your Strava API app (strava.com/settings/api). Needs `STRAVA_CLIENT_ID`. The admin has a field for it too, and this wins. | Optional. | `replace-with-strava-secret` |

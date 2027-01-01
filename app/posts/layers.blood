@@ -15,6 +15,7 @@ pub struct Layer {
 pub fn shared_layers() -> Vec<Layer> {
     [
         Layer { name: "activity", facts: [("name", .Text), ("sport", .Text), ("began", .Time), ("distance", .Number), ("moving", .Number), ("elapsed", .Number), ("climb", .Number)] },
+        Layer { name: "song", facts: [("title", .Text), ("artist", .Text), ("album", .Text), ("liked", .Time)] },
         Layer { name: "release", facts: [("tag", .Text), ("version", .Text), ("sha", .Text), ("url", .Text), ("prerelease", .YesNo), ("released", .Time), ("tagged", .Time)] },
     ]
 }

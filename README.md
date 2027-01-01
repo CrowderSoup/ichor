@@ -37,7 +37,7 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Signing in at `/admin/login/` with a passkey or the owner's key (`docs/design/passkeys.md`). IndieAuth gives apps and MCP clients their
   tokens, and visitors can sign in with their own site.
 - Plugins, in JavaScript: tables, pages in the admin, tools for agents, and something for themes to show, without ever running
-  while a visitor waits (`docs/design/plugins.md`). Goals, projects and Strava are three, and so is what reads Bluesky, Mastodon and your other sites.
+  while a visitor waits (`docs/design/plugins.md`). Goals, projects, Strava and TIDAL are four, and so is what reads Bluesky, Mastodon and your other sites.
 - Micropub, with uploads. Every change to a post keeps what was there before.
 - Webmentions, both ways. **Sending is off** until it is turned on under Connections.
 - Commits, releases, version tags and weekly digests from GitHub and Forgejo. Set a secret under
@@ -52,7 +52,8 @@ It has run [crowdersoup.com](https://crowdersoup.com) since December 23, 2026.
 - Activities from Strava, with their track, photos and numbers, from its webhook or once an hour. Make an app at
   strava.com/settings/api, and connect it in the admin. Tracks lose
   500 meters at both ends, and where an activity began and ended isn't kept or shown.
-- Tokens for Mastodon and Strava are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
+- Songs that you like on TIDAL, as likes, once an hour. Make an app at developer.tidal.com, and connect it in the admin.
+- Tokens for Mastodon, Strava and TIDAL are encrypted with `CONNECTION_KEY`, a secret of 32 characters or more.
 - The admin at `/admin/`: Today, the inbox, lists of posts, pages and media, site settings, menus,
   redirects, themes (with zips in and out), projects, connections, and the writer,
   which shows text, pictures and tables as they will be, and saves drafts while you type. Every change to a post can be undone from its history. GPX tracks

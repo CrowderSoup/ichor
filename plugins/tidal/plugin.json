@@ -1,0 +1,81 @@
+{
+  "api": 1,
+  "version": "1.0.0",
+  "name": "tidal",
+  "label": "TIDAL",
+  "about": "The songs you like, as posts, and the newest one for your theme to show.",
+  "opens": "Bring in older ones",
+  "signs_in": {
+    "authorize": "https://login.tidal.com/authorize",
+    "token": "https://auth.tidal.com/v1/oauth2/token",
+    "scopes": "collection.read user.read",
+    "pkce": true,
+    "id": "client_id",
+    "secret": "client_secret"
+  },
+  "settings": {
+    "posts_itself": {
+      "ask": "Post songs that you like by themselves",
+      "hint": "One that you no longer like goes again. Without this, themes can still show the newest one.",
+      "type": "yes/no"
+    },
+    "client_id": {
+      "ask": "Client ID",
+      "hint": "Make an app at developer.tidal.com, with https://<your site>/tidal/auth/callback/ as its redirect URI, and the scopes collection.read and user.read."
+    },
+    "client_secret": {
+      "ask": "Client secret",
+      "secret": true
+    }
+  },
+  "hosts": [
+    {
+      "label": "TIDAL",
+      "host": "openapi.tidal.com",
+      "account": true,
+      "accept": "application/vnd.api+json"
+    }
+  ],
+  "reads": [
+    "posts"
+  ],
+  "shows": [
+    "live_song"
+  ],
+  "every": {
+    "new": 60,
+    "all": 1440
+  },
+  "jobs": {
+    "new": {
+      "label": "Looking for new songs on TIDAL"
+    },
+    "all": {
+      "label": "Looking for songs no longer liked on TIDAL"
+    },
+    "older": {
+      "label": "Bringing in songs from TIDAL"
+    }
+  },
+  "makes": {
+    "like": [
+      "tidal"
+    ]
+  },
+  "fills": [
+    "song"
+  ],
+  "tables": {
+    "songs": {
+      "collected": true,
+      "key": { "type": "text", "unique": true },
+      "title": "text",
+      "artist": "text",
+      "album": "text",
+      "url": "text",
+      "liked": { "type": "time", "index": true },
+      "posted": "yes/no",
+      "post": { "to": "site.posts?" }
+    }
+  }
+}

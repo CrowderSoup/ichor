@@ -36,7 +36,7 @@ priv fn Ready.subject_of(r: Ready, row: std.json.Value) -> i64 {
 }
 
 fn Ready.post_of(r: Ready, v: std.json.Value) -> networks.Found fails { BadAsk } {
-    only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "slug", "about", "names", "layers", "track", "pictures", "private", "picked"])?
+    only_these(v, "A post", ["id", "source", "kind", "title", "text", "at", "url", "of", "slug", "about", "names", "layers", "track", "pictures", "private", "picked"])?
     let (source, kind, id) = (text_in(v, "source"), text_in(v, "kind"), text_in(v, "id"))
     r.p.may_make(source, kind)?
     let at = networks.moment_text(text_in(v, "at"))
@@ -50,9 +50,10 @@ fn Ready.post_of(r: Ready, v: std.json.Value) -> networks.Found fails { BadAsk }
     for x in list_in(v, "names") { if r.subject_of(x) > 0 { names.push("${r.subject_of(x)}") } }
     let data = core.Obj.new()
     if names.len() > 0 { data.raw("projects", core.array(names)) }
+    let like_of: str = if kind == "like" { networks.safe_url(text_in(v, "of")) } else { "" }
     let f = networks.Found {
         source, source_id: id, kind, title: text_in(v, "title"), content: networks.safe_markdown(text_in(v, "text"), 100000), published_on: at.clone(), source_url: networks.safe_url(text_in(v, "url")), project: about
-        slug: text_in(v, "slug"), data: data.done(), is_private: yes_in(v, "private"), is_picked: yes_in(v, "picked")
+        slug: text_in(v, "slug"), like_of, data: data.done(), is_private: yes_in(v, "private"), is_picked: yes_in(v, "picked")
     }
     if member(v, "layers") is .Some(layers) { match posts.checked_layers(layers, r.p.layers()) { .Ok(json) => { f.layers = json.clone() }, .Err(why) => fail wrong(why) } }
     for x in list_in(v, "pictures") {

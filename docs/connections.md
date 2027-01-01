@@ -1,6 +1,6 @@
 # Connections
 
-Ichor can copy Mastodon and Bluesky posts, show what you write on another site of yours, bring in Strava activities, collect commits and releases from GitHub or Forgejo, take comments and webmentions, and tell other sites when you link to them. This page sets up each, checks it works, and turns it off.
+Ichor can copy Mastodon and Bluesky posts, show what you write on another site of yours, bring in Strava activities and songs you like on TIDAL, collect commits and releases from GitHub or Forgejo, take comments and webmentions, and tell other sites when you link to them. This page sets up each, checks it works, and turns it off.
 
 `https://<your-domain>` means your site's address, such as `https://example.com`. Connect accounts after moving to your final domain; callbacks use the address you connect at.
 
@@ -11,6 +11,7 @@ Ichor can copy Mastodon and Bluesky posts, show what you write on another site o
 | [Bluesky](#bluesky) | none | none | No |
 | [Your other sites](#your-other-sites) | none | none | No |
 | [Strava](#strava) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin |
+| [TIDAL](#tidal) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin |
 | [GitHub](#github-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on GitHub |
 | [Forgejo](#forgejo-webhooks-and-projects-from-repos) | none | `CONNECTION_KEY` | Yes for the key; the rest is set in the admin, and the webhook on Forgejo |
 | [Comments](#comments-turnstile-and-akismet) | `TURNSTILE_SITE_KEY` | `TURNSTILE_SECRET_KEY`, `AKISMET_API_KEY` | Yes for variable and secrets; Site switch is at once |
@@ -23,7 +24,7 @@ Put plain variables and secret names in `deploy.env`; put secret values in `secr
 
 `ICHOR_SECRETS` lists your secret names; a new site needs none. `npm run deploy` refuses names in `secrets.json` that it does not name. A name in `ICHOR_SECRETS` may be missing from `secrets.json` if an earlier deploy set it. If it has no value there either, the deploy says so and goes on without it.
 
-`CONNECTION_KEY` is 32 characters or more and encrypts Mastodon and Strava tokens. Make one with `openssl rand -base64 32`. Changing it requires reconnecting those accounts; what was copied stays.
+`CONNECTION_KEY` is 32 characters or more and encrypts Mastodon, Strava and TIDAL tokens. Make one with `openssl rand -base64 32`. Changing it requires reconnecting those accounts; what was copied stays.
 
 ## Webmentions
 
@@ -167,6 +168,35 @@ The Strava page shows your name, `@username`, picture and controls; **Connection
 **Turning it off, and disconnecting**
 
 **Site → Sections** turns the plugin off and on, and keeps the connection. To end that, open **Connections → Strava** and click **Disconnect**. The site ends its webhook and its access at Strava, forgets the account and says "Disconnected Strava. What was copied stays." If you no longer use Strava, **You, not your agent:** remove the API application.
+
+## TIDAL
+
+**What you get**
+
+Songs that you like on TIDAL become likes on your site, on the day you liked them. Ichor looks once an hour. A song that you no longer like goes again, for older ones within a day. In a theme's stream the songs of a week can be one card, and a theme can show the newest one on every page. TIDAL has no way to read what you played, only what you like.
+
+**What you need**
+
+- Your own app at `https://developer.tidal.com`, with the redirect URI `https://<your-domain>/tidal/auth/callback/` and the scopes `collection.read` and `user.read`.
+- A `CONNECTION_KEY`, as for Strava.
+
+**Steps**
+
+1. **You, not your agent:** Make the app at `https://developer.tidal.com`, and copy its **Client ID** and **Client Secret**.
+2. Open **Connections → TIDAL**, fill in both, and click **Save**.
+3. Turn on **Post songs that you like by themselves** if you want them in your stream. Do that before connecting, and what you liked in the last 30 days is posted too.
+4. Click **Connect TIDAL**. **You, not your agent:** Approve access on TIDAL.
+5. Optional: click **Bring in older ones**, and choose a day. All that you liked since then is posted.
+
+Where likes are listed is up to **Site**; by default only in the stream.
+
+**How to tell it worked**
+
+It says "Connected to TIDAL as <name>.", and **Connections → Coming in** lists it. **Check now** looks right away. Errors are under **Problems**.
+
+**Turning it off, and disconnecting**
+
+**Site → Sections** turns the plugin off and on. **Connections → TIDAL → Disconnect** forgets the account; what was posted stays. TIDAL offers no way to give a token back, so to end that too, remove Ichor's access in your TIDAL account.
 
 ## GitHub webhooks and projects from repos
 

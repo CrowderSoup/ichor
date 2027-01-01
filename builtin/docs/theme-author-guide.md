@@ -140,6 +140,7 @@ Available on most views:
 - `posts_index_url` — path to the posts listing (`/stream/` when the theme has it, the homepage when `home_feed_mode` is `"home"`, otherwise `/blog/`)
 - `theme_pages` — paths of the [pages your theme switches on](#pages-your-theme-switches-on), by name
 - `live_commit` — the newest commit of a public project (`project`, `subject`, `url`, `authored_at`), or `None`
+- `live_song` — the song that was liked last (`title`, `artist`, `album`, `url`, `liked_at`, `get_absolute_url`), or `None`
 - `site_author_hcard` — the primary `HCard` object for the site author, or `None`
 - `site_author_display_name` — resolved display name string for the site author
 - `og_default_image` — absolute URL string for the default Open Graph image

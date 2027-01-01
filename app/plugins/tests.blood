@@ -120,3 +120,32 @@ test "only the owner signs in, for a plugin that has a door, from a form of this
 }
 
 test "what the plugin hears of a sign-in has no tokens" { assert without_tokens("{\"access_token\":\"a\",\"refresh_token\":\"b\",\"athlete\":{\"id\":7}}") == "{\"athlete\":{\"id\":7}}" }
+
+/// Where a sign-in for a plugin leads, for an owner who filled in its app.
+priv fn led_to(plugin: str) -> str needs { cf.Vars } fails { cf.BindingError } {
+    let req = cf.Request { method: "POST", url: "https://a.test/$plugin/auth/start/" }
+    req.headers.set("cookie", "__Host-ichor_session=abc")
+    req.headers.set("sec-fetch-site", "same-origin")
+    let .Some(seal) = networks.seal() else { return "" }
+    let kept = core.Obj.new()
+    kept.text("client_id", "1")
+    kept.text("client_secret", seal.closes("shh", "c"))
+    let row = core.Obj.new()
+    for x in [("name", plugin.clone()), ("random", "r"), ("now", "2026-01-02T03:04:05.000+00:00"), ("clock_changes", ""), ("version", ""), ("kept", kept.done()), ("subjects", "{}"), ("settings", "{}")] { row.text(x.0, x.1) }
+    row.raw("owner", "null")
+    row.int("is_on", 0)
+    let .Some((s, _)) = SignInSteps.start(req, plugin) else { return "" }
+    let .Done { value } = s.hear(mut found(["[{\"n\":1}]", "[{\"secret\":\"s\",\"now\":1767323045}]", "[${row.done()}]"]))? else { return "" }
+    value.headers.get("location") ?? ""
+}
+
+test "a proof is only made where it is wanted, and the address never has it" {
+    provide { cf.Vars.Given(VARS.to_vec()) } {
+        let to = led_to("tidal")?
+        let state = core.seal("s", "plugin:tidal", 1767323645)
+        assert to.starts_with("https://login.tidal.com/authorize?") && to.contains("code_challenge_method=S256")
+        assert to.contains("code_challenge=${apps.challenge_of(verifier_of("s", state))}") && !to.contains(verifier_of("s", state))
+        let other = led_to("strava")?
+        assert other.starts_with("https://www.strava.com/") && !other.contains("code_challenge")
+    }
+}

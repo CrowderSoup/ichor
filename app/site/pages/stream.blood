@@ -1,17 +1,18 @@
 /// /stream/: every kind of post in one list by date.
 ///
 /// Without parameters it is the main feed, `?all=1` adds the kinds that are only here, and `?kind=`
-/// and `?tag=` narrow it. The activities of a week are one entry. To page through that, a light
+/// and `?tag=` narrow it. The activities of a week are one entry, and so are the songs that were liked in it, for a theme that knows `songs`. To page through that, a light
 /// query gets the id and date of everything, and only one page's posts are loaded in full.
 namespace site
 
 const PER_PAGE: i64 = 20
 
-/// A post, or the activities of one week.
+/// A post, or the activities or songs of one week.
 priv struct Entry {
     kind: str
     at: str
     ids: Vec<i64>
+    has_songs: bool = false
 }
 
 pub struct StreamPage {
@@ -90,7 +91,7 @@ priv fn StreamPage.asks(p: StreamPage) -> Vec<cf.Statement> {
     [
         cf.Statement {
             sql: """
-            SELECT p.id, p.kind, p.published_on, ${posts.BEGAN} AS started_at
+            SELECT p.id, p.kind, p.published_on, ${posts.BEGAN} AS started_at, ${posts.LIKED} AS liked_at
             FROM ${posts.POSTS} WHERE ${l.0} ORDER BY p.published_on DESC, p.id DESC
             """
             params: l.1
@@ -112,17 +113,19 @@ priv fn StreamPage.show(p: StreamPage, mut c: Ctx) {
         if dtl.DateTime.parse(entry.at) is .Some(at) { c.r.heap.set(e, "date", dtl.Value.Date(c.r.heap.local(at))) }
         let post = dtl.Value.None
         let week = dtl.Value.None
-        if entry.kind == "activity" {
-            let runs: Vec<dtl.Value> = []
-            for id in entry.ids { if by_id.lookup(id) is .Some(x) { runs.push(x) } }
-            week = week_of(mut c, runs)
+        let songs = dtl.Value.None
+        if entry.kind == "activity" || entry.has_songs {
+            let its: Vec<dtl.Value> = []
+            for id in entry.ids { if by_id.lookup(id) is .Some(x) { its.push(x) } }
+            if entry.has_songs { songs = songs_of(mut c, its) } else { week = week_of(mut c, its) }
         } else {
             post = by_id.lookup(entry.ids[0]) ?? dtl.Value.None
         }
         // Deleted since the first query.
-        if post is .None && week is .None { continue }
+        if post is .None && week is .None && songs is .None { continue }
         c.r.heap.set(e, "post", post)
         c.r.heap.set(e, "week", week)
+        c.r.heap.set(e, "songs", songs)
         let its = group_label(c.day(entry.at), c.today())
         if its != label && group.len() > 0 { groups.push(group_of(mut c.r.heap, label, std.mem.take(mut group))) }
         label = its
@@ -169,17 +172,20 @@ priv fn StreamPage.set_filters(p: StreamPage, mut c: Ctx, kinds: Vec<cf.Row>) {
     c.set_text("og_url", "${c.origin}/stream/")
 }
 
-/// Everything listed, newest first, with one entry for each week of activities.
+/// Everything listed, newest first, with one entry for each week of activities, and one for each week of songs.
 priv fn entries_of(c: Ctx, rows: Vec<cf.Row>) -> Vec<Entry> {
     let out: Vec<Entry> = []
-    let weeks: Map<i64, u64> = Map.new()
+    let weeks: Map<str, u64> = Map.new()
+    let knows_songs = c.loaded.uses("songs")
     for row in rows {
         let kind = row.text("kind")
         let id = row.int("id")
         let at = row.text("published_on")
-        if kind == "activity" {
-            if !row.is_null("started_at") { at = row.text("started_at") }
-            let week = core.monday(c.day(at))
+        let has_songs = knows_songs && kind == "like" && !row.is_null("liked_at")
+        if kind == "activity" || has_songs {
+            let began: str = if has_songs { "liked_at" } else { "started_at" }
+            if !row.is_null(began) { at = row.text(began) }
+            let week: str = "$kind ${core.monday(c.day(at))}"
             if weeks.lookup(week) is .Some(i) {
                 out[i].ids.push(id)
                 if std.text.cmp(at, out[i].at) == Ordering.Greater { out[i].at = at }
@@ -187,7 +193,7 @@ priv fn entries_of(c: Ctx, rows: Vec<cf.Row>) -> Vec<Entry> {
             }
             weeks.insert(week, out.len())
         }
-        out.push(Entry { kind, at, ids: [id] })
+        out.push(Entry { kind, at, ids: [id], has_songs })
     }
     out.sort_by({ a, b => if a.at == b.at { b.ids[0].cmp(a.ids[0]) } else { std.text.cmp(b.at, a.at) } })
     out
@@ -217,6 +223,32 @@ priv fn week_of(mut c: Ctx, some: Vec<dtl.Value>) -> dtl.Value {
     c.r.heap.set(week, "activities", row_list)
     let photo_list = c.r.heap.list(move photos)
     c.r.heap.set(week, "photos", photo_list)
+    week
+}
+
+/// The songs that were liked in one week, newest first.
+priv fn songs_of(mut c: Ctx, some: Vec<dtl.Value>) -> dtl.Value {
+    let all: Vec<(str, dtl.Value)> = []
+    for p in some { all.push((core.text_at(c.r.heap, posts.layer_at(c.r.heap, p, "song"), "liked"), p)) }
+    if all.len() == 0 { return dtl.Value.None }
+    all.sort_by({ a, b => std.text.cmp(b.0, a.0) })
+    let tracks: Vec<dtl.Value> = []
+    for x in all {
+        let song = posts.layer_at(c.r.heap, x.1, "song")
+        let t = c.r.heap.dict()
+        for k in ["title", "artist", "album"] { core.set_text(mut c.r.heap, t, k, core.text_at(c.r.heap, song, k)) }
+        core.set_text(mut c.r.heap, t, "url", core.text_at(c.r.heap, x.1, "like_of"))
+        c.r.heap.set(t, "post", x.1)
+        if dtl.DateTime.parse(x.0) is .Some(at) { c.r.heap.set(t, "date", dtl.Value.Date(c.r.heap.local(at))) }
+        tracks.push(t)
+    }
+    let start = core.monday(c.day(all[0].0))
+    let week = c.r.heap.dict()
+    c.r.heap.set(week, "start", dtl.Value.Date(core.date_of(start)))
+    c.r.heap.set(week, "end", dtl.Value.Date(core.date_of(start + 6)))
+    c.r.heap.set(week, "count", dtl.Value.Int(all.len().to_i64()))
+    let list = c.r.heap.list(move tracks)
+    c.r.heap.set(week, "tracks", list)
     week
 }
 

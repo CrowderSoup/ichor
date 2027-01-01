@@ -154,7 +154,7 @@ Edit `secrets.json` (and `deploy.env` if names or text settings change), keep `I
 
 | Secret or setting | What breaks | How to put it right |
 | --- | --- | --- |
-| `CONNECTION_KEY` | Stored Mastodon and Strava tokens cannot be decrypted; those features say to reconnect. Existing posts stay. | Reconnect both under **Connections**. If Mastodon fails the first time, try again. Turn Strava's webhook on again if needed. |
+| `CONNECTION_KEY` | Stored Mastodon, Strava and TIDAL tokens cannot be decrypted; those features say to reconnect. Existing posts stay. | Reconnect them under **Connections**. If Mastodon fails the first time, try again. Turn Strava's webhook on again if needed. |
 | `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` | If they are not from the same widget, new comments fail with `Turnstile verification failed.` Existing comments stay. | Change both together from the same widget, then deploy. |
 | `AKISMET_API_KEY` | New comments are refused or saved as pending with a spam-check error; social replies stop showing automatically; moderation decisions are not sent to Akismet. | Put the current key in `secrets.json`, deploy, and try a test comment. |
 | `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET` | Token refresh and imports fail with `Strava doesn't accept this connection any more. Reconnect it.` | Update both from the Strava app, deploy, reconnect Strava and turn its webhook on again. |

@@ -96,6 +96,7 @@ priv fn AccountSteps.after_token(mut s: AccountSteps, move steps: TokenSteps, mo
             .Ask { what }
         }
         .Done { value: .Ok(token) } => {
+            if steps.t.door.revoke.len() == 0 { return s.forgets() }
             s.at = .Returning
             .Ask { what: jobs.ask_form(steps.t.door.revoke, [("access_token", token)]) }
         }

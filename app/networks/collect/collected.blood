@@ -19,6 +19,8 @@ pub struct Found {
     /// Only for a new post, as are the kind, the slug and the tags.
     published_on: str
     source_url: str = ""
+    /// What a like is of. Only for a new post.
+    like_of: str = ""
     /// 0 for none.
     project: i64 = 0
     slug: str = ""
@@ -138,6 +140,7 @@ priv fn made(f: Found, new: Vec<cf.Row>) -> Collected {
     let title: str = dtl.truncate_with(f.title, 512, "")
     d.put("title", title)
     d.put("content", f.content)
+    if f.like_of.len() > 0 { d.put("like_of", f.like_of) }
     d.publish_at(f.published_on)
     if f.project > 0 { d.h.set(d.state, "project", dtl.Value.Int(f.project)) }
     d.set_tags(f.tags)

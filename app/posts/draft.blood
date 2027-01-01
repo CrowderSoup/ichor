@@ -312,7 +312,9 @@ pub fn Draft.writes(d: Draft, who: Actor, action: str, summary: str) -> Vec<cf.S
         // A post that just became public is found by the background work. One that already was may link to more now.
         if tell_others(d.text("slug"), d.text("content"), about, d.site_url) is .Some(s) { out.push(s) }
         let pages: Vec<str> = []
-        for x in about { pages.push(x.1.clone()) }
+        // A song says itself what it is.
+        let is_song = d.h.get(d.h.get(d.state, "layers") ?? dtl.Value.None, "song") is .Some(.Dict(_))
+        if !is_song { for x in about { pages.push(x.1.clone()) } }
         if jobs.look_at(pages) is .Some(s) { out.push(s) }
     }
     out.push(cf.Statement { sql: "SELECT id FROM posts WHERE slug = ?", params: [slug] })

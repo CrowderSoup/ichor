@@ -43,6 +43,8 @@ fn finds_link() -> cf.Statement {
         INSERT OR IGNORE INTO link_targets (url, next_try_at) SELECT url, ${core.NOW} FROM (
           SELECT CASE p.kind WHEN 'like' THEN p.like_of WHEN 'repost' THEN p.repost_of WHEN 'bookmark' THEN p.bookmark_of ELSE p.in_reply_to END AS url, p.published_on AS at
           FROM posts p WHERE p.deleted = 0 AND p.kind IN ('like', 'repost', 'bookmark', 'reply', 'rsvp')
+          -- A song says itself what it is.
+          AND p.layers -> '$$.song' IS NULL
           -- Replies that came with an old site: nobody asked yet who wrote them.
           UNION ALL SELECT w.source, w.created_at FROM webmentions w WHERE w.incoming = 1 AND w.status = 'accepted' AND w.kind = 'reply' ORDER BY at DESC)
         WHERE url LIKE 'http%' AND url NOT IN (SELECT url FROM link_targets) LIMIT 1

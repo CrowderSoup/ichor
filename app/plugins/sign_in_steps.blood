@@ -1,5 +1,5 @@
 /// /<plugin>/auth/start/ and /<plugin>/auth/callback/, only for the owner: signing in for a plugin, with an app that the owner made there.
-/// The plugin says whose account it is, but never sees the token.
+/// The plugin says whose account it is, and may ask its hosts for that, but never sees the token.
 namespace plugins
 
 priv enum SignInAt {
@@ -40,7 +40,8 @@ pub fn SignInSteps.hear(mut s: SignInSteps, mut a: core.Answers) -> core.Part<cf
         .Code => {
             let got = jobs.reply_of("", a.site_or_not())
             let (.Some(new), .Some(r)) = (granted_in(got), s.r.clone()) else { return s.cant("${s.p.label} didn't finish the sign-in. ${networks.why_not(got)}") }
-            let (run, part) = r.asks("account", "{\"site\":${r.site()},\"said\":${without_tokens(got.body)}}")
+            // Not kept yet, so it isn't the one that the database has.
+            let (run, part) = r.asks_with("account", "{\"site\":${r.site()},\"said\":${without_tokens(got.body)}}", r.token_of(new))
             s.after_asking(run, new, part)
         }
         .Whose { run, new } => {
@@ -65,11 +66,17 @@ priv fn SignInSteps.begins(mut s: SignInSteps, door: Door, site_row: cf.Row) -> 
     if door.id.len() == 0 || door.secret.len() == 0 { return s.cant("Fill in the app that you made at ${s.p.label} first.") }
     if !networks.can_connect() { return s.cant(networks.NO_KEY) }
     // With a text for the server to hand back, so that nobody can finish a sign-in that wasn't begun here.
-    .Done { value: site.moved(302, apps.with_params(door.authorize, [
-        ("client_id", door.id.clone()), ("redirect_uri", s.back()), ("response_type", "code"), ("approval_prompt", "auto"), ("scope", door.scopes.clone())
-        ("state", core.seal(site_row.text("secret"), "plugin:${s.p.name}", site_row.int("now") + 600)),
-    ])) }
+    let state = core.seal(site_row.text("secret"), "plugin:${s.p.name}", site_row.int("now") + 600)
+    let all: Vec<(str, str)> = [("client_id", door.id.clone()), ("redirect_uri", s.back()), ("response_type", "code"), ("scope", door.scopes.clone()), ("state", state.clone())]
+    if door.pkce {
+        all.push(("code_challenge", apps.challenge_of(verifier_of(site_row.text("secret"), state))))
+        all.push(("code_challenge_method", "S256"))
+    }
+    .Done { value: site.moved(302, apps.with_params(door.authorize, all)) }
 }
+
+/// What proves that whoever brings the code back is who began. It comes from the site's secret, so it doesn't have to be kept anywhere.
+priv fn verifier_of(secret: str, state: str) -> str { core.sign(secret, "verifier:$state") }
 
 priv fn SignInSteps.returns(mut s: SignInSteps, door: Door, site_row: cf.Row) -> core.Part<cf.Response> {
     let refused = s.req.query("error") ?? ""
@@ -78,7 +85,9 @@ priv fn SignInSteps.returns(mut s: SignInSteps, door: Door, site_row: cf.Row) ->
     let code = s.req.query("code") ?? ""
     if code.len() == 0 { return s.cant("${s.p.label} sent nothing to sign in with. Try again.") }
     s.at = .Code
-    .Ask { what: jobs.ask_form(door.token, [("client_id", door.id.clone()), ("client_secret", door.secret.clone()), ("code", code), ("grant_type", "authorization_code"), ("redirect_uri", s.back())]) }
+    let all: Vec<(str, str)> = [("client_id", door.id.clone()), ("client_secret", door.secret.clone()), ("code", code), ("grant_type", "authorization_code"), ("redirect_uri", s.back())]
+    if door.pkce { all.push(("code_verifier", verifier_of(site_row.text("secret"), s.req.query("state") ?? ""))) }
+    .Ask { what: jobs.ask_form(door.token, all) }
 }
 
 /// What a server said, as the plugin gets it.
