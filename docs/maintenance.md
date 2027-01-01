@@ -23,6 +23,11 @@ This page covers updating a live site, backing up and restoring its database and
    It reads `deploy.env`, applies any new migrations, builds the Worker and deploys it with `secrets.json` when that file exists. Migrations run before the new code, as they must. `npm run deploy -- --dry-run` shows the commands without running them.
 4. Check `https://<your-domain>/healthz` prints `ok`, then open the site, admin, a post and an upload. Watch for errors with `npx wrangler tail <ICHOR_NAME>` (default `ichor`); press Ctrl+C to stop.
 
+**From a version before 0.7.0,** two more things:
+
+- Before you deploy, install Blood 0.0.29: [step 1 of the quickstart](quickstart.md#1-install-the-tools) has the two lines. An older Blood can't build it.
+- Afterwards you can sign in with your face, your finger or your computer's PIN. Run `npm run online passkey` and scan the code it shows. Your owner key still works.
+
 **From a version before 0.6.0,** make a key for your files: [step 4 of the setup](deploy.md#4-make-a-key-for-your-files). Add `STORAGE_KEY_ID STORAGE_SECRET` to `ICHOR_SECRETS` in `deploy.env`. Without it files can't be uploaded.
 
 **From a version before 0.5.0,** three more things:

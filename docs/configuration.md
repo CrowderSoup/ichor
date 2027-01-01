@@ -21,7 +21,7 @@ These are read when the Worker is built and deployed.
 | --- | --- | --- | --- | --- |
 | `ICHOR_NAME` | Names the Worker, the D1 database and the R2 bucket (`<name>-files`). Two sites on one account need two names; the same name would replace the first. | Optional. | `ichor` | `ICHOR_NAME=studio` |
 | `ICHOR_D1_ID` | The ID of the D1 database bound as `DB`, used by `npm run deploy`, `npm run online ...` and loading. | Yes for an online site. | empty (local uses all zeros) | `ICHOR_D1_ID=6f1c2d3e-4b5a-4c6d-8e7f-901234567890` |
-| `ICHOR_DOMAINS` | Space- or comma-separated domains. While empty the site answers only at its `workers.dev` address; when set it is served only on these domains and `workers.dev` is turned off. | Optional. Keep empty until you move the domain. | empty | `ICHOR_DOMAINS=example.com www.example.com` |
+| `ICHOR_DOMAINS` | Space- or comma-separated domains. While empty the site answers only at its `workers.dev` address; when set, `workers.dev` is turned off. The first is the site's address: the others, and `http://`, lead there. | Optional. Keep empty until you move the domain. | empty | `ICHOR_DOMAINS=example.com www.example.com` |
 | `ICHOR_PLACEMENT` | Where the Worker runs, near the D1 database. See [Choosing `ICHOR_PLACEMENT`](#choosing-ichor_placement). | Optional. | `gcp:us-west2` (Los Angeles) | `ICHOR_PLACEMENT=gcp:europe-west1` |
 | `ICHOR_SECRETS` | Space- or comma-separated names of secrets to bind from `secrets.json`. | For uploads and connections. | the two for uploads | `ICHOR_SECRETS="CONNECTION_KEY AKISMET_API_KEY"` |
 | `CLOUDFLARE_ACCOUNT_ID` | The account that all of it is on. | Only if you can use more than one. | your only account | `CLOUDFLARE_ACCOUNT_ID=0123…` |

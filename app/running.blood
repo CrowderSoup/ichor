@@ -34,7 +34,9 @@ const PIECES: i64 = 20
 
 pub fn start_request(move event: web.worker.FetchEvent) -> (Running, web.worker.Step) {
     let r = Running { vars: event.env.clone(), req: cf.Request.from_event(event, []) }
-    let step = r.take_in(event)
+    let home: str = ""
+    for v in r.vars { if v.0 == "HOME" { home = v.1.clone() } }
+    let step = if sent_home(r.req, home) is .Some(res) { r.answer(res) } else { r.take_in(event) }
     (r, step)
 }
 

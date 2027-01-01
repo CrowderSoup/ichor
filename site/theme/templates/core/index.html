@@ -7,9 +7,14 @@
   <p class="lead">Ichor is an AI-native CMS for the IndieWeb. It collects your life online as it happens: posts from Mastodon and Bluesky, activities from Strava, releases from GitHub. All of it lands on a site you own.</p>
   <div class="code get" data-code><pre><code>curl -fsSL https://raw.githubusercontent.com/CrowderSoup/ichor/main/install.sh <span>| sh</span></code></pre></div>
   <p class="acts"><a class="button" href="/page/quickstart/">Get started</a> <a href="/page/docs/">Read the docs</a></p>
-  <p class="small">One command sets it up on your computer, or online on your own Cloudflare account. Ichor is free and open source. Cloudflare costs about $5 a month.</p>
+  <p class="small">One command sets it up on your computer, or online on your own Cloudflare account. It works on a Mac with Apple silicon, on Linux, and on Windows with WSL. Ichor is free and open source. Cloudflare costs about $5 a month.</p>
 </section></div>
-<figure class="shot"><img src="{% theme_static 'img/today.webp' %}" alt="The Today page of Ichor’s admin: a box to write in, comments that wait for an answer, posts that came in from Strava and Mastodon, drafts, and goals" width="1280" height="760"></figure>
+<figure class="shot"><picture><source media="(max-width:40rem)" srcset="{% theme_static 'img/launch-phone.webp' %}" width="1200" height="1157"><img src="{% theme_static 'img/launch.webp' %}" alt="A terminal with Ichor’s install command and a QR code, a phone with a button that says Create your passkey, and the Today page of Ichor’s admin, on black water with drops of golden ichor falling between them" width="2432" height="1368"></picture></figure>
+<section class="plain scan">
+  <h2>One command, then scan a code</h2>
+  <p>The setup asks a few questions and puts your site online, on your own Cloudflare account. Then it shows a QR code. Scan it with your phone, make a passkey with your face or your finger, and you’re signed in. There’s no password to remember.</p>
+  <p><a href="/page/deploy/">What you need to put it online</a></p>
+</section>
 <section class="agents">
   <div><h2>Let an agent help, on your terms</h2>
   <p>Ichor has an MCP server built in. Claude and other agents can draft posts, tidy pages and redesign the whole site. You choose what each one may do. What everyone would see at once takes a second, confirming step, and a log shows what was done.</p>
@@ -21,7 +26,7 @@
 </section>
 <section class="parts">
   <div><h2>Bring it together</h2><p>Copy your posts from Mastodon and Bluesky, your runs from Strava, and releases from GitHub or Forgejo. Your site keeps them if those go away.</p><a href="/page/connections/">Connections</a></div>
-  <div><h2>Write</h2><p>Notes, articles, photos, bookmarks and replies. Drafts save as you type, also without a connection. Every change can be undone, and pictures lose the place they were taken.</p><a href="/page/writing/">Writing</a></div>
+  <div><h2>Write</h2><p>Notes, articles, photos, bookmarks and replies. Drafts save as you type. Every change can be undone, and pictures lose the place they were taken.</p><a href="/page/writing/">Writing</a></div>
   <div><h2>Read</h2><p>Follow blogs by their address and get one edition a day. It has an end, and nothing counts what you didn’t read. A like or a reply there is a post on your own site.</p><a href="/page/reader-and-inbox/">Reader and inbox</a></div>
 </section>
 <section class="plain">

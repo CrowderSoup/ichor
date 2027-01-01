@@ -63,12 +63,11 @@ th{font-weight:650}
 @media (min-width:80rem){.docs{grid-template-columns:13.5rem minmax(0,1fr) 12.5rem}}
 @media (max-width:79.99rem){.toc{display:none}}
 @media (max-width:56rem){.agents{grid-template-columns:minmax(0,1fr)}.docs{grid-template-columns:minmax(0,1fr);gap:1.5rem}.side summary{display:block;cursor:pointer;font-weight:650;padding:.7rem 0;border-block:1px solid var(--line)}.side nav{padding:1rem 0}.side a{padding:.45rem 0}}
-@media (max-width:40rem){.shot{overflow:hidden;border:1px solid var(--line);border-radius:.75rem}.shot img{width:215%;max-width:none;border:0;border-radius:0}}
 @media print{.top,.foot,.side,.toc,.copy,.turn{display:none}}
 .posts{max-width:46rem;padding-top:2rem}.posts h1{font-size:clamp(2.1rem,4.5vw,3rem);font-weight:750;letter-spacing:-.035em}
 .posts li{margin:2rem 0}.posts ul{list-style:none;padding:0}.posts h2{font-size:1.4rem}.posts time{color:var(--muted);font-size:.95rem}.posts p{margin:.5rem 0 0}
 .get{max-width:52rem;margin:2rem 0 0}.get pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:.6rem;padding:1rem 5.5rem 1rem 1.1rem;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.get .copy{top:.75rem;right:.75rem}.get+.acts{margin-top:1.4rem}
-.shot+.agents{margin-top:4.5rem}.hero h1{max-width:none}.hero h1 span{display:block}
+.scan{padding-block:3.5rem 4.5rem}.hero h1{max-width:none}.hero h1 span{display:block}
 
 /* The front page's scene. One pixel of the picture is 1, 2 or 3 of the page's, never a part of one, so it stays sharp. */
 :root{--sky:#f8eeda;--scene:url(../img/olympus-day.webp);--px:1}

@@ -43,6 +43,8 @@ export default defineConfig({
 			STORAGE_BUCKET: bindings.text(`${name}-files`),
 			...(process.env.CLOUDFLARE_ACCOUNT_ID ? { STORAGE_AT: bindings.text(`https://${process.env.CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com`) } : {}),
 			JOBS: bindings.queue({ name: `${name}-jobs` }),
+			// Where everyone is sent who asks at another domain, or without https. Only online: this machine has no https.
+			...(part === "site" && domains.length ? { HOME: bindings.text(`https://${domains[0].toLowerCase()}`) } : {}),
 			// Where the parts of the admin are that run in the browser.
 			ISLANDS: bindings.text(islands),
 			// Comments need this and two secrets, which are set on the Worker and never here:

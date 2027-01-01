@@ -28,6 +28,20 @@ pub fn ask_known(req: cf.Request) -> cf.Statement {
     }
 }
 
+/// Where the site lives is one address. Who asks at another of its domains, or without https, is sent there, so that a password or a
+/// passkey is never given anywhere else. `home` is like https://example.com, or "" when the site has no domain of its own.
+pub fn sent_home(req: cf.Request, home: str) -> Option<cf.Response> {
+    let start = req.url.find("://") ?? return .None
+    let rest = req.url[start + 3..req.url.len()]
+    let end = start + 3 + (rest.find("/") ?? rest.len())
+    if home.len() == 0 || req.url[0..end].lower() == home { return .None }
+    let res = cf.Response.text(308, "")
+    res.headers.set("location", "$home${req.url[end..req.url.len()]}")
+    // Were it kept under an address without its scheme, it would send people in circles.
+    res.headers.set("cache-control", "no-store")
+    .Some(res)
+}
+
 // --- What goes out -----------------------------------------------------------------------------
 
 /// For the owner, for apps, and for what machines call. These never come from the cache.
@@ -111,6 +125,18 @@ priv fn dressed(path: str, headers: Vec<(str, str)>, status: u16) -> cf.Response
     let res = cf.Response.html(status, "<p>x</p>")
     dress(asked(path, headers), mut res)
     res
+}
+
+priv fn to(url: str) -> str {
+    let sent = sent_home(cf.Request { url: url.clone() }, "https://a.example") ?? return ""
+    sent.headers.get("location") ?? ""
+}
+
+test "there is one address, over https" {
+    assert to("http://a.example/admin/?next=/x//y") == "https://a.example/admin/?next=/x//y"
+    assert to("https://www.a.example/") == "https://a.example/"
+    assert to("https://a.example/page/") == "" && to("https://a.example.evil.test/x") == "https://a.example/x"
+    assert sent_home(cf.Request { url: "http://localhost:8787/" }, "").is_none()
 }
 
 test "a reader's page is kept, the owner's never" {

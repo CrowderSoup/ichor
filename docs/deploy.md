@@ -148,7 +148,7 @@ Skip this if the `workers.dev` address is enough.
    Wait until Cloudflare shows the domain as active.
    If the domain has email or other sites, check that Cloudflare copied all its DNS records first.
 2. If the domain already shows a website, that site is replaced. Delete its `A`, `AAAA` or `CNAME` record for this exact name in Cloudflare's DNS page: the deploy refuses while it is there.
-3. In `deploy.env`, set `ICHOR_DOMAINS=example.com`, with your domain.
+3. In `deploy.env`, set `ICHOR_DOMAINS="example.com www.example.com"`, with your domain. The first is your site's address, and the second leads to it.
 4. Run `npm run deploy` again.
 5. Run `npm run online passkey` and scan the code. A passkey only works at the address where it was made, so the new address needs its own. Your key works at both.
 6. In the admin, under **Site**, set **Address** to `https://example.com` and save.

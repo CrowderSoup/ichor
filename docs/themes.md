@@ -25,7 +25,7 @@ There is no theme editor in the admin. Change files with an agent over MCP or by
 
 If your site is not running yet, do [quickstart.md](quickstart.md) for a local site or [deploy.md](deploy.md) for an online one. You need either an AI agent connected to your site over MCP (see [agents.md](agents.md); it needs the `themes` scope) or access to `https://<your-domain>/admin/`. `<your-domain>` is your site's address, such as `example.com`.
 
-**You, not your agent:** sign in to the admin with your owner key, and approve any agent connection or live publish plan you have not seen.
+**You, not your agent:** sign in to the admin with your passkey or your owner key, and approve any agent connection or live publish plan you have not seen.
 
 Examples use **Avery Example**, `example.com` and slug `avery-theme`. A slug is the short name for the theme.
 

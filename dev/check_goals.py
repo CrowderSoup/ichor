@@ -9,7 +9,9 @@ import html
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from checks import check, db, done, http_, one, plugins_ready, until
 
@@ -64,7 +66,10 @@ def undo(answer):
 
 
 db.execute("INSERT INTO plugin_goals_goals (title, slug, mode, target, starts, ends, active, options) VALUES ('Long walk', 'long-walk', 'items', 1, '2022-03-01', '2023-06-30', 1, '{\"kinds\":[],\"metric\":\"\",\"sports\":[]}')")
-db.execute("INSERT INTO plugin_goals_goals (title, slug, mode, target, unit, year, active, options) VALUES ('Forty hikes', 'forty-hikes', 'linked_posts', 40, 'hikes', strftime('%Y', 'now'), 1, '{\"kinds\":[],\"metric\":\"\",\"sports\":[]}')")
+# The day where the site is, whose year isn't that of UTC for some hours.
+today = datetime.now(ZoneInfo(one("SELECT time_zone FROM site")["time_zone"]))
+year = str(today.year)
+db.execute("INSERT INTO plugin_goals_goals (title, slug, mode, target, unit, year, active, options) VALUES ('Forty hikes', 'forty-hikes', 'linked_posts', 40, 'hikes', ?, 1, '{\"kinds\":[],\"metric\":\"\",\"sports\":[]}')", (year,))
 for n, (title, when) in enumerate((("Solstice hike", "+0 days"), ("Hike to nowhere", "-1 hours"), ("Soup today", "+0 days"), ("Old hike", "-60 days"))):
     db.execute("INSERT INTO posts (title, slug, kind, content, published_on) VALUES (?, ?, 'article', 'x', strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '-1 seconds', ?))", (title, f"hike-{n}", when))
 plugins_ready()
@@ -137,7 +142,6 @@ for (n,) in rows("SELECT id FROM plugin_goals_goals ORDER BY id"):
     do(fill(f"{AT}{n}/"))
     check(f"saving goal {n} as it is changes nothing", before == all_of(), [(a, b) for x, y in zip(before, all_of()) for a, b in zip(x, y) if a != b])
 form = fill(AT + "new/")
-year = one("SELECT strftime('%Y', 'now') AS y")["y"]
 check("a new one starts with this year", form["year"] == [year] and form["mode"] == ["items"] and form["active"] == ["", "yes"], form)
 form.update({"title": "Read more", "target": "12", "unit": "books"})
 do({**form, "items[0].title": "Piranesi", "items[0].creator": "Susanna Clarke", "items[0].day": "2026-02-01"})
@@ -207,7 +211,7 @@ check("until that is undone", offered() == ["hike-1"], offered())
 do({"_act": "count", "_id": hikes, "post": 99999, "answer": "yes"}, 404)
 do({"_act": "count", "_id": hikes, "post": ids[1], "answer": "maybe"}, 404)
 
-if one("SELECT strftime('%m', 'now') AS m")["m"] >= "11":
+if today.month >= 11:
     this, following = int(year), int(year) + 1
     # The list says so for the last ones too, whose names have a year in them.
     db.execute("UPDATE plugin_goals_goals SET title = ?, slug = ? WHERE id = 1", (f"Read in {this}", f"read-{this}"))

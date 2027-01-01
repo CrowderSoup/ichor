@@ -7,6 +7,8 @@ dev/goals.test.mjs have the rest.
 """
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from checks import check, cron, db, done, http_, one, until
 
@@ -39,7 +41,8 @@ def waits(what, ok):
     check(what, False, shown())
 
 
-year = one("SELECT strftime('%Y', 'now') AS y")["y"]
+# The year where the site is, which isn't that of UTC for some hours.
+year = str(datetime.now(ZoneInfo(one("SELECT time_zone FROM site")["time_zone"])).year)
 db.execute("UPDATE plugin_goals_goals SET active = 0")
 db.execute("INSERT INTO plugin_goals_goals (id, revision, title, slug, mode, target, year, options, active) VALUES (73, 1, 'Scribble', 'scribble', 'post_kinds', 4, ?, '{\"kinds\":[\"note\"],\"metric\":\"\",\"sports\":[]}', 1)", (year,))
 db.execute("UPDATE plugins SET shown_day = ''")
